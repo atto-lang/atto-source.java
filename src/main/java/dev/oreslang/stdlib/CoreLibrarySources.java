@@ -85,7 +85,8 @@ public final class CoreLibrarySources {
             "admission_deadline_policy.atto",
             "env.atto",
             "task.atto",
-            "channel.atto");
+            "channel.atto",
+            "time.atto");
 
     private CoreLibrarySources() { }
 
