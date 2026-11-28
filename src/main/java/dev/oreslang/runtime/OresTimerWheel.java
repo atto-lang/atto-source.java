@@ -151,12 +151,12 @@ public final class OresTimerWheel<T> {
 
     /**
      * Earliest time at which a poll can emit something: the last observed time
-     * if timers are already due, else a lower bound on the next deadline (a
+     * (capped below the reserved sentinel) if timers are already due, else a lower bound on the next deadline (a
      * cascade boundary may come first), or {@link #NO_DEADLINE}. Never later
      * than the true next deadline, so a driver parking until it is never late.
      */
     public long nextDeadlineNanos() {
-        if (head[DUE] != NIL) return nowNanos;
+        if (head[DUE] != NIL) return Math.min(nowNanos, NO_DEADLINE - 1);
         long best = NONE;
         for (int i = head[CURRENT]; i != NIL; i = next[i]) best = Math.min(best, deadline[i]);
         if (best != NONE) return best;
