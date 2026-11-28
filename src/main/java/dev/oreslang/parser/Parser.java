@@ -8649,6 +8649,7 @@ public final class Parser {
     private Ast.ObjectExpr parseParenthesizedRecord(boolean marked) {
         List<Ast.ObjectField> fields = new ArrayList<>();
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        Boolean quotedMode = null;
         while (!check(RPAREN)) {
             boolean bareCapture = marked && check(IDENT) && (checkNext(COMMA) || checkNext(RPAREN));
             if (!bareCapture && !startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
@@ -8661,6 +8662,9 @@ public final class Parser {
                 name = label.lexeme();
                 value = new Ast.NameExpr(name);
             } else if (label.type() == IDENT) {
+                if (!marked && Boolean.TRUE.equals(quotedMode))
+                    throw error(label, "E_RECORD_LABEL: cannot mix legacy quoted and identifier fields");
+                if (!bareCapture) quotedMode = false;
                 advance();
                 name = label.lexeme();
                 if (bareCapture) value = new Ast.NameExpr(name);
@@ -8672,6 +8676,9 @@ public final class Parser {
             } else {
                 if (label.type() != STRING || label.stringQuote() != '"')
                     throw error(label, "E_RECORD_LABEL: expected static Record key");
+                if (!marked && Boolean.FALSE.equals(quotedMode))
+                    throw error(label, "E_RECORD_LABEL: cannot mix legacy quoted and identifier fields");
+                quotedMode = true;
                 name = marked ? checkedQuotedRecordLabel(label) : label.lexeme();
                 if (name.isEmpty() || name.codePoints().anyMatch(Character::isISOControl))
                     throw error(label, "E_RECORD_LABEL: empty or control-character key outside this profile");
