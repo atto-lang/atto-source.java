@@ -1,0 +1,77 @@
+package dev.oreslang;
+
+import dev.oreslang.compiler.OresCompiler;
+import dev.oreslang.parser.Parser;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import org.junit.jupiter.api.Test;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class DottedRecordGuestTest {
+    private static void run(String source, String expected) throws Exception {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+        var out = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(out).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, source, "dotted-record-guest.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).build());
+        }
+        assertEquals(expected, out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test void nestedPunsAreRealGuestValuesNotFlattened() throws Exception {
+        run("""
+            pub fnc main(): void {
+                const v = .{x: 5};
+                const a = .{:v};
+                const b = {v: {x: 5}};
+                const c = {v: {:v}};
+                stdio.stdout.write(a.v.x + b.v.x + c.v.v.x + 27);
+                return;
+            }
+            """, "42");
+    }
+
+    @Test void emptyRecordsAndAnonymousArgumentsRun() throws Exception {
+        run("""
+            fnc sum(record {x: int} a, record {x: int} b): int {
+                return a.x + b.x;
+            }
+            pub fnc main(): void {
+                const Record a = {};
+                const Record b = .{};
+                const x = 21;
+                stdio.stdout.write(sum({:x}, .{:x}));
+                return;
+            }
+            """, "42");
+    }
+
+    @Test void duplicateAndBareCaptureRejectInProductionParser() {
+        for (String expr : new String[]{".{:v, v: 1}", "{v: :v}", ".{v => 5}"}) {
+            String s = "pub fnc main(): void { const v = 5; const r = " + expr + "; return; }";
+            assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(s), s);
+        }
+    }
+
+    @Test void undefinedCaptureReachesSemanticAdmissionAndRejects() {
+        String s = "pub fnc main(): void { const r = .{:missing}; return; }";
+        assertDoesNotThrow(() -> Parser.parseStrictAtto(s));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(s));
+    }
+
+    @Test void readonlyCaptureCannotCreateWritableAlias() {
+        String s = """
+            pub fnc main(): void {
+                const v = .{x: 5};
+                const r = .{:v};
+                r.v.x = 42;
+                return;
+            }
+            """;
+        assertDoesNotThrow(() -> Parser.parseStrictAtto(s));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(s));
+    }
+}
