@@ -56,7 +56,7 @@ final class StructuralAliasAngleReturnTest {
                 pub fnc main(): int {
                     const x a = suffix();
                     const x b = identity(prefix());
-                    if (a.foo == "hello" && b.foo == "hello") { return 42; }
+                    if (a.foo == "hello" && b.foo == "hello") { return 42; } fi
                     return 0;
                 }
                 """;
