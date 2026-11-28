@@ -5774,13 +5774,15 @@ public final class Parser {
     // authority. Broader named/generic/return/call contexts need typed HIR.
     // Preserve a real construction AST for every downstream checker/emitter.
     private Ast.Expr parseDirectIntrinsicTupleInitializer(Ast.TypeRef type) {
-        int start = current;
-        if (canonicalAttoSource && Ast.TypeRef.simple("Record").equals(type)
+        // Direct local typed empty Record only. The checker still authenticates
+        // the declared nominal/builtin type; do not consult call overloads.
+        if (canonicalAttoSource && type != null && type.name().equals("Record")
+                && type.arguments().isEmpty() && !type.inferArguments()
                 && check(LBRACE) && checkNext(RBRACE)
                 && current + 2 < tokens.size() && tokens.get(current + 2).type() == SEMICOLON) {
-            advance(); advance();
-            return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+            return parseAnonymousRecord(true);
         }
+        int start = current;
         Ast.Expr expression = parseExpression();
         if (canonicalAttoSource && type != null && type.isTupleType()
                 && type.arguments().size() == 1 && !type.inferArguments()
@@ -9112,7 +9114,7 @@ public final class Parser {
         // Canonical expression-position braces are a Record constructor,
         // never a statement block or a dynamic Map fallback.
         if (canonicalAttoSource && check(DOT) && checkNext(LBRACE)
-                && adjacent(peek(), tokens.get(current + 1))) {
+                && adjacent(tokens.get(current), tokens.get(current + 1))) {
             advance();
             return parseAnonymousRecord(true);
         }
