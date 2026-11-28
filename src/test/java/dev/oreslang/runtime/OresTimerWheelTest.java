@@ -127,6 +127,26 @@ final class OresTimerWheelTest {
     }
 
     @Test
+    void dueTimersRemainVisibleAtClockCeiling() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(4, 4, 1, 0);
+        Sink s = new Sink();
+        long last = Long.MAX_VALUE - 1;
+        assertNotEquals(0L, w.arm(last, "first"));
+        long cancel = w.arm(last, "cancel");
+        assertNotEquals(0L, w.arm(last, "second"));
+        assertEquals(List.of("first"), poll(w, Long.MAX_VALUE, 1, s));
+        assertEquals(last, w.nextDeadlineNanos());
+        assertTrue(w.cancel(cancel));
+        assertEquals(last, w.nextDeadlineNanos());
+        assertEquals(List.of("second"), poll(w, 0, 1, s));
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+        assertNotEquals(0L, w.arm(last, "late"));
+        assertEquals(last, w.nextDeadlineNanos());
+        assertEquals(List.of("late"), poll(w, Long.MAX_VALUE, 1, s));
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+    }
+
+    @Test
     void longIdleJumpVisitsOnlyOccupiedSlots() {
         OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, MS, 0);
         Sink s = new Sink();
