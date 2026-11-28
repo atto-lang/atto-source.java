@@ -3109,14 +3109,13 @@ public final class Parser {
                     + "' requires an abstract class or explicit 'abstract' modifier");
         }
         List<Ast.Stmt> body;
-        if (prefixReturnType != null && (mods.isAbstract || implicitAbstract)) {
-            throw error(peek(), "return-first methods require an executable callable body");
-        }
-        if (prefixReturnType != null) {
-            body = parseReturnFirstCallableBody(!effects.isEmpty());
-        } else if (mods.isAbstract || implicitAbstract) {
-            consumeStatementTerminator("abstract method should end with ';'");
+        if (mods.isAbstract || implicitAbstract) {
+            // A required slot has no body regardless of return-type position.
+            // Require the literal semicolon; an empty block is not a signature.
+            consume(SEMICOLON, "abstract method should end with ';'");
             body = List.of();
+        } else if (prefixReturnType != null) {
+            body = parseReturnFirstCallableBody(!effects.isEmpty());
         } else if (match(DOUBLE_COLON)) {
             if (!arrowMethodBody) {
                 throw error(previous(), "end-delimited methods require '-> ReturnType ::'");
