@@ -7928,6 +7928,15 @@ public final class Parser {
     private Ast.Expr parsePrimary() {
         // Canonical expression-position braces are a Record constructor,
         // never a statement block or a dynamic Map fallback.
+        if (canonicalAttoSource && check(DOT) && checkNext(LBRACE)) {
+            advance(); // explicit dot-brace Record marker
+            if (current + 1 < tokens.size() && tokens.get(current + 1).type() == RBRACE) {
+                advance(); // {
+                advance(); // }
+                return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+            }
+            return parseAnonymousRecord();
+        }
         if (canonicalAttoSource && check(LBRACE)) return parseAnonymousRecord();
         // Closed single-break value expression, not a general loop CFG.
         // Preserve contextual loop(...) callable references and ordinary
