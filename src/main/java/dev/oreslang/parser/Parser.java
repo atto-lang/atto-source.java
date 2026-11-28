@@ -5775,6 +5775,12 @@ public final class Parser {
     // Preserve a real construction AST for every downstream checker/emitter.
     private Ast.Expr parseDirectIntrinsicTupleInitializer(Ast.TypeRef type) {
         int start = current;
+        if (canonicalAttoSource && Ast.TypeRef.simple("Record").equals(type)
+                && check(LBRACE) && checkNext(RBRACE)
+                && current + 2 < tokens.size() && tokens.get(current + 2).type() == SEMICOLON) {
+            advance(); advance();
+            return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+        }
         Ast.Expr expression = parseExpression();
         if (canonicalAttoSource && type != null && type.isTupleType()
                 && type.arguments().size() == 1 && !type.inferArguments()
@@ -9105,7 +9111,12 @@ public final class Parser {
                 && tokens.get(current + 2).type() == VAL) return parseClosedRecur();
         // Canonical expression-position braces are a Record constructor,
         // never a statement block or a dynamic Map fallback.
-        if (canonicalAttoSource && check(LBRACE)) return parseAnonymousRecord();
+        if (canonicalAttoSource && check(DOT) && checkNext(LBRACE)
+                && adjacent(peek(), tokens.get(current + 1))) {
+            advance();
+            return parseAnonymousRecord(true);
+        }
+        if (canonicalAttoSource && check(LBRACE)) return parseAnonymousRecord(false);
         // Closed single-break value expression, not a general loop CFG.
         // Preserve contextual loop(...) callable references and ordinary
         // statement loops; only expression-position loop followed by {
@@ -9293,6 +9304,17 @@ public final class Parser {
         if (match(LPAREN)) {
             if (canonicalAttoSource) {
                 if (match(RPAREN)) return new Ast.TupleExpr(List.of());
+                // A leading colon is a marker only before ')' or ','.
+                // (:v) remains a named capture; never reinterpret it as grouping.
+                if (check(COLON) && checkNext(RPAREN)) {
+                    advance(); advance();
+                    return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+                }
+                if (check(COLON) && checkNext(COMMA)) {
+                    advance(); advance();
+                    if (check(RPAREN)) throw error(peek(), "E_RECORD_FIELD: expected item after Record marker");
+                    return parseParenthesizedRecord();
+                }
                 if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord();
             }
             Ast.Expr first = parseExpression();
@@ -10366,11 +10388,15 @@ public final class Parser {
     // consumed as named fields; standalone Pair expression ABI is separate.
     // Braced quoted-colon Map syntax and empty literal classification remain
     // separate, unsupported in this slice, rather than silently misclassified.
-    private Ast.ObjectExpr parseAnonymousRecord() {
+    private Ast.ObjectExpr parseAnonymousRecord(boolean explicitDot) {
         consume(LBRACE, "expected '{' before Record");
         List<Ast.ObjectField> fields = new ArrayList<>();
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
-        if (check(RBRACE)) throw error(peek(), "E_LITERAL_KIND: empty anonymous braces require explicit Record syntax");
+        if (check(RBRACE)) {
+            if (!explicitDot) throw error(peek(), "E_LITERAL_KIND: empty anonymous braces require explicit Record syntax");
+            advance();
+            return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+        }
         do {
             Token label = peek();
             boolean pairEntry = false;
@@ -10389,7 +10415,11 @@ public final class Parser {
                     advance();
                     name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
                     if (label.type() == STRING) consume(EQUAL, "expected '=' after quoted Record field name");
-                    else if (match(COLON_ASSIGN)) pairEntry = true;
+                    else if (match(COLON_ASSIGN)) {
+                        if (explicitDot) throw error(previous(),
+                                "E_LITERAL_KIND: reflective Pair storage requires checked lowering");
+                        pairEntry = true;
+                    }
                     else if (!match(EQUAL, COLON)) throw error(peek(), "expected '=', ':' or ':=' after Record field name");
                     if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
                     fields.add(Ast.ObjectField.named(name, parseRecordFieldValue()));
