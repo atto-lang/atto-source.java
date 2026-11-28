@@ -8804,11 +8804,19 @@ public final class Parser {
             }
             consume(ARROW, "value select arm requires '-> expression'");
             if (check(LBRACE)) {
-                // Block arms are not value arms: let the caller rewind to the
-                // closed task lowering (or its fail-closed diagnostics).
-                return null;
+                // Block arm `-> { ...; return v; }` (atto-spec ch. 6): the arm's
+                // return supplies the select's value, not a callable return.
+                // That is exactly an immediately invoked zero-argument lambda,
+                // so its typing (inferred result), closure, ownership and
+                // evaluation rules are reused unchanged.
+                Token armStart = peek();
+                List<Ast.Stmt> armBody = parseBlock();
+                if (armBody.isEmpty()) throw error(armStart, "value select block arm must return a value");
+                values.add(new Ast.CallExpr(
+                        new Ast.LambdaExpr(List.of(), null, armBody, false, null), List.of()));
+            } else {
+                values.add(parseExpression());
             }
-            values.add(parseExpression());
             if (!match(COMMA)) match(SEMICOLON);
             arms.add(operation == Ast.ChannelOperation.DEFAULT
                     ? new Ast.SelectArm(operation, null, null, null, null, List.of())
