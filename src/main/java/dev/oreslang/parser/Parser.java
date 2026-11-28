@@ -1372,7 +1372,21 @@ public final class Parser {
         }
         CallableStructural structural = normalizeCallableStructural(annotations, modifiers.structural);
         annotations = structural.annotations();
-        Ast.TypeRef prefixReturnType = parseReturnFirstTypeIfPresent();
+        // The angle prefix uses precisely the same type AST as the suffix.
+        // Do not admit it in actor headers before their lifecycle checks are
+        // made prefix-aware; method signatures are handled separately.
+        boolean angleReturn = check(LT);
+        Ast.TypeRef prefixReturnType;
+        if (angleReturn) {
+            if (actorKind != Ast.ActorKind.NONE) {
+                throw error(peek(), "angle-bracket return types are not yet admitted in actor callables");
+            }
+            advance();
+            prefixReturnType = parseTypeRef();
+            consume(GT, "expected '>' after prefix return type");
+        } else {
+            prefixReturnType = parseReturnFirstTypeIfPresent();
+        }
         String name = consumeCallableName("expected callable name");
         List<Ast.GenericParameter> specs = parseGenericParameterSpecs();
         List<String> generics = specs.stream().map(Ast.GenericParameter::name).toList();
@@ -1403,7 +1417,7 @@ public final class Parser {
                 ? parseReturnType(annotations)
                 : validateReturnFirstType(prefixReturnType, annotations);
         Ast.EffectSpec effects = parseCheckedEffects();
-        List<Ast.Stmt> body = prefixReturnType != null
+        List<Ast.Stmt> body = prefixReturnType != null && !angleReturn
                 ? parseReturnFirstCallableBody(!effects.isEmpty())
                 : parseFreeCallableBody(arrowReturn && actorKind == Ast.ActorKind.NONE);
         return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, params,
