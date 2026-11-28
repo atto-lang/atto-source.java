@@ -697,7 +697,7 @@ public final class Parser {
                 }
                 // Compatibility: both `pub define fnc` and `define pub fnc`
                 // denote the same file-root callable, with identical modifiers.
-                if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead()) {
+                if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead() || looksLikeReceiverlessReturnFirstMethodHead()) {
                     Ast.Decl callable = parseDeclarationAfterModifiers(annotations, modifiers);
                     if (callable != null) {
                         rootDeclarations.add(callable);
@@ -1213,7 +1213,7 @@ public final class Parser {
             }
             // Legacy nested `define` is accepted, but never creates a new
             // scope or changes the callable's public symbol identity.
-            if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead()) {
+            if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead() || looksLikeReceiverlessReturnFirstMethodHead()) {
                 return parseDeclarationAfterModifiers(annotations, modifiers);
             }
             rejectUnimplementedInvertedAggregate();
@@ -1293,7 +1293,8 @@ public final class Parser {
         }
         // Return-type-first declarations are ordinary free/module fnc values,
         // not a new callable kind. The marker is checked by the lexer.
-        if (looksLikeReturnFirstCallableHead()) {
+        if (looksLikeReturnFirstCallableHead() || looksLikeReceiverlessReturnFirstMethodHead()) {
+            if (looksLikeReceiverlessReturnFirstMethodHead()) advance();
             if (modifiers.shared || modifiers.untrusted || modifiers.isStatic) {
                 throw error(peek(), "return-first free fnc cannot carry actor/static modifiers");
             }
@@ -1360,6 +1361,9 @@ public final class Parser {
             Ast.CallableKind kind,
             Ast.ActorKind actorKind) {
         if (modifiers.isStatic) throw error(previous(), "'static fnc' is only valid inside a class");
+        if (actorKind != Ast.ActorKind.NONE && check(LT)) {
+            throw error(peek(), "angle return-first actor callables require dedicated semantic admission");
+        }
         if (modifiers.isAbstract) throw error(previous(), "top-level/module callables cannot be abstract");
         if (modifiers.trapped && modifiers.suspends) {
             throw error(previous(), "suspending trap fnc/routine is not enabled until trap spans every await suspension");
@@ -1433,11 +1437,27 @@ public final class Parser {
         return false;
     }
 
+    // Consume the same prefix during lookahead and real parsing. The outer
+    // angle pair wraps exactly one type; the optional separator is not a
+    // second return annotation. Nested GT tokens belong to the type parser.
+    private Ast.TypeRef parseReturnFirstPrefix() {
+        if (match(LT)) {
+            Ast.TypeRef result = parseTypeRef();
+            consume(GT, "expected '>' after wrapped return type");
+            matchReturnFirstMarker();
+            return result;
+        }
+        Ast.TypeRef result = parseTypeRef();
+        if (!matchReturnFirstMarker()) {
+            throw error(peek(), "return-first callable requires '<-' or '•'");
+        }
+        return result;
+    }
+
     private boolean looksLikeReturnFirstCallableHead() {
         int mark = current;
         try {
-            parseTypeRef();
-            if (!matchReturnFirstMarker()) return false;
+            parseReturnFirstPrefix();
             consumeCallableName("expected callable name after return-first marker");
             parseGenericParameterSpecs();
             return check(LPAREN);
@@ -1452,14 +1472,9 @@ public final class Parser {
         if (!looksLikeReturnFirstCallableHead()) return null;
         int mark = current;
         try {
-            parseTypeRef();
-            // '<-' consists of two contextual tokens (LT and MINUS).
-            // Advancing only once leaves the cursor on MINUS, allowing
-            // return-first actor lifecycle names to bypass their CONTROL
-            // admission gate. Consume the complete validated marker.
-            if (!matchReturnFirstMarker()) {
-                throw error(peek(), "malformed return-first callable marker");
-            }
+            // The lifecycle guard must inspect the same complete header
+            // prefix accepted by real parsing, including an angle wrapper.
+            parseReturnFirstPrefix();
             return peek().lexeme();
         } finally {
             current = mark;
@@ -1468,11 +1483,18 @@ public final class Parser {
 
     private Ast.TypeRef parseReturnFirstTypeIfPresent() {
         if (!looksLikeReturnFirstCallableHead()) return null;
-        Ast.TypeRef type = parseTypeRef();
-        if (!matchReturnFirstMarker()) {
-            throw error(peek(), "return-first callable requires '<-' or '•'");
+        return parseReturnFirstPrefix();
+    }
+
+    private boolean looksLikeReceiverlessReturnFirstMethodHead() {
+        if (!isContextualIdentifier("mtd")) return false;
+        int mark = current;
+        try {
+            advance();
+            return looksLikeReturnFirstCallableHead();
+        } finally {
+            current = mark;
         }
-        return type;
     }
 
     private Ast.TypeRef validateReturnFirstType(Ast.TypeRef type, List<Ast.Annotation> annotations) {
@@ -3026,6 +3048,11 @@ public final class Parser {
     }
 
     private Ast.MethodDecl parseMethod(List<Ast.Annotation> annotations, Modifiers mods) {
+        // This entry point serves actor/attached-struct methods. Do not
+        // expand their lifecycle or value-ABI admission in a header-only PR.
+        if (check(LT)) {
+            throw error(peek(), "angle return-first actor/attached struct methods require dedicated semantic admission");
+        }
         return parseMethod(annotations, mods, false);
     }
 
@@ -10156,6 +10183,10 @@ public final class Parser {
         // Otherwise adding an optional marker would change admissible names.
         Token.Type nextType = current + 1 < tokens.size()
                 ? tokens.get(current + 1).type() : EOF;
+        if (nextType == LT && looksLikeReceiverlessReturnFirstMethodHead()) {
+            advance();
+            return true;
+        }
         if (nextType != IDENT && nextType != LBRACKET && nextType != STATIC
                 && !isReservedCallableName(nextType)
                 && !isContextualStatementCallableName(nextType)
