@@ -6,8 +6,6 @@ import dev.oreslang.parser.Parser;
 import org.junit.jupiter.api.Test;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -55,21 +53,20 @@ final class StructuralAliasAngleReturnTest {
                 fnc suffix(): x { return record {foo: "hello"}; }
                 fnc <x> prefix() { return record {foo: "hello"}; }
                 fnc <x> identity(x value) { return value; }
-                pub fnc main(): void {
+                pub fnc main(): int {
                     const x a = suffix();
                     const x b = identity(prefix());
-                    stdio.out.write(a.foo);
-                    stdio.out.write(b.foo);
-                    return;
+                    if (a.foo == "hello" && b.foo == "hello") { return 42; }
+                    return 0;
                 }
                 """;
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        // Observe the guest's computed result directly; string stdout.write
+        // is deliberately check-only pending verified parking lowering.
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(false).out(out).build()) {
-            context.eval(Source.newBuilder(OresLanguage.ID, src, "structural-return-guest.ores")
-                    .mimeType(OresLanguage.MIME_TYPE).build());
+                .allowAllAccess(false).build()) {
+            assertEquals(42L, context.eval(Source.newBuilder(OresLanguage.ID, src, "structural-return-guest.ores")
+                    .mimeType(OresLanguage.MIME_TYPE).build()).asLong());
         }
-        assertEquals("hellohello", out.toString(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -79,28 +76,25 @@ final class StructuralAliasAngleReturnTest {
                 fnc suffix(): x { return {foo: "hello"}; }
                 fnc <x> prefix() { return {foo: "world"}; }
                 fnc <x> identity(x value) { return value; }
-                pub fnc main(): void {
+                pub fnc main(): int {
                     const x a = suffix();
                     const x b = identity(prefix());
-                    stdio.out.write(a.foo);
-                    stdio.out.write(b.foo);
-                    return;
+                    if (a.foo == "hello" && b.foo == "world") { return 42; }
+                    return 0;
                 }
                 """;
         Ast.Program checked = OresCompiler.parseAndTypeCheckVersionedAtto(src, 2);
         String unit = "structural-return-versioned.atto";
         Source source = Source.newBuilder(OresLanguage.ID, src, unit)
                 .mimeType(OresLanguage.MIME_TYPE).buildLiteral();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(false).out(out).build();
+                .allowAllAccess(false).build();
              OresLanguage.PrecheckedProgramScope ignored =
                      OresLanguage.openPrecheckedProgram(unit, src, checked)) {
-            context.eval(source);
+            // Distinct values prevent an accidentally repeated call from
+            // passing the prefix/suffix witness. No stdout authority needed.
+            assertEquals(42L, context.eval(source).asLong());
         }
-        // Distinct values prevent a fabricated constant or accidentally
-        // repeated call from passing the prefix/suffix execution witness.
-        assertEquals("helloworld", out.toString(StandardCharsets.UTF_8));
     }
 
     @Test
