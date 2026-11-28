@@ -1434,10 +1434,18 @@ public final class Parser {
     }
 
     private boolean looksLikeReturnFirstCallableHead() {
+        return looksLikeReturnFirstCallableHead(false);
+    }
+
+    private boolean looksLikeReturnFirstCallableHead(boolean allowWrapped) {
         int mark = current;
         try {
+            boolean wrapped = allowWrapped && match(LT);
             parseTypeRef();
-            if (!matchReturnFirstMarker()) return false;
+            if (wrapped) {
+                consume(GT, "expected '>' after wrapped return type");
+                matchReturnFirstMarker();
+            } else if (!matchReturnFirstMarker()) return false;
             consumeCallableName("expected callable name after return-first marker");
             parseGenericParameterSpecs();
             return check(LPAREN);
@@ -1467,8 +1475,18 @@ public final class Parser {
     }
 
     private Ast.TypeRef parseReturnFirstTypeIfPresent() {
-        if (!looksLikeReturnFirstCallableHead()) return null;
+        return parseReturnFirstTypeIfPresent(false);
+    }
+
+    private Ast.TypeRef parseReturnFirstTypeIfPresent(boolean allowWrapped) {
+        if (!looksLikeReturnFirstCallableHead(allowWrapped)) return null;
+        boolean wrapped = allowWrapped && match(LT);
         Ast.TypeRef type = parseTypeRef();
+        if (wrapped) {
+            consume(GT, "expected '>' after wrapped return type");
+            matchReturnFirstMarker();
+            return type;
+        }
         if (!matchReturnFirstMarker()) {
             throw error(peek(), "return-first callable requires '<-' or '•'");
         }
@@ -1720,6 +1738,12 @@ public final class Parser {
             rejectObsoleteMethodIntroducer();
             boolean explicitFnc = match(FNC);
             boolean explicitMethod = matchExplicitMethodMarker();
+            if (!explicitMethod && isContextualIdentifier("mtd") && checkNext(LT)) {
+                int mark = current;
+                advance();
+                explicitMethod = looksLikeReturnFirstCallableHead(true);
+                if (!explicitMethod) current = mark;
+            }
             if (explicitFnc && explicitMethod) {
                 throw error(previous(), "an instance member cannot combine 'fnc' and 'mtd' markers");
             }
@@ -1741,7 +1765,7 @@ public final class Parser {
             }
             // Legacy 'fnc name' and explicit 'mtd name' both describe instance
             // methods. The AST's isStatic flag, not the spelling, controls binding.
-            Ast.MethodDecl member = parseMethod(annotations, mods, isAbstract);
+            Ast.MethodDecl member = parseMethod(annotations, mods, isAbstract, true);
             // Newable's explicitly declared `new` (legacy `fnc new`) is a type-level
             // factory even when the author omits the optional `static`
             // modifier. Do not alter other methods or synthesize a factory.
@@ -2796,7 +2820,7 @@ public final class Parser {
                 // Newable may declare an explicitly named factory contract.
                 // Keep `new` reserved as a local identifier and constructor
                 // keyword; only declaration-member names admit this token.
-                Ast.TypeRef prefixResult = moduleContract ? null : parseReturnFirstTypeIfPresent();
+                Ast.TypeRef prefixResult = moduleContract ? null : parseReturnFirstTypeIfPresent(true);
                 String memberName = match(NEW)
                         ? "new"
                         : consumeCallableName("expected interface function name");
@@ -2870,7 +2894,7 @@ public final class Parser {
         int mark = current;
         try {
             current = index;
-            return looksLikeReturnFirstCallableHead();
+            return looksLikeReturnFirstCallableHead(true);
         } finally {
             current = mark;
         }
@@ -3026,14 +3050,14 @@ public final class Parser {
     }
 
     private Ast.MethodDecl parseMethod(List<Ast.Annotation> annotations, Modifiers mods) {
-        return parseMethod(annotations, mods, false);
+        return parseMethod(annotations, mods, false, false);
     }
 
     private Ast.MethodDecl parseMethod(List<Ast.Annotation> annotations, Modifiers mods,
-                                       boolean enclosingAbstractClass) {
+                                       boolean enclosingAbstractClass, boolean allowWrapped) {
         CallableStructural structural = normalizeCallableStructural(annotations, mods.structural);
         annotations = structural.annotations();
-        Ast.TypeRef prefixReturnType = parseReturnFirstTypeIfPresent();
+        Ast.TypeRef prefixReturnType = parseReturnFirstTypeIfPresent(allowWrapped);
         String name = parseMethodName();
         List<String> generics = parseGenericParameters();
         consume(LPAREN, "expected '(' after method name");
@@ -3127,14 +3151,11 @@ public final class Parser {
                     + "' requires an abstract class or explicit 'abstract' modifier");
         }
         List<Ast.Stmt> body;
-        if (prefixReturnType != null && (mods.isAbstract || implicitAbstract)) {
-            throw error(peek(), "return-first methods require an executable callable body");
-        }
-        if (prefixReturnType != null) {
-            body = parseReturnFirstCallableBody(!effects.isEmpty());
-        } else if (mods.isAbstract || implicitAbstract) {
-            consumeStatementTerminator("abstract method should end with ';'");
+        if (mods.isAbstract || implicitAbstract) {
+            consume(SEMICOLON, "abstract method should end with ';'");
             body = List.of();
+        } else if (prefixReturnType != null) {
+            body = parseReturnFirstCallableBody(!effects.isEmpty());
         } else if (match(DOUBLE_COLON)) {
             if (!arrowMethodBody) {
                 throw error(previous(), "end-delimited methods require '-> ReturnType ::'");
