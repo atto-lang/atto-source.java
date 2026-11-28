@@ -73,6 +73,50 @@ final class StructuralAliasAngleReturnTest {
     }
 
     @Test
+    void canonicalVersionedAttoExecutesBareRecordsThroughCheckedGuestLease() {
+        String src = """
+                type x = {foo: string};
+                fnc suffix(): x { return {foo: "hello"}; }
+                fnc <x> prefix() { return {foo: "world"}; }
+                fnc <x> identity(x value) { return value; }
+                pub fnc main(): void {
+                    const x a = suffix();
+                    const x b = identity(prefix());
+                    stdio.out.write(a.foo);
+                    stdio.out.write(b.foo);
+                    return;
+                }
+                """;
+        Ast.Program checked = OresCompiler.parseAndTypeCheckVersionedAtto(src, 2);
+        String unit = "structural-return-versioned.atto";
+        Source source = Source.newBuilder(OresLanguage.ID, src, unit)
+                .mimeType(OresLanguage.MIME_TYPE).buildLiteral();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(out).build();
+             OresLanguage.PrecheckedProgramScope ignored =
+                     OresLanguage.openPrecheckedProgram(unit, src, checked)) {
+            context.eval(source);
+        }
+        // Distinct values prevent a fabricated constant or accidentally
+        // repeated call from passing the prefix/suffix execution witness.
+        assertEquals("helloworld", out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void canonicalNegativeShapesParseButFailTheExistingChecker() {
+        for (String header : List.of("fnc make(): x", "fnc <x> make()")) {
+            for (String value : List.of("{bar: \"hello\"}", "{foo: 42}")) {
+                String src = "type x = {foo: string};\n" + header
+                        + " { return " + value + "; }";
+                assertDoesNotThrow(() -> Parser.parseVersionedAtto(src, 2), src);
+                assertThrows(IllegalArgumentException.class,
+                        () -> OresCompiler.parseAndTypeCheckVersionedAtto(src, 2), src);
+            }
+        }
+    }
+
+    @Test
     void malformedAndDuplicateHeadersFailAtParserBoundary() {
         for (String decl : List.of(
                 "fnc <> make() { return 1; }",
