@@ -342,7 +342,7 @@ final class PointerlessFncOwnershipTest {
                         define class Box as
                           pub let String value = "start";
                         end
-                        fnc overlap(structural Box a, Box b): void { return; }
+                        fnc overlap(structural Box a, take! Box b): void { return; }
                         fnc bad(): void {
                           let mut Box box = new Box();
                           overlap(box, box);
@@ -409,7 +409,7 @@ final class PointerlessFncOwnershipTest {
                         define class Container as
                           pub let Inner inner = new Inner();
                         end
-                        fnc overlap(structural Inner view, Container moved): void { return; }
+                        fnc overlap(structural Inner view, take! Container moved): void { return; }
                         fnc bad(): void {
                           let mut Container container = new Container();
                           overlap(container.inner, container);

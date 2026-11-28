@@ -3423,8 +3423,7 @@ public final class Parser {
             // required signature; `name(): T { ... }` additionally supplies a
             // trait default that implementing classes inherit unless they
             // declare the same method themselves.
-            if (!moduleContract && check(IDENT)
-                    && (checkNext(LPAREN) || checkNext(LT))
+            if (!moduleContract && looksLikeInterfaceMethodHead(current)
                     && !isBindingKind(peek().type())) {
                 Modifiers m = memberModifiers;
                 // Interface/trait members are public contract members.
@@ -10358,17 +10357,6 @@ public final class Parser {
             List<Ast.Expr> items = parseArgumentsUntil(RPAREN);
             consume(RPAREN, "expected ')' after explicit tuple");
             return new Ast.TupleExpr(items);
-        }
-        if (check(IDENT) && peek().lexeme().equals("_") && checkNext(COLON)) {
-            // Standalone `_ : T -> e`: a lambda that discards any bounded arity.
-            advance();
-            consume(COLON, "expected ':' after discard lambda");
-            Ast.TypeRef declared = parseTypeRef();
-            consume(ARROW, "lambdas use the slim arrow '->'");
-            List<Ast.Stmt> body = check(LBRACE) ? parseBlock()
-                    : List.of(new Ast.ReturnStmt(parseExpression()));
-            return new Ast.LambdaExpr(List.of(new Ast.Param(
-                    Ast.TypeRef.simple(Ast.LambdaExpr.DISCARD_REST), "$rest")), null, body, false, declared);
         }
         if (match(IDENT, SHARED, UNTRUSTED)) {
             return new Ast.NameExpr(previous().lexeme());
