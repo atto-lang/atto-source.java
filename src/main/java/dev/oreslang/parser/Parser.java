@@ -5283,7 +5283,15 @@ public final class Parser {
                 throw error(peek(), "infer<T> requires a struct {...}, record {...}, or tuple (...) literal");
             }
         } else {
-            initializer = parseExpression();
+            // Only an immediate, concrete Record binding supplies the empty
+            // product context in this parser slice. Never rewrite a tuple value.
+            if (canonicalAttoSource && type != null && type.name().equals("Record")
+                    && type.arguments().isEmpty() && !type.inferArguments()
+                    && ((check(LPAREN) && checkNext(RPAREN)) || (check(LBRACE) && checkNext(RBRACE)))
+                    && current + 2 < tokens.size() && tokens.get(current + 2).type() == SEMICOLON) {
+                advance(); advance();
+                initializer = new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+            } else initializer = parseExpression();
         }
         if (functionShorthand && !(initializer instanceof Ast.LambdaExpr)) {
             throw error(previous(), "'const fnc' requires a lambda initializer");
@@ -7920,6 +7928,15 @@ public final class Parser {
     private Ast.Expr parsePrimary() {
         // Canonical expression-position braces are a Record constructor,
         // never a statement block or a dynamic Map fallback.
+        if (canonicalAttoSource && check(DOT) && checkNext(LBRACE)) {
+            advance(); // explicit dot-brace Record marker
+            if (current + 1 < tokens.size() && tokens.get(current + 1).type() == RBRACE) {
+                advance(); // {
+                advance(); // }
+                return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+            }
+            return parseAnonymousRecord();
+        }
         if (canonicalAttoSource && check(LBRACE)) return parseAnonymousRecord();
         // Closed single-break value expression, not a general loop CFG.
         // Preserve contextual loop(...) callable references and ordinary
@@ -8104,11 +8121,22 @@ public final class Parser {
             return parseLambda(false);
         }
         if (check(PIPE)) return parsePipeLambda(false);
+        // The explicit colon marker commits before the lambda lookahead.
+        if (canonicalAttoSource && check(LPAREN) && checkNext(COLON)
+                && current + 2 < tokens.size()
+                && (tokens.get(current + 2).type() == COMMA || tokens.get(current + 2).type() == RPAREN)) {
+            advance();
+            advance();
+            if (match(RPAREN)) return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+            consume(COMMA, "expected ',' after Record marker");
+            if (check(RPAREN)) throw error(peek(), "E_LITERAL_KIND: empty marked Record uses (:)");
+            return parseParenthesizedRecord(true);
+        }
         if (check(LPAREN) && looksLikeLambda()) return parseLambda(false);
         if (match(LPAREN)) {
             if (canonicalAttoSource) {
                 if (match(RPAREN)) return new Ast.TupleExpr(List.of());
-                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord();
+                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord(false);
             }
             Ast.Expr first = parseExpression();
             if (match(COMMA)) {
@@ -8385,7 +8413,9 @@ public final class Parser {
                     // field name or a call-argument tuple expansion.
                     fields.add(Ast.ObjectField.spreading(parseExpression()));
                 } else {
-                    String name = consumeStaticObjectKeyName("expected struct field name");
+                    String name = canonicalAttoSource && (plainRecord || inferredRecord)
+                            ? consume(IDENT, "E_RECORD_LABEL: brace Record requires identifier key").lexeme()
+                            : consumeStaticObjectKeyName("expected struct field name");
                     consume(COLON, "expected ':' after struct field name");
                     fields.add(Ast.ObjectField.named(name, parseExpression()));
                 }
@@ -8558,8 +8588,10 @@ public final class Parser {
     // Candidate recursive-product-v1: token-local Record dispatch. Do not use
     // expression assignment or expected types to classify a field.
     private boolean startsParenthesizedRecordItem() {
-        return ((check(IDENT) || check(STRING)) && checkNext(EQUAL))
-                || (check(IDENT) && checkNext(COLON))
+        // Recognize obsolete explicit spellings too, so they fail in the
+        // Record parser instead of falling back to assignment/grouping.
+        return ((check(IDENT) || check(STRING)) && (checkNext(EQUAL) || checkNext(COLON)))
+                || (check(STRING) && checkNext(COLON_ASSIGN))
                 || (check(COLON) && checkNext(IDENT));
     }
 
@@ -8575,7 +8607,8 @@ public final class Parser {
             if (depth == 0 && start) {
                 Token.Type next = i + 1 < tokens.size() ? tokens.get(i + 1).type() : EOF;
                 if ((t == IDENT && (next == EQUAL || next == COLON))
-                        || (t == STRING && next == EQUAL) || (t == COLON && next == IDENT))
+                        || (t == STRING && (next == EQUAL || next == COLON || next == COLON_ASSIGN))
+                        || (t == COLON && next == IDENT))
                     return true;
                 start = false;
             }
@@ -8613,11 +8646,13 @@ public final class Parser {
         return value;
     }
 
-    private Ast.ObjectExpr parseParenthesizedRecord() {
+    private Ast.ObjectExpr parseParenthesizedRecord(boolean marked) {
         List<Ast.ObjectField> fields = new ArrayList<>();
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        Boolean quotedMode = null;
         while (!check(RPAREN)) {
-            if (!startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
+            boolean bareCapture = marked && check(IDENT) && (checkNext(COMMA) || checkNext(RPAREN));
+            if (!bareCapture && !startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
                 throw error(peek(), "E_LITERAL_KIND: mixed Record and Tuple items");
             Token label = peek();
             String name;
@@ -8626,11 +8661,32 @@ public final class Parser {
                 label = consume(IDENT, "expected identifier after Record capture ':'");
                 name = label.lexeme();
                 value = new Ast.NameExpr(name);
-            } else {
+            } else if (label.type() == IDENT) {
+                if (!marked && Boolean.TRUE.equals(quotedMode))
+                    throw error(label, "E_RECORD_LABEL: cannot mix legacy quoted and identifier fields");
+                if (!bareCapture) quotedMode = false;
                 advance();
-                name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
-                if (label.type() == STRING) consume(EQUAL, "expected '=' after quoted Record field name");
-                else if (!match(EQUAL, COLON, COLON_ASSIGN)) throw error(peek(), "expected '=', ':' or ':=' after Record field name");
+                name = label.lexeme();
+                if (bareCapture) value = new Ast.NameExpr(name);
+                else {
+                    if (!match(COLON, EQUAL))
+                        throw error(peek(), "E_RECORD_FIELD: expected ':' or '=' after Record field");
+                    value = parseRecordFieldValue();
+                }
+            } else {
+                if (label.type() != STRING || label.stringQuote() != '"')
+                    throw error(label, "E_RECORD_LABEL: expected static Record key");
+                if (!marked && Boolean.FALSE.equals(quotedMode))
+                    throw error(label, "E_RECORD_LABEL: cannot mix legacy quoted and identifier fields");
+                quotedMode = true;
+                name = marked ? checkedQuotedRecordLabel(label) : label.lexeme();
+                if (name.isEmpty() || name.codePoints().anyMatch(Character::isISOControl))
+                    throw error(label, "E_RECORD_LABEL: empty or control-character key outside this profile");
+                advance();
+                if (marked) {
+                    if (!match(COLON, EQUAL))
+                        throw error(peek(), "E_RECORD_FIELD: expected ':' or '=' after normalized Record field");
+                } else consume(COLON, "expected ':' after quoted Record field name");
                 value = parseRecordFieldValue();
             }
             if (!names.add(name))
@@ -8666,12 +8722,13 @@ public final class Parser {
                     if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
                     fields.add(Ast.ObjectField.named(name, new Ast.NameExpr(name)));
                 } else {
-                    if (!check(IDENT) && !check(STRING))
+                    if (check(STRING))
+                        throw error(label, "E_RECORD_LABEL: brace Record requires identifier key");
+                    if (!check(IDENT))
                         throw error(label, "E_LITERAL_KIND: expected named Record field or spread");
                     advance();
-                    name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
-                    if (label.type() == STRING) consume(EQUAL, "expected '=' after quoted Record field name");
-                    else if (match(COLON_ASSIGN)) pairEntry = true;
+                    name = label.lexeme();
+                    if (match(COLON_ASSIGN)) pairEntry = true;
                     else if (!match(EQUAL, COLON)) throw error(peek(), "expected '=', ':' or ':=' after Record field name");
                     if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
                     fields.add(Ast.ObjectField.named(name, parseRecordFieldValue()));
