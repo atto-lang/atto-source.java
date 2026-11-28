@@ -1488,6 +1488,9 @@ public final class Parser {
 
     private boolean looksLikeReceiverlessReturnFirstMethodHead() {
         if (!isContextualIdentifier("mtd")) return false;
+        // Distinguish an explicit marker plus a wrapped result from the
+        // contextual nominal type mtd<T> in a contiguous type reference.
+        if (checkNext(LT) && adjacent(tokens.get(current), tokens.get(current + 1))) return false;
         int mark = current;
         try {
             advance();
@@ -2797,6 +2800,7 @@ public final class Parser {
             if (!moduleContract) rejectObsoleteMethodIntroducer();
             boolean explicitFnc = match(FNC);
             boolean explicitMtd = !moduleContract && isContextualIdentifier("mtd")
+                    && !(checkNext(LT) && adjacent(tokens.get(current), tokens.get(current + 1)))
                     && looksLikeNominalInterfaceCallableHead(current + 1);
             if (explicitMtd) {
                 if (explicitFnc) {
