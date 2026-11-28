@@ -10356,7 +10356,7 @@ public final class Parser {
         String key;
         if (expr instanceof Ast.LiteralExpr literal && literal.value() instanceof String text) {
             key = text;
-        } else if (expr instanceof Ast.BinaryExpr binary && binary.op().equals("+")) {
+        } else if (expr instanceof Ast.BinaryExpr binary && binary.operator().equals("+")) {
             key = literalRecordKey(binary.left(), at, depth + 1)
                     + literalRecordKey(binary.right(), at, depth + 1);
         } else {
