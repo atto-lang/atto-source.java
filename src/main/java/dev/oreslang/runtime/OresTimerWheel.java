@@ -274,7 +274,15 @@ public final class OresTimerWheel<T> {
         }
         if (head[OVERFLOW] != NIL) {
             eventLevel = -1;
-            return ((currentTick >>> SPAN_BITS) + 1) << SPAN_BITS;
+            // Skip empty overflow epochs; the earliest occupied epoch is
+            // strictly after the current one and cannot wrap.
+            long earliest = NONE;
+            for (int i = head[OVERFLOW]; i != NIL; i = next[i]) {
+                long tick = deadline[i] / tickNanos;
+                long boundary = (tick >>> SPAN_BITS) << SPAN_BITS;
+                if (boundary < earliest) earliest = boundary;
+            }
+            return earliest;
         }
         return NONE;
     }
