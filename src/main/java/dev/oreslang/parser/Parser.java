@@ -10330,6 +10330,8 @@ public final class Parser {
     }
 
     private String checkedQuotedRecordLabel(Token label) {
+        if (label.stringQuote() != '"')
+            throw error(label, "E_RECORD_LABEL: expected ordinary double-quoted identifier label");
         return checkedNormalizedRecordLabel(label, label.lexeme());
     }
 
