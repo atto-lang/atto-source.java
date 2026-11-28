@@ -4,6 +4,10 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Parser;
 import org.junit.jupiter.api.Test;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -42,6 +46,30 @@ final class StructuralAliasAngleReturnTest {
         var functions = functions(Parser.parseVersionedAtto(src, 2));
         assertEquals(functions.get(0).returnType(), functions.get(1).returnType());
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckVersionedAtto(src, 2));
+    }
+
+    @Test
+    void realJvmGuestObservesBothReturnedRecordValues() throws Exception {
+        String src = """
+                type x = {foo: string};
+                fnc suffix(): x { return record {foo: "hello"}; }
+                fnc <x> prefix() { return record {foo: "hello"}; }
+                fnc <x> identity(x value) { return value; }
+                pub fnc main(): void {
+                    const x a = suffix();
+                    const x b = identity(prefix());
+                    stdio.out.write(a.foo);
+                    stdio.out.write(b.foo);
+                    return;
+                }
+                """;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(out).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, src, "structural-return-guest.ores")
+                    .mimeType(OresLanguage.MIME_TYPE).build());
+        }
+        assertEquals("hellohello", out.toString(StandardCharsets.UTF_8));
     }
 
     @Test
