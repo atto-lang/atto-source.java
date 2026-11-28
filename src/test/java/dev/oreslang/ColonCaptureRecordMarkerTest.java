@@ -40,6 +40,16 @@ final class ColonCaptureRecordMarkerTest {
         }) assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
     }
 
+    @Test void committedRecordCannotFallBackToTupleOrMap() {
+        for (String expr : new String[] {"(:v,v)", "(:v,r)", "{:v,r}", ".{:v,r}",
+                "{outer:(:v,r)}", "f((:v,r))", "(:,v,:v)"}) {
+            assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
+        }
+        assertEquals(parse("(:,v,r)"), parse("(:v,:r)"));
+        assertEquals(parse("(:, :v,r)"), parse("{v:v,r:r}"));
+        assertNotEquals(parse("(v)"), parse("(:v)"));
+    }
+
     @Test void staticQuotedAndComputedLiteralLabelsAgree() {
         assertEquals(parse(".{foo=42}"), parse(".{`foo`=42}"));
         assertEquals(parse(".{foo=42}"), parse("(:, 'foo'=42)"));
