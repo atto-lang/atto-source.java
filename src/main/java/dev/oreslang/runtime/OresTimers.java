@@ -53,7 +53,7 @@ public final class OresTimers implements AutoCloseable {
     static int availableGlobalIntervalSlots() {
         return GLOBAL_INTERVAL_SLOTS.availablePermits();
     }
-    // One clock thread over one logical timer wheel.
+    // One driver, one nearest-deadline wakeup; all owner admission limits remain unchanged.
     private static final MonotonicTimerDriver CLOCK = MonotonicTimerDriver.shared();
 
     private final Object admission = new Object();
@@ -85,7 +85,7 @@ public final class OresTimers implements AutoCloseable {
                 throw new RejectedExecutionException("global timer admission is full");
             }
             // Register cleanup BEFORE arming the timer. A zero-delay
-            // expiration is allowed to run before schedule() returns.
+            // expiration is allowed to run before armAfter() returns.
             boolean registeredCleanup = false;
             try {
                 future.whenCompleteRuntime((ignored, failure) -> {
@@ -110,16 +110,18 @@ public final class OresTimers implements AutoCloseable {
                             if (elapsedNs < 0 || elapsedNs < delayNanos) {
                                 long remainingNs = elapsedNs < 0
                                         ? delayNanos : delayNanos - elapsedNs;
-                                try {
-                                    synchronized (admission) {
-                                        if (future.isDone()) return;
+                                // Serialize initial arm and rearm publication.
+                                // A dequeued callback can run before armAfter()
+                                // returns, so it must not overwrite a newer handle.
+                                synchronized (admission) {
+                                    if (future.isDone()) return;
+                                    try {
                                         long retry = CLOCK.armAfter(remainingNs, this);
                                         scheduled.set(retry);
-                                        // Cancellation can race with storing the new handle.
                                         if (future.isDone()) CLOCK.cancel(retry);
+                                    } catch (RejectedExecutionException unavailable) {
+                                        future.failFromRuntime(unavailable);
                                     }
-                                } catch (RejectedExecutionException unavailable) {
-                                    future.failFromRuntime(unavailable);
                                 }
                                 return;
                             }

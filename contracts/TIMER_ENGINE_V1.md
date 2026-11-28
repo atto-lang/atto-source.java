@@ -90,7 +90,6 @@ cancellation produces a different checksum.
   aarch64 Ubuntu 24.04 (plain, ASan+UBSan, TSan with ASLR disabled), and the
   vector matches.
 
-
 ### Cascade-order correction
 
-A delayed poll must traverse occupied expiry ticks before moving records to DUE. The previous implementations agreed on a checksum but could emit tick 127 before ticks 64 and 65 when all shared a higher-level bucket. The new regression covers that order, overflow, bounded drain, queued cancellation and same-tick FIFO. Both corrected wheel implementations independently reproduced the updated vector locally with unchanged counts; full integrated CI is still required.
+A delayed poll traverses occupied expiry ticks before moving records to DUE. The prior Java and C wheels could agree on a checksum while emitting a later tick before an earlier tick in the same higher-level bucket. The regression covers expiry ticks 64, 65 and 127, overflow, bounded drain, queued cancellation and same-tick FIFO. The revised shared checksum matches LLVM #1138; exact-head execution is required to certify the correction.
