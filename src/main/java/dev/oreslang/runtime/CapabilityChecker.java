@@ -586,6 +586,12 @@ public final class CapabilityChecker {
             for (Ast.Expr a : e.arguments()) checkExpr(a, policy);
         }
         else if (expr instanceof Ast.AwaitExpr e) checkExpr(e.expression(), policy);
+        // Trapping an ordinary guest error does not change operand authority.
+        else if (expr instanceof Ast.TrapExpr e) checkExpr(e.expression(), policy);
+        else if (expr instanceof Ast.TypeTestExpr e) {
+            checkExpr(e.value(), policy);
+            checkType(e.targetType(), policy);
+        }
         else if (expr instanceof Ast.TaskExpr e) {
             // The type checker and evaluator still reject gpu task outright;
             // isolate policy must also deny device work independently, so
