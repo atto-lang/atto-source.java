@@ -37,7 +37,7 @@ jobs:
               root=ET.parse("target/surefire-reports/TEST-dev.oreslang."+suite+".xml").getroot()
               cases={x.attrib["name"] for x in root.findall(".//testcase")}
               if suite=="DottedRecordGuestTest":
-                  assert cases=={"nestedPunsAreRealGuestValuesNotFlattened","emptyRecordsAndAnonymousArgumentsRun","duplicateAndBareCaptureRejectInProductionParser","undefinedCaptureReachesSemanticAdmissionAndRejects","readonlyCaptureCannotCreateWritableAlias"}
+                  assert cases=={"checkedAstNestedRecordPunsRunActualGuest","nestedPunsAreRealGuestValuesNotFlattened","emptyRecordsAndAnonymousArgumentsRun","duplicateAndBareCaptureRejectInProductionParser","undefinedCaptureReachesSemanticAdmissionAndRejects","readonlyCaptureCannotCreateWritableAlias"}
               assert cases and all(root.find(".//"+k) is None for k in ("failure","error","skipped"))
               print("EXECUTED",suite,len(cases))
           PY

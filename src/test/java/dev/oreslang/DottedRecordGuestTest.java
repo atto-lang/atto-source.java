@@ -10,6 +10,34 @@ import java.nio.charset.StandardCharsets;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DottedRecordGuestTest {
+    // Separate trusted checked-AST carrier. Do not count this as ordinary
+    // Truffle source-entry parity; the direct source tests below remain.
+    private static void runCheckedAst(String source, String expected) throws Exception {
+        var checked = OresCompiler.parseAndTypeCheckStrictAtto(source);
+        var out = new ByteArrayOutputStream();
+        String id = "record-pun-checked-guest.atto";
+        try (var lease = OresLanguage.openPrecheckedProgram(id, source, checked);
+             Context context = Context.newBuilder(OresLanguage.ID)
+                 .allowAllAccess(false).out(out).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, source, id)
+                    .mimeType(OresLanguage.MIME_TYPE).cached(false).build());
+        }
+        assertEquals(expected, out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test void checkedAstNestedRecordPunsRunActualGuest() throws Exception {
+        runCheckedAst("""
+            pub fnc main(): void {
+                const v = .{x: 5};
+                const a = .{:v};
+                const b = {v: {x: 5}};
+                const c = {v: {:v}};
+                stdio.stdout.write(a.v.x + b.v.x + c.v.v.x + 27);
+                return;
+            }
+            """, "42");
+    }
+
     private static void run(String source, String expected) throws Exception {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(source));
         var out = new ByteArrayOutputStream();
