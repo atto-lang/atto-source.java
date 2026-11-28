@@ -151,12 +151,12 @@ public final class OresTimerWheel<T> {
 
     /**
      * Earliest time at which a poll can emit something: the last observed time
-     * if timers are already due, else a lower bound on the next deadline (a
+     * (capped below the reserved sentinel) if timers are already due, else a lower bound on the next deadline (a
      * cascade boundary may come first), or {@link #NO_DEADLINE}. Never later
      * than the true next deadline, so a driver parking until it is never late.
      */
     public long nextDeadlineNanos() {
-        if (head[DUE] != NIL) return nowNanos;
+        if (head[DUE] != NIL) return Math.min(nowNanos, NO_DEADLINE - 1);
         long best = NONE;
         for (int i = head[CURRENT]; i != NIL; i = next[i]) best = Math.min(best, deadline[i]);
         if (best != NONE) return best;
@@ -274,7 +274,15 @@ public final class OresTimerWheel<T> {
         }
         if (head[OVERFLOW] != NIL) {
             eventLevel = -1;
-            return ((currentTick >>> SPAN_BITS) + 1) << SPAN_BITS;
+            // Skip empty overflow epochs; the earliest occupied epoch is
+            // strictly after the current one and cannot wrap.
+            long earliest = NONE;
+            for (int i = head[OVERFLOW]; i != NIL; i = next[i]) {
+                long tick = deadline[i] / tickNanos;
+                long boundary = (tick >>> SPAN_BITS) << SPAN_BITS;
+                if (boundary < earliest) earliest = boundary;
+            }
+            return earliest;
         }
         return NONE;
     }
