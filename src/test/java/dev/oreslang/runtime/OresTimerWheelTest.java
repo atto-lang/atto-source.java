@@ -110,6 +110,23 @@ final class OresTimerWheelTest {
     }
 
     @Test
+    void cancellationOfEarliestOverflowEpochUpdatesNextDeadline() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, 1, 0);
+        Sink s = new Sink();
+        long near = (1L << 60) + 65;
+        long far = (1L << 61) + 127;
+        long first = w.arm(near, "near");
+        assertNotEquals(0, first);
+        assertNotEquals(0, w.arm(far, "far"));
+        assertEquals(1L << 60, w.nextDeadlineNanos());
+        assertTrue(w.cancel(first));
+        assertEquals(1L << 61, w.nextDeadlineNanos());
+        assertEquals(List.of(), poll(w, near, 8, s));
+        assertEquals(List.of("far"), poll(w, far, 8, s));
+        assertEquals(0, w.size());
+    }
+
+    @Test
     void longIdleJumpVisitsOnlyOccupiedSlots() {
         OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, MS, 0);
         Sink s = new Sink();
@@ -136,6 +153,39 @@ final class OresTimerWheelTest {
         assertFalse(w.cancel(0));
         assertFalse(w.cancel(-1));
         assertEquals(0, w.arm(1, "x") == 0 ? 1 : 0, "capacity 1 reusable after emit");
+    }
+
+    @Test
+    void generationExhaustionRetiresSlotsAndSentinelDoesNotConsumeCapacity() throws Exception {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(2, 2, MS, 0);
+        Sink sink = new Sink();
+        assertEquals(0L, w.arm(OresTimerWheel.NO_DEADLINE, "invalid"));
+        assertEquals(0, w.size());
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+        long first = w.arm(MS, "first");
+        assertTrue(w.cancel(first));
+        // Simulate the final unsigned generation without billions of iterations.
+        var field = OresTimerWheel.class.getDeclaredField("generation");
+        field.setAccessible(true);
+        int[] generations = (int[]) field.get(w);
+        generations[0] = -1;
+        long last = w.arm(MS, "last");
+        assertNotEquals(first, last);
+        assertTrue(w.cancel(last));
+        long sibling = w.arm(MS, "sibling");
+        assertNotEquals(0L, sibling);
+        assertNotEquals(first, sibling);
+        assertFalse(w.cancel(first));
+        assertTrue(w.isLive(sibling));
+        assertTrue(w.cancel(sibling));
+        generations[1] = -1;
+        long finalHandle = w.arm(MS, "final");
+        assertNotEquals(0L, finalHandle);
+        assertEquals(List.of("final"), poll(w, MS, 1, sink));
+        assertEquals(finalHandle, sink.handles[0]);
+        assertFalse(w.isLive(finalHandle));
+        assertEquals(0, w.size());
+        assertEquals(0L, w.arm(MS, "exhausted"));
     }
 
     @Test
