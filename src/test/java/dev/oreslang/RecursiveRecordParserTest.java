@@ -75,8 +75,6 @@ final class RecursiveRecordParserTest {
         reject("{x : 1; y : 2}", "fields require commas");
         reject("(1, \"x\" : 2)", "E_LITERAL_KIND");
         reject("(\"x\" : 1, 2)", "E_LITERAL_KIND");
-        reject("(x: 1)", "E_RECORD_LABEL");
-        reject("(x = 1)", "E_RECORD_LABEL");
         reject("{x:1,\"y\":2}", "E_RECORD_LABEL");
         reject("{x:[(\"a\":1,b:2)]}", "E_RECORD_LABEL");
     }
@@ -124,6 +122,32 @@ final class RecursiveRecordParserTest {
         for (String expr : new String[]{":v","{v: :v}","{v:{:v,:v}}",
                 "{:v,v:5}","(:v,\"v\":5)","{:v,\"x\":5}"}) {
             assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
+        }
+    }
+
+    @Test void normalizedRecordMarkerSharesAstWithInferredFields() {
+        Object expected = parse("(name: \"Alice\", age: 30)");
+        for (String expression : new String[]{
+                "(:,name: \"Alice\",age:30)",
+                "(name = \"Alice\",age = 30)",
+                "(:,name = \"Alice\",age = 30)",
+                "(name: \"Alice\",age = 30)"}) {
+            assertEquals(expected, parse(expression), expression);
+        }
+        assertEquals(parse("(:,name,age)"), parse("(:, :name,:age)"));
+        assertEquals(parse("(:,name,age)"), parse("(name:name,age=age)"));
+        assertEquals(parse("(:,inner:(:,x:42))"), parse("(inner:(x:42))"));
+        assertEquals(typed("(:)"), typed("{}"));
+        assertNotEquals(parse("(:)"), parse("()"));
+        assertEquals(parse("foo((:,x:42),(:))"), parse("foo((x:42),(:))"));
+        assertNotEquals(parse("foo((:,x:42))"), parse("foo(x:42)"));
+    }
+
+    @Test void normalizedRecordMarkerRejectsAmbiguousItems() {
+        for (String expression : new String[]{"(:,)", "(:,42)", "(:,x,x:2)",
+                "(:,x,:x)", "(:,x:1,x=2)", "(:,x:1,2)", "(:,\"first name\"=1)",
+                "(x:1,2)", "(:,x: :x)"}) {
+            assertThrows(IllegalArgumentException.class, () -> parse(expression), expression);
         }
     }
 }
