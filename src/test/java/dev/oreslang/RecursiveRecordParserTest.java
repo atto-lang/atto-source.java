@@ -131,4 +131,28 @@ final class RecursiveRecordParserTest {
         assertNotEquals(parse("foo(())"), parse("foo()"));
         assertNotEquals(parse("foo(())"), parse("foo(...())"));
     }
+
+    @Test void dottedAndBareRecordsPreserveFieldPunsAndNestedCallArity() {
+        assertEquals(parse(".{x: 5}"), parse("{x: 5}"));
+        assertEquals(parse(".{:v}"), parse("{v: v}"));
+        assertEquals(parse("{v: .{x: 5}}"), parse(".{v: {x: 5}}"));
+        assertEquals(parse("log.info(v, {:v}, {:r, :v})"),
+                     parse("log.info(v, {v: v}, {r: r, v: v})"));
+        assertEquals(parse("log.info(v, .{:v}, .{:r, :v})"),
+                     parse("log.info(v, {v: v}, {r: r, v: v})"));
+        assertNotEquals(parse("{v: {:v}}"), parse("{v: v}"));
+        assertThrows(IllegalArgumentException.class, () -> parse("{v: :v}"));
+        reject(".{:v, v: 5}", "E_DUPLICATE");
+        reject(".{v: 5, :v}", "E_DUPLICATE");
+    }
+
+    @Test void emptyExplicitRecordAndDirectTypedBraceHaveSameAst() {
+        assertEquals(Parser.parseStrictAtto("pub fnc main(): void { const Record r = .{}; return; }"),
+                     Parser.parseStrictAtto("pub fnc main(): void { const Record r = {}; return; }"));
+        assertDoesNotThrow(() -> parse(".{}"));
+        reject("{}", "E_LITERAL_KIND");
+        reject("log.info({})", "E_LITERAL_KIND");
+        assertThrows(IllegalArgumentException.class, () -> parse(". {x: 5}"));
+        assertThrows(IllegalArgumentException.class, () -> parse(".{v => 5}"));
+    }
 }
