@@ -147,6 +147,43 @@ final class OresTimerWheelTest {
     }
 
     @Test
+    void overflowEpochRearmKeepsSiblingAndRejectsStaleHandles() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(3, 3, 1, 0);
+        Sink s = new Sink();
+        long near = 1L << 60, far = (1L << 61) + 127, earlier = (1L << 59) + 17;
+        long a = w.arm(near + 65, 1);
+        long b = w.arm(near + 127, 2);
+        long c = w.arm(far, 3);
+        assertNotEquals(0L, a);
+        assertNotEquals(0L, b);
+        assertNotEquals(0L, c);
+        assertEquals(near, w.nextDeadlineNanos());
+        assertTrue(w.cancel(a));
+        assertEquals(near, w.nextDeadlineNanos());
+        assertTrue(w.isLive(b));
+        assertTrue(w.cancel(b));
+        assertEquals(1L << 61, w.nextDeadlineNanos());
+        long d = w.arm(earlier, 4);
+        assertNotEquals(0L, d);
+        assertNotEquals(a, d);
+        assertNotEquals(b, d);
+        assertFalse(w.cancel(a));
+        assertFalse(w.cancel(b));
+        assertTrue(w.isLive(d));
+        assertEquals(1L << 59, w.nextDeadlineNanos());
+        assertEquals(List.of(), poll(w, earlier - 1, 3, s));
+        assertEquals(List.of(4), poll(w, earlier, 3, s));
+        assertEquals(d, s.handles[0]);
+        assertFalse(w.isLive(d));
+        assertEquals(List.of(), poll(w, near + 127, 3, s));
+        assertEquals(List.of(), poll(w, far - 1, 3, s));
+        assertEquals(List.of(3), poll(w, far, 3, s));
+        assertEquals(c, s.handles[0]);
+        assertEquals(0, w.size());
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+    }
+
+    @Test
     void longIdleJumpVisitsOnlyOccupiedSlots() {
         OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, MS, 0);
         Sink s = new Sink();
