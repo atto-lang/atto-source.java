@@ -103,6 +103,7 @@ public final class OresTimerWheel<T> {
      */
     public long arm(long deadlineNanos, T value) {
         if (deadlineNanos < 0) throw new IllegalArgumentException("negative deadline");
+        if (deadlineNanos == NO_DEADLINE) return 0; // reserved sentinel
         if (freeHead == NIL && !grow()) return 0;
         int i = freeHead;
         freeHead = next[i];
@@ -268,7 +269,15 @@ public final class OresTimerWheel<T> {
         }
         if (head[OVERFLOW] != NIL) {
             eventLevel = -1;
-            return ((currentTick >>> SPAN_BITS) + 1) << SPAN_BITS;
+            // Skip empty overflow epochs; the earliest occupied epoch is
+            // strictly after the current one and cannot wrap.
+            long earliest = NONE;
+            for (int i = head[OVERFLOW]; i != NIL; i = next[i]) {
+                long tick = deadline[i] / tickNanos;
+                long boundary = (tick >>> SPAN_BITS) << SPAN_BITS;
+                if (boundary < earliest) earliest = boundary;
+            }
+            return earliest;
         }
         return NONE;
     }
