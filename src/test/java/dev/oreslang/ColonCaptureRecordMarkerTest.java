@@ -15,6 +15,9 @@ final class ColonCaptureRecordMarkerTest {
         assertEquals(parse("{v: v}"), parse("(:v)"));
         assertEquals(parse("{v: v}"), parse(".{:v}"));
         assertEquals(parse("{v: v}"), parse("(:, :v)"));
+        assertEquals(parse("{v: v}"), parse("(:, v)"));
+        assertEquals(parse("{v:v,r:r}"), parse("(:, v,:r)"));
+        assertNotEquals(parse("(v)"), parse("(:,v)"));
         assertEquals(parse("{v: {:v}}"), parse("{v: (:v)}"));
         assertNotEquals(parse("{v: v}"), parse("{v: {:v}}"));
         assertEquals(parse("log.info(v, {v:v}, {r:r,v:v})"),
@@ -32,7 +35,7 @@ final class ColonCaptureRecordMarkerTest {
 
     @Test void fragmentsAndDuplicateFieldsFailClosed() {
         for (String expr : new String[] {
-                ":v", "{v: :v}", "(:,)", "f(:v)", "{:v,v:1}", "(:, :v, v:1)",
+                ":v", "{v: :v}", "(:,)", "f(:v)", "{:v,v:1}", "(:, :v, v:1)", "(:,v,:v)", "(:,42)", "(:,v.x)",
                 "{:v, \"key\" => 1}", ".{v := 1}"
         }) assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
     }

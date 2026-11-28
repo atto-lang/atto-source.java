@@ -9313,9 +9313,9 @@ public final class Parser {
                 if (check(COLON) && checkNext(COMMA)) {
                     advance(); advance();
                     if (check(RPAREN)) throw error(peek(), "E_RECORD_FIELD: expected item after Record marker");
-                    return parseParenthesizedRecord();
+                    return parseParenthesizedRecord(true);
                 }
-                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord();
+                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord(false);
             }
             Ast.Expr first = parseExpression();
             if (match(COMMA)) {
@@ -10353,11 +10353,12 @@ public final class Parser {
         return value;
     }
 
-    private Ast.ObjectExpr parseParenthesizedRecord() {
+    private Ast.ObjectExpr parseParenthesizedRecord(boolean marked) {
         List<Ast.ObjectField> fields = new ArrayList<>();
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
         while (!check(RPAREN)) {
-            if (!startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
+            boolean bareCapture = marked && check(IDENT) && (checkNext(COMMA) || checkNext(RPAREN));
+            if (!bareCapture && !startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
                 throw error(peek(), "E_LITERAL_KIND: mixed Record and Tuple items");
             Token label = peek();
             String name;
@@ -10365,6 +10366,9 @@ public final class Parser {
             if (match(COLON)) {
                 label = consume(IDENT, "expected identifier after Record capture ':'");
                 name = label.lexeme();
+                value = new Ast.NameExpr(name);
+            } else if (bareCapture) {
+                name = advance().lexeme();
                 value = new Ast.NameExpr(name);
             } else {
                 advance();
