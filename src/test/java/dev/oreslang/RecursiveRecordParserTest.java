@@ -108,6 +108,11 @@ final class RecursiveRecordParserTest {
 
     @Test void recordCaptureDesugarsWithoutFlatteningOrChangingCallArity() {
         assertEquals(parse("{:v}"), parse("{v:v}"));
+        assertEquals(parse(".{:v}"), parse("{v:v}"));
+        assertEquals(parse(".{x:5}"), parse("{x:5}"));
+        assertEquals(typed(".{}"), typed("{}"));
+        assertEquals(parse("{v:.{x:5}}"), parse("{v:{x:5}}"));
+        assertThrows(IllegalArgumentException.class, () -> parse(".{\"x\" => 5}"));
         assertEquals(parse("{:r,:v}"), parse("{r:r,v:v}"));
         assertEquals(parse("{v:{:v}}"), parse("{v:{v:v}}"));
         assertEquals(parse("(:v)"), parse("(\"v\":v)"));
