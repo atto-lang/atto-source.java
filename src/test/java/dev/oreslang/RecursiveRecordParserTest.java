@@ -105,4 +105,20 @@ final class RecursiveRecordParserTest {
         reject("(2, \"x\": 1)", "E_LITERAL_KIND");
         reject("(\"x\": y = 1)", "E_RECORD_FIELD");
     }
+
+    @Test void recordCaptureDesugarsWithoutFlatteningOrChangingCallArity() {
+        assertEquals(parse("{:v}"), parse("{v:v}"));
+        assertEquals(parse("{:r,:v}"), parse("{r:r,v:v}"));
+        assertEquals(parse("{v:{:v}}"), parse("{v:{v:v}}"));
+        assertEquals(parse("(:v)"), parse("(\"v\":v)"));
+        assertEquals(parse("{v:(:v)}"), parse("{v:(\"v\":v)}"));
+        assertEquals(parse("log.info(v,{:v},{:r,:v})"),
+                     parse("log.info(v,{v:v},{r:r,v:v})"));
+        assertNotEquals(parse("{:v}"), parse("v"));
+        assertNotEquals(parse("{v:{:v}}"), parse("{:v}"));
+        for (String expr : new String[]{":v","{v: :v}","{v:{:v,:v}}",
+                "{:v,v:5}","(:v,\"v\":5)","{:v,\"x\":5}"}) {
+            assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
+        }
+    }
 }
