@@ -10330,19 +10330,53 @@ public final class Parser {
     }
 
     private String checkedQuotedRecordLabel(Token label) {
-        if (label.stringQuote() != '"')
-            throw error(label, "E_RECORD_LABEL: expected ordinary double-quoted identifier label");
+        return checkedNormalizedRecordLabel(label, label.lexeme());
+    }
+
+    private String checkedNormalizedRecordLabel(Token label, String key) {
         List<Token> decoded;
         try {
-            decoded = new Lexer(label.lexeme()).scan();
+            decoded = new Lexer(key).scan();
         } catch (IllegalArgumentException invalid) {
             throw error(label, "E_RECORD_LABEL: invalid decoded identifier");
         }
         if (decoded.size() != 2 || decoded.getFirst().type() != IDENT
-                || !decoded.getFirst().lexeme().equals(label.lexeme())
-                || label.lexeme().codePoints().anyMatch(Character::isISOControl))
+                || !decoded.getFirst().lexeme().equals(key)
+                || key.codePoints().anyMatch(Character::isISOControl))
             throw error(label, "E_RECORD_LABEL: invalid decoded identifier");
-        return label.lexeme();
+        return key;
+    }
+
+    // Parser-only constexpr literal subset. Do not resolve lexical names in
+    // the parser: that requires typed scope/initializer and effect analysis.
+    private String literalRecordKey(Ast.Expr expr, Token at, int depth) {
+        if (depth > 64) throw error(at, "E_RECORD_LABEL: computed key nesting limit");
+        String key;
+        if (expr instanceof Ast.LiteralExpr literal && literal.value() instanceof String text) {
+            key = text;
+        } else if (expr instanceof Ast.BinaryExpr binary && binary.op().equals("+")) {
+            key = literalRecordKey(binary.left(), at, depth + 1)
+                    + literalRecordKey(binary.right(), at, depth + 1);
+        } else {
+            throw error(at, "E_RECORD_LABEL: computed key requires a proven constexpr string");
+        }
+        if (key.length() > 4096) throw error(at, "E_RECORD_LABEL: computed key length limit");
+        return key;
+    }
+
+    private String explicitRecordKey(boolean normalized) {
+        Token label = peek();
+        String key;
+        if (match(LBRACKET)) {
+            key = literalRecordKey(parseRecordFieldValue(), label, 0);
+            consume(RBRACKET, "expected ']' after computed Record key");
+        } else if (match(TEMPLATE_LITERAL)) {
+            key = literalRecordKey(TemplateLiterals.lower(label.lexeme()), label, 0);
+        } else {
+            key = consume(STRING, "expected static Record label").lexeme();
+        }
+        consume(EQUAL, "expected '=' after static Record label");
+        return normalized ? checkedNormalizedRecordLabel(label, key) : key;
     }
 
     private Ast.Expr parseRecordFieldValue() {
@@ -10358,7 +10392,8 @@ public final class Parser {
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
         while (!check(RPAREN)) {
             boolean bareCapture = marked && check(IDENT) && (checkNext(COMMA) || checkNext(RPAREN));
-            if (!bareCapture && !startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
+            boolean explicitKey = marked && (check(LBRACKET) || check(TEMPLATE_LITERAL) || check(STRING));
+            if (!bareCapture && !explicitKey && !startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
                 throw error(peek(), "E_LITERAL_KIND: mixed Record and Tuple items");
             Token label = peek();
             String name;
@@ -10370,6 +10405,9 @@ public final class Parser {
             } else if (bareCapture) {
                 name = advance().lexeme();
                 value = new Ast.NameExpr(name);
+            } else if (explicitKey) {
+                name = explicitRecordKey(true);
+                value = parseRecordFieldValue();
             } else {
                 advance();
                 name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
@@ -10413,6 +10451,10 @@ public final class Parser {
                     name = label.lexeme();
                     if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
                     fields.add(Ast.ObjectField.named(name, new Ast.NameExpr(name)));
+                } else if (explicitDot && (check(STRING) || check(TEMPLATE_LITERAL) || check(LBRACKET))) {
+                    name = explicitRecordKey(false);
+                    if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
+                    fields.add(Ast.ObjectField.named(name, parseRecordFieldValue()));
                 } else {
                     if (!check(IDENT) && !check(STRING))
                         throw error(label, "E_LITERAL_KIND: expected named Record field or spread");

@@ -39,4 +39,26 @@ final class ColonCaptureRecordMarkerTest {
                 "{:v, \"key\" => 1}", ".{v := 1}"
         }) assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
     }
+
+    @Test void staticQuotedAndComputedLiteralLabelsAgree() {
+        assertEquals(parse(".{foo=42}"), parse(".{`foo`=42}"));
+        assertEquals(parse(".{foo=42}"), parse("(:, 'foo'=42)"));
+        assertEquals(parse(".{foo=42}"), parse(".{[\"foo\"]=42}"));
+        assertEquals(parse(".{foo=42}"), parse("(:, [\"f\"+\"oo\"]=42)"));
+        assertEquals(parse(".{foo=42}"), parse(".{`${\"foo\"}`=42}"));
+        assertEquals(parse(".{`foo bar`=42}"), parse(".{[\"foo\"+\" bar\"]=42}"));
+        assertEquals(parse(".{`a\"b'c`=42}"), parse(".{[\"a\\\"b'c\"]=42}"));
+    }
+
+    @Test void computedLiteralKeysRejectDuplicatesAndUnprovenBindings() {
+        for (String expr : new String[] {
+                ".{`foo`=1,[\"foo\"]=2}",
+                ".{[\"f\"+\"oo\"]=1,foo=2}",
+                "(:, [\"foo-bar\"]=1)",
+                ".{[foo]=1}",
+                ".{`${foo}`=1}",
+                ".{[42]=1}",
+                ".{[\"foo\"]:1}"
+        }) assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
+    }
 }
