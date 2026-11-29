@@ -177,4 +177,22 @@ class AttoIndexFactsV1Test {
         String header = AttoIndexFactsV1.emit(source, "src/main.atto", "test").split("\n")[0];
         assertTrue(header.contains("\"lines\":1}"), header);
     }
+    @Test
+    void dependencyEvidenceBindsCheckedFactsAndRejectsUnsupportedGraph() {
+        String code = "fnc helper(int x): int { return x + 1; } fnc main(): int { return helper(41); }";
+        String unit = "src/日本.atto";
+        String facts = AttoIndexFactsV1.emit(code,unit,"test");
+        String bundle = AttoIndexFactsV1.emitDependencyEvidence(code,unit,"test");
+        assertTrue(bundle.contains("\"schema\":\"atto-index-dependency-evidence-v1\""),bundle);
+        assertTrue(bundle.contains("\"declarations\":[\"helper/1\",\"main/0\"]"),bundle);
+        assertTrue(bundle.contains("\"direct_calls\":[[\"main/0\",\"helper/1\"]]"),bundle);
+        assertTrue(bundle.contains("\"dependency_complete\":false"),bundle);
+        try {
+            String digest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(facts.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            assertTrue(bundle.contains("\"facts_sha256\":\""+digest+"\""),bundle);
+        } catch (java.security.NoSuchAlgorithmException e) { throw new AssertionError(e); }
+        assertThrows(IllegalArgumentException.class,()->AttoIndexFactsV1.emitDependencyEvidence(
+            "fnc main(): int { return missing_name; }",unit,"test"));
+    }
+
 }
