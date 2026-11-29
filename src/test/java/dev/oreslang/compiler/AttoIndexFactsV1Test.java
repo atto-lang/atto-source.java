@@ -121,4 +121,14 @@ class AttoIndexFactsV1Test {
                 java.util.Arrays.stream(fields).allMatch(line::contains)).count(), output);
         }
     }
+    @Test
+    void canonicalUnitIdentityAdmission() {
+        for (String bad : java.util.List.of("", "/main.atto", "./main.atto", "a/../main.atto",
+                "a//main.atto", "a\\main.atto", "a:b.atto", "a\u0085.atto")) {
+            assertFalse(AttoIndexFactsV1.validUnitPath(bad), bad);
+            assertThrows(IllegalArgumentException.class, () -> AttoIndexFactsV1.emit(SRC, bad, "test"));
+        }
+        assertTrue(AttoIndexFactsV1.validUnitPath("src/日本.atto"));
+        assertFalse(AttoIndexFactsV1.validUnitPath(String.valueOf((char)0xd800)));
+    }
 }
