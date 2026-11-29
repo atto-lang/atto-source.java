@@ -193,6 +193,74 @@ final class ActorSourceTaskFrameTest {
     }
 
     @Test
+    void lateCancelledTaskCompletionCannotResumeReplacementInSameArena() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(
+                IsolatePolicy.developer(), new ActorRuntime.DispatcherConfig(1, 1, 8))) {
+            OresFuture<Integer> oldGate = new OresFuture<>();
+            OresFuture<Integer> newGate = new OresFuture<>();
+            AtomicReference<ActorFrameArena> arena = new AtomicReference<>();
+            AtomicReference<OresFuture<Integer>> oldResult = new AtomicReference<>();
+            AtomicReference<OresFuture<Integer>> newResult = new AtomicReference<>();
+            AtomicReference<ExecutionContext> oldContext = new AtomicReference<>();
+            AtomicReference<ExecutionContext> newContext = new AtomicReference<>();
+            AtomicInteger oldTurns = new AtomicInteger();
+            AtomicInteger newTurns = new AtomicInteger();
+            AtomicInteger probes = new AtomicInteger();
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
+                if ("stop".equals(message)) { turn.self().stop(); return; }
+                if ("probe".equals(message)) { probes.incrementAndGet(); return; }
+                ActorFrameArena owner = ActorRuntime.currentActorFrameArena();
+                if ("old".equals(message)) {
+                    arena.set(owner);
+                    oldResult.set(runtime.startActorTask(resume -> {
+                        assertEquals(0, oldTurns.getAndIncrement());
+                        oldContext.set(OresScheduler.currentExecutionContext());
+                        return OresScheduler.await(oldGate);
+                    }));
+                } else if ("new".equals(message)) {
+                    assertSame(arena.get(), owner);
+                    newResult.set(runtime.startActorTask(resume -> {
+                        int phase = newTurns.getAndIncrement();
+                        if (phase == 0) {
+                            newContext.set(OresScheduler.currentExecutionContext());
+                            return OresScheduler.await(newGate);
+                        }
+                        assertEquals(1, phase);
+                        assertTrue(newGate.isDone(), "replacement cannot resume from old completion");
+                        assertSame(newContext.get(), OresScheduler.currentExecutionContext());
+                        return OresScheduler.done(42);
+                    }));
+                }
+            });
+            actor.send("old");
+            awaitCondition(() -> oldResult.get() != null && oldContext.get() != null
+                    && arena.get().liveFrames() == 1);
+            assertTrue(oldResult.get().cancel(false));
+            awaitCondition(() -> arena.get().usedBytes() == 0 && arena.get().liveFrames() == 0);
+            actor.send("new");
+            awaitCondition(() -> newResult.get() != null && newContext.get() != null
+                    && arena.get().liveFrames() == 1);
+            assertNotEquals(oldContext.get().id(), newContext.get().id());
+            assertTrue(oldGate.completeFromRuntime(7));
+            actor.send("probe");
+            awaitCondition(() -> probes.get() == 1);
+            assertEquals(1, oldTurns.get());
+            assertEquals(1, newTurns.get());
+            assertFalse(newResult.get().isDone());
+            assertEquals(ActorSourceTaskFrame.FRAME_CHARGE_BYTES, arena.get().usedBytes());
+            assertTrue(newGate.completeFromRuntime(42));
+            assertEquals(42, newResult.get().get(3, TimeUnit.SECONDS));
+            awaitCondition(() -> arena.get().usedBytes() == 0 && arena.get().liveFrames() == 0);
+            assertEquals(1, oldTurns.get());
+            assertEquals(2, newTurns.get());
+            assertFalse(arena.get().isPoisoned());
+            actor.send("stop");
+            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+            assertTrue(actor.failure().isEmpty());
+        }
+    }
+
+    @Test
     void sourceTaskFrameRejectsExternalExecutionAndOldActorGeneration() {
         ExecutionContext original = ExecutionContext.actor(20, 1, 30, 7, 1, 0, 0);
         ExecutionContext restarted = ExecutionContext.actor(20, 2, 30, 7, 2, 0, 0);
