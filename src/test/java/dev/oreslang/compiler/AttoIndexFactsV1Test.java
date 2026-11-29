@@ -64,6 +64,18 @@ class AttoIndexFactsV1Test {
     }
 
     @Test
+    void nonScalarLocalDoesNotClaimFullCoverage() {
+        String out = AttoIndexFactsV1.emit("fnc f(): int {\n  val s = \"hello\";\n  return 0;\n}\n", "src/string.atto", "test");
+        if (out.contains("\"outcome\":\"accepted\"")) {
+            assertTrue(out.contains("\"coverage\":\"partial\""), out);
+            assertTrue(out.contains("non-scalar"), out);
+        } else {
+            assertTrue(out.contains("\"outcome\":\"rejected\""), out);
+            assertEquals(1, out.lines().count(), out);
+        }
+    }
+
+    @Test
     void unsupportedConstructsArePartialNotGuessed() {
         String out = AttoIndexFactsV1.emit("fnc f(int n): int {\n  var i = 0;\n  while i < n { i = i + 1; }\n  return i;\n}\n", "src/w.atto", "test");
         if (out.contains("\"outcome\":\"accepted\"")) {
