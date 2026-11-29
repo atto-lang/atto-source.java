@@ -272,7 +272,8 @@ public final class TypeChecker {
                     // loan, code image or typed dispatch is lowered yet.
                     if (!actor.methods().isEmpty()) {
                         try {
-                            dev.oreslang.compiler.VirtualActorProtectedOpsMirV1.lower(actor);
+                            dev.oreslang.compiler.VirtualActorLogicalCallMirV1.lower(
+                                    program.namespace(), module.name(), actor);
                         } catch (IllegalArgumentException invalidMir) {
                             throw new IllegalArgumentException(
                                     "VIRTUAL_ACTOR_MIR_UNSUPPORTED: " + invalidMir.getMessage(),
@@ -9927,7 +9928,7 @@ public final class TypeChecker {
                 unwrapMutexGuard(deref(rawReceiver)));
         if (writing && receiver instanceof Record record && record.readOnly()) {
             throw new IllegalArgumentException(
-                    "cannot mutate a readonly structural record value");
+                    "cannot mutate a read-only structural record value");
         }
         if (receiver instanceof Record record) {
             Type result = record.members().get(member.member());

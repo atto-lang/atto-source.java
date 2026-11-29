@@ -427,14 +427,18 @@ final class PointerlessFncOwnershipTest {
                           pub let String value = "ok";
                         end
                         define class Middle as
-                          pub let Inner inner = new Inner();
+                          pub let Inner inner;
+                          constructor(Inner value) { self.inner = value; }
                         end
                         define class Outer as
-                          pub let Middle middle = new Middle();
+                          pub let Middle middle;
+                          constructor(Middle value) { self.middle = value; }
                         end
                         fnc overlap(structural Inner view, borrow mut Outer other): void { return; }
                         fnc bad(): void {
-                          let mut Outer outer = new Outer();
+                          let inner = new Inner();
+                          let middle = new Middle(inner);
+                          let mut Outer outer = new Outer(middle);
                           overlap(outer.middle.inner, rt mut borrow outer);
                           return;
                         }

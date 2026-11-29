@@ -2195,10 +2195,15 @@ public final class OwnershipChecker {
                     }
                     ValueInfo copied = null;
                     if (source.kind == ValueKind.COPY) {
-                        if (!isCopyType(source.type)) {
-                            throw error(E_COPY_FORBIDDEN, "rt copy requires a statically resolved Copy type");
+                        if (isCopyType(source.type)) {
+                            copied = source;
+                        } else {
+                            Ast.TypeRef proven = provenComputedCopyType(argument, scope, 0);
+                            if (proven == null || !isCopyType(proven)) {
+                                throw error(E_COPY_FORBIDDEN, "rt copy requires a statically resolved Copy type");
+                            }
+                            copied = new ValueInfo(proven, ValueKind.COPY, null);
                         }
-                        copied = source;
                     } else if (runtime.operation().equals("copy!!")) {
                         throw error(E_COPY_GRAPH_UNPROVEN, "copy!! requires a proven independent value");
                     } else if (source.type != null && withCopyEligibleClass(source.type)
@@ -6333,6 +6338,27 @@ public final class OwnershipChecker {
             }
         }
         seen.remove(klass);
+        return null;
+    }
+
+    // This deliberately small proof cannot turn an inferred placeholder or
+    // an alias into a Copy witness. checkExpr already checks all live reads.
+    private Ast.TypeRef provenComputedCopyType(Ast.Expr expr, Scope scope, int depth) {
+        if (depth > 64) return null;
+        if (expr instanceof Ast.LiteralExpr || expr instanceof Ast.NameExpr) {
+            Ast.TypeRef type = syntacticType(expr, scope);
+            return isPrimitiveCopyType(type) && isCopyType(type) ? type : null;
+        }
+        if (!(expr instanceof Ast.BinaryExpr binary)) return null;
+        Ast.TypeRef left = provenComputedCopyType(binary.left(), scope, depth + 1);
+        Ast.TypeRef right = provenComputedCopyType(binary.right(), scope, depth + 1);
+        if (left == null || right == null || !left.equals(right)) return null;
+        boolean numeric = Set.of("int", "uint", "i8", "i16", "i32", "i64",
+                "u8", "u16", "u32", "u64", "float", "f32", "f64").contains(left.name());
+        if (numeric && Set.of("+", "-", "*", "/").contains(binary.operator())) return left;
+        if (numeric && Set.of("<", "<=", ">", ">=").contains(binary.operator())) {
+            return Ast.TypeRef.simple("bool");
+        }
         return null;
     }
 
