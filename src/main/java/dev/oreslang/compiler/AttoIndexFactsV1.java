@@ -112,8 +112,19 @@ public final class AttoIndexFactsV1 {
     private final Map<String, List<Ast.Param>> functionParams = new HashMap<>();
     private final Map<String, String> functionReturns = new HashMap<>();
 
+    /** Canonical, portable logical unit ID, not a filesystem path resolver. */
+    public static boolean validUnitPath(String path) {
+        if (path == null || path.isEmpty() || path.indexOf(':') >= 0 || path.indexOf('\\') >= 0
+                || path.codePoints().anyMatch(c -> Character.isISOControl(c) || (c >= 0xd800 && c <= 0xdfff)))
+            return false;
+        for (String segment : path.split("/", -1))
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return false;
+        return true;
+    }
+
     /** Emit facts JSONL for one source unit. */
     public static String emit(String source, String unit, String compilerVersion) {
+        if (!validUnitPath(unit)) throw new IllegalArgumentException("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path");
         StringBuilder out = new StringBuilder();
         Ast.Program p;
         String rejected = null;
