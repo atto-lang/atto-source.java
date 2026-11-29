@@ -2747,6 +2747,23 @@ public final class OwnershipChecker {
                 // Blocking/async channel writes transfer the payload to the
                 // operation; their completion, failure and cancellation have
                 // separate lifecycle contracts.
+                // Standalone channel writes are not an implicit take of a
+                // named unique owner. Keep the existing explicit ownership
+                // expression checker (take/copy/share) and legacy temporary
+                // rules; the general checked-send IR and select reservations
+                // require a separate integration.
+                Ast.Expr payloadPlace = channelOp.value();
+                while (payloadPlace instanceof Ast.CastExpr cast) {
+                    payloadPlace = cast.value();
+                }
+                if (payloadPlace instanceof Ast.NameExpr name) {
+                    VarState source = scope.lookup(name.name());
+                    if (source != null && source.kind == ValueKind.MOVE_ONLY) {
+                        requireUsable(source, name.name(), false);
+                        throw error(E_MOVE_UNPROVEN,
+                                "named move-only channel payload requires an explicit ownership action (take!, copy!, copy!!, or share!)");
+                    }
+                }
                 ValueInfo payload = checkExpr(channelOp.value(), scope, true);
                 if (containsMutexGuardType(payload.type)) {
                     throw error(E_ACTOR_LOAN_ESCAPE, "writech cannot transport MutexGuard");
