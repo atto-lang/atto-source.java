@@ -174,7 +174,9 @@ public final class VirtualActorPortableMirV1 {
                         throw new IllegalStateException("multiple typed register definitions");
                     registers[op.resultRegister()] = op.resultType();
                 }
+                if (i == 5) registers[0] = null; // consume exclusive loan on END_WRITE
             }
+            if (registers[0] != null) throw new IllegalStateException("live loan at return");
         }
     }
 
@@ -204,7 +206,7 @@ public final class VirtualActorPortableMirV1 {
                 Ast.TypeRef receiver, String name, List<Ast.TypeRef> arguments) {
             Objects.requireNonNull(receiver, "receiver type");
             if (!receiver.name().equals("VirtualActorRef")
-                    || receiver.inferArguments() || receiver.arguments().size() != 1
+                    || receiver.isBorrow() || receiver.inferArguments() || receiver.arguments().size() != 1
                     || !receiver.arguments().getFirst()
                             .equals(Ast.TypeRef.simple(actor()))) {
                 throw new IllegalArgumentException(

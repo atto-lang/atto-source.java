@@ -1,6 +1,6 @@
 # Virtual actor portable protected-state MIR v1
 
-**Status:** Draft / source-authored / **NOT EXECUTED**. This changes compile-time
+**Status:** Compiler-only candidate; see exact-tree CI receipt. This changes compile-time
 lowering and static call resolution, not production virtual-actor execution.
 
 ## New compiler boundary
