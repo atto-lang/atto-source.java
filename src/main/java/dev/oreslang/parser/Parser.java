@@ -2775,7 +2775,7 @@ public final class Parser {
             if (!moduleContract) rejectObsoleteMethodIntroducer();
             boolean explicitFnc = match(FNC);
             boolean explicitMtd = !moduleContract && isContextualIdentifier("mtd")
-                    && looksLikeInterfaceMethodHead(current + 1);
+                    && looksLikeNominalInterfaceCallableHead(current + 1);
             if (explicitMtd) {
                 if (explicitFnc) {
                     throw error(peek(), "an instance signature cannot combine 'fnc' and 'mtd' markers");
@@ -2784,7 +2784,7 @@ public final class Parser {
             }
             if (explicitFnc || explicitMtd
                     || (moduleContract ? check(IDENT) && checkNext(LPAREN)
-                                       : looksLikeInterfaceMethodHead(current))) {
+                                       : looksLikeNominalInterfaceCallableHead(current))) {
                 memberModifiers = mergeModifiers(memberModifiers, parseModifiers());
                 validateInterfaceCallableModifiers(memberModifiers);
                 CallableStructural callableStructural = normalizeCallableStructural(memberAnnotations, memberModifiers.structural);
@@ -2796,6 +2796,7 @@ public final class Parser {
                 // Newable may declare an explicitly named factory contract.
                 // Keep `new` reserved as a local identifier and constructor
                 // keyword; only declaration-member names admit this token.
+                Ast.TypeRef prefixResult = moduleContract ? null : parseReturnFirstTypeIfPresent();
                 String memberName = match(NEW)
                         ? "new"
                         : consumeCallableName("expected interface function name");
@@ -2803,9 +2804,15 @@ public final class Parser {
                 consume(LPAREN, "expected '(' after interface function name");
                 List<Ast.Param> params = parseParametersUntil(RPAREN);
                 consume(RPAREN, "expected ')' after interface parameters");
-                Ast.TypeRef returns = match(FAT_ARROW, COLON) ? parseTypeRef() : omittedNamedCallableReturn();
+                Ast.TypeRef returns = prefixResult != null
+                        ? validateReturnFirstType(prefixResult, List.of())
+                        : match(FAT_ARROW, COLON) ? parseTypeRef() : omittedNamedCallableReturn();
                 Ast.EffectSpec effects = parseCheckedEffects();
-                consumeMemberTerminator(terminator, "interface function signature should end with ';'");
+                if (prefixResult != null) {
+                    consume(SEMICOLON, "return-first interface/trait signature should end with ';'");
+                } else {
+                    consumeMemberTerminator(terminator, "interface function signature should end with ';'");
+                }
                 members.add(new Ast.InterfaceFunctionDecl(memberName, callableStructural.enabled(), memberGenerics, params, returns, effects));
                 continue;
             }
@@ -2855,6 +2862,17 @@ public final class Parser {
     private void rejectObsoleteMethodIntroducer() {
         if (isContextualIdentifier("method") && looksLikeInterfaceMethodHead(current + 1)) {
             throw error(peek(), "OBSOLETE_METHOD_INTRODUCER: obsolete method introducer; use mtd");
+        }
+    }
+
+    private boolean looksLikeNominalInterfaceCallableHead(int index) {
+        if (looksLikeInterfaceMethodHead(index)) return true;
+        int mark = current;
+        try {
+            current = index;
+            return looksLikeReturnFirstCallableHead();
+        } finally {
+            current = mark;
         }
     }
 
