@@ -1393,10 +1393,30 @@ public final class Ast {
         }
     }
 
-    public record SwitchCase(List<Expr> constants, List<Stmt> body) {
+    public record SwitchCase(List<Expr> constants, List<Stmt> body,
+                             ScalarSwitchMask.Plan scalarMask) {
+        public SwitchCase(List<Expr> constants, List<Stmt> body) {
+            this(constants, body, null);
+        }
+
         public SwitchCase {
             constants = List.copyOf(constants);
             body = List.copyOf(body);
+            // Derived metadata is never caller authority. Rebuild even if
+            // an AST constructor caller supplied a different mask.
+            scalarMask = literalMask(constants);
+        }
+
+        private static ScalarSwitchMask.Plan literalMask(List<Expr> constants) {
+            int size = constants.size();
+            if (size < 8 || size > 64) return null;
+            long[] labels = new long[size];
+            for (int i = 0; i < size; i++) {
+                if (!(constants.get(i) instanceof LiteralExpr literal)
+                        || !(literal.value() instanceof Long value)) return null;
+                labels[i] = value.longValue();
+            }
+            return ScalarSwitchMask.compile(labels);
         }
     }
 
