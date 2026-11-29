@@ -4926,7 +4926,7 @@ public final class Parser {
             // condition of ifnot/unless is negated; elif stays unchanged.
             if (match(IF, IFNOT, UNLESS)) return parseIf(previous().type(), true);
             if (match(MATCH)) return parseMatch(true);
-            if (match(SWITCH)) return parseSwitch();
+            if (match(SWITCH)) return parseSwitch(true);
             // Explicitly discard a channel read result (or write's unit result)
             // without changing the operation's cooperative suspension mode.
             // An nb channel operation returns a Future and must not be silently
@@ -4959,7 +4959,7 @@ public final class Parser {
             }
             return parseMatch(false);
         }
-        if (match(SWITCH)) return parseSwitch();
+        if (match(SWITCH)) return parseSwitch(false);
         if (match(TRY)) return parseTry();
         if (check(LOOP) && (checkNext(LBRACE) || checkNext(DO))) {
             advance();
@@ -7337,26 +7337,27 @@ public final class Parser {
         throw error(peek(), "expected match pattern");
     }
 
-    private Ast.SwitchStmt parseSwitch() {
+    private Ast.SwitchStmt parseSwitch(boolean procedural) {
         boolean delimited = check(PIPE);
         Ast.Expr subject = parseDelimitedSubject(false);
         boolean over = match(OVER) || matchContextualIdentifier("over");
         if (delimited && !over) {
             throw error(peek(), "delimited switch requires 'over'");
         }
-        match(SEMICOLON);
+        boolean braced = over && match(LBRACE);
+        if (!braced) match(SEMICOLON);
         List<Ast.SwitchCase> cases = new ArrayList<>();
         List<Ast.Stmt> defaultBody = List.of();
         boolean sawDefault = false;
         Boolean colonStyle = null;
         java.util.Set<Long> integerLabels = new java.util.HashSet<>();
 
-        while (!check(END) && !check(EOF)) {
+        while (!check(braced ? RBRACE : END) && !check(EOF)) {
             if (matchContextualKeyword("case")) {
                 if (sawDefault) throw error(previous(), "switch case cannot appear after default");
                 List<Ast.Expr> constants = new ArrayList<>();
                 do constants.add(parseExpression()); while (match(COMMA));
-                boolean colon = readSwitchBodyDelimiter(colonStyle, over);
+                boolean colon = readSwitchBodyDelimiter(colonStyle, over, procedural || braced);
                 colonStyle = colon;
                 if (colon) {
                     // Only checked integer literal labels in this initial profile.
@@ -7377,7 +7378,7 @@ public final class Parser {
             if (match(DEFAULT)) {
                 if (sawDefault) throw error(previous(), "switch can contain only one default arm");
                 sawDefault = true;
-                boolean colon = readSwitchBodyDelimiter(colonStyle, over);
+                boolean colon = readSwitchBodyDelimiter(colonStyle, over, procedural || braced);
                 colonStyle = colon;
                 defaultBody = colon ? parseColonSwitchBody() : parseBlock();
                 continue;
@@ -7385,18 +7386,19 @@ public final class Parser {
             throw error(peek(), "expected 'case', 'default', or 'end' in switch");
         }
 
-        consume(END, "expected 'end' to close switch");
-        if (delimited || Boolean.TRUE.equals(colonStyle)) match(SEMICOLON);
+        consume(braced ? RBRACE : END, braced ? "expected '}' to close switch" : "expected 'end' to close switch");
+        if (braced || delimited || Boolean.TRUE.equals(colonStyle)) match(SEMICOLON);
         return new Ast.SwitchStmt(subject, cases, defaultBody);
     }
 
-    private boolean readSwitchBodyDelimiter(Boolean previousStyle, boolean over) {
+    private boolean readSwitchBodyDelimiter(Boolean previousStyle, boolean over, boolean imperative) {
         if (check(FAT_ARROW)) {
             throw error(peek(), "switch implementations use the slim arrow '->'; '=>' is reserved for type definitions");
         }
         boolean colon = match(COLON);
         if (!colon) consume(ARROW, "expected ':' or '->' after switch label");
         if (colon && !over) throw error(previous(), "colon switch requires 'over'");
+        if (colon && !imperative) throw error(previous(), "imperative colon switch requires 'do switch' or 'switch over { ... }'");
         if (previousStyle != null && previousStyle != colon) {
             throw error(previous(), "cannot mix colon and arrow switch arms");
         }
@@ -7423,7 +7425,7 @@ public final class Parser {
             // this arm's statement boundary, contextual case starts a label.
             // Group a statement starting with an identifier named case in
             // a block to avoid ambiguity in this restricted colon profile.
-            while (!check(END) && !check(DEFAULT) && !check(EOF)
+            while (!check(END) && !check(RBRACE) && !check(DEFAULT) && !check(EOF)
                     && !isContextualIdentifier("case")) {
                 body.add(parseStatement());
             }
