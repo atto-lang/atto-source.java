@@ -85,6 +85,15 @@ public final class OresMain {
     }
 
     private static int runForExitStatus(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("--index-facts")) {
+            if (args.length != 3 || !args[1].endsWith(".atto"))
+                throw new UsageException("usage: --index-facts source.atto workspace-unit-key");
+            Path input = Path.of(args[1]);
+            if (!Files.isRegularFile(input, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new UsageException("index facts require a regular .atto source");
+            System.out.println(dev.oreslang.compiler.AttoIndexFactsV0.emit(readBoundedOresSource(input), args[2]));
+            return 0;
+        }
         if (args.length > 0 && (args[0].equals("--durable-counter-actor-v1") || args[0].equals("--durable-scalar-codec-v1"))) {
             boolean scalarCodec=args[0].equals("--durable-scalar-codec-v1");
             String className=scalarCodec?"AttoDurableScalarV1.java":"AttoDurableCounterV1.java";
