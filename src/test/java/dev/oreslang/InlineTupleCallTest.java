@@ -56,14 +56,40 @@ final class InlineTupleCallTest {
         for(String args : new String[]{"v=5,.(1,2,3)","g=.(1,2,3),g=.(4,5,6)","5,.(1,,3)","5,.(x=1,2,3)","5,. (1,2,3)"})
             assertThrows(IllegalArgumentException.class,()->call(args),args);
     }
-    @Test void executeTypedTupleCalls() {
-        for(String args : new String[]{"5,.(1,2,3)","v=5,g=.(1,2,3)","g=.(1,2,3),v=5","5,g=.(1,2,3)","v:5,g:.(1,2,3)","5,(1,2,3)"}) {
-            String src=program(args);
-            Ast.Program checked=OresCompiler.parseAndTypeCheckStrictAtto(src);
-            try(OresLanguage.PrecheckedProgramScope lease=OresLanguage.openPrecheckedProgram("inline-tuple-call.atto",src,checked);
-                Context context=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
-                assertEquals(5123L,context.eval(Source.newBuilder(OresLanguage.ID,src,"inline-tuple-call.atto")
-                    .mimeType(OresLanguage.MIME_TYPE).buildLiteral()).asLong(),args);
+    private static void execute(String src, long expected) throws Exception {
+        Ast.Program checked=OresCompiler.parseAndTypeCheckStrictAtto(src);
+        try(OresLanguage.PrecheckedProgramScope lease=OresLanguage.openPrecheckedProgram("inline-tuple-call.atto",src,checked);
+            Context context=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
+            assertEquals(expected,context.eval(Source.newBuilder(OresLanguage.ID,src,"inline-tuple-call.atto")
+                .mimeType(OresLanguage.MIME_TYPE).buildLiteral()).asLong(),src);
+        }
+    }
+    @Test void executePositionalTupleCalls() throws Exception {
+        for(String args : new String[]{"5,.(1,2,3)","5,(1,2,3)"}) execute(program(args),5123);
+        execute("pub fnc foo(Tuple[int,Tuple[int,int]] g): int { return g[0]+g[1][0]+g[1][1]; } pub fnc main(): int { return foo(.(10,.(12,20))); }",42);
+        execute("pub fnc foo(Tuple[int] g): int { return g[0]; } pub fnc main(): int { return foo(.(42)); }",42);
+    }
+    @Test void executeNamedTupleCalls() throws Exception {
+        // This remains a real positive gate; do not turn the current
+        // NAMED_CALL_BINDING_UNSUPPORTED error into an expected success.
+        for(String args : new String[]{"v=5,g=.(1,2,3)","g=.(1,2,3),v=5","5,g=.(1,2,3)","v:5,g:.(1,2,3)"}) execute(program(args),5123);
+    }
+    @Test void productionCallPlannerPreservesWholeTupleAndLexicalItemIdentity() {
+        for(String args : new String[]{"5,.(1,2,3)","v=5,g=.(1,2,3)","g=.(1,2,3),v=5","5,g=.(1,2,3)","v:5,g:.(1,2,3)"}) {
+            var parsed=call(args);
+            var inputs=new java.util.ArrayList<dev.oreslang.types.CheckedCallPlan.InputSlot>();
+            for(int i=0;i<parsed.arguments().size();i++) {
+                var item=parsed.arguments().get(i);
+                inputs.add(item instanceof Ast.NamedArgExpr named
+                    ? dev.oreslang.types.CheckedCallPlan.InputSlot.named(named.name(),i)
+                    : dev.oreslang.types.CheckedCallPlan.InputSlot.positional(i));
+            }
+            var plan=dev.oreslang.types.CheckedCallPlan.required(java.util.List.of("v","g"),inputs);
+            assertEquals(args.startsWith("g=")?java.util.List.of(1,0):java.util.List.of(0,1),plan.abiToSource());
+            assertEquals(2,plan.sourceOrder().size());
+            for(int i=0;i<2;i++) {
+                assertEquals(i,plan.sourceOrder().get(i).callItemIndex());
+                assertEquals(-1,plan.sourceOrder().get(i).projectionIndex());
             }
         }
     }
