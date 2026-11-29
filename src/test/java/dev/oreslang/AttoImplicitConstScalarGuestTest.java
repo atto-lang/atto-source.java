@@ -44,7 +44,7 @@ final class AttoImplicitConstScalarGuestTest {
         rejected("const value: int = 9223372036854775807 + 1; return value;", "E_CONST_OVERFLOW");
         valid("const value: int = runtime_value(); return value;");
         rejected("mut int value = 10; return value;", "E_MUT_QUALIFIER");
-        rejected("const mut int value = 10; return value;", "E_CONST_MUT_UNSUPPORTED");
+        valid("const mut int value = 10; return value;");
     }
 
     @Test void runtimeValKeepsMainReferentSemantics() {
@@ -97,10 +97,13 @@ final class AttoImplicitConstScalarGuestTest {
         rejected("const int x = true; return x;", "initializer");
     }
 
-    @Test void checkedOverflowAndMutableConstantFailClosed() {
+    @Test void checkedOverflowAndFixedMutableBinding() {
         rejected("int x = 9223372036854775807 + 1; return 42;", "E_CONST_OVERFLOW");
         rejected("const int x = 9223372036854775807 + 1; return 42;", "E_CONST_OVERFLOW");
-        rejected("const mut int x = 42; return x;", "E_CONST_MUT_UNSUPPORTED");
+        valid("const mut int x = 42; return x;");
+        valid("const mut int x = runtime_value(); return x;");
+        rejected("const mut int x = 42; x = 43; return x;", "E_IMMUTABLE_REBIND");
+        rejected("val int x = 42; x = 43; return x;", "E_IMMUTABLE_REBIND");
     }
 
     @Test void immutableBindingCannotBeReassigned() {
@@ -111,11 +114,11 @@ final class AttoImplicitConstScalarGuestTest {
     }
 
     @Test void exactSharedSourcesHaveIdenticalCompilerBehavior() throws Exception {
-        // Keep the historical corpus bytes; the two runtime-const cases
-        // move to the positive group under the local-bindings v2 amendment.
+        // Preserve historical corpus bytes. The runtime-const cases and scalar
+        // const-mut now belong to the positive v2 group.
         for (String name : new String[] {
                 "literal-equivalence", "const-arithmetic", "bool-local", "runtime-val-let", "const-reference",
-                "implicit-nonconst", "explicit-nonconst"
+                "implicit-nonconst", "explicit-nonconst", "const-mut-scalar"
         }) {
             Path fixture = Path.of("contracts/implicit-const-scalar-v1/" + name + ".atto");
             assertTrue(Files.isRegularFile(fixture), name);
@@ -127,14 +130,13 @@ final class AttoImplicitConstScalarGuestTest {
             assertEquals(42, result.exitStatus(), name);
         }
         for (String name : new String[] {
-                "const-mut-scalar", "const-overflow", "implicit-rebind", "explicit-rebind"
+                "const-overflow", "implicit-rebind", "explicit-rebind"
         }) {
             Path fixture = Path.of("contracts/implicit-const-scalar-v1/" + name + ".atto");
             assertTrue(Files.isRegularFile(fixture), name);
             RuntimeException error = assertThrows(RuntimeException.class,
                     () -> LinkedProgramRunner.validate(fixture), name);
             String expected = switch (name) {
-                case "const-mut-scalar" -> "E_CONST_MUT_UNSUPPORTED";
                 case "const-overflow" -> "E_CONST_OVERFLOW";
                 case "implicit-rebind", "explicit-rebind" -> "E_IMMUTABLE_REBIND";
                 default -> throw new AssertionError("unrecognized fixture");
