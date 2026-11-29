@@ -30,13 +30,25 @@ public final class CheckedDispatchPlansV1 {
             int arity,
             Ast.FunctionDecl function,
             Ast.ClassDecl receiverClass,
-            Ast.MethodDecl method) {
+            Ast.MethodDecl method,
+            dev.oreslang.types.CheckedCallPlan argumentBinding) {
+        public Plan(AotDispatchPlannerV1.CallKind kind, AotDispatchPlannerV1.Strategy strategy,
+                    String name, int arity, Ast.FunctionDecl function,
+                    Ast.ClassDecl receiverClass, Ast.MethodDecl method) {
+            this(kind, strategy, name, arity, function, receiverClass, method, null);
+        }
         public Plan {
             Objects.requireNonNull(kind, "checked call kind");
             Objects.requireNonNull(strategy, "checked dispatch strategy");
             Objects.requireNonNull(name, "checked callable name");
             if (name.isBlank() || arity < 0) {
                 throw new IllegalArgumentException("invalid checked callable selector");
+            }
+            if (argumentBinding != null && (kind != AotDispatchPlannerV1.CallKind.FREE_FUNCTION
+                    || function == null || argumentBinding.omittedCount() != 0
+                    || argumentBinding.suppliedCount() != arity
+                    || !argumentBinding.parameterNames().equals(function.parameters().stream().map(Ast.Param::name).toList()))) {
+                throw new IllegalArgumentException("invalid direct named argument binding");
             }
             switch (kind) {
                 case FREE_FUNCTION -> {
@@ -69,6 +81,13 @@ public final class CheckedDispatchPlansV1 {
                     || call.arguments().stream().anyMatch(a -> a instanceof Ast.SpreadExpr)) {
                 throw new IllegalArgumentException("checked dispatch requires fixed source call arity");
             }
+            boolean named = dev.oreslang.types.DirectNamedCallV1.hasNamed(call);
+            if (named != (argumentBinding != null)) {
+                throw new IllegalArgumentException("named call requires its immutable argument binding");
+            }
+            if (named && !argumentBinding.equals(dev.oreslang.types.DirectNamedCallV1.bind(call, function))) {
+                throw new IllegalArgumentException("checked named call provenance mismatch");
+            }
             if (kind == AotDispatchPlannerV1.CallKind.FREE_FUNCTION) {
                 if (!(call.callee() instanceof Ast.NameExpr n) || !name.equals(n.name())) {
                     throw new IllegalArgumentException("checked free function must match named callee");
@@ -84,7 +103,8 @@ public final class CheckedDispatchPlansV1 {
             return other != null && kind == other.kind && strategy == other.strategy
                     && arity == other.arity && name.equals(other.name)
                     && function == other.function
-                    && receiverClass == other.receiverClass && method == other.method;
+                    && receiverClass == other.receiverClass && method == other.method
+                    && Objects.equals(argumentBinding, other.argumentBinding);
         }
     }
 
