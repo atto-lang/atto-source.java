@@ -1,0 +1,129 @@
+package dev.oreslang;
+
+import dev.oreslang.parser.Parser;
+import dev.oreslang.types.TypeChecker;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class AttoReturnOfTest {
+    private static void check(String source) {
+        TypeChecker.check(Parser.parseVersionedAtto(source, 2));
+    }
+
+    @Test
+    void projectsNamedFunctionAndCallableAlias() {
+        assertDoesNotThrow(() -> check("""
+                fnc xyz(): int { return 42; }
+                denote type X = ReturnOf<xyz>;
+                denote type F = ((). -> int);
+                denote type Y = ReturnOf<F>;
+                pub fnc main(): int {
+                    const X a = 21;
+                    const Y b = 21;
+                    return a + b;
+                }
+                """));
+    }
+
+    @Test
+    void projectsInferredModuleLambdaWithoutInvokingIt() {
+        assertDoesNotThrow(() -> check("""
+                const v = -> "foo";
+                denote type R = ReturnOf<v>;
+                pub fnc main(): int {
+                    val R result = v();
+                    return 42;
+                }
+                """));
+    }
+
+    @Test
+    void rejectsNoncallablesWrongArityAmbiguityAndCycles() {
+        for (String source : new String[] {
+                "const v = 42; denote type R = ReturnOf<v>;",
+                "denote type R = ReturnOf<int>;",
+                "denote type R = ReturnOf<int, bool>;",
+                "denote type F = ((). -> ReturnOf<F>);",
+                "fnc f(): int { return 42; } fnc f(int n): int { return n; } denote type R = ReturnOf<f>;",
+                "fnc f(): int { return 42; } denote type R = ReturnOf<f()>;"
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> check(source), source);
+        }
+    }
+
+    @Test
+    void projectedTypeCannotAcceptIncompatibleValue() {
+        // A static result projection must retain the Task carrier, rather than
+        // accepting the awaited int payload as the carrier itself.
+        assertThrows(IllegalArgumentException.class, () -> check("""
+                denote type F = ((). -> Task<int>);
+                denote type T = ReturnOf<F>;
+                pub fnc main(): int { val T v = 42; return 42; }
+                """));
+        assertThrows(IllegalArgumentException.class, () -> check("""
+                fnc xyz(): int { return 42; }
+                denote type R = ReturnOf<xyz>;
+                pub fnc main(): int { val R v = "wrong"; return 42; }
+                """));
+    }
+
+    @Test
+    void projectionDoesNotExecuteNamedCallableAndRetainsResult() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("atto-return-of-");
+        java.nio.file.Path source = dir.resolve("main.atto");
+        try {
+            java.nio.file.Files.writeString(source, """
+                    fnc must_not_run(): int {
+                        stdio.println("unexpected invocation");
+                        return 99;
+                    }
+                    denote type R = ReturnOf<must_not_run>;
+                    denote type F = ((). -> Task<int>);
+                    denote type T = ReturnOf<F>;
+                    pub fnc main(): int {
+                        const R answer = 42;
+                        return answer;
+                    }
+                    """);
+            dev.oreslang.runtime.LinkedProgramRunner.validate(source, java.util.Map.of());
+            var stdout = new java.io.ByteArrayOutputStream();
+            var stderr = new java.io.ByteArrayOutputStream();
+            var result = dev.oreslang.runtime.LinkedProgramRunner.runWithExitStatus(
+                    source, dev.oreslang.runtime.IsolatePolicy.developer(),
+                    dev.oreslang.runtime.ExecutionProfile.serverJit(), stdout, stderr);
+            assertEquals(42, result.exitStatus());
+            assertEquals("", stdout.toString(java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("", stderr.toString(java.nio.charset.StandardCharsets.UTF_8));
+        } finally {
+            java.nio.file.Files.deleteIfExists(source);
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test
+    void sharedDirectCallableFixturesPreserveParameterOrderAndGrouping() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("atto-callable-shared-");
+        java.nio.file.Path source = dir.resolve("main.atto");
+        try {
+            for (String body : new String[] {
+                    "const f = |int x| -> (x) + 1; return f(41);",
+                    "const f = |int x| -> (x) * 2; return f(21);",
+                    "const f = |int x, int y| -> <int> x * 10 + y; return f(4, 2);"
+            }) {
+                java.nio.file.Files.writeString(source, "pub fnc main(): int { " + body + " }");
+                dev.oreslang.runtime.LinkedProgramRunner.validate(source, java.util.Map.of());
+                var stdout = new java.io.ByteArrayOutputStream();
+                var stderr = new java.io.ByteArrayOutputStream();
+                var result = dev.oreslang.runtime.LinkedProgramRunner.runWithExitStatus(
+                        source, dev.oreslang.runtime.IsolatePolicy.developer(),
+                        dev.oreslang.runtime.ExecutionProfile.serverJit(), stdout, stderr);
+                assertEquals(42, result.exitStatus(), body);
+                assertEquals("", stdout.toString(java.nio.charset.StandardCharsets.UTF_8), body);
+                assertEquals("", stderr.toString(java.nio.charset.StandardCharsets.UTF_8), body);
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(source);
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
+}

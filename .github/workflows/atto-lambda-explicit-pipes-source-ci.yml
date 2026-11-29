@@ -6,6 +6,7 @@ on:
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/*Lambda*Test.java'
+      - 'src/test/java/dev/oreslang/AttoReturnOfTest.java'
       - 'src/test/java/dev/oreslang/AttoFourLambdaStylesConformanceTest.java'
       - 'tests/fixtures/lambda-four-styles-v1/**'
       - '.github/workflows/atto-lambda-explicit-pipes-source-ci.yml'
@@ -41,7 +42,8 @@ jobs:
             src/main/java/dev/oreslang/types/TypeChecker.java \
             src/test/java/dev/oreslang/AttoExplicitPipeLambdaHeadParityTest.java \
             src/test/java/dev/oreslang/AttoFourLambdaStylesConformanceTest.java \
-            src/test/java/dev/oreslang/AttoZeroArityLambdaSugarTest.java; do
+            src/test/java/dev/oreslang/AttoZeroArityLambdaSugarTest.java \
+            src/test/java/dev/oreslang/AttoReturnOfTest.java; do
             test -f "$file"
             test "$(git hash-object "$file")" = "$(git rev-parse "HEAD:$file")"
             printf 'ATTO_SOURCE_BLOB=%s:%s\n' "$file" "$(git rev-parse "HEAD:$file")"
@@ -56,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           mvn -B -ntp -DfailIfNoTests=true \
-            -Dtest=AttoExplicitPipeLambdaHeadParityTest,LambdaParameterOrderTest,AttoFourLambdaStylesConformanceTest,AttoZeroArityLambdaSugarTest \
+            -Dtest=AttoExplicitPipeLambdaHeadParityTest,LambdaParameterOrderTest,AttoFourLambdaStylesConformanceTest,AttoZeroArityLambdaSugarTest,AttoReturnOfTest \
             clean test
       - name: Reject empty or skipped required JUnit suites
         shell: bash
@@ -74,6 +76,14 @@ jobs:
               "dev.oreslang.LambdaParameterOrderTest": {
                   "fourRequestedVoidLambdaStylesHaveSameTypeAndRuntimeContract",
                   "versionedAttoLambdasRequirePipeDelimitersWithoutBreakingLegacyParser",
+              },
+              "dev.oreslang.AttoReturnOfTest": {
+                  "projectsNamedFunctionAndCallableAlias",
+                  "projectsInferredModuleLambdaWithoutInvokingIt",
+                  "rejectsNoncallablesWrongArityAmbiguityAndCycles",
+                  "projectedTypeCannotAcceptIncompatibleValue",
+                  "projectionDoesNotExecuteNamedCallableAndRetainsResult",
+                  "sharedDirectCallableFixturesPreserveParameterOrderAndGrouping",
               },
               "dev.oreslang.AttoZeroArityLambdaSugarTest": {
                   "allHeadsNormalizeToExistingClosureNodes",
