@@ -216,6 +216,22 @@ public final class OwnershipChecker {
     public static Ast.Program checkWithImportedClasses(
             Ast.Program program, Map<String, Ast.ClassDecl> linkedClasses,
             Map<Ast.BindingStmt, String> validatedShortAliases) {
+        return checkWithImportedClasses(program, linkedClasses, validatedShortAliases, Map.of());
+    }
+
+    /**
+     * As above, plus the qualified signatures of imported modules (keyed by
+     * local alias), so a value returned by {@code alias.f()} carries its
+     * nominal type into receiver-mutability and move checks. Foreign bodies
+     * are never re-checked here.
+     */
+    public static Ast.Program checkWithImportedClasses(
+            Ast.Program program, Map<String, Ast.ClassDecl> linkedClasses,
+            Map<Ast.BindingStmt, String> validatedShortAliases,
+            Map<String, Ast.ModuleDecl> linkedModules) {
+        if (linkedModules == null) {
+            throw new IllegalArgumentException("linked modules cannot be null");
+        }
         if (linkedClasses == null) {
             throw new IllegalArgumentException("linked public classes cannot be null");
         }
@@ -268,6 +284,20 @@ public final class OwnershipChecker {
             checker.rejectBorrowedFields(declaration);
             checker.classes.put(name, declaration);
             checker.linkedClassLayouts.add(declaration);
+        }
+        for (Map.Entry<String, Ast.ModuleDecl> entry : linkedModules.entrySet()) {
+            String alias = entry.getKey();
+            if (checker.modules.contains(alias)) continue; // a local module wins
+            checker.modules.add(alias);
+            for (Ast.Decl declaration : entry.getValue().declarations()) {
+                // Generic calls keep the opaque path here: the type checker
+                // already instantiated them, and ownership has no inference.
+                if (declaration instanceof Ast.FunctionDecl fn
+                        && fn.visibility() == Ast.Visibility.PUBLIC
+                        && fn.genericParameters().isEmpty()) {
+                    checker.putFunctionSlot(alias + "." + fn.name(), fn);
+                }
+            }
         }
         checker.validate(program);
         checker.publishTaskAdmissions();
@@ -808,6 +838,8 @@ public final class OwnershipChecker {
                     || (returned.value() instanceof Ast.UnaryExpr unary && unary.operator().startsWith("&")
                         && isName(unary.operand(), name)))) return true;
         if (node instanceof Ast.YieldStmt yielded && isName(yielded.value(), name)) return true;
+        // A constructor stores its arguments: passing the parameter to `new T(...)` consumes it.
+        if (node instanceof Ast.NewExpr created && created.arguments().stream().anyMatch(a -> isName(a, name))) return true;
         // A checked cast produces an owned value of the target type: keep the parameter owned.
         if (node instanceof Ast.CastExpr cast && isName(cast.value(), name)) return true;
         // Pattern binders over the parameter create aliases whose lifetime cannot be
@@ -3290,6 +3322,13 @@ public final class OwnershipChecker {
                         checkExpr(call.arguments().get(1), scope, true);
                         result = Ast.TypeRef.simple("void");
                     }
+                    case "add_event" -> {
+                        if (call.arguments().size() != 1) {
+                            throw error(E_ARITY, "span.add_event requires exactly one string argument");
+                        }
+                        checkExpr(call.arguments().get(0), scope, true);
+                        result = Ast.TypeRef.simple("void");
+                    }
                     case "recording" -> {
                         if (!call.arguments().isEmpty()) throw error(E_ARITY, "span.recording takes no arguments");
                         result = Ast.TypeRef.simple("bool");
@@ -4903,7 +4942,8 @@ public final class OwnershipChecker {
             checkExpr(indexed.index(), scope, false);
             return;
         }
-        throw error(E_MUTABILITY, "mutation target must be rooted in a mutable local/parameter or exclusive borrow");
+        throw error(E_MUTABILITY, "mutation target must be rooted in a mutable local/parameter or exclusive borrow ("
+                + what + " on " + receiver.getClass().getSimpleName() + ")");
     }
 
     /**

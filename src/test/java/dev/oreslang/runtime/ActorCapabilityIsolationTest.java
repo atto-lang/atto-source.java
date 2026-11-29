@@ -57,6 +57,53 @@ final class ActorCapabilityIsolationTest {
     }
 
     @Test
+    void trapChecksOperandUnderUnchangedCapabilityPolicy() {
+        for (String spelling : new String[] {"trap", "trap!"}) {
+            Ast.Program permitted = Parser.parse("""
+                    fnc identity(int n): int { return n; }
+                    pub fnc main(): int {
+                        val result = %s identity(42);
+                        return 42;
+                    }
+                    """.formatted(spelling));
+            assertDoesNotThrow(() -> CapabilityChecker.check(permitted, IsolatePolicy.developer()));
+            Ast.Program denied = Parser.parse("""
+                    define actor Worker as
+                      receive(ActorMail<String> mail): void {
+                        val result = %s std.process.exit(0);
+                        return;
+                      }
+                    end
+                    """.formatted(spelling));
+            SecurityException error = assertThrows(SecurityException.class,
+                    () -> CapabilityChecker.check(denied, IsolatePolicy.developer()));
+            assertTrue(error.getMessage().contains("PROCESS_EXIT"), error.getMessage());
+        }
+    }
+
+    @Test
+    void typeTestChecksValueAndTargetUnderUnchangedPolicy() {
+        Ast.Program permitted = Parser.parse("""
+                pub fnc main(): int {
+                    if 42 is type int then return 42; fi
+                    return 0;
+                }
+                """);
+        assertDoesNotThrow(() -> CapabilityChecker.check(permitted, IsolatePolicy.developer()));
+        Ast.Program denied = Parser.parse("""
+                isoactor PrivateWorker {
+                    pub fnc run(int value): void {
+                        if value is type SharedMutex<int> then return; fi
+                        return;
+                    }
+                }
+                """);
+        SecurityException error = assertThrows(SecurityException.class,
+                () -> CapabilityChecker.check(denied, IsolatePolicy.developer()));
+        assertTrue(error.getMessage().contains("SHARED_MEMORY"), error.getMessage());
+    }
+
+    @Test
     void standaloneRootRetainsExplicitProcessExitCapability() {
         Ast.Program program = Parser.parse("""
                 pub routine main(): void {

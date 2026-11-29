@@ -967,12 +967,15 @@ public final class Parser {
                     throw error(previous(), "'shared' must modify an actor declaration; use 'shared actor <Name>'");
                 }
                 if (match(MODULE)) {
-                    if (modifiers.visibilitySeen || modifiers.async || modifiers.suspends || modifiers.generator || modifiers.structural || modifiers.nonLexical || modifiers.trapped
+                    if (modifiers.async || modifiers.suspends || modifiers.generator || modifiers.structural || modifiers.nonLexical || modifiers.trapped
                             || modifiers.isStatic || modifiers.isAbstract || modifiers.shared || modifiers.untrusted) {
-                        throw error(previous(), "modules do not accept declaration modifiers");
+                        throw error(previous(), "modules accept only pub/private visibility; other declaration modifiers are forbidden");
                     }
                     rejectCallableStructuralAnnotation(annotations, "module declarations");
-                    modules.add(parseModule(annotations));
+                    // An unmarked `define module` stays a public unit (the
+                    // v1 library form); `define private module` opts out.
+                    modules.add(parseModule(annotations,
+                            modifiers.visibilitySeen ? modifiers.visibility : Ast.Visibility.PUBLIC));
                     continue;
                 }
                 if (match(CONTRACT)) {
@@ -1420,6 +1423,24 @@ public final class Parser {
                     namespace, packageImportPath(identity));
         }
 
+        // Canonical compact static namespace import:
+        //   import http from "std/http.atto";
+        // Equivalent to import * as http from "std/http.atto".
+        // A namespace is a checked linker binding, NEVER a runtime object,
+        // and this sugar cannot grant a host or package capability.
+        if (check(IDENT) && current + 1 < tokens.size()
+                && tokens.get(current + 1).type() == FROM) {
+            String alias = consumeImportAlias("expected import namespace alias");
+            consume(FROM, "expected 'from' in namespace import");
+            boolean packageSelector = check(IDENT) && "pkg".equals(peek().lexeme());
+            if (packageSelector) advance();
+            String path = consume(STRING, "expected quoted namespace source").lexeme();
+            if (path.isBlank()) throw error(previous(), "import path cannot be empty");
+            if (packageSelector) path = packageImportPath(path);
+            consume(SEMICOLON, "expected ';' after namespace import");
+            return new Ast.ImportDecl(Ast.ImportKind.ALL, List.of(), true, alias, path);
+        }
+
         Ast.ImportKind kind;
         List<String> names = new ArrayList<>();
         boolean wildcard = false;
@@ -1534,7 +1555,7 @@ public final class Parser {
         }
     }
 
-    private Ast.ModuleDecl parseModule(List<Ast.Annotation> annotations) {
+    private Ast.ModuleDecl parseModule(List<Ast.Annotation> annotations, Ast.Visibility visibility) {
         rejectModuleCompilerAnnotations(annotations);
         String name = consume(IDENT, "expected flat module name").lexeme();
         if (ROOT_MODULE.equals(name)) {
@@ -1562,7 +1583,7 @@ public final class Parser {
         } finally {
             moduleForwards = enclosing;
         }
-        return new Ast.ModuleDecl(name, annotations, contracts, declarations);
+        return new Ast.ModuleDecl(name, annotations, contracts, declarations, visibility);
     }
 
     private void rejectUnsupportedAcceleratorSyntax() {
@@ -6483,6 +6504,11 @@ public final class Parser {
             op = advance().lexeme();
             consume(EQUAL, "expected contiguous compound update");
             value = new Ast.BinaryExpr(op, new Ast.NameExpr(name), parseExpression());
+        } else if (isAdjacentReturnFirstArrow()) {
+            if (bang) throw error(peek(), "E_OWNERSHIP: set! does not admit a transfer arrow");
+            advance(); // <
+            advance(); // -
+            value = requireLiteralBindingTransfer(parseExpression());
         } else {
             consume(EQUAL, "expected '=' or explicit update operator");
             value = parseExpression();
@@ -6639,8 +6665,37 @@ public final class Parser {
                 : new Ast.TypedEmptyAggregateExpr(declaredType);
     }
 
+    // Literal-only pilot: no source place to invalidate and no hidden owner
+    // duplication. Named/compound RHS require a typed transfer operation.
+    private Ast.Expr requireLiteralBindingTransfer(Ast.Expr value) {
+        if (value instanceof Ast.LiteralExpr literal
+                && (literal.value() instanceof Long || literal.value() instanceof Boolean)) {
+            return value;
+        }
+        throw error(previous(), "E_OWNERSHIP: binding arrow currently requires an intrinsic int or bool literal");
+    }
+
     private Ast.BindingStmt parseBindingStatement() {
         return parseBindingStatement(List.of());
+    }
+
+    // Only the intrinsic finite tuple witness (e.g. [int]) is resolved at
+    // parse time. A user-declared Tuple alias/class must not gain intrinsic
+    // authority. Broader named/generic/return/call contexts need typed HIR.
+    // Preserve a real construction AST for every downstream checker/emitter.
+    private Ast.Expr parseDirectIntrinsicTupleInitializer(Ast.TypeRef type) {
+        int start = current;
+        Ast.Expr expression = parseExpression();
+        if (canonicalAttoSource && type != null && type.isTupleType()
+                && type.arguments().size() == 1 && !type.inferArguments()
+                && expression instanceof Ast.LiteralExpr
+                && current == start + 3
+                && tokens.get(start).type() == LPAREN
+                && tokens.get(start + 2).type() == RPAREN
+                && check(SEMICOLON)) {
+            return new Ast.TupleExpr(List.of(expression));
+        }
+        return expression;
     }
 
     private Ast.BindingStmt parseBindingStatement(List<Ast.Annotation> annotations) {
@@ -6669,7 +6724,10 @@ public final class Parser {
             name = advance().lexeme();
             advance(); // name-first ':' or 'as' type annotation; not an expression cast
             type = parseTypeRef();
-        } else if (check(IDENT) && checkNext(EQUAL)) {
+        } else if (check(IDENT) && (checkNext(EQUAL)
+                || (current + 2 < tokens.size() && tokens.get(current + 1).type() == LT
+                    && tokens.get(current + 2).type() == MINUS
+                    && adjacent(tokens.get(current + 1), tokens.get(current + 2))))) {
             name = advance().lexeme();
         } else {
             type = parseTypeRef();
@@ -6690,10 +6748,19 @@ public final class Parser {
             consumeExpressionStatementTerminator(read, "channel read should end with ';'");
             return new Ast.BindingStmt(kind, type, name, read, mutableReferent);
         }
-        consume(EQUAL, "binding requires initializer");
+        boolean transfer = isAdjacentReturnFirstArrow();
+        if (transfer) {
+            if (kind != Ast.BindingKind.LET || functionShorthand) {
+                throw error(peek(), "E_OWNERSHIP: transfer arrow is restricted to let");
+            }
+            advance(); // <
+            advance(); // -
+        } else {
+            consume(EQUAL, "binding requires initializer");
+        }
         String inferredTypeName = null;
         Ast.Expr initializer;
-        if (isContextualIdentifier("infer") && checkNext(LT)) {
+        if (!transfer && isContextualIdentifier("infer") && checkNext(LT)) {
             advance(); // contextual 'infer'
             consume(LT, "expected '<' after infer");
             inferredTypeName = consume(IDENT, "expected inferred type name in infer<T>").lexeme();
@@ -6722,7 +6789,7 @@ public final class Parser {
                 throw error(peek(), "infer<T> requires a struct {...}, record {...}, or tuple (...) literal");
             }
         } else {
-            initializer = parseExpression();
+            initializer = parseDirectIntrinsicTupleInitializer(type);
         }
         if (functionShorthand && !(initializer instanceof Ast.LambdaExpr)) {
             throw error(previous(), "'const fnc' requires a lambda initializer");
@@ -6739,6 +6806,7 @@ public final class Parser {
                         new Ast.TypeRef("Array", List.of(Ast.TypeRef.simple("int")), false)), false);
             }
         }
+        if (transfer) initializer = requireLiteralBindingTransfer(initializer);
         initializer = resolveDirectContextualEmptyMap(type, initializer);
         consumeExpressionStatementTerminator(initializer, "binding should end with ';'");
         return new Ast.BindingStmt(kind, type, name, initializer, mutableReferent, inferredTypeName);
@@ -8401,9 +8469,41 @@ public final class Parser {
 
     public Ast.Expr parseExpression() { return parseAssignment(); }
 
+    /**
+     * `<<<=`, `>>>=` or `ashr=` at the current position (atto-spec
+     * bitwise-and-stream-operators-v1). The lexer keeps `<=`/`>=` whole, so
+     * the operators are adjacent `<` `<` `<=`, `>` `>` `>=` and `ashr` `=`.
+     * Returns the shift operator, or null.
+     */
+    private String checkCompoundShift() {
+        if (current + 1 >= tokens.size()) return null;
+        Token first = tokens.get(current);
+        Token second = tokens.get(current + 1);
+        if (first.type() == IDENT && first.lexeme().equals("ashr")
+                && second.type() == EQUAL && adjacent(first, second)) return "ashr";
+        if (current + 2 >= tokens.size()) return null;
+        Token third = tokens.get(current + 2);
+        if (!adjacent(first, second) || !adjacent(second, third)) return null;
+        if (first.type() == LT && second.type() == LT && third.type() == LTE) return "<<<";
+        if (first.type() == GT && second.type() == GT && third.type() == GTE) return ">>>";
+        return null;
+    }
+
     private Ast.Expr parseAssignment() {
         Ast.Expr expr = parsePipeline();
         rejectUnsupportedActorPipeline();
+        String compound = checkCompoundShift();
+        if (compound != null) {
+            // `x op= n` is exactly `x = x op n` on a named local; the ordinary
+            // assignment mutability and int shift checks apply.
+            Token at = peek();
+            current += compound.equals("ashr") ? 2 : 3;
+            if (!(expr instanceof Ast.NameExpr name)) {
+                throw error(at, "compound shift assignment requires a named local");
+            }
+            return new Ast.AssignExpr(expr,
+                    new Ast.BinaryExpr(compound, new Ast.NameExpr(name.name()), parseAssignment()));
+        }
         if (match(EQUAL)) {
             if (!(expr instanceof Ast.NameExpr) && !(expr instanceof Ast.MemberExpr) && !(expr instanceof Ast.IndexExpr)) {
                 throw error(previous(), "assignment target must be a local, field, or index");
@@ -8922,6 +9022,7 @@ public final class Parser {
         Ast.Expr expr = parseShift();
         while (true) {
             if (checkIoReadBinder()) break; // `source >> val name;`, not `>` twice
+            if (checkCompoundShift() != null) break; // `x <<<= n`, not a comparison
             if (match(LT, LTE, GT, GTE)) {
                 String op = previous().lexeme();
                 expr = new Ast.BinaryExpr(op, expr, parseShift());
@@ -8967,6 +9068,7 @@ public final class Parser {
         Ast.Expr expr = parseAdditive();
         while (true) {
             String op;
+            if (checkCompoundShift() != null) break; // `x <<<= n` belongs to parseAssignment
             if (matchAdjacentTriple(GT)) op = ">>>";
             else if (matchAdjacentTriple(LT)) op = "<<<";
             // Arithmetic (sign-filling) right shift is the contextual infix word
