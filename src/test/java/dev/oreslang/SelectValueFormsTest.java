@@ -164,6 +164,34 @@ final class SelectValueFormsTest {
                 """));
     }
 
+    @Test
+    void blockArmsSupplyTheSelectValueThroughReturn() throws Exception {
+        // An arm's `return` gives the select its value; it does not return
+        // from the enclosing routine, which keeps running and prints "|end".
+        assertEquals("41|7|end", run("""
+                pub async routine main(): void {
+                  val Channel<int> a = Channel.new<int>(1);
+                  writech a, 40;
+                  val int got = await select {
+                    when readch a: int x -> {
+                      val int bumped = x + 1;
+                      return bumped;
+                    }
+                    default: -> { return 0; }
+                  };
+                  val Future<int> later = select {
+                    when readch a: int x -> x,
+                    default: -> { return 7; }
+                  };
+                  stdio.stdout.write(got);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(await later);
+                  stdio.stdout.write("|end");
+                  return;
+                }
+                """));
+    }
+
     private static void rejected(String source, String fragment) {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck(source));

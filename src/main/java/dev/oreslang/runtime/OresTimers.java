@@ -53,6 +53,7 @@ public final class OresTimers implements AutoCloseable {
     static int availableGlobalIntervalSlots() {
         return GLOBAL_INTERVAL_SLOTS.availablePermits();
     }
+    // One driver, one nearest-deadline wakeup; all owner admission limits remain unchanged.
     private static final MonotonicTimerDriver CLOCK = MonotonicTimerDriver.shared();
 
     private final Object admission = new Object();
@@ -84,7 +85,7 @@ public final class OresTimers implements AutoCloseable {
                 throw new RejectedExecutionException("global timer admission is full");
             }
             // Register cleanup BEFORE arming the timer. A zero-delay
-            // expiration is allowed to run before schedule() returns.
+            // expiration is allowed to run before armAfter() returns.
             boolean registeredCleanup = false;
             try {
                 future.whenCompleteRuntime((ignored, failure) -> {
@@ -96,20 +97,24 @@ public final class OresTimers implements AutoCloseable {
                 });
                 registeredCleanup = true;
                 active.add(future);
-                // The wheel checks absolute deadlines; retain the current-main
-                // elapsed-time guard even at the driver's saturated horizon.
-                // Publication and cancellation share the admission monitor so
-                // an immediate retry cannot overwrite a newer registration.
+                // A scheduler or platform timer may fire before its nominal
+                // deadline. Recheck the same monotonic origin before settling.
+                // Rescheduling is only an implementation detail of the host
+                // timer; it never executes a guest continuation on CLOCK.
                 Runnable expire = new Runnable() {
                     @Override public void run() {
                         IN_CLOCK_THREAD.set(Boolean.TRUE);
                         try {
-                            synchronized (admission) {
-                                if (future.isDone()) return;
-                                long elapsedNs = System.nanoTime() - startedNs;
-                                if (elapsedNs < 0 || elapsedNs < delayNanos) {
-                                    long remainingNs = elapsedNs < 0
-                                            ? delayNanos : delayNanos - elapsedNs;
+                            if (future.isDone()) return;
+                            long elapsedNs = System.nanoTime() - startedNs;
+                            if (elapsedNs < 0 || elapsedNs < delayNanos) {
+                                long remainingNs = elapsedNs < 0
+                                        ? delayNanos : delayNanos - elapsedNs;
+                                // Serialize initial arm and rearm publication.
+                                // A dequeued callback can run before armAfter()
+                                // returns, so it must not overwrite a newer handle.
+                                synchronized (admission) {
+                                    if (future.isDone()) return;
                                     try {
                                         long retry = CLOCK.armAfter(remainingNs, this);
                                         scheduled.set(retry);
@@ -117,8 +122,8 @@ public final class OresTimers implements AutoCloseable {
                                     } catch (RejectedExecutionException unavailable) {
                                         future.failFromRuntime(unavailable);
                                     }
-                                    return;
                                 }
+                                return;
                             }
                             future.completeFromRuntime(null);
                         } finally {

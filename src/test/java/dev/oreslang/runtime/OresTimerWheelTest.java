@@ -67,6 +67,123 @@ final class OresTimerWheelTest {
     }
 
     @Test
+    void delayedPollPreservesExpiryTickOrderThroughCascadeAndOverflow() {
+        for (long base : new long[]{0, 1L << 36}) {
+            OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, 1, 0);
+            Sink s = new Sink();
+            assertNotEquals(0, w.arm(base + 127, 127));
+            assertNotEquals(0, w.arm(base + 64, 64));
+            assertNotEquals(0, w.arm(base + 65, 65));
+            long cancelled = w.arm(base + 65, 66);
+            assertNotEquals(0, cancelled);
+            assertEquals(List.of(), poll(w, base + 63, 8, s));
+            assertEquals(List.of(64), poll(w, base + 127, 1, s));
+            assertTrue(w.cancel(cancelled));
+            assertEquals(List.of(65, 127), poll(w, base + 127, 8, s));
+            assertEquals(0, w.size());
+        }
+        // A late poll within one expiry tick still preserves insertion FIFO.
+        OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, 10, 0);
+        Sink s = new Sink();
+        w.arm(649, 2);
+        w.arm(641, 1);
+        assertEquals(List.of(2, 1), poll(w, 649, 8, s));
+    }
+
+    @Test
+    void farOverflowSkipsEmptyEpochsAndReservesSentinel() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, 1, 0);
+        Sink s = new Sink();
+        long near = (1L << 60) + 65;
+        long far = Long.MAX_VALUE - 1;
+        assertEquals(0, w.arm(Long.MAX_VALUE, "sentinel"));
+        assertNotEquals(0, w.arm(far, "far"));
+        assertNotEquals(0, w.arm(near, "near"));
+        assertEquals(1L << 60, w.nextDeadlineNanos());
+        assertEquals(List.of(), poll(w, near - 1, 8, s));
+        assertEquals(List.of("near"), poll(w, near, 8, s));
+        assertEquals((far >>> 36) << 36, w.nextDeadlineNanos());
+        assertEquals(List.of(), poll(w, far - 1, 8, s));
+        assertEquals(List.of("far"), poll(w, far, 8, s));
+        assertEquals(0, w.size());
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+    }
+
+    @Test
+    void cancellationOfEarliestOverflowEpochUpdatesNextDeadline() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, 1, 0);
+        Sink s = new Sink();
+        long near = (1L << 60) + 65;
+        long far = (1L << 61) + 127;
+        long first = w.arm(near, "near");
+        assertNotEquals(0, first);
+        assertNotEquals(0, w.arm(far, "far"));
+        assertEquals(1L << 60, w.nextDeadlineNanos());
+        assertTrue(w.cancel(first));
+        assertEquals(1L << 61, w.nextDeadlineNanos());
+        assertEquals(List.of(), poll(w, near, 8, s));
+        assertEquals(List.of("far"), poll(w, far, 8, s));
+        assertEquals(0, w.size());
+    }
+
+    @Test
+    void dueTimersRemainVisibleAtClockCeiling() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(4, 4, 1, 0);
+        Sink s = new Sink();
+        long last = Long.MAX_VALUE - 1;
+        assertNotEquals(0L, w.arm(last, "first"));
+        long cancel = w.arm(last, "cancel");
+        assertNotEquals(0L, w.arm(last, "second"));
+        assertEquals(List.of("first"), poll(w, Long.MAX_VALUE, 1, s));
+        assertEquals(last, w.nextDeadlineNanos());
+        assertTrue(w.cancel(cancel));
+        assertEquals(last, w.nextDeadlineNanos());
+        assertEquals(List.of("second"), poll(w, 0, 1, s));
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+        assertNotEquals(0L, w.arm(last, "late"));
+        assertEquals(last, w.nextDeadlineNanos());
+        assertEquals(List.of("late"), poll(w, Long.MAX_VALUE, 1, s));
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+    }
+
+    @Test
+    void overflowEpochRearmKeepsSiblingAndRejectsStaleHandles() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(3, 3, 1, 0);
+        Sink s = new Sink();
+        long near = 1L << 60, far = (1L << 61) + 127, earlier = (1L << 59) + 17;
+        long a = w.arm(near + 65, 1);
+        long b = w.arm(near + 127, 2);
+        long c = w.arm(far, 3);
+        assertNotEquals(0L, a);
+        assertNotEquals(0L, b);
+        assertNotEquals(0L, c);
+        assertEquals(near, w.nextDeadlineNanos());
+        assertTrue(w.cancel(a));
+        assertEquals(near, w.nextDeadlineNanos());
+        assertTrue(w.isLive(b));
+        assertTrue(w.cancel(b));
+        assertEquals(1L << 61, w.nextDeadlineNanos());
+        long d = w.arm(earlier, 4);
+        assertNotEquals(0L, d);
+        assertNotEquals(a, d);
+        assertNotEquals(b, d);
+        assertFalse(w.cancel(a));
+        assertFalse(w.cancel(b));
+        assertTrue(w.isLive(d));
+        assertEquals(1L << 59, w.nextDeadlineNanos());
+        assertEquals(List.of(), poll(w, earlier - 1, 3, s));
+        assertEquals(List.of(4), poll(w, earlier, 3, s));
+        assertEquals(d, s.handles[0]);
+        assertFalse(w.isLive(d));
+        assertEquals(List.of(), poll(w, near + 127, 3, s));
+        assertEquals(List.of(), poll(w, far - 1, 3, s));
+        assertEquals(List.of(3), poll(w, far, 3, s));
+        assertEquals(c, s.handles[0]);
+        assertEquals(0, w.size());
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+    }
+
+    @Test
     void longIdleJumpVisitsOnlyOccupiedSlots() {
         OresTimerWheel<Object> w = new OresTimerWheel<>(8, 8, MS, 0);
         Sink s = new Sink();
@@ -93,6 +210,39 @@ final class OresTimerWheelTest {
         assertFalse(w.cancel(0));
         assertFalse(w.cancel(-1));
         assertEquals(0, w.arm(1, "x") == 0 ? 1 : 0, "capacity 1 reusable after emit");
+    }
+
+    @Test
+    void generationExhaustionRetiresSlotsAndSentinelDoesNotConsumeCapacity() throws Exception {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(2, 2, MS, 0);
+        Sink sink = new Sink();
+        assertEquals(0L, w.arm(OresTimerWheel.NO_DEADLINE, "invalid"));
+        assertEquals(0, w.size());
+        assertEquals(OresTimerWheel.NO_DEADLINE, w.nextDeadlineNanos());
+        long first = w.arm(MS, "first");
+        assertTrue(w.cancel(first));
+        // Simulate the final unsigned generation without billions of iterations.
+        var field = OresTimerWheel.class.getDeclaredField("generation");
+        field.setAccessible(true);
+        int[] generations = (int[]) field.get(w);
+        generations[0] = -1;
+        long last = w.arm(MS, "last");
+        assertNotEquals(first, last);
+        assertTrue(w.cancel(last));
+        long sibling = w.arm(MS, "sibling");
+        assertNotEquals(0L, sibling);
+        assertNotEquals(first, sibling);
+        assertFalse(w.cancel(first));
+        assertTrue(w.isLive(sibling));
+        assertTrue(w.cancel(sibling));
+        generations[1] = -1;
+        long finalHandle = w.arm(MS, "final");
+        assertNotEquals(0L, finalHandle);
+        assertEquals(List.of("final"), poll(w, MS, 1, sink));
+        assertEquals(finalHandle, sink.handles[0]);
+        assertFalse(w.isLive(finalHandle));
+        assertEquals(0, w.size());
+        assertEquals(0L, w.arm(MS, "exhausted"));
     }
 
     @Test
@@ -249,7 +399,7 @@ final class OresTimerWheelTest {
 
     static final class TimerConformanceVector {
         static final String EXPECTED =
-                "fired=11085 cancelled=793 full=0 polls=4074 checksum=bcb6942ca7275487";
+                "fired=11085 cancelled=793 full=0 polls=4074 checksum=cdc3f321e0578fc5";
 
         static String run() {
             OresTimerWheel<Object> w = new OresTimerWheel<>(4096, 4096, MS, 0);

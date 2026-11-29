@@ -17,7 +17,8 @@ import java.util.Arrays;
  * <p>Records live in parallel primitive arrays indexed by a 32-bit slot
  * number. A handle is {@code (generation << 32) | (index + 1)}; zero is never
  * a valid handle. A slot's generation advances when the record is freed, so a
- * stale handle can neither cancel nor observe a reused record.</p>
+ * stale handle can neither cancel nor observe a reused record. Exhausted
+ * generation slots retire permanently rather than wrap.</p>
  *
  * <p>The clock is supplied by the caller on every call (monotonic nanoseconds,
  * never negative), so tests can drive a virtual clock deterministically. A
@@ -99,11 +100,12 @@ public final class OresTimerWheel<T> {
     /**
      * Arm a timer for an absolute monotonic deadline. A deadline at or before
      * the last observed time is due at the next poll. Returns 0 when the wheel
-     * is at {@code maxCapacity}.
+     * has no reusable capacity or the reserved {@link #NO_DEADLINE} sentinel
+     * is supplied.
      */
     public long arm(long deadlineNanos, T value) {
         if (deadlineNanos < 0) throw new IllegalArgumentException("negative deadline");
-        if (freeHead == NIL && !grow()) return 0;
+        if (deadlineNanos == NO_DEADLINE || (freeHead == NIL && !grow())) return 0;
         int i = freeHead;
         freeHead = next[i];
         deadline[i] = deadlineNanos;
@@ -149,12 +151,12 @@ public final class OresTimerWheel<T> {
 
     /**
      * Earliest time at which a poll can emit something: the last observed time
-     * if timers are already due, else a lower bound on the next deadline (a
+     * (capped below the reserved sentinel) if timers are already due, else a lower bound on the next deadline (a
      * cascade boundary may come first), or {@link #NO_DEADLINE}. Never later
      * than the true next deadline, so a driver parking until it is never late.
      */
     public long nextDeadlineNanos() {
-        if (head[DUE] != NIL) return nowNanos;
+        if (head[DUE] != NIL) return Math.min(nowNanos, NO_DEADLINE - 1);
         long best = NONE;
         for (int i = head[CURRENT]; i != NIL; i = next[i]) best = Math.min(best, deadline[i]);
         if (best != NONE) return best;
@@ -180,11 +182,15 @@ public final class OresTimerWheel<T> {
     private void release(int i) {
         attachment[i] = null;
         where[i] = FREE;
-        int g = generation[i] + 1;
-        generation[i] = g == 0 ? 1 : g;
+        size--;
+        if (generation[i] == -1) { // final unsigned 32-bit generation
+            generation[i] = 0;
+            next[i] = NIL;
+            return;
+        }
+        generation[i]++;
         next[i] = freeHead;
         freeHead = i;
-        size--;
     }
 
     private void linkFree(int from, int to) {
@@ -211,9 +217,13 @@ public final class OresTimerWheel<T> {
     }
 
     private void place(int i) {
-        long d = deadline[i];
-        if (d <= nowNanos) { append(i, DUE); return; }
-        long e = d / tickNanos;
+        if (deadline[i] <= nowNanos) append(i, DUE);
+        else placeByTick(i);
+    }
+
+    // Cascading uses the current wheel tick, never the final delayed poll time.
+    private void placeByTick(int i) {
+        long e = deadline[i] / tickNanos;
         if (e <= currentTick) { append(i, CURRENT); return; }
         int level = (63 - Long.numberOfLeadingZeros(e ^ currentTick)) / SLOT_BITS;
         if (level >= LEVELS) { append(i, OVERFLOW); return; }
@@ -264,7 +274,15 @@ public final class OresTimerWheel<T> {
         }
         if (head[OVERFLOW] != NIL) {
             eventLevel = -1;
-            return ((currentTick >>> SPAN_BITS) + 1) << SPAN_BITS;
+            // Skip empty overflow epochs; the earliest occupied epoch is
+            // strictly after the current one and cannot wrap.
+            long earliest = NONE;
+            for (int i = head[OVERFLOW]; i != NIL; i = next[i]) {
+                long tick = deadline[i] / tickNanos;
+                long boundary = (tick >>> SPAN_BITS) << SPAN_BITS;
+                if (boundary < earliest) earliest = boundary;
+            }
+            return earliest;
         }
         return NONE;
     }
@@ -273,24 +291,26 @@ public final class OresTimerWheel<T> {
         if (now < nowNanos) now = nowNanos;
         long target = now / tickNanos;
         nowNanos = now;
-        if (target > currentTick) drainCurrent(true);
         for (;;) {
             long t = nextEventTick();
             if (t == NONE || t > target) break;
+            drainCurrent(true);
             currentTick = t;
             int level = eventLevel;
             int list = level < 0 ? OVERFLOW
                     : level * SLOTS + (int) ((t >>> (level * SLOT_BITS)) & (SLOTS - 1));
             int first = take(list);
-            // Re-place relative to the new current tick: level-0 entries become
-            // due (or CURRENT within the target tick); higher levels cascade.
+            // Traverse expiry ticks in order even after a delayed poll.
             while (first != NIL) {
                 int i = first;
                 first = next[i];
-                place(i);
+                placeByTick(i);
             }
         }
-        if (target > currentTick) currentTick = target;
+        if (target > currentTick) {
+            drainCurrent(true);
+            currentTick = target;
+        }
         drainCurrent(false);
     }
 
