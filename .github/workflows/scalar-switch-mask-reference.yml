@@ -36,12 +36,7 @@ jobs:
             java "${flags[@]}" -cp "$RUNNER_TEMP/mask" ScalarSwitchMaskWitness | tee "$RUNNER_TEMP/mask.log"
             grep -Fx 'JAVA_MASK_REFERENCE groups=4023 checks=340317 rejected=4041' "$RUNNER_TEMP/mask.log"
             java "${flags[@]}" -cp "$RUNNER_TEMP/mask" ScalarSwitchAllocationWitness | tee "$RUNNER_TEMP/mask-alloc.log"
-            grep -E '^JAVA_MASK_ALLOC_PASS lookups=1048576 hits=32768 bytes=0 control_bytes=[0-9]+ and real guest regression (JVM, not Native Image)
-        run: |
-          set -euo pipefail
-          mvn -B -Dtest=ScalarColonSwitchTest -Dsurefire.failIfNoSpecifiedTests=true test
-          git diff --exit-code HEAD
- "$RUNNER_TEMP/mask-alloc.log"
+            grep -E '^JAVA_MASK_ALLOC_PASS lookups=1048576 hits=32768 bytes=0 control_bytes=[0-9]+$' "$RUNNER_TEMP/mask-alloc.log"
           done
       - name: Full compiler and real guest regression (JVM, not Native Image)
         run: |
