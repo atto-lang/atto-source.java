@@ -59,6 +59,46 @@ final class ScalarColonSwitchTest {
         assertEquals("S42:42:17:23:A:Z", out.toString(StandardCharsets.UTF_8));
     }
 
+    @Test void bothCanonicalFormsProveDefiniteReturnWithoutTrailingReturn() throws Exception {
+        String source = """
+                fnc classify(int v): int {
+                    do switch v over
+                        case 7, 8: return 42;
+                        case -1: return 17;
+                        default: return 23;
+                    end;
+                }
+                fnc classify_braced(int v): int {
+                    switch v over {
+                        case 7, 8: return 42;
+                        case -1: return 17;
+                        default: return 23;
+                    }
+                }
+                pub routine main(): void {
+                    stdio.stdout.write(classify(7));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(classify_braced(8));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(classify(-1));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(classify_braced(5));
+                }
+                """;
+        var program = OresCompiler.parseAndTypeCheckStrictAtto(source);
+        var out = new ByteArrayOutputStream();
+        String name = "scalar-colon-definite-return.atto";
+        try (var lease = OresLanguage.openPrecheckedProgram(name, source, program);
+             Context context = Context.newBuilder(OresLanguage.ID)
+                     .allowAllAccess(false).out(out).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, source, name).build());
+        }
+        assertEquals("42:42:17:23", out.toString(StandardCharsets.UTF_8));
+        assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheckStrictAtto(
+                    "fnc f(int v): int { do switch v over case 7: return 42; end; }"));
+    }
+
     @Test void malformedOrUnsupportedLabelsFailClosed() {
         for (String cases : new String[] {
                 "case 7, 7: return 42; default: return 0;",
