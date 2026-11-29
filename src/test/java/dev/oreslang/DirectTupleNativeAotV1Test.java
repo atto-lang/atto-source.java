@@ -26,7 +26,8 @@ final class DirectTupleNativeAotV1Test {
             #include <stddef.h>
             #include <assert.h>
             extern int atto_entry(int64_t *);
-            static unsigned n;
+            static volatile unsigned n;
+            extern void allocator_control(void);
             void *__real_malloc(size_t);
             void *__real_calloc(size_t,size_t);
             void *__real_realloc(void*,size_t);
@@ -45,15 +46,25 @@ final class DirectTupleNativeAotV1Test {
                 }
                 assert(atto_entry(NULL)==3);
                 assert(n==0);
-                // Positive control: ensure all five linker wrappers are live.
-                void *a=malloc(16); assert(a!=NULL);
-                void *b=realloc(a,32); assert(b!=NULL); free(b);
-                void *c=calloc(2,16); assert(c!=NULL); free(c);
-                void *d=aligned_alloc(16,32); assert(d!=NULL); free(d);
+                // Exercise linker interception through an independent
+                // translation unit so the optimizer cannot infer allocator
+                // identity before --wrap rewrites the relocations.
+                allocator_control();
                 assert(n==7);
                 return 0;
             }
             """.formatted(status,status==0?expected:123456));
+        Files.writeString(dir.resolve("control.c"),"""
+            #include <stdlib.h>
+            #include <assert.h>
+            void allocator_control(void) {
+                void *a=malloc(16); assert(a!=NULL);
+                void *b=realloc(a,32); assert(b!=NULL); free(b);
+                void *c=calloc(2,16); assert(c!=NULL); free(c);
+                void *d=aligned_alloc(16,32); assert(d!=NULL); free(d);
+            }
+            """);
+        run(List.of("cc","-O0","-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","-c","control.c","-o","control.o"));
         for(String opt:List.of("-O0","-O2")){
             run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","-fstack-protector-strong","-c","guest.c","-o","guest.o"));
             Process nm=new ProcessBuilder("nm","-u","guest.o").directory(dir.toFile()).redirectErrorStream(true).start();
@@ -64,7 +75,7 @@ final class DirectTupleNativeAotV1Test {
             // runtime dependencies; deny every other undefined symbol.
             assertTrue(external.lines().filter(l->!l.isBlank())
                 .allMatch(l->l.strip().equals("U __stack_chk_fail")),external);
-            run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","host.c","guest.o",
+            run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","host.c","guest.o","control.o",
                 "-Wl,--wrap=malloc","-Wl,--wrap=calloc","-Wl,--wrap=realloc","-Wl,--wrap=aligned_alloc","-Wl,--wrap=free","-o","guest"));
             run(List.of("./guest"));
         }
