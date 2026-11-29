@@ -40,7 +40,8 @@ jobs:
             src/main/java/dev/oreslang/parser/Parser.java \
             src/main/java/dev/oreslang/types/TypeChecker.java \
             src/test/java/dev/oreslang/AttoExplicitPipeLambdaHeadParityTest.java \
-            src/test/java/dev/oreslang/AttoFourLambdaStylesConformanceTest.java; do
+            src/test/java/dev/oreslang/AttoFourLambdaStylesConformanceTest.java \
+            src/test/java/dev/oreslang/AttoZeroArityLambdaSugarTest.java; do
             test -f "$file"
             test "$(git hash-object "$file")" = "$(git rev-parse "HEAD:$file")"
             printf 'ATTO_SOURCE_BLOB=%s:%s\n' "$file" "$(git rev-parse "HEAD:$file")"
@@ -55,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           mvn -B -ntp -DfailIfNoTests=true \
-            -Dtest=AttoExplicitPipeLambdaHeadParityTest,LambdaParameterOrderTest,AttoFourLambdaStylesConformanceTest \
+            -Dtest=AttoExplicitPipeLambdaHeadParityTest,LambdaParameterOrderTest,AttoFourLambdaStylesConformanceTest,AttoZeroArityLambdaSugarTest \
             clean test
       - name: Reject empty or skipped required JUnit suites
         shell: bash
@@ -73,6 +74,13 @@ jobs:
               "dev.oreslang.LambdaParameterOrderTest": {
                   "fourRequestedVoidLambdaStylesHaveSameTypeAndRuntimeContract",
                   "versionedAttoLambdasRequirePipeDelimitersWithoutBreakingLegacyParser",
+              },
+              "dev.oreslang.AttoZeroArityLambdaSugarTest": {
+                  "allHeadsNormalizeToExistingClosureNodes",
+                  "standaloneStringInferenceAndGroupedCallableTypes",
+                  "callbacksInArgumentsAndDeferAreAdmittedByParser",
+                  "rejectMissingBodiesAndArrowlessParameterizedHeads",
+                  "infixBooleanOrStillParsesAsAnExpression",
               },
               "dev.oreslang.AttoFourLambdaStylesConformanceTest": {
                   "fixtureBlobsMatchConformancePr240",
