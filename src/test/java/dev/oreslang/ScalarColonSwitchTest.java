@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class ScalarColonSwitchTest {
     private static String wrap(String cases) {
-        return "fnc choose(int v): int { switch v over " + cases + " end; return 99; }";
+        return "fnc choose(int v): int { do switch v over " + cases + " end; return 99; }";
     }
 
     @Test void colonAndArrowHaveIdenticalStatementAst() {
@@ -19,13 +19,14 @@ final class ScalarColonSwitchTest {
         var arrow = Parser.parseStrictAtto(
                 "fnc choose(int v): int { switch |v| over case 7, 8 -> { return 42; } default -> { return 0; } end; return 99; }");
         assertEquals(arrow, colon);
+        assertEquals(colon, Parser.parseStrictAtto("fnc choose(int v): int { switch v over { case 7, 8: return 42; default: return 0; } return 99; }"));
     }
 
     @Test void literalDispatchAndControlFlowExecuteThroughExistingCompiler() throws Exception {
         String source = """
                 fnc input(): int { stdio.stdout.write("S"); return 8; }
                 fnc choose(int v): int {
-                    switch v over
+                    do switch v over
                         case 7, 8: return 42;
                         case -1: return 17;
                         default: return 23;
@@ -40,10 +41,10 @@ final class ScalarColonSwitchTest {
                     stdio.stdout.write(choose(-1));
                     stdio.stdout.write(":");
                     stdio.stdout.write(choose(5));
-                    switch 7 over
+                    switch 7 over {
                         case 7: stdio.stdout.write(":A");
                         default: stdio.stdout.write("bad");
-                    end;
+                    }
                     stdio.stdout.write(":Z");
                 }
                 """;
@@ -72,6 +73,14 @@ final class ScalarColonSwitchTest {
                 "case 7: default: return 0;"
         }) assertThrows(IllegalArgumentException.class,
                 () -> Parser.parseStrictAtto(wrap(cases)), cases);
+    }
+
+    @Test void imperativeMarkerAndOuterDelimiterMustAgree() {
+        for (String bad : new String[] {
+            "fnc f(int v): int { switch v over case 7: return 42; default: return 0; end; }",
+            "fnc f(int v): int { do switch v over case 7: return 42; default: return 0; }",
+            "fnc f(int v): int { switch v over { case 7: return 42; default: return 0; end; } }"
+        }) assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(bad), bad);
     }
 
     @Test void explicitOverRequiredForColonAndPreservedForArrow() {
