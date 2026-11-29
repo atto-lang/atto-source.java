@@ -427,6 +427,84 @@ final class ProjectManifestImportTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("blocked by main's cross-file `import fnc` resolution regression (unknown name for imported functions; 9 sibling tests in this class fail on main 614aefc20d)")
+    void equalSpellingAndTagFromDifferentSourceUnitsRemainNominallyDistinct() throws Exception {
+        Path app = temp.resolve("enum-unit-identity");
+        Files.createDirectories(app);
+        Path foreign = app.resolve("foreign.ores");
+        Path main = app.resolve("main.ores");
+
+        Files.writeString(foreign, """
+                define enum TrainingError as
+                    INVALID_INPUT = 1
+                end
+
+                pub fnc foreign_error(): TrainingError {
+                    return TrainingError.INVALID_INPUT();
+                }
+                """);
+
+        Files.writeString(main, """
+                import fnc foreign_error from "./foreign.ores";
+
+                define enum TrainingError as
+                    INVALID_INPUT = 1
+                end
+
+                pub routine main(): void {
+                    stdio.stdout.write(
+                        TrainingError.INVALID_INPUT() == foreign_error());
+                    return;
+                }
+                """);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LinkedProgramRunner.run(
+                main,
+                IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(),
+                Set.of(),
+                Map.of(),
+                out,
+                new ByteArrayOutputStream());
+
+        assertEquals("false", out.toString(StandardCharsets.UTF_8),
+                "nominal enum identity must include the defining source unit");
+
+        Path smuggle = app.resolve("smuggle.ores");
+        Files.writeString(smuggle, """
+                import fnc foreign_error from "./foreign.ores";
+
+                define enum TrainingError as
+                    INVALID_INPUT = 1
+                end
+
+                fnc wrapped(): TrainingError {
+                    return foreign_error();
+                }
+
+                pub routine main(): void {
+                    stdio.stdout.write(wrapped());
+                    return;
+                }
+                """);
+
+        PolyglotException mismatch = assertThrows(
+                PolyglotException.class,
+                () -> LinkedProgramRunner.run(
+                        smuggle,
+                        IsolatePolicy.developer(),
+                        ExecutionProfile.serverJit(),
+                        Set.of(),
+                        Map.of(),
+                        new ByteArrayOutputStream(),
+                        new ByteArrayOutputStream()));
+        assertTrue(mismatch.getMessage().contains("returned")
+                        && mismatch.getMessage().contains("TrainingError"),
+                mismatch.getMessage());
+    }
+
+    @Test
     void resolvedSelfImportByFilenameCannotBypassActorLexicalBoundary() throws Exception {
         Path app = temp.resolve("actor-self-import");
         Files.createDirectories(app);
@@ -514,6 +592,39 @@ final class ProjectManifestImportTest {
                 Set.of(), Map.of(), out, new ByteArrayOutputStream());
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("atto"));
         assertFalse(out.toString(StandardCharsets.UTF_8).contains("ores"));
+    }
+
+    @Test
+    void attoManifestBareImportsLinkAndExecuteAsGuest() throws Exception {
+        Path project = temp.resolve("atto-manifest-execution");
+        Path src = project.resolve("src");
+        Path tests = project.resolve("tests");
+        Files.createDirectories(src.resolve("pkg"));
+        Files.createDirectories(tests);
+        Path entry = tests.resolve("main.atto");
+        Files.writeString(project.resolve(OresProjectConfig.ATTO_MANIFEST_NAME), """
+                schema_version = "1"
+                [project]
+                name = "atto-test"
+                root = "."
+                [source]
+                roots = ["src"]
+                [entrypoints]
+                main = "tests/main.atto"
+                """);
+        Files.writeString(src.resolve("pkg/value.atto"), """
+                pub fnc answer(): int { return 42; }
+                """);
+        Files.writeString(entry, """
+                import fnc answer from "pkg/value";
+                pub routine main(): int { return answer(); }
+                """);
+        assertEquals(2, LinkedProgramRunner.validate(entry, Map.of()).units().size());
+        var result = LinkedProgramRunner.runWithExitStatus(
+                entry, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
+                new ByteArrayOutputStream(), new ByteArrayOutputStream());
+        assertEquals(2, result.build().units().size());
+        assertEquals(42, result.exitStatus());
     }
 
 }

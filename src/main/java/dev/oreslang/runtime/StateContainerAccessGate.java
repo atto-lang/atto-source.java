@@ -30,8 +30,13 @@ public final class StateContainerAccessGate implements AutoCloseable {
         synchronized (monitor) {
             if (closed || writer != null || readers == maxReaders) return null;
             if (epoch == Long.MAX_VALUE) return null;
+            // Construct the lease before incrementing live-reader accounting.
+            // If allocation fails, do not strand a reader count and prevent
+            // shutdown from ever observing physical lease quiescence.
+            Lease loan = new Lease(Mode.READ, epoch + 1);
+            epoch++;
             readers++;
-            return new Lease(Mode.READ, ++epoch);
+            return loan;
         }
     }
 
@@ -39,7 +44,8 @@ public final class StateContainerAccessGate implements AutoCloseable {
         synchronized (monitor) {
             if (closed || writer != null || readers != 0) return null;
             if (epoch == Long.MAX_VALUE) return null;
-            Lease loan = new Lease(Mode.WRITE, ++epoch);
+            Lease loan = new Lease(Mode.WRITE, epoch + 1);
+            epoch++;
             writer = loan;
             return loan;
         }
@@ -68,7 +74,26 @@ public final class StateContainerAccessGate implements AutoCloseable {
         }
     }
 
+    /**
+     * Storage-side authority check. A valid loan from a different gate must
+     * never authorize this region, even when both gate epochs are identical.
+     * Check ownership before taking the monitor (no foreign lock acquisition).
+     * Caller still serializes access and physical release with its state lock.
+     */
+    public void requireOwnedActive(Lease lease, Mode required) {
+        Objects.requireNonNull(required, "required");
+        if (lease == null || lease.owner != this)
+            throw new IllegalStateException("foreign or missing state-container lease");
+        synchronized (monitor) {
+            if (closed || lease.released || (required == Mode.WRITE && lease.mode != Mode.WRITE)
+                    || (lease.mode == Mode.WRITE && writer != lease)) {
+                throw new IllegalStateException("inactive or insufficient state-container lease");
+            }
+        }
+    }
+
     public final class Lease implements AutoCloseable {
+        private final StateContainerAccessGate owner = StateContainerAccessGate.this;
         private final Mode mode;
         private final long version;
         private boolean released;
@@ -91,13 +116,7 @@ public final class StateContainerAccessGate implements AutoCloseable {
          * A stale or closed grant must not authorize a recycled arena slot.
          */
         public void requireActive(Mode required) {
-            Objects.requireNonNull(required, "required");
-            synchronized (monitor) {
-                if (closed || released || (required == Mode.WRITE && mode != Mode.WRITE)
-                        || (mode == Mode.WRITE && writer != this)) {
-                    throw new IllegalStateException("inactive or insufficient state-container lease");
-                }
-            }
+            owner.requireOwnedActive(this, required);
         }
 
         @Override public void close() {
