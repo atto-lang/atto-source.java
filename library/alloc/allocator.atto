@@ -2,7 +2,7 @@
 // This module does NOT fabricate pointers, receipts, allocator authority or
 // successful physical allocations. The compiler/runtime owns those operations.
 // Arithmetic is bounded before additions/multiplications to avoid overflow.
-use namespace atto_alloc_allocator;
+use namespace atto.alloc;
 
 pub fnc valid_alignment(int alignment): bool {
   return alignment > 0 && alignment <= 1048576 &&

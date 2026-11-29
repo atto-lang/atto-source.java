@@ -1,6 +1,7 @@
 // AttoLang alloc/deque: bounded, double-ended integer ring buffer.
 // No sentinel values: all signed int payloads are valid, including zero.
 // reserve() is explicit; push operations never allocate or suspend.
+use namespace atto.alloc;
 define module deque as
   pub define class Deque as
     let mut Array<int> data = new Array<int>();

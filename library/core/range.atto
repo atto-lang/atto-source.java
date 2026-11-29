@@ -1,6 +1,7 @@
 // Freestanding signed-i64 interval policy. No allocation, clocks, or host calls.
 // Half-open intervals [start,end) and inclusive intervals [start,end] are distinct.
 // Invalid/descending bounds are empty; no endpoint +/- 1 is required.
+use namespace atto.core;
 define module range as
   pub fnc is_empty(int start, int end_bound): bool {
     return start >= end_bound;

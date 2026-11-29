@@ -1,5 +1,6 @@
 // core/num (atto-source.java): freestanding checked/saturating i64 arithmetic.
 // Plain `+`/`-`/`*` are checked and trap; these helpers return values.
+use namespace atto.core;
 define module num as
   pub fnc max_value(): int { return 9223372036854775807; }
   pub fnc min_value(): int { return 0 - 9223372036854775807 - 1; }

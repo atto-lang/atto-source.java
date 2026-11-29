@@ -58,12 +58,18 @@ final class PinnedNamespaceFilePlan {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
+    /** Any app, library, CLI or legacy compiler manifest marks an ordinary package. */
+    private static boolean ordinaryManifest(Path d)throws IOException{
+        if(exists(d.resolve(OresProjectConfig.MANIFEST_NAME)))return true;
+        for(String name:OresProjectConfig.PACKAGE_MANIFEST_NAMES)if(exists(d.resolve(name)))return true;
+        return false;
+    }
     static PackageLayout loadIfPresent(Path submitted,Map<String,MixedSourceUnit> units,Map<String,Map<String,String>> resolutions)throws IOException{
         Path entry=submitted.toAbsolutePath().normalize();
         Path root=null;
         for(Path d=entry.getParent();d!=null;d=d.getParent()){
             boolean legacy=exists(d.resolve(MANIFEST));
-            boolean ordinary=exists(d.resolve(OresProjectConfig.MANIFEST_NAME))||exists(d.resolve(OresProjectConfig.ATTO_MANIFEST_NAME));
+            boolean ordinary=ordinaryManifest(d);
             if(legacy&&ordinary)throw deny("ambiguous project manifests");
             if(ordinary)return null;
             if(legacy){root=d;break;}
@@ -98,7 +104,7 @@ final class PinnedNamespaceFilePlan {
             !("../"+providerName+"/"+MANIFEST).equals(dep.getString("manifest"))||providerName.equals(consumerName))throw deny("sibling dependency required");
         Path provider=root.resolveSibling(providerName);
         // No competing project marker or symlink redirects in this profile.
-        if(exists(provider.resolve(OresProjectConfig.MANIFEST_NAME))||exists(provider.resolve(OresProjectConfig.ATTO_MANIFEST_NAME)))throw deny("ambiguous provider manifests");
+        if(ordinaryManifest(provider))throw deny("ambiguous provider manifests");
         String pm=read(provider.resolve(MANIFEST));
         if(!sha(pm).equals(dep.getString("manifest_sha256")))throw deny("manifest pin mismatch");
         var pv=manifest(pm);var pp=table(pv,"packages");

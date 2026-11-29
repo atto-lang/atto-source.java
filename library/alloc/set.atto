@@ -2,7 +2,7 @@
 // Explicit dense key domain [0, domain_size); no hashing, host collections,
 // fabricated generic Hash/Eq capabilities or uncontrolled resizing.
 // Owner-local Array<int> storage; no implicit Send/Sync or actor transfer.
-use namespace atto_alloc_set;
+use namespace atto.alloc;
 
 define pub class BoundedIntSet as
   let int domain;

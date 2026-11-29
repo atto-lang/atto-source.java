@@ -15,6 +15,17 @@ public final class Parser {
     public static final String IMPORTS_NAMESPACE = "$imports$";
     /** Marker for `use default namespace(n);`, resolved against the source path. */
     public static final String DERIVED_NAMESPACE_PREFIX = "$default$";
+    /**
+     * Header-mode markers (package manifests and namespace scopes v3). The
+     * parser has no source path, so it records the mode and
+     * {@code PackageLayout} resolves it to a tagged scope key:
+     * {@code use default namespace;} is the package-root named scope,
+     * {@code use file namespace;} is file-local (the same as no header) and
+     * {@code use folder namespace;} joins the exact containing folder.
+     */
+    public static final String ROOT_NAMESPACE_MARKER = "$root$";
+    public static final String FILE_NAMESPACE_MARKER = "$file$";
+    public static final String FOLDER_NAMESPACE_MARKER = "$folder$";
 
     public enum AttoCallableVersion { V1, V2 }
 
@@ -797,18 +808,34 @@ public final class Parser {
         String namespace = null;
         boolean useNamespaceHeader = isContextualIdentifier("use");
         boolean derivedNamespace = false;
+        String modeMarker = null;
         if (useNamespaceHeader) {
             advance();
             derivedNamespace = match(DEFAULT);
+            if (!derivedNamespace && isContextualIdentifier("file")) {
+                advance();
+                modeMarker = FILE_NAMESPACE_MARKER;
+            } else if (!derivedNamespace && isContextualIdentifier("folder")) {
+                advance();
+                modeMarker = FOLDER_NAMESPACE_MARKER;
+            }
             consume(NAMESPACE, "expected 'namespace' after file-root 'use'");
         }
-        if (derivedNamespace) {
-            // `use default namespace;` / `use default namespace(n);` derives
-            // the namespace from the last n folders of the package-relative
-            // source path. The parser has no path, so it records the depth and
-            // the compiler resolves it (DERIVED_NAMESPACE_PREFIX + n).
-            int depth = 1;
-            if (match(LPAREN)) {
+        if (modeMarker != null) {
+            namespace = modeMarker;
+            consume(SEMICOLON, "namespace declaration must end with ';'");
+        } else if (derivedNamespace && !check(LPAREN)) {
+            // Bare `use default namespace;` joins the package-root namespace.
+            namespace = ROOT_NAMESPACE_MARKER;
+            consume(SEMICOLON, "namespace declaration must end with ';'");
+        } else if (derivedNamespace) {
+            // `use default namespace(n);` derives the namespace from the last
+            // n folders of the package-relative source path. The parser has no
+            // path, so it records the depth and the compiler resolves it
+            // (DERIVED_NAMESPACE_PREFIX + n).
+            int depth;
+            {
+                consume(LPAREN, "expected '(' before namespace folder depth");
                 Token count = consume(INT, "expected a namespace folder depth from 1 to 32");
                 try {
                     depth = Integer.parseInt(count.lexeme());

@@ -2,6 +2,7 @@
 // Not a heap scanner: only a trusted allocator with authenticated receipts
 // may call record_allocation/record_release to obtain meaningful totals.
 // No atomicity or cross-actor sharing is implied; keep one exclusive owner.
+use namespace atto.alloc;
 define module stats as
   pub fnc fragmented_free_bytes(int free_bytes,
                                 int largest_free_extent): int {

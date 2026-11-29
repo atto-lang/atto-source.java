@@ -3,6 +3,7 @@
 // addressing with linear probing and tombstones. Capacity is explicit and
 // fixed: allocations finish in the constructor, so updates do not allocate.
 // Generic K/V + user Hash/Eq will follow compiler ownership/trait admission.
+use namespace atto.alloc;
 define module map as
   pub define class IntMap as
     let mut Array<int> keys = new Array<int>();

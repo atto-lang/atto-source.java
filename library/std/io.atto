@@ -1,4 +1,5 @@
 // std/io (atto-source.java): hosted standard output via the guest print imports.
+use namespace atto.std;
 define module io as
   pub fnc write_int(int value): void { stdio.print(value); return; }
   pub fnc write_str(string text): void { stdio.print(text); return; }

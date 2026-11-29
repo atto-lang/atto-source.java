@@ -2,6 +2,7 @@
 // Handles are logical metadata, NOT transferable authority or raw pointers.
 // This first version stores int values. Typed/owned payload storage requires
 // compiler-proven move/drop/borrow semantics before generalizing to Slab<T>.
+use namespace atto.alloc;
 define module slab as
   // Each slab creates a fresh reference-identity token. Public construction of
   // another token does not reveal or reproduce the private instance token.

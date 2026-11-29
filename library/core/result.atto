@@ -1,4 +1,5 @@
 // core/result (atto-source.java): helpers over the prelude Result<int,int>.
+use namespace atto.core;
 define module result as
   pub fnc is_ok(Result<int, int> subject): bool {
     match subject over

@@ -4,6 +4,7 @@
 // exposing or calling these helpers alone does not grant memory access.
 // A real Cell<T> implementation MUST enforce non-escaping scoped references,
 // actor ownership, synchronization, generation checks, and no awaits while held.
+use namespace atto.core;
 define module cell as
   pub fnc may_borrow_shared(int state): bool {
     return state >= 0 && state < 9223372036854775807;

@@ -3,7 +3,7 @@
 // must perform the actual destruction and acknowledge it after success, even
 // during throw/raise/panic/cancellation unwinds. Integer tickets are not
 // authenticated owner handles or deallocation capabilities.
-use namespace atto_alloc_drop;
+use namespace atto.alloc;
 
 define pub class DropStack as
   let int limit;

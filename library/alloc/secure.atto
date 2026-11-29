@@ -3,6 +3,7 @@
 // compilers/GC/JITs may copy, relocate or eliminate the backing writes.
 // The guaranteed secure-clear entry point below FAILS CLOSED until the
 // backend supplies a verified non-elidable, exclusive, complete-range wipe.
+use namespace atto.alloc;
 define module secure as
   pub fnc valid_byte(int value): bool {
     return value >= 0 && value <= 255;

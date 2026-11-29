@@ -1,5 +1,6 @@
 // alloc/arena (atto-source.java): deterministic bump placement over an explicit
 // (used, capacity) cursor. No hidden heap, no GC; reset frees everything.
+use namespace atto.alloc;
 import module mem from "atto.core/mem";
 define module arena as
   pub fnc place(int used, int capacity, int size, int align): Option<int> {

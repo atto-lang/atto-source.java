@@ -1,4 +1,5 @@
 // std/path, Windows variant. Import as "std/path"; '\' and '/' separate.
+use namespace atto.std;
 define module path as
   pub fnc separator_code(): int { return 92; }
   pub fnc list_separator_code(): int { return 59; }

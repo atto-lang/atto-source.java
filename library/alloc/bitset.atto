@@ -2,6 +2,7 @@
 // Words have 63 payload bits so every mask and word is a nonnegative int.
 // This Java-backend implementation avoids shift syntax unsupported by the
 // current Java lexer. All guest algorithms remain in AttoLang .atto source.
+use namespace atto.alloc;
 define module bitset as
   pub define class BitSet as
     let mut Array<int> words = new Array<int>();

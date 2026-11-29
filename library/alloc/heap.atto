@@ -3,6 +3,7 @@
 // allocation receipts, reverse-order Drop, deallocation and lifetime fencing.
 // The Budget class is owner-local accounting; its release counts are NOT
 // authority to free memory and MUST be derived from authenticated receipts.
+use namespace atto.alloc;
 define module heap as
   // All byte limits are inclusive. Subtraction avoids signed overflow.
   pub fnc can_reserve(int used, int pending, int request, int limit): bool {

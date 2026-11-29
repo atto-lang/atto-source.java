@@ -3,7 +3,7 @@
 // Real Arc<T> requires compiler-authenticated atomic CAS, deep frozen ownership,
 // exactly-once destructor/drop glue, control-block reclamation and domain checks.
 // Do not expose this mutable ledger as a shared or actor-transportable capability.
-use namespace atto_alloc_arc;
+use namespace atto.alloc;
 
 define pub class ArcLedger as
   let mut int strong = 1;

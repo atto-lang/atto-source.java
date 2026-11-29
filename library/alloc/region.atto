@@ -2,6 +2,7 @@
 // The runtime must authenticate owner, incarnation, lifetime loan, and task;
 // the compiler must enforce non-escape and exactly-once reverse Drop.
 // No runtime should free backing storage based on caller-supplied counters.
+use namespace atto.alloc;
 define module region as
   // Every counter comes from trusted native/compiled provenance.
   pub fnc quiescent(int turns, int loans, int continuations,

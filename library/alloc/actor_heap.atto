@@ -4,6 +4,7 @@
 // must bind this object to an actor incarnation, prevent cross-actor access,
 // run deterministic cleanup, and fence outstanding native loans/turns.
 // Handles are metadata scoped to the owning heap object, NOT authorization.
+use namespace atto.alloc;
 define module actor_heap as
   // Per-heap logical identity: numeric incarnations alone can collide.
   // This does not replace backend-authenticated actor and carrier identity.

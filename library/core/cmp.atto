@@ -1,4 +1,5 @@
 // core/cmp (atto-source.java): three-way comparison and ordering helpers.
+use namespace atto.core;
 define module cmp as
   pub fnc compare(int a, int b): int {
     if a < b then return 0 - 1; fi

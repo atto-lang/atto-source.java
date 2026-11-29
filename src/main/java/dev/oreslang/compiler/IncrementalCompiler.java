@@ -50,7 +50,8 @@ public final class IncrementalCompiler {
     // Both are immutable source-derived facts, never checked/borrow-authority.
     private record ParsedUnit(
             String sourceDigest, String abiDigest,
-            Ast.Program rawProgram, Ast.Program program) { }
+            Ast.Program rawProgram, Ast.Program program,
+            PackageLayout.ScopeKey scope, boolean cutoffSafe) { }
 
     public synchronized BuildResult compile(Map<String, String> sources) {
         return compile(sources, Map.of());
@@ -157,16 +158,23 @@ public final class IncrementalCompiler {
             } else {
                 final Ast.Program rawProgram;
                 final Ast.Program expandedProgram;
+                final PackageLayout.ScopeKey scope;
                 try {
-                    rawProgram = layout.withEffectiveNamespace(id, strictAtto
+                    Ast.Program headerProgram = strictAtto
                             ? Parser.parseStrictAtto(entry.getValue())
-                            : Parser.parse(entry.getValue()));
+                            : Parser.parse(entry.getValue());
+                    scope = layout.scopeOf(id, headerProgram.namespace());
+                    rawProgram = layout.withEffectiveNamespace(id, headerProgram);
                     expandedProgram = AnnotationExpander.expand(rawProgram);
                 } catch (IllegalArgumentException invalid) {
                     throw new SourceUnitDiagnosticException(id, "", "", invalid);
                 }
+                // The scope is part of the interface: moving a unit between
+                // file, folder and named scopes changes its owner identity.
                 unit = new ParsedUnit(
-                        sourceDigest, abiDigest(expandedProgram), rawProgram, expandedProgram);
+                        sourceDigest,
+                        digest(abiDigest(expandedProgram) + "scope=" + scope.label() + "\n"),
+                        rawProgram, expandedProgram, scope, cutoffSafe(expandedProgram));
                 reparsed.add(id);
             }
             stagedParsed.put(id, unit);
@@ -224,14 +232,24 @@ public final class IncrementalCompiler {
 
         LinkedHashSet<String> dirty = new LinkedHashSet<>();
         LinkedHashSet<String> abiChanged = new LinkedHashSet<>();
+        // Declared-interface changes only (no binding/unversioned churn):
+        // these are what shared-scope peers can observe.
+        LinkedHashSet<String> declaredInterfaceChanged = new LinkedHashSet<>();
         for (String id : normalized.keySet()) {
             CompiledUnit previous = sameLayout ? selectedCache.get(id) : null;
+            if (previous != null && !previous.scope().equals(stagedParsed.get(id).scope().label())) {
+                // A mode or name change re-keys the unit; never reuse it.
+                previous = null;
+            }
             boolean sourceChanged = previous == null || !previous.sourceDigest().equals(hashes.get(id));
             boolean depsChanged = previous == null || !previous.dependencies().equals(dependencies.get(id));
             boolean bindingsChanged = previous == null
                     || !resolvedBindings.get(id).equals(selectedBindingCache.get(id));
             if (sourceChanged || depsChanged || bindingsChanged || unversioned.contains(id)) {
                 dirty.add(id);
+            }
+            if (previous == null || !previous.abiDigest().equals(abiHashes.get(id))) {
+                declaredInterfaceChanged.add(id);
             }
             if (previous == null || !previous.abiDigest().equals(abiHashes.get(id))
                     || bindingsChanged || unversioned.contains(id)) {
@@ -242,10 +260,40 @@ public final class IncrementalCompiler {
         }
 
         /*
-         * ABI changes invalidate the full reverse-import closure. This remains
-         * conservative until the cross-unit linker tracks exactly which public
-         * imported symbols are re-exported by each dependent. Crucially,
-         * implementation-only source changes do not enter this queue.
+         * Shared scopes (named, package-root and folder namespaces) are one
+         * closed compilation scope: when a member's interface changes or the
+         * member set changes, every member re-checks. File scopes have one
+         * member, so this never widens a file-local edit.
+         */
+        Map<String, LinkedHashSet<String>> scopeMembers = new LinkedHashMap<>();
+        for (String id : normalized.keySet()) {
+            PackageLayout.ScopeKey scope = stagedParsed.get(id).scope();
+            if (scope.shared()) scopeMembers.computeIfAbsent(scope.qualified(), k -> new LinkedHashSet<>()).add(id);
+        }
+        if (sameLayout) {
+            Map<String, Set<String>> previousMembers = new LinkedHashMap<>();
+            for (CompiledUnit previous : selectedCache.values()) {
+                previousMembers.computeIfAbsent(previous.packageId() + "#" + previous.scope(),
+                        k -> new LinkedHashSet<>()).add(previous.unitId());
+            }
+            for (Map.Entry<String, LinkedHashSet<String>> scope : scopeMembers.entrySet()) {
+                boolean membershipChanged = !scope.getValue().equals(
+                        previousMembers.getOrDefault(scope.getKey(), Set.of()));
+                boolean interfaceChanged = scope.getValue().stream().anyMatch(declaredInterfaceChanged::contains);
+                if (membershipChanged || interfaceChanged) dirty.addAll(scope.getValue());
+                if (membershipChanged) abiChanged.addAll(scope.getValue());
+            }
+        }
+
+        /*
+         * Interface changes propagate to importers with an early cutoff: a
+         * re-checked dependent whose own public interface is spelled only in
+         * explicit, linker-portable types (see cutoffSafe) cannot expose the
+         * changed provider, so its importers are not re-checked. Any other
+         * dependent keeps the conservative full reverse closure until the
+         * cross-unit linker tracks exactly which imported symbols each
+         * dependent re-exports. Implementation-only source changes never
+         * enter this queue.
          */
         Map<String, Set<String>> reverse = reverseDependencies(dependencies);
         ArrayDeque<String> abiQueue = new ArrayDeque<>(abiChanged);
@@ -254,6 +302,7 @@ public final class IncrementalCompiler {
             String changed = abiQueue.removeFirst();
             for (String dependent : reverse.getOrDefault(changed, Set.of())) {
                 dirty.add(dependent);
+                if (stagedParsed.get(dependent).cutoffSafe()) continue;
                 if (abiAffected.add(dependent)) abiQueue.addLast(dependent);
             }
         }
@@ -312,7 +361,8 @@ public final class IncrementalCompiler {
                     abiHashes.get(id),
                     dependencies.get(id),
                     normalized.get(id),
-                    checked);
+                    checked,
+                    stagedParsed.get(id).scope().label());
             next.put(id, unit);
             rebuilt.add(id);
         }
@@ -802,6 +852,51 @@ public final class IncrementalCompiler {
         }
     }
 
+    /**
+     * True when importers of this unit can never observe its own imports
+     * through its public surface: no re-exports or module contracts, and
+     * every public declaration is a function whose parameter and return
+     * types are explicit and built from linker-portable builtins or the
+     * function's own generics. Classes, traits and other nominal surfaces
+     * stay conservative until nominal identities are linked.
+     */
+    static boolean cutoffSafe(Ast.Program program) {
+        if (!program.exports().isEmpty()) return false;
+        for (Ast.ModuleDecl module : program.modules()) {
+            if (!module.contracts().isEmpty()) return false;
+            for (Ast.Decl decl : module.declarations()) {
+                if (decl instanceof Ast.FunctionDecl fn) {
+                    if (fn.visibility() != Ast.Visibility.PUBLIC) continue;
+                    Set<String> generics = new java.util.HashSet<>();
+                    for (var spec : fn.genericSpecs()) generics.add(spec.name());
+                    if (!portable(fn.returnType(), generics)) return false;
+                    for (Ast.Param param : fn.parameters()) {
+                        if (!portable(param.type(), generics)) return false;
+                    }
+                    continue;
+                }
+                if (!privateDecl(decl)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean privateDecl(Ast.Decl decl) {
+        if (decl instanceof Ast.ClassDecl klass) return klass.visibility() != Ast.Visibility.PUBLIC;
+        // Unknown declaration kinds may carry public surface: stay conservative.
+        return false;
+    }
+
+    private static boolean portable(Ast.TypeRef ref, Set<String> generics) {
+        if (ref == null) return false;
+        if (ref.isStringLiteral()) return true;
+        if (!generics.contains(ref.name()) && !LINKABLE_CONTRACT_TYPES.contains(ref.name())) return false;
+        for (Ast.TypeRef argument : ref.arguments()) {
+            if (!portable(argument, generics)) return false;
+        }
+        return true;
+    }
+
     private static String abiDigest(Ast.Program program) {
         StringBuilder abi = new StringBuilder("ores-abi-v4\n");
         abi.append("namespace=").append(program.namespace() == null ? "" : program.namespace()).append('\n');
@@ -1200,6 +1295,11 @@ public final class IncrementalCompiler {
         }
     }
 
+    /**
+     * A checked unit. {@code scope} is the unit's scope label inside its
+     * package ({@link PackageLayout.ScopeKey#label()}): the dotted name for
+     * named scopes, {@code folder:<path>} or {@code file:<unit id>}.
+     */
     public record CompiledUnit(
             String unitId,
             String packageId,
@@ -1208,9 +1308,25 @@ public final class IncrementalCompiler {
             String abiDigest,
             Set<String> dependencies,
             String sourceText,
-            Ast.Program program) {
+            Ast.Program program,
+            String scope) {
         public CompiledUnit {
             dependencies = Set.copyOf(dependencies);
+            if (scope == null) scope = namespace != null ? namespace : "file:" + unitId;
+        }
+
+        /** Backward-compatible constructor: named scope, else file-local. */
+        public CompiledUnit(
+                String unitId,
+                String packageId,
+                String namespace,
+                String sourceDigest,
+                String abiDigest,
+                Set<String> dependencies,
+                String sourceText,
+                Ast.Program program) {
+            this(unitId, packageId, namespace, sourceDigest, abiDigest,
+                    dependencies, sourceText, program, null);
         }
     }
 
@@ -1221,14 +1337,14 @@ public final class IncrementalCompiler {
             List<List<String>> initializationGroups,
             Set<String> reparsedUnits) {
         /**
-         * Interface digest per (package, namespace): the member units' ABI
-         * digests in unit order. An importer of a namespace needs re-checking
-         * only when this digest changes.
+         * Interface digest per (package, scope): the member units' ABI
+         * digests in unit order, keyed {@code packageId#scope}. An importer of
+         * a namespace needs re-checking only when this digest changes.
          */
         public Map<String, String> namespaceInterfaces() {
             java.util.TreeMap<String, StringBuilder> grouped = new java.util.TreeMap<>();
             for (CompiledUnit unit : new java.util.TreeMap<>(units).values()) {
-                String key = unit.packageId() + "#" + (unit.namespace() == null ? "" : unit.namespace());
+                String key = unit.packageId() + "#" + unit.scope();
                 grouped.computeIfAbsent(key, ignored -> new StringBuilder())
                         .append(unit.unitId()).append('=').append(unit.abiDigest()).append('\n');
             }
@@ -1255,7 +1371,7 @@ public final class IncrementalCompiler {
             LinkedHashSet<String> out = new LinkedHashSet<>();
             for (String id : rebuiltUnits) {
                 CompiledUnit unit = units.get(id);
-                if (unit != null) out.add(unit.packageId() + "#" + (unit.namespace() == null ? "" : unit.namespace()));
+                if (unit != null) out.add(unit.packageId() + "#" + unit.scope());
             }
             return Set.copyOf(out);
         }

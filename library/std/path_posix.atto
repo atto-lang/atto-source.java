@@ -1,4 +1,5 @@
 // std/path, POSIX variant (Linux, macOS, BSD). Import as "std/path".
+use namespace atto.std;
 define module path as
   pub fnc separator_code(): int { return 47; }
   pub fnc list_separator_code(): int { return 58; }

@@ -2,7 +2,7 @@
 // SOURCE-LEVEL SLOT METADATA ONLY. The allocator owns the actual T payload,
 // proves that all borrows ended, destroys T, and scrubs storage before release.
 // Lease numbers are NOT authentication capabilities or cross-actor handles.
-use namespace atto_alloc_pool;
+use namespace atto.alloc;
 
 define pub class PoolLease as
   pub val int slot;

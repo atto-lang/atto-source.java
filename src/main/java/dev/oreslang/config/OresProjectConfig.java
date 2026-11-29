@@ -25,15 +25,68 @@ import java.util.Optional;
 /**
  * Project-level Oreslang compiler configuration.
  *
- * <p>The nearest .atto.pkg.toml or legacy .oreslangc.cfg.toml found by walking
- * upward from the source file (or current working directory) owns the project.
- * Two manifests in the same directory are ambiguous. Manifest paths are
+ * <p>The nearest package manifest found by walking upward from the source
+ * file (or current working directory) owns the project. A package root holds
+ * exactly one of:</p>
+ * <ul>
+ *   <li>{@code .atto.toml}: an app/project package (runnable, not importable);</li>
+ *   <li>{@code .atto.pkg.toml}: a library/sdk package (importable through its
+ *       pinned package interface);</li>
+ *   <li>{@code .atto.cli.toml}: a CLI tool package (runnable command, not
+ *       importable);</li>
+ *   <li>legacy {@code .oreslangc.cfg.toml} (migration only).</li>
+ * </ul>
+ * <p>Two manifests in the same directory are ambiguous. Manifest paths are
  * resolved relative to [project].root. Ambient ORESLANG_PATH entries are
  * process-relative and are searched after project-local roots.</p>
  */
 public final class OresProjectConfig {
     public static final String MANIFEST_NAME = ".oreslangc.cfg.toml";
     public static final String ATTO_MANIFEST_NAME = ".atto.pkg.toml";
+    /** App/project package manifest. */
+    public static final String APP_MANIFEST_NAME = ".atto.toml";
+    /** CLI tool package manifest. */
+    public static final String CLI_MANIFEST_NAME = ".atto.cli.toml";
+    /** Modern package manifests, in diagnostic order. */
+    public static final List<String> PACKAGE_MANIFEST_NAMES =
+            List.of(APP_MANIFEST_NAME, ATTO_MANIFEST_NAME, CLI_MANIFEST_NAME);
+
+    /**
+     * What a package root is for. Every kind is a package and owns its
+     * namespaces; only libraries publish an interface other packages import.
+     */
+    public enum PackageKind {
+        APP("app", APP_MANIFEST_NAME),
+        LIBRARY("library", ATTO_MANIFEST_NAME),
+        CLI("cli", CLI_MANIFEST_NAME),
+        /** Legacy {@code .oreslangc.cfg.toml}. */
+        LEGACY("legacy", MANIFEST_NAME),
+        /** No manifest: the start directory is an implicit app root. */
+        NONE("none", null);
+
+        private final String manifestValue;
+        private final String manifestName;
+
+        PackageKind(String manifestValue, String manifestName) {
+            this.manifestValue = manifestValue;
+            this.manifestName = manifestName;
+        }
+
+        public String manifestValue() { return manifestValue; }
+        public Optional<String> manifestName() { return Optional.ofNullable(manifestName); }
+        /** Whether other packages may import this package's interface. */
+        public boolean importable() { return this == LIBRARY || this == LEGACY; }
+        /** Whether this package builds a runnable entry point. */
+        public boolean runnable() { return this == APP || this == CLI || this == NONE || this == LEGACY; }
+
+        /** The kind a manifest file name declares, or empty for other files. */
+        public static Optional<PackageKind> ofManifestName(String fileName) {
+            for (PackageKind kind : values()) {
+                if (kind.manifestName != null && kind.manifestName.equals(fileName)) return Optional.of(kind);
+            }
+            return Optional.empty();
+        }
+    }
     public static final String ENV_ORESLANG_PATH = "ORESLANG_PATH";
     public static final String ENV_ORES_PATHS = "ORES_PATHS";
     public static final String ENV_ATTO_PATHS = "ATTO_PATHS";
@@ -111,18 +164,8 @@ public final class OresProjectConfig {
 
         Path searchFrom = directoryFor(start);
         for (Path cursor = searchFrom; cursor != null; cursor = cursor.getParent()) {
-            Path atto = cursor.resolve(ATTO_MANIFEST_NAME);
-            Path legacy = cursor.resolve(MANIFEST_NAME);
-            // Denied metadata must not be treated as a missing project.
-            boolean hasAtto = existsNoFollow(atto);
-            boolean hasLegacy = existsNoFollow(legacy);
-            if (hasAtto && hasLegacy) {
-                throw new IllegalArgumentException(
-                        "ambiguous AttoLang project manifests in " + cursor + ": "
-                                + ATTO_MANIFEST_NAME + " and " + MANIFEST_NAME);
-            }
-            if (hasAtto) return load(atto, environment);
-            if (hasLegacy) return load(legacy, environment);
+            Optional<Path> manifest = manifestIn(cursor);
+            if (manifest.isPresent()) return load(manifest.get(), environment);
         }
 
         Path root = searchFrom.toAbsolutePath().normalize();
@@ -137,6 +180,27 @@ public final class OresProjectConfig {
                 environment,
                 null,
                 LibraryProfile.STD);
+    }
+
+    /**
+     * The single package manifest in a directory, if any. More than one of
+     * {@code .atto.toml}, {@code .atto.pkg.toml}, {@code .atto.cli.toml} and
+     * the legacy manifest in one directory is ambiguous and fails closed.
+     */
+    public static Optional<Path> manifestIn(Path directory) throws IOException {
+        List<String> present = new java.util.ArrayList<>();
+        List<String> candidates = new java.util.ArrayList<>(PACKAGE_MANIFEST_NAMES);
+        candidates.add(MANIFEST_NAME);
+        for (String name : candidates) {
+            // Denied metadata must not be treated as a missing project.
+            if (existsNoFollow(directory.resolve(name))) present.add(name);
+        }
+        if (present.size() > 1) {
+            throw new IllegalArgumentException(
+                    "ambiguous AttoLang project manifests in " + directory + ": "
+                            + String.join(" and ", present));
+        }
+        return present.isEmpty() ? Optional.empty() : Optional.of(directory.resolve(present.getFirst()));
     }
 
     public static OresProjectConfig load(Path manifest, Map<String, String> environment) throws IOException {
@@ -164,16 +228,36 @@ public final class OresProjectConfig {
         // Accept that form only for the modern manifest name; the compiler's
         // explicit schema_version = "1" form remains valid. Never permit an
         // absent schema without a validated package identity.
-        if (schemaVersion == null
-                && ATTO_MANIFEST_NAME.equals(absoluteManifest.getFileName().toString())) {
+        PackageKind kind = PackageKind.ofManifestName(manifestName).orElseThrow(() ->
+                new IllegalArgumentException("not an AttoLang project manifest name: " + manifestName));
+        boolean modern = kind != PackageKind.LEGACY;
+        if (schemaVersion == null && modern) {
             String packageName = toml.getString("package.name");
             if (packageName == null || !packageName.matches("[a-z0-9][a-z0-9-]*")) {
                 throw new IllegalArgumentException(
-                        ATTO_MANIFEST_NAME + " requires schema_version = \"1\" or validated [package].name");
+                        manifestName + " requires schema_version = \"1\" or validated [package].name");
             }
         } else if (!SCHEMA_VERSION.equals(schemaVersion)) {
             throw new IllegalArgumentException(
                     manifestName + " requires schema_version = \"" + SCHEMA_VERSION + "\"");
+        }
+        // The file name is the package kind. An explicit [package].kind may
+        // restate it but never contradict it.
+        Object declaredKind = toml.get("package.kind");
+        if (declaredKind != null && (!modern || !kind.manifestValue().equals(declaredKind))) {
+            throw new IllegalArgumentException(
+                    manifestName + " declares a " + kind.manifestValue() + " package; [package].kind = "
+                            + declaredKind + " contradicts it");
+        }
+        Object cli = toml.get("cli");
+        if (cli != null) {
+            if (kind != PackageKind.CLI || !(cli instanceof TomlTable cliTable)) {
+                throw new IllegalArgumentException("[cli] is only valid as a table in " + CLI_MANIFEST_NAME);
+            }
+            Object command = cliTable.get("name");
+            if (command != null && (!(command instanceof String text) || !text.matches("[a-z0-9][a-z0-9-]*"))) {
+                throw new IllegalArgumentException("[cli].name must be a lowercase command name");
+            }
         }
 
         Object rawBuild = toml.get("build");
@@ -226,6 +310,12 @@ public final class OresProjectConfig {
     public List<Path> environmentPaths() { return environmentPaths; }
     public Optional<Path> mainEntrypoint() { return Optional.ofNullable(mainEntrypoint); }
     public LibraryProfile libraryProfile() { return libraryProfile; }
+
+    /** The package kind its manifest file name declares. */
+    public PackageKind packageKind() {
+        if (manifestPath == null) return PackageKind.NONE;
+        return PackageKind.ofManifestName(manifestPath.getFileName().toString()).orElse(PackageKind.LEGACY);
+    }
 
     /**
      * Java/Graal is hosted. A core build must fail before import traversal,

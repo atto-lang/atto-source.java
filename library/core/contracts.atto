@@ -1,6 +1,7 @@
 // Total predicates and explicit trappable contract failures.
 // Calls must be retained in optimized/JIT/AOT modes: these are not debug asserts.
 // Condition is a bool evaluated once by the ordinary argument-evaluation rules.
+use namespace atto.core;
 define module contracts as
   pub fnc check(bool condition): bool {
     return condition;

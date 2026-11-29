@@ -3,7 +3,7 @@
 // an authenticated control-block identity and increment a nonzero strong count
 // atomically, with generation/domain checks before publishing the strong owner.
 // No GC weak references or unchecked host-pointer fallback is authorized.
-use namespace atto_alloc_weak;
+use namespace atto.alloc;
 
 define pub class WeakKey as
   pub val int domain;

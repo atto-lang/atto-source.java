@@ -1,6 +1,7 @@
 // Canonical allocator-backed JSON ABI. These bodies are fail-closed stubs:
 // the JVM backend binds only the compiler-owned linked library identity.
 // No host Map, reflective constructor, or mutable reference is exposed.
+use namespace atto.alloc;
 pub define class JsonValue as
   pub constructor() {
     rt fail("JsonValue is opaque");

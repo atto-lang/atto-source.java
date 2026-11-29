@@ -17,7 +17,9 @@ final class IncrementalPackageLayoutIsolationTest {
     @Test void defaultBuildDoesNotInheritPackageLayout() {
         var compiler = new IncrementalCompiler();
         var packaged = compiler.compile(SOURCE, Map.of(), SHOP);
-        assertEquals("net.http", packaged.units().get(ID).namespace());
+        // A headerless unit is file-local even inside a package (scopes v3).
+        assertNull(packaged.units().get(ID).namespace());
+        assertEquals("file:" + ID, packaged.units().get(ID).scope());
         assertEquals("pkg:shop", packaged.units().get(ID).packageId());
         var standalone = compiler.compile(SOURCE);
         assertEquals(Set.of(ID), standalone.reparsedUnits());
