@@ -8403,7 +8403,8 @@ public final class Parser {
         throw error(peek(), "expected match pattern");
     }
 
-    private Ast.SwitchStmt parseSwitch(boolean procedural) {
+    private Ast.Stmt parseSwitch(boolean procedural) {
+        int switchToken = current;
         boolean delimited = check(PIPE);
         Ast.Expr subject = parseDelimitedSubject(false);
         boolean over = match(OVER) || matchContextualIdentifier("over");
@@ -8417,6 +8418,8 @@ public final class Parser {
         boolean sawDefault = false;
         Boolean colonStyle = null;
         java.util.Set<Long> integerLabels = new java.util.HashSet<>();
+        List<Ast.Expr> guards = new ArrayList<>();
+        boolean hasPredicate = false;
 
         while (!check(braced ? RBRACE : END) && !check(EOF)) {
             if (matchContextualKeyword("case")) {
@@ -8425,9 +8428,12 @@ public final class Parser {
                 do constants.add(parseExpression()); while (match(COMMA));
                 boolean colon = readSwitchBodyDelimiter(colonStyle, over, procedural || braced);
                 colonStyle = colon;
-                if (colon) {
-                    // Only checked integer literal labels in this initial profile.
-                    // Do not lower boolean predicates as equality to the subject.
+                Ast.Expr guard = null;
+                if (colon && constants.size() == 1 && colonSwitchComparison(constants.getFirst())) {
+                    guard = constants.getFirst();
+                    hasPredicate = true;
+                    constants = List.of();
+                } else if (colon) {
                     List<Ast.Expr> normalized = new ArrayList<>();
                     for (Ast.Expr label : constants) {
                         Long value = colonSwitchInteger(label);
@@ -8439,6 +8445,7 @@ public final class Parser {
                     constants = normalized;
                 }
                 cases.add(new Ast.SwitchCase(constants, colon ? parseColonSwitchBody() : parseBlock()));
+                guards.add(guard);
                 continue;
             }
             if (match(DEFAULT)) {
@@ -8454,7 +8461,38 @@ public final class Parser {
 
         consume(braced ? RBRACE : END, braced ? "expected '}' to close switch" : "expected 'end' to close switch");
         if (braced || delimited || Boolean.TRUE.equals(colonStyle)) match(SEMICOLON);
-        return new Ast.SwitchStmt(subject, cases, defaultBody);
+        if (!hasPredicate) return new Ast.SwitchStmt(subject, cases, defaultBody);
+        if (!sawDefault || integerLabels.isEmpty()) throw error(previous(),
+                "E_SWITCH_PREDICATE: requires an integer case and final default");
+        // A source-inaccessible scalar slot holds the once-evaluated subject.
+        // The existing checked lexical if chain preserves returns and
+        // initialization flow. Each grouped label shares exactly one body.
+        String slot = "$switch_subject_" + switchToken;
+        List<Ast.IfBranch> branches = new ArrayList<>();
+        for (int i = 0; i < cases.size(); i++) {
+            Ast.SwitchCase arm = cases.get(i);
+            Ast.Expr condition = guards.get(i);
+            if (condition == null) {
+                for (Ast.Expr label : arm.constants()) {
+                    Ast.Expr equal = new Ast.BinaryExpr("eq", new Ast.NameExpr(slot), label);
+                    condition = condition == null ? equal : new Ast.BinaryExpr("||", condition, equal);
+                }
+            }
+            branches.add(new Ast.IfBranch(condition, arm.body()));
+        }
+        return new Ast.BlockStmt(List.of(
+                new Ast.BindingStmt(Ast.BindingKind.VAL, Ast.TypeRef.simple("int"), slot, subject, false),
+                new Ast.IfStmt(branches, defaultBody)));
+    }
+
+    private static boolean colonSwitchComparison(Ast.Expr expr) {
+        return expr instanceof Ast.BinaryExpr binary
+                && java.util.Set.of("eq", "neq", "<", "<=", ">", ">=").contains(binary.operator())
+                && colonSwitchScalarOperand(binary.left()) && colonSwitchScalarOperand(binary.right());
+    }
+
+    private static boolean colonSwitchScalarOperand(Ast.Expr expr) {
+        return expr instanceof Ast.NameExpr || colonSwitchInteger(expr) != null;
     }
 
     private boolean readSwitchBodyDelimiter(Boolean previousStyle, boolean over, boolean imperative) {

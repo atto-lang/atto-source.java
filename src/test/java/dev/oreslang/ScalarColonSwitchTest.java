@@ -99,6 +99,48 @@ final class ScalarColonSwitchTest {
                     "fnc f(int v): int { do switch v over case 7: return 42; end; }"));
     }
 
+    @Test void orderedPredicatesAndGroupedLabelsExecuteWithEnclosingReturn() throws Exception {
+        String source = """
+                fnc subject(int v): int { stdio.stdout.write("S"); return v; }
+                fnc classify(int v): int {
+                    do switch subject(v) over
+                        case 7, 8: return 42;
+                        case v < 5: return 17;
+                        default: return 23;
+                    end;
+                }
+                fnc prior(int v): int {
+                    switch v over {
+                        case v >= 5: return 42;
+                        case 7, 8: return 0;
+                        default: return 23;
+                    }
+                }
+                pub routine main(): void {
+                    stdio.stdout.write(classify(7));
+                    stdio.stdout.write(classify(4));
+                    stdio.stdout.write(classify(5));
+                    stdio.stdout.write(prior(8));
+                }
+                """;
+        var program = OresCompiler.parseAndTypeCheckStrictAtto(source);
+        var out = new ByteArrayOutputStream();
+        String name = "scalar-colon-predicate.atto";
+        try (var lease = OresLanguage.openPrecheckedProgram(name, source, program);
+             Context context = Context.newBuilder(OresLanguage.ID)
+                     .allowAllAccess(false).out(out).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, source, name).build());
+        }
+        assertEquals("S42S17S2342", out.toString(StandardCharsets.UTF_8));
+        for (String bad : new String[] {
+            "case 7: return 42; case v < missing: return 0; default: return 0;",
+            "case 7: return 42; case v < 5: return true; default: return 0;",
+            "case 7: return 42; case v < true: return 0; default: return 0;",
+            "case 7: return 42; case v < 5, 8: return 0; default: return 0;"
+        }) assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(wrap(bad)), bad);
+    }
+
     @Test void malformedOrUnsupportedLabelsFailClosed() {
         for (String cases : new String[] {
                 "case 7, 7: return 42; default: return 0;",
