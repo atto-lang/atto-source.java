@@ -29,14 +29,17 @@ final class BangExceptionKeywordLexerTest {
     }
 
     @Test
-    void canonicalExceptionalStatementsFailClosedUntilTypedGuestUnwindExists() {
+    void canonicalExceptionalStatementsLowerToTypedGuestEffects() {
+        // defer-recover-unwind-v1: each bang form lowers to its typed guest effect
+        // operation (never a host exception); the type checker gates its payload.
         for (String keyword : List.of("throw!", "raise!", "panic!")) {
             String source = "fnc main():int { " + keyword + " new Error(); }";
-            RuntimeException rejected = assertThrows(RuntimeException.class,
-                    () -> Parser.parse(source));
-            assertTrue(rejected.getMessage().contains("typed exceptional effect"),
-                    keyword + " must not silently execute as a host exception: "
-                            + rejected.getMessage());
+            String effect = keyword.substring(0, keyword.length() - 1);
+            var body = ((dev.oreslang.ast.Ast.FunctionDecl) Parser.parse(source)
+                    .modules().getFirst().declarations().getFirst()).body();
+            var lowered = org.junit.jupiter.api.Assertions.assertInstanceOf(dev.oreslang.ast.Ast.ExprStmt.class, body.getFirst());
+            var operation = org.junit.jupiter.api.Assertions.assertInstanceOf(dev.oreslang.ast.Ast.RuntimeCallExpr.class, lowered.expression());
+            assertEquals(effect, operation.operation(), keyword);
         }
     }
 
@@ -90,6 +93,11 @@ final class BangExceptionKeywordLexerTest {
         };
         assertEquals(18, cases.length);
         for (String[] testCase : cases) {
+            if (testCase[0].startsWith("trap!parse") || testCase[0].startsWith("throw!Error")) {
+                var error = assertThrows(IllegalArgumentException.class, () -> new Lexer(testCase[0]).scan());
+                assertTrue(error.getMessage().contains("E_BANG_KEYWORD_WHITESPACE"), error::getMessage);
+                continue;
+            }
             List<String> actual = new Lexer(testCase[0]).scan().stream()
                 .filter(t -> t.type() == Token.Type.TRAP || t.type() == Token.Type.THROW
                     || t.type() == Token.Type.RAISE || t.type() == Token.Type.PANIC)
