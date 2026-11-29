@@ -173,4 +173,73 @@ final class ScalarColonSwitchTest {
         assertDoesNotThrow(() -> Parser.parseStrictAtto(
                 "fnc f(int v): int { switch v over case 7 -> { return 42; } default -> { return 0; } end }"));
     }
+
+    @Test void immutableMaskDerivedFromLiteralSnapshotAndExactLongCarrier() {
+        var labels = new java.util.ArrayList<dev.oreslang.ast.Ast.Expr>();
+        for (long n : new long[]{-64,-63,-32,-1,0,1,31,63})
+            labels.add(new dev.oreslang.ast.Ast.LiteralExpr(n));
+        var fake = new dev.oreslang.ast.ScalarSwitchMask.Plan(0,0,-1,-1);
+        var arm = new dev.oreslang.ast.Ast.SwitchCase(labels, java.util.List.of(), fake);
+        assertNotNull(arm.scalarMask());
+        assertNotEquals(fake, arm.scalarMask());
+        labels.clear();
+        assertEquals(8, arm.constants().size());
+        for (long n=-192; n<=192; n++) {
+            boolean expected=false;
+            for (var item: arm.constants()) {
+                var value = (Long)((dev.oreslang.ast.Ast.LiteralExpr)item).value();
+                if (value.longValue()==n) expected=true;
+            }
+            assertEquals(expected, arm.scalarMask().matches(n), Long.toString(n));
+        }
+        var mixed = new java.util.ArrayList<>(arm.constants());
+        mixed.set(0, new dev.oreslang.ast.Ast.LiteralExpr(1.0));
+        assertNull(new dev.oreslang.ast.Ast.SwitchCase(mixed, java.util.List.of()).scalarMask());
+    }
+
+    @Test void actualGuestDenseAndSparseSwitchesPreserveSignedMembership() throws Exception {
+        String source = """
+                fnc subject(int v): int { stdio.stdout.write("S"); return v; }
+                fnc dense(int v): int {
+                    do switch subject(v) over
+                        case -64, -63, -32, -1, 0, 1, 31, 63: return 42;
+                        default: return 17;
+                    end;
+                }
+                fnc high(int v): int {
+                    switch v over {
+                        case 9223372036854775680, 9223372036854775681,
+                             9223372036854775687, 9223372036854775711,
+                             9223372036854775743, 9223372036854775744,
+                             9223372036854775775, 9223372036854775807: return 42;
+                        default: return 17;
+                    }
+                }
+                fnc sparse(int v): int {
+                    switch v over {
+                        case -128, -64, 0, 64, 128, 256, 512, 1024: return 42;
+                        default: return 17;
+                    }
+                }
+                pub routine main(): void {
+                    stdio.stdout.write(dense(-64));
+                    stdio.stdout.write(dense(63));
+                    stdio.stdout.write(dense(64));
+                    stdio.stdout.write(dense(-65));
+                    stdio.stdout.write(high(9223372036854775807));
+                    stdio.stdout.write(high(9223372036854775552));
+                    stdio.stdout.write(sparse(1024));
+                    stdio.stdout.write(sparse(1025));
+                }
+                """;
+        var program = OresCompiler.parseAndTypeCheckStrictAtto(source);
+        var out = new ByteArrayOutputStream();
+        String name = "scalar-constant-mask.atto";
+        try (var lease = OresLanguage.openPrecheckedProgram(name, source, program);
+             Context context = Context.newBuilder(OresLanguage.ID)
+                     .allowAllAccess(false).out(out).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, source, name).build());
+        }
+        assertEquals("S42S42S17S1742174217", out.toString(StandardCharsets.UTF_8));
+    }
 }

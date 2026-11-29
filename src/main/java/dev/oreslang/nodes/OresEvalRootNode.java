@@ -3862,11 +3862,16 @@ public final class OresEvalRootNode extends RootNode {
                                 }
                                 Ast.SelectArm selected = null;
                                 for (Ast.SwitchCase arm : switched.cases()) {
-                                    boolean matchedCase = false;
-                                    for (Ast.Expr constant : arm.constants()) {
-                                        if (Objects.equals(subject, eval(constant, env))) {
-                                            matchedCase = true;
-                                            break;
+                                    boolean matchedCase;
+                                    if (subject instanceof Long integer && arm.scalarMask() != null) {
+                                        matchedCase = arm.scalarMask().matches(integer.longValue());
+                                    } else {
+                                        matchedCase = false;
+                                        for (Ast.Expr constant : arm.constants()) {
+                                            if (Objects.equals(subject, eval(constant, env))) {
+                                                matchedCase = true;
+                                                break;
+                                            }
                                         }
                                     }
                                     if (matchedCase) {
@@ -8433,11 +8438,16 @@ public final class OresEvalRootNode extends RootNode {
             if (stmt instanceof Ast.SwitchStmt switched) {
                 Object subject = eval(switched.subject(), env);
                 for (Ast.SwitchCase arm : switched.cases()) {
-                    boolean selected = false;
-                    for (Ast.Expr constant : arm.constants()) {
-                        if (valueEquals(subject, eval(constant, env))) {
-                            selected = true;
-                            break;
+                    boolean selected;
+                    if (subject instanceof Long integer && arm.scalarMask() != null) {
+                        selected = arm.scalarMask().matches(integer.longValue());
+                    } else {
+                        selected = false;
+                        for (Ast.Expr constant : arm.constants()) {
+                            if (valueEquals(subject, eval(constant, env))) {
+                                selected = true;
+                                break;
+                            }
                         }
                     }
                     if (selected) {
