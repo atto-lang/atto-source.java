@@ -45,14 +45,25 @@ final class DirectTupleNativeAotV1Test {
                 }
                 assert(atto_entry(NULL)==3);
                 assert(n==0);
+                // Positive control: ensure all five linker wrappers are live.
+                void *a=malloc(16); assert(a!=NULL);
+                void *b=realloc(a,32); assert(b!=NULL); free(b);
+                void *c=calloc(2,16); assert(c!=NULL); free(c);
+                void *d=aligned_alloc(16,32); assert(d!=NULL); free(d);
+                assert(n==7);
                 return 0;
             }
             """.formatted(status,status==0?expected:123456));
         for(String opt:List.of("-O0","-O2")){
-            run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","-c","guest.c","-o","guest.o"));
+            run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","-fstack-protector-strong","-c","guest.c","-o","guest.o"));
             Process nm=new ProcessBuilder("nm","-u","guest.o").directory(dir.toFile()).redirectErrorStream(true).start();
             String external=new String(nm.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
-            assertEquals(0,nm.waitFor());assertTrue(external.isBlank(),external);
+            assertEquals(0,nm.waitFor());
+            // Do not disable stack hardening to obtain an empty symbol table.
+            // Its failure-only handler is distinct from allocation or guest
+            // runtime dependencies; deny every other undefined symbol.
+            assertTrue(external.lines().filter(l->!l.isBlank())
+                .allMatch(l->l.strip().equals("U __stack_chk_fail")),external);
             run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","host.c","guest.o",
                 "-Wl,--wrap=malloc","-Wl,--wrap=calloc","-Wl,--wrap=realloc","-Wl,--wrap=aligned_alloc","-Wl,--wrap=free","-o","guest"));
             run(List.of("./guest"));
