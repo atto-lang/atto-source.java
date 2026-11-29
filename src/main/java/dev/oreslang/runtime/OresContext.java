@@ -46,6 +46,9 @@ public final class OresContext implements AutoCloseable {
     private final AsyncRuntime asyncRuntime;
     private final RuntimeGarbageCollector garbageCollector;
     private final AsyncNativeIo nativeIo = new AsyncNativeIo();
+    // Root-owned OS subprocesses, closed before native worker retirement.
+    private final NativeChildProcesses childProcesses = new NativeChildProcesses();
+    public NativeChildProcesses childProcesses() { return childProcesses; }
     // Host-provisioned at context creation; default is DENY with no service.
     private final WorkflowHostServiceRegistry workflowHostServices;
     public AsyncNativeIo nativeIo() { return nativeIo; }
@@ -203,12 +206,10 @@ public final class OresContext implements AutoCloseable {
         AsyncRuntime async = null;
         RuntimeGarbageCollector gc = null;
         try {
-            actors = new ActorRuntime(
+            actors = vm.createActorRuntime(
                     isolatePolicy,
                     ActorRuntime.DispatcherConfig.defaults(),
-                    this::executeActorTurn,
-                    vm::executeControl,
-                    vm::executePhysicalStop);
+                    this::executeActorTurn);
             // Trusted host opt-in only. Actor mail carries immutable metadata
             // independently of payload; no third-party exporter is installed.
             actors.configureTracePropagation(autoTrace.enabled());
@@ -232,9 +233,7 @@ public final class OresContext implements AutoCloseable {
             if (async != null) {
                 try { async.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             }
-            if (actors != null) {
-                try { actors.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
-            }
+            // VM owns the admitted actor runtime and retires it before CONTROL.
             try { vm.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             try { asyncStdio.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
@@ -252,6 +251,14 @@ public final class OresContext implements AutoCloseable {
     public PrintWriter output() { return output; }
     public AsyncStdioLogs asyncStdio() { return asyncStdio; }
     public OresVM vm() { return vm; }
+    /** Futures of `do task` detached tasks, joined after root main completes. */
+    private final java.util.List<OresFuture<?>> detachedTasks =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+    public void registerDetachedTask(Object task) {
+        if (task instanceof OresFuture<?> future) detachedTasks.add(future);
+    }
+
     public ActorRuntime actors() { return actors; }
     public SourceActorPubSub actorPubSub() { return actorPubSub; }
     public AsyncRuntime asyncRuntime() { return asyncRuntime; }
@@ -438,6 +445,10 @@ public final class OresContext implements AutoCloseable {
             }
         }
 
+        // Result publication can precede the outer TruffleContext.leave().
+        // The host entry must not report a successful root return until its
+        // physical carrier has retired. Never infer retirement from isDone().
+        var physicallyRetired = new java.util.concurrent.CountDownLatch(1);
         OresFuture<Object> task = vm.rootScheduler().start(new OresScheduler.Task<>() {
             private int pc;
 
@@ -480,7 +491,7 @@ public final class OresContext implements AutoCloseable {
                 throw new IllegalStateException(
                         "root main scheduler task resumed after terminal state");
             }
-        });
+        }, physicallyRetired::countDown);
         try {
             if (isolatedRootTurns != null) {
                 while (!task.isDone()) {
@@ -514,12 +525,44 @@ public final class OresContext implements AutoCloseable {
                     registration.detach();
                 }
             }
-            return task.join();
+            Object result = task.join();
+            // Detached `do task` work finishes before shutdown (failures stay isolated).
+            for (OresFuture<?> detached : java.util.List.copyOf(detachedTasks)) {
+                try { detached.join(); } catch (RuntimeException ignored) { }
+            }
+            if (physicallyRetired.getCount() != 0) {
+                if (location != null) {
+                    com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
+                            location, latch -> {
+                                if (!latch.await(5, TimeUnit.SECONDS))
+                                    throw new IllegalStateException(
+                                            "root main physical retirement incomplete");
+                            }, physicallyRetired);
+                } else {
+                    try {
+                        if (!physicallyRetired.await(5, TimeUnit.SECONDS))
+                            throw new IllegalStateException(
+                                    "root main physical retirement incomplete");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new java.util.concurrent.CancellationException(
+                                "root main physical retirement interrupted");
+                    }
+                }
+            }
+            return result;
         } finally {
             // On interrupted guest entry, revoke the root task rather than
             // leave an observer parked on an abandoned scheduler continuation.
             if (!task.isDone()) task.cancel(true);
         }
+    }
+
+    /** Linked CLI only: drain finite accepted actor mail while Truffle can
+     * still dispatch guest turns. General Context.close remains cancelling. */
+    public void drainLinkedExit(Node location) {
+        com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
+                location, ignored -> actors.drainLinkedExit(), this);
     }
 
     private void executeRootTurn(Runnable turn) {
@@ -633,6 +676,14 @@ public final class OresContext implements AutoCloseable {
         // Revoke workflow admission and drain callbacks before JNI teardown.
         // On timeout, retain the context rather than freeing live host state.
         try {
+            childProcesses.close();
+        } catch (RuntimeException incomplete) {
+            output.flush();
+            throw new IllegalStateException(
+                    "child OS process retirement incomplete; context quarantined",
+                    incomplete);
+        }
+        try {
             workflowHostServices.close();
         } catch (RuntimeException incomplete) {
             output.flush();
@@ -642,6 +693,7 @@ public final class OresContext implements AutoCloseable {
         }
         try {
             joinActorsAndNativeIo(actors, nativeIo);
+            vm.confirmOwnedActorRetirement(actors);
         } catch (RuntimeException incomplete) {
             // Physical retirement is incomplete: reject new output without
             // waiting for (or re-entering) the potentially blocked sink.
