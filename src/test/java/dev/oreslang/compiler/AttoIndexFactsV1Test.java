@@ -83,4 +83,42 @@ class AttoIndexFactsV1Test {
             assertTrue(out.contains("is not indexed"), out);
         }
     }
+
+    // Portable corpus independently authored for the LLVM declaration pilot.
+    // The same bytes, digest and declaration expectations are used in Rust.
+    @Test
+    void portableScalarDeclarationProjection() {
+        checkPortable("fnc choose(bool enabled, int first, int second): int {\n  if enabled {\n    return first;\n  }\n  return second;\n}\nfnc main(): int { return choose(true, 21, 42); }\n", "src/scalar_order.atto", "ecfc11313a22e6c23a2534de8a3eab295681968482455dd0f2f8b147b880030b",
+            new String[][] {
+                {"\"kind\":\"function\"", "\"id\":\"choose/3\"", "\"qname\":\"choose\"", "\"arity\":3", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"binding\"", "\"id\":\"choose/3#enabled@0\"", "\"fn\":\"choose/3\"", "\"name\":\"enabled\"", "\"type\":\"bool\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""},
+                {"\"kind\":\"binding\"", "\"id\":\"choose/3#first@0\"", "\"fn\":\"choose/3\"", "\"name\":\"first\"", "\"type\":\"int\"", "\"param_index\":1", "\"mutable\":false", "\"role\":\"param\""},
+                {"\"kind\":\"binding\"", "\"id\":\"choose/3#second@0\"", "\"fn\":\"choose/3\"", "\"name\":\"second\"", "\"type\":\"int\"", "\"param_index\":2", "\"mutable\":false", "\"role\":\"param\""}
+            });
+        checkPortable("fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n", "src/scalar_chain.atto", "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6",
+            new String[][] {
+                {"\"kind\":\"function\"", "\"id\":\"increment/1\"", "\"qname\":\"increment\"", "\"arity\":1", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"function\"", "\"id\":\"twice/1\"", "\"qname\":\"twice\"", "\"arity\":1", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"binding\"", "\"id\":\"increment/1#input@0\"", "\"fn\":\"increment/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""},
+                {"\"kind\":\"binding\"", "\"id\":\"twice/1#input@0\"", "\"fn\":\"twice/1\"", "\"name\":\"input\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""}
+            });
+    }
+
+    private static void checkPortable(String source, String unit, String digest, String[][] expected) {
+        String output = AttoIndexFactsV1.emit(source, unit, "portable-test");
+        String header = output.lines().findFirst().orElseThrow();
+        assertTrue(header.contains("\"source_sha256\":\"" + digest + "\""), header);
+        assertTrue(header.contains("\"unit\":\"" + unit + "\""), header);
+        assertTrue(header.contains("\"outcome\":\"accepted\""), header);
+        var declarations = output.lines().filter(line ->
+            line.contains("\"kind\":\"function\"") ||
+            (line.contains("\"kind\":\"binding\"") && line.contains("\"role\":\"param\""))).toList();
+        assertEquals(expected.length, declarations.size(), output);
+        for (String[] fields : expected) {
+            assertEquals(1L, declarations.stream().filter(line ->
+                java.util.Arrays.stream(fields).allMatch(line::contains)).count(), output);
+        }
+    }
 }
