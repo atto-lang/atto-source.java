@@ -3,6 +3,7 @@ package dev.oreslang.runtime;
 import dev.oreslang.OresLanguage;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.compiler.IncrementalCompiler;
+import dev.oreslang.compiler.PackageLayout;
 import dev.oreslang.compiler.SourceUnitDiagnosticException;
 import dev.oreslang.config.OresProjectConfig;
 import dev.oreslang.imports.ImportRules;
@@ -98,6 +99,48 @@ public final class LinkedProgramRunner {
         return validate(entryFile, System.getenv());
     }
 
+    /**
+     * Single-source check against compiler-owned libraries only: a source
+     * whose every import names a core/alloc/std unit is linked with those
+     * units' checked interfaces (no filesystem, project or package lookup).
+     * Returns null when any import needs project resolution, so callers keep
+     * their opaque single-unit behaviour.
+     */
+    public static Ast.Program checkAgainstCompilerLibraries(String source) {
+        Ast.Program program = Parser.parse(source);
+        if (program.imports().isEmpty()) return null;
+        String id = "@source/inline.atto";
+        LinkedHashMap<String, MixedSourceUnit> units = new LinkedHashMap<>();
+        LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
+        SourceAdmissionBudget budget = new SourceAdmissionBudget();
+        try {
+            for (Ast.ImportDecl imported : program.imports()) {
+                ImportRules.validate(imported);
+                String path = imported.path();
+                if (CoreLibrarySources.isLayeredLibraryImport(path)) {
+                    CoreLibrarySources.LibraryUnit library = CoreLibrarySources.libraryUnit(path);
+                    recordImportResolution(importResolutions, id, path, library.unitId());
+                    collectLayeredLibraryClosure(library, units, importResolutions, budget, 1);
+                } else if (CoreLibrarySources.isStdImport(path)) {
+                    recordImportResolution(importResolutions, id, path, CoreLibrarySources.unitId(path));
+                    collectStdImportClosure(path, units, importResolutions, budget, 1);
+                } else if (CoreLibrarySources.isOresCoreImport(path)) {
+                    recordImportResolution(importResolutions, id, path, CoreLibrarySources.oresCoreUnitId(path));
+                    collectOresCoreImportClosure(path, units, importResolutions, budget, 1);
+                } else {
+                    return null;
+                }
+            }
+        } catch (IOException unreadable) {
+            throw new java.io.UncheckedIOException(unreadable);
+        }
+        LinkedHashMap<String, String> sources = new LinkedHashMap<>();
+        sources.put(id, source);
+        sources.putAll(oresSources(units));
+        IncrementalCompiler.BuildResult build = new IncrementalCompiler().compile(sources, importResolutions);
+        return build.units().get(id).program();
+    }
+
     public static IncrementalCompiler.BuildResult validate(
             Path entryFile,
             Map<String, String> environment) throws IOException {
@@ -112,12 +155,17 @@ public final class LinkedProgramRunner {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
-        OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
-        projectConfig.requireStdJavaBackend();
         LinkedHashMap<String, MixedSourceUnit> units = new LinkedHashMap<>();
         LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
-        collectImportClosure(entry, units, projectConfig, importResolutions,
-                new SourceAdmissionBudget(), 0);
+        // The v2 legacy manifest is an explicit closed scalar namespace
+        // profile. Use the same compiler and policy-controlled runner below.
+        PackageLayout pinnedLayout= PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
+        if (pinnedLayout == null) {
+            OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
+            projectConfig.requireStdJavaBackend();
+            collectImportClosure(entry, units, projectConfig, importResolutions,
+                    new SourceAdmissionBudget(), 0);
+        }
         ensureJavaEntryContainsOres(entry, units);
 
         if (policy != null) {
@@ -133,7 +181,7 @@ public final class LinkedProgramRunner {
 
         Map<String, String> sources = oresSources(units);
         IncrementalCompiler.BuildResult build =
-                new IncrementalCompiler().compile(sources, importResolutions);
+                new IncrementalCompiler().compile(sources, importResolutions, pinnedLayout == null ? PackageLayout.NONE : pinnedLayout);
         Map<String, Ast.Program> programs = parsePrograms(sources);
         if (policy != null) {
             for (Ast.Program program : programs.values()) {
@@ -280,12 +328,17 @@ public final class LinkedProgramRunner {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
-        OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
-        projectConfig.requireStdJavaBackend();
         LinkedHashMap<String, MixedSourceUnit> units = new LinkedHashMap<>();
         LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
-        collectImportClosure(entry, units, projectConfig, importResolutions,
-                new SourceAdmissionBudget(), 0);
+        // The v2 legacy manifest is an explicit closed scalar namespace
+        // profile. Use the same compiler and policy-controlled runner below.
+        PackageLayout pinnedLayout= PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
+        if (pinnedLayout == null) {
+            OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
+            projectConfig.requireStdJavaBackend();
+            collectImportClosure(entry, units, projectConfig, importResolutions,
+                    new SourceAdmissionBudget(), 0);
+        }
         ensureJavaEntryContainsOres(entry, units);
         boolean hasJavaSource = units.values().stream().anyMatch(MixedSourceUnit::hasJavaSource);
         if (hasJavaSource) {
@@ -299,7 +352,7 @@ public final class LinkedProgramRunner {
 
         Map<String, String> sources = oresSources(units);
         IncrementalCompiler.BuildResult build =
-                new IncrementalCompiler().compile(sources, importResolutions);
+                new IncrementalCompiler().compile(sources, importResolutions, pinnedLayout == null ? PackageLayout.NONE : pinnedLayout);
         Map<String, Ast.Program> programs = parsePrograms(sources);
         int exitStatus = 0;
         String entryId = unitId(entry);
