@@ -170,6 +170,10 @@ public final class TypeChecker {
     /** Identity-indexed call proofs, published only on successful type checking. */
     private final IdentityHashMap<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans =
             new IdentityHashMap<>();
+    // Source width evidence is bound to the actual checked call identity.
+    // Only fresh, exact, nongeneric ordinary class receivers qualify here.
+    private final IdentityHashMap<Ast.CallExpr, String> checkedFreshMethodWidths =
+            new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -6589,6 +6593,27 @@ public final class TypeChecker {
                                 && CheckedDispatchPlansV1.fixedSourceArity(call)) {
                             recordCheckedDispatch(call, AotDispatchPlannerV1.CallKind.INSTANCE_METHOD,
                                     method.name(), methodArity, null, klass, method);
+                            // A direct new of this concrete class cannot select a
+                            // subclass override; no erased receiver or speculative
+                            // name lookup is used. Inherited, generic, actor, and
+                            // effectful calls keep their conservative width gate.
+                            if (strictAttoEquality && member.receiver() instanceof Ast.NewExpr fresh
+                                    && findClass(fresh.type().name()) == klass
+                                    && !fresh.type().inferArguments() && fresh.type().arguments().isEmpty()
+                                    && owner == klass && klass.actorKind() == Ast.ActorKind.NONE
+                                    && !method.isAbstract() && !method.async() && !method.suspends()
+                                    && method.effects().isEmpty()
+                                    && !method.returnType().isBorrow()
+                                    && method.returnType().arguments().isEmpty()
+                                    && !method.returnType().inferArguments()
+                                    && Set.of("int","i8","i16","i32","i64","u8","u16","u32","u64","uint",
+                                            "float","f32","f64").contains(method.returnType().name())) {
+                                String width = method.returnType().name();
+                                String previous = checkedFreshMethodWidths.putIfAbsent(call, width);
+                                if (previous != null && !previous.equals(width)) {
+                                    throw new IllegalStateException("checked fresh method width changed");
+                                }
+                            }
                         }
                         return result;
                     }
@@ -12963,6 +12988,9 @@ public final class TypeChecker {
             String left = strictNumericSource(arithmetic.left(), env);
             String right = strictNumericSource(arithmetic.right(), env);
             return left != null && left.equals(right) ? left : null;
+        }
+        if (expr instanceof Ast.CallExpr memberCall && checkedFreshMethodWidths.containsKey(memberCall)) {
+            return checkedFreshMethodWidths.get(memberCall);
         }
         if (expr instanceof Ast.CallExpr call && call.callee() instanceof Ast.NameExpr fn) {
             // An in-scope callable binding shadows any same-named module function.

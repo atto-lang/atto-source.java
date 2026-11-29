@@ -1927,7 +1927,12 @@ public final class Parser {
         }
         CallableStructural structural = normalizeCallableStructural(annotations, modifiers.structural);
         annotations = structural.annotations();
-        Ast.TypeRef prefixReturnType = parseReturnFirstTypeIfPresent();
+        // Wrapped return type syntax is ordinary free-callable only until actor lifecycle lookahead supports it.
+        boolean angleReturn = check(LT);
+        if (angleReturn && actorKind != Ast.ActorKind.NONE) {
+            throw error(peek(), "angle-bracket return types are not yet admitted in actor callables");
+        }
+        Ast.TypeRef prefixReturnType = parseReturnFirstTypeIfPresent(actorKind == Ast.ActorKind.NONE);
         String name = consumeCallableName("expected callable name");
         List<Ast.GenericParameter> specs = parseGenericParameterSpecs();
         List<String> generics = specs.stream().map(Ast.GenericParameter::name).toList();
