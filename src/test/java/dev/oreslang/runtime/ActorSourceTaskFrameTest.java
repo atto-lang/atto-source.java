@@ -265,7 +265,7 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<OresFuture<Integer>> result = new AtomicReference<>();
             AtomicInteger turns = new AtomicInteger();
 
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
                 arena.set(ActorRuntime.currentActorFrameArena());
                 result.set(runtime.startActorTask(resume -> {
@@ -277,6 +277,19 @@ final class ActorSourceTaskFrameTest {
                         chainRef.set(chain);
                         identityBefore.set(OresScheduler.currentExecutionContext());
                         dispatchBefore.set(OresScheduler.currentDispatchId());
+                        int bytesBefore = arena.get().usedBytes();
+                        int framesBefore = arena.get().liveFrames();
+                        assertThrows(IllegalArgumentException.class,
+                                () -> chain.pushFrame(100, 7, Integer.MAX_VALUE, Integer.MAX_VALUE));
+                        assertThrows(IllegalArgumentException.class,
+                                () -> chain.pushFrame(100, 7, Integer.MAX_VALUE, 1));
+                        assertThrows(IllegalArgumentException.class,
+                                () -> chain.pushFrame(100, 7, 4096, 1));
+                        assertEquals(bytesBefore, arena.get().usedBytes());
+                        assertEquals(framesBefore, arena.get().liveFrames());
+                        assertEquals(0, chain.depth());
+                        assertFalse(arena.get().isPoisoned(),
+                                "invalid layout must fail before arena mutation");
                         chain.pushFrame(100, 7, 1, 2);
                         chain.writeLocal(0, 41L);
                         chain.setProgramCounter(11);
