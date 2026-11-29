@@ -171,6 +171,8 @@ public final class AttoIndexFactsV1 {
             if (!scalar(a.type())) fn.gaps.add("non-scalar parameter");
             fn.declare(a.name(), typeName(a.type()), a.mutable(), "param", i);
         }
+        if (f.returnType() != null && !scalar(f.returnType()) && !"void".equals(typeName(f.returnType())))
+            fn.gaps.add("non-scalar return type");
         fn.scopes.push(new HashMap<>());
         stmts(fn, f.body());
         out.append("{\"kind\":\"function\",\"id\":").append(esc(fn.id)).append(",\"qname\":").append(esc(f.name()))
@@ -207,6 +209,8 @@ public final class AttoIndexFactsV1 {
                 String callee = expr(fn, b.initializer());
                 String type = b.declaredType() != null ? typeName(b.declaredType())
                     : b.inferredTypeName() != null ? b.inferredTypeName() : typeOf(fn, b.initializer());
+                if (!Set.of("int", "bool").contains(type) || (b.declaredType() != null && !scalar(b.declaredType())))
+                    fn.gaps.add("non-scalar or unknown local type");
                 String key = fn.declare(b.name(), type, b.kind() == Ast.BindingKind.LET, "local", null);
                 fn.ref(key, true);
                 assignFlows(fn, key, b.initializer(), reads, callee);
@@ -266,11 +270,11 @@ public final class AttoIndexFactsV1 {
      */
     private String typeOf(Fn fn, Ast.Expr e) {
         switch (e) {
-            case Ast.LiteralExpr l -> { return l.value() instanceof Boolean ? "bool" : l.value() instanceof Number ? "int" : "?"; }
+            case Ast.LiteralExpr l -> { return l.value() instanceof Boolean ? "bool" : (l.value() instanceof Byte || l.value() instanceof Short || l.value() instanceof Integer || l.value() instanceof Long) ? "int" : "?"; }
             case Ast.NameExpr n -> { String k = fn.lookup(n.name()); return k == null ? "?" : fn.types.getOrDefault(k, "?"); }
             case Ast.UnaryExpr u -> { return u.operator().equals("!") || u.operator().equals("not") ? "bool" : typeOf(fn, u.operand()); }
             case Ast.BinaryExpr b -> { return BOOL_OPS.contains(b.operator()) ? "bool" : typeOf(fn, b.left()); }
-            case Ast.CallExpr c when c.callee() instanceof Ast.NameExpr n && functionReturns.containsKey(n.name()) -> {
+            case Ast.CallExpr c when c.callee() instanceof Ast.NameExpr n && directLocalCall(fn, c, n) -> {
                 return functionReturns.get(n.name());
             }
             default -> { return "?"; }
@@ -305,13 +309,19 @@ public final class AttoIndexFactsV1 {
     /** Record refs and calls inside {@code e}; returns the callee key if {@code e} itself is a resolved call. */
     private String expr(Fn fn, Ast.Expr e) {
         switch (e) {
-            case Ast.NameExpr n -> { String k = fn.lookup(n.name()); if (k != null) fn.ref(k, false); return null; }
-            case Ast.LiteralExpr l -> { return null; }
+            case Ast.NameExpr n -> { String k = fn.lookup(n.name()); if (k != null) fn.ref(k, false); else fn.gaps.add("unresolved non-local read"); return null; }
+            case Ast.LiteralExpr l -> { if ("?".equals(typeOf(fn, l))) fn.gaps.add("non-scalar literal"); return null; }
             case Ast.BinaryExpr b -> { expr(fn, b.left()); expr(fn, b.right()); return null; }
             case Ast.UnaryExpr u -> { expr(fn, u.operand()); return null; }
             case Ast.CallExpr c -> { return call(fn, c); }
             default -> { fn.gaps.add("expression " + e.getClass().getSimpleName() + " is not indexed"); return null; }
         }
+    }
+
+    private boolean directLocalCall(Fn fn, Ast.CallExpr c, Ast.NameExpr n) {
+        return c.origin() == Ast.CallOrigin.DIRECT && !c.typeArgumentsPresent()
+            && functionKeys.containsKey(n.name()) && functionParams.get(n.name()).size() == c.arguments().size()
+            && fn.lookup(n.name()) == null;
     }
 
     private String call(Fn fn, Ast.CallExpr c) {
@@ -321,10 +331,9 @@ public final class AttoIndexFactsV1 {
             fn.gaps.add("non-direct or generic call");
             return null;
         }
-        if (c.callee() instanceof Ast.NameExpr n && functionKeys.containsKey(n.name())
-                && functionParams.get(n.name()).size() == c.arguments().size() && fn.lookup(n.name()) == null) {
+        if (c.callee() instanceof Ast.NameExpr n && directLocalCall(fn, c, n)) {
             callee = functionKeys.get(n.name());
-        } else if (c.callee() instanceof Ast.MemberExpr m && m.receiver() instanceof Ast.NameExpr r && r.name().equals("stdio")) {
+        } else if (c.callee() instanceof Ast.MemberExpr m && m.receiver() instanceof Ast.NameExpr r && r.name().equals("stdio") && fn.lookup(r.name()) == null) {
             callee = "builtin:stdio." + m.member();
             kind = "builtin";
         } else {
