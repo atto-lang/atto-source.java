@@ -24,10 +24,10 @@ final class NominalFieldTransferProofTest {
         reject("fnc bad(): int { let original = new Parcel(); val alias = original.child; return alias.number; }");
     }
     @Test void returnedFieldCannotManufactureAnOwner() {
-        reject("fnc bad(Parcel original): Leaf { return original.child; }");
+        reject("fnc bad(take! Parcel original): Leaf { return original.child; }");
     }
     @Test void ownedArgumentCannotManufactureAnOwner() {
-        reject("fnc bad(Parcel original): int { return consume(original.child); }");
+        reject("fnc bad(take! Parcel original): int { return consume(take! original.child); }");
     }
     @Test void scalarReadAndWholeOwnerTransferRemainLegal() {
         assertDoesNotThrow(() -> OwnershipChecker.check(Parser.parse(TYPES
