@@ -122,8 +122,17 @@ public final class AttoIndexFactsV1 {
         return true;
     }
 
+    /** Result of the checked producer: status is not inferred by searching JSON text. */
+    public record Emission(String facts, boolean accepted) {
+        public int exitStatus() { return accepted ? 0 : 1; }
+    }
+
     /** Emit facts JSONL for one source unit. */
     public static String emit(String source, String unit, String compilerVersion) {
+        return emitResult(source, unit, compilerVersion).facts();
+    }
+
+    public static Emission emitResult(String source, String unit, String compilerVersion) {
         if (!validUnitPath(unit)) throw new IllegalArgumentException("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path");
         StringBuilder out = new StringBuilder();
         Ast.Program p;
@@ -138,9 +147,9 @@ public final class AttoIndexFactsV1 {
             .append(",\"diagnostic\":").append(rejected == null ? "null"
                 : "{\"code\":\"E_JAVA_CHECK\",\"message\":" + esc(rejected.length() > 300 ? rejected.substring(0, 300) : rejected) + ",\"line\":0,\"col\":0}")
             .append(",\"precision\":\"none\",\"lines\":").append(lines).append("}\n");
-        if (p == null) return out.toString();
+        if (p == null) return new Emission(out.toString(), false);
         new AttoIndexFactsV1().program(p, out);
-        return out.toString();
+        return new Emission(out.toString(), true);
     }
 
     private void program(Ast.Program p, StringBuilder out) {
