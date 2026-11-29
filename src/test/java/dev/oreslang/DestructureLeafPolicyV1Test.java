@@ -22,7 +22,9 @@ final class DestructureLeafPolicyV1Test {
         assertDoesNotThrow(() -> Parser.parseStrictAtto(source("const [a, mut b, c] = [1,2,3];")));
         assertDoesNotThrow(() -> Parser.parseStrictAtto(source("[const a, let mut b, val c] = [1,2,3];")));
         assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(source("[const a, b, val c] = [1,2,3];")));
-        assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(source("const [a,val mut b,c] = [1,2,3];")));
+        // Owner ruling 2026-11-20: `val` is `const mut`, so `val mut` adds nothing and
+        // compiles (with a warning) to the same leaf as `val`.
+        assertDoesNotThrow(() -> Parser.parseStrictAtto(source("const [a,val mut b,c] = [1,2,3];")));
         assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(source("const [a,a] = [1,2];")));
     }
     @Test void recursiveHeaderPreservesKindsAndPolicies() {
@@ -52,9 +54,11 @@ final class DestructureLeafPolicyV1Test {
         for (String header : new String[]{
                 "[const a,b,val c] as r", "const [a,a] as r",
                 "const ([a] as x,{b} as x) as r", "const [a,b] as a",
-                "const [a,val mut b] as r", "const (a,b] as r",
+                "const (a,b] as r",
                 "const [a,b] as r garbage", "const [borrow! a] as r"})
             assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictLocalCaptureHeader(header), header);
+        // `val mut` is accepted as `val` (owner ruling 2026-11-20).
+        assertDoesNotThrow(() -> Parser.parseStrictLocalCaptureHeader("const [a,val mut b] as r"));
         String deep = "const " + "[".repeat(70) + "a" + "]".repeat(70) + " as r";
         var failure = assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictLocalCaptureHeader(deep));
         assertTrue(failure.getMessage().contains("E_DESTRUCTURE_LIMIT"),failure::getMessage);

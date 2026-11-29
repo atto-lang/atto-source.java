@@ -57,6 +57,27 @@ final class ActorCapabilityIsolationTest {
     }
 
     @Test
+    void namedCallOperandsRetainCapabilityChecks() {
+        Ast.Program allowed = Parser.parse("""
+                fnc identity(int n): int { return n; }
+                pub fnc main(): int { return identity(n: 42); }
+                """);
+        assertDoesNotThrow(() -> CapabilityChecker.check(allowed, IsolatePolicy.developer()));
+        Ast.Program denied = Parser.parse("""
+                fnc sink(int n): void { return; }
+                define actor Worker as
+                  receive(ActorMail<String> mail): void {
+                    sink(n: std.process.exit(0));
+                    return;
+                  }
+                end
+                """);
+        SecurityException failure = assertThrows(SecurityException.class,
+                () -> CapabilityChecker.check(denied, IsolatePolicy.developer()));
+        assertTrue(failure.getMessage().contains("PROCESS_EXIT"), failure.getMessage());
+    }
+
+    @Test
     void trapChecksOperandUnderUnchangedCapabilityPolicy() {
         for (String spelling : new String[] {"trap", "trap!"}) {
             Ast.Program permitted = Parser.parse("""
