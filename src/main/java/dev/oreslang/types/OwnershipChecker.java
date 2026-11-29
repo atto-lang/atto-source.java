@@ -2116,6 +2116,9 @@ public final class OwnershipChecker {
                         throw error(E_MOVE_UNPROVEN, "rt take of projected move-only collection data requires invalidation proof");
                     }
                     Ast.Expr transferPlace = unwrappedMoveProjection(argument);
+                    if (transferPlace instanceof Ast.BinaryExpr || transferPlace instanceof Ast.UnaryExpr) {
+                        throw error(E_MOVE_UNPROVEN, "E_TAKE_UNTRACKED_PLACE: rt take of a computed value requires a tracked owned binding; materialize it first");
+                    }
                     if (transferPlace instanceof Ast.IndexExpr) {
                         throw error(E_MOVE_UNPROVEN, "rt take cannot move an indexed projection without an invalidation ledger; move the containing owner");
                     }
@@ -2192,6 +2195,9 @@ public final class OwnershipChecker {
                     }
                     ValueInfo copied = null;
                     if (source.kind == ValueKind.COPY) {
+                        if (!isCopyType(source.type)) {
+                            throw error(E_COPY_FORBIDDEN, "rt copy requires a statically resolved Copy type");
+                        }
                         copied = source;
                     } else if (runtime.operation().equals("copy!!")) {
                         throw error(E_COPY_GRAPH_UNPROVEN, "copy!! requires a proven independent value");

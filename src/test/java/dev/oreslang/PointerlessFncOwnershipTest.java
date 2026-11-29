@@ -549,6 +549,72 @@ final class PointerlessFncOwnershipTest {
         assertEquals("startstartstart", output);
     }
 
+    @Test
+    void rtCopyRejectsUnresolvedComputedResultRatherThanCopyPlaceholder() {
+        // The standalone ownership checker deliberately assigns a permissive
+        // placeholder to unknown names. Arithmetic must not upgrade an
+        // unknown result into compiler-proven Copy.
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
+                fnc invalid(): void {
+                  val duplicate = rt copy (unknown_value + 1);
+                  return;
+                }
+                """));
+        var rejected = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.OwnershipChecker.check(parsed));
+        assertTrue(rejected.getMessage().contains("statically resolved Copy type"),
+                rejected.getMessage());
+    }
+
+    @Test
+    void rtCopyPreservesResolvedArithmeticAndBooleanScalarValues() {
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
+                fnc valid(): int {
+                  val int number = rt copy (7 + 5);
+                  val bool condition = rt copy (number > 3);
+                  if condition; then return number; fi
+                  return 0;
+                }
+                """));
+        assertDoesNotThrow(() -> TypeChecker.check(parsed));
+    }
+
+    @Test
+    void rtTakeComputedArithmeticRequiresTrackedSourcePlace() {
+        // Parsing must succeed before the ownership checker denies this
+        // explicit transfer. An arithmetic temporary must not silently
+        // claim to invalidate either still-live operand.
+        for (String operand : new String[] {"first + 1", "-first"}) {
+            var parsed = assertDoesNotThrow(() -> Parser.parse("""
+                    fnc invalid(): int {
+                      val int first = 41;
+                      val int moved = rt take (%s);
+                      return moved;
+                    }
+                    """.formatted(operand)));
+            var rejected = assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.types.OwnershipChecker.check(parsed));
+            assertTrue(rejected.getMessage().contains("E_TAKE_UNTRACKED_PLACE"),
+                    rejected.getMessage());
+        }
+    }
+
+    @Test
+    void rtTakeStillTransfersFreshConstructorOwnership() {
+        // A constructor result is a fresh owned temporary. It has no
+        // existing named source binding to invalidate.
+        assertDoesNotThrow(() -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
+                define class Box as
+                  pub let int value = 42;
+                end
+                fnc valid(): int {
+                  val Box owner = rt take new Box();
+                  return owner.value;
+                }
+                """)));
+    }
+
+
     private String run(String code) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder("ores")

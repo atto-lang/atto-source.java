@@ -31,6 +31,18 @@ final class CollectionOptionMigrationAdmissionTest {
     }
 
     @Test
+    void checkedCopyCannotBeUsedAsAnUntaggedInt() {
+        Ast.Program parsed = Parser.parse("""
+                pub fnc main(): int {
+                  let mut Array<int> values = new Array<int>();
+                  values.add(42);
+                  return values.get_copy(0);
+                }
+                """);
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+    }
+
+    @Test
     void checkedCopyIntIsTypedOptionButOtherElementsRemainUnadmitted() {
         // The new, restricted Copy<int> case is admitted in both compiler
         // passes. This is distinct from a borrowed get/ReadLoan.
