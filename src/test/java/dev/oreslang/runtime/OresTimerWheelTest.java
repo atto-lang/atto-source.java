@@ -262,6 +262,40 @@ final class OresTimerWheelTest {
     }
 
     @Test
+    void rejectedPollBuffersPreserveEveryPendingTimer() {
+        OresTimerWheel<Object> w = new OresTimerWheel<>(3, 3, 1, 0);
+        long first = w.arm(10, "first");
+        long second = w.arm(10, 42);
+        long third = w.arm(10, null);
+        assertThrows(IllegalArgumentException.class, () -> w.poll(10, 3, new long[2], new Object[3]));
+        assertThrows(IllegalArgumentException.class, () -> w.poll(10, 3, new long[3], new Object[2]));
+        assertThrows(IllegalArgumentException.class, () -> w.poll(10, 1, null, new Object[1]));
+        assertThrows(IllegalArgumentException.class, () -> w.poll(10, -1, null, null));
+        assertEquals(0, w.lastNowNanos());
+        assertEquals(3, w.size());
+        assertTrue(w.isLive(first) && w.isLive(second) && w.isLive(third));
+        long[] handles = {-1, -1, -1};
+        String[] incompatible = {"unchanged", "unchanged", "unchanged"};
+        assertThrows(ArrayStoreException.class, () -> w.poll(10, 3, handles, incompatible));
+        assertEquals(10, w.lastNowNanos());
+        assertArrayEquals(new long[]{-1, -1, -1}, handles);
+        assertArrayEquals(new String[]{"unchanged", "unchanged", "unchanged"}, incompatible);
+        assertEquals(3, w.size());
+        assertTrue(w.isLive(first) && w.isLive(second) && w.isLive(third));
+        assertEquals(0, w.poll(10, 0, null, null));
+        assertEquals(1, w.poll(10, 1, handles, incompatible));
+        assertEquals(first, handles[0]);
+        assertEquals("first", incompatible[0]);
+        Object[] values = new Object[2];
+        assertEquals(2, w.poll(10, 2, handles, values));
+        assertArrayEquals(new Object[]{42, null}, values);
+        assertEquals(second, handles[0]);
+        assertEquals(third, handles[1]);
+        assertEquals(0, w.size());
+        assertFalse(w.isLive(first) || w.isLive(second) || w.isLive(third));
+    }
+
+    @Test
     void capacityBoundsAndGrowth() {
         OresTimerWheel<Object> w = new OresTimerWheel<>(2, 5, MS, 0);
         for (int i = 0; i < 5; i++) assertNotEquals(0, w.arm(MS, i));
