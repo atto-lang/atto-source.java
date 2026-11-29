@@ -11178,11 +11178,56 @@ public final class Parser {
 
     private Ast.LambdaExpr parseZeroArityArrow(boolean inlinePipelineStage) {
         consume(ARROW, "expected '->'");
-        if (check(LBRACE)) {
-            return new Ast.LambdaExpr(List.of(), null, parseBlock(), false);
+        return parseLambdaBody(List.of(), false, inlinePipelineStage);
+    }
+
+    private boolean startsImperativeLambdaBody() {
+        return check(DO) && current + 1 < tokens.size()
+                && switch (tokens.get(current + 1).type()) {
+                    case MATCH, SWITCH, IF, IFNOT, UNLESS -> true;
+                    default -> false;
+                };
+    }
+
+    // A parenthesized result annotation is recognized only before a
+    // syntactically imperative do body. Ordinary grouped values and calls
+    // remain expression bodies, without speculative name resolution.
+    private boolean groupedResultBeforeImperativeBody() {
+        if (!check(LPAREN)) return false;
+        int depth = 0;
+        for (int i = current; i < tokens.size(); i++) {
+            Token.Type kind = tokens.get(i).type();
+            if (kind == LPAREN) depth++;
+            else if (kind == RPAREN && --depth == 0) {
+                if (i + 2 >= tokens.size() || tokens.get(i + 1).type() != DO) return false;
+                return switch (tokens.get(i + 2).type()) {
+                    case MATCH, SWITCH, IF, IFNOT, UNLESS -> true;
+                    default -> false;
+                };
+            }
         }
-        return new Ast.LambdaExpr(List.of(),
-                inlinePipelineStage ? parseConditional() : parseExpression(), null, false);
+        return false;
+    }
+
+    private Ast.LambdaExpr parseAnnotatedLambdaBody(List<Ast.Param> params,
+            boolean nonLexical, boolean inlinePipelineStage, Ast.TypeRef resultType) {
+        if (check(LBRACE)) {
+            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, resultType);
+        }
+        if (startsImperativeLambdaBody()) {
+            localTypeScopes.push(new java.util.HashSet<>());
+            boolean outerCommaBody = commaBodyMode;
+            commaBodyMode = false;
+            try {
+                return new Ast.LambdaExpr(params, null, List.of(parseStatement()), nonLexical, resultType);
+            } finally {
+                commaBodyMode = outerCommaBody;
+                localTypeScopes.pop();
+            }
+        }
+        return new Ast.LambdaExpr(params,
+                inlinePipelineStage ? parseConditional() : parseExpression(),
+                null, nonLexical, resultType);
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical) {
@@ -11276,6 +11321,20 @@ public final class Parser {
 
     private Ast.LambdaExpr parseLambdaBody(
             List<Ast.Param> params, boolean nonLexical, boolean inlinePipelineStage) {
+        if (match(LT)) {
+            Ast.TypeRef declared = parseTypeRef();
+            consume(GT, "expected '>' after lambda result type");
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
+        }
+        if (groupedResultBeforeImperativeBody()) {
+            consume(LPAREN, "expected '(' before lambda result type");
+            Ast.TypeRef declared = parseTypeRef();
+            consume(RPAREN, "expected ')' after lambda result type");
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
+        }
+        if (startsImperativeLambdaBody()) {
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
+        }
         // Immediate '{' denotes an inferred block. Preserve expression-bodied
         // lambdas, while recognizing an explicitly typed *braced* block:
         //   || -> void { cleanup(); }
