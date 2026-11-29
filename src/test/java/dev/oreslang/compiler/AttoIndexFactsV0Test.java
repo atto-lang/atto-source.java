@@ -3,7 +3,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class AttoIndexFactsV0Test {
     @Test void emitsDeterministicCheckedLineageAndCalls() throws Exception {
-        String source="fnc identity(int input) -> int { return input; }\nfnc main() -> int { const int raw = 42; const int renamed = identity(raw); return renamed; }";
+        String source="fnc identity(int input) -> int { return input; }\nfnc main() -> int { const int raw = 42; let int renamed = identity(raw); return renamed; }";
         String a=AttoIndexFactsV0.emit(source,"main.atto");
         assertEquals(a,AttoIndexFactsV0.emit(source,"main.atto"));
         assertTrue(a.contains("\"kind\":\"CALLS\""));
