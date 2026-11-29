@@ -85,15 +85,13 @@ public final class OresMain {
     }
 
     private static int runForExitStatus(String[] args) throws Exception {
-        if (args.length > 0 && (args[0].equals("--index-facts") || args[0].equals("--index-facts-v1"))) {
+        if (args.length > 0 && args[0].equals("--index-facts")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
                 throw new UsageException("usage: --index-facts source.atto workspace-unit-key");
             Path input = Path.of(args[1]);
             if (!Files.isRegularFile(input, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 throw new UsageException("index facts require a regular .atto source");
-            String source=readBoundedOresSource(input);
-            if(args[0].equals("--index-facts-v1")) System.out.print(dev.oreslang.compiler.AttoIndexFactsV0.emitV1(source,args[2]));
-            else System.out.println(dev.oreslang.compiler.AttoIndexFactsV0.emit(source,args[2]));
+            System.out.println(dev.oreslang.compiler.AttoIndexFactsV0.emit(readBoundedOresSource(input), args[2]));
             return 0;
         }
         if (args.length > 0 && (args[0].equals("--durable-counter-actor-v1") || args[0].equals("--durable-scalar-codec-v1"))) {

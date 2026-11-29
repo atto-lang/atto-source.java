@@ -39,14 +39,6 @@ public final class AttoIndexFactsV0 {
     /** Caller owns workspace identity and config fingerprint; output is one
      * protocol unit, not a complete delta or source freshness attestation. */
     public static String emit(String source,String unitKey) throws IOException {
-        return emitInternal(source,unitKey,false);
-    }
-    /** Canonical JSONL declaration/call projection; unknown locations are zero,
-     * not fabricated source positions. Every function is explicitly partial. */
-    public static String emitV1(String source,String unitKey) throws IOException {
-        return emitInternal(source,unitKey,true);
-    }
-    private static String emitInternal(String source,String unitKey,boolean v1) throws IOException {
         if(unitKey.isBlank() || unitKey.length()>512 || unitKey.indexOf(0)>=0)
             throw unsupported("invalid unit key");
         Ast.Program p=OresCompiler.parseAndTypeCheckStrictAtto(source);
@@ -102,7 +94,6 @@ public final class AttoIndexFactsV0 {
             }
             if(!returned)throw unsupported("missing return");
         }
-        if(v1) return canonicalProjection(source,unitKey,calls,edges);
         StringWriter out=new StringWriter();
         try(var g=new JsonFactory().createGenerator(out)){
             g.writeStartObject();g.writeStringField("id",unit);
@@ -115,48 +106,6 @@ public final class AttoIndexFactsV0 {
             g.writeEndArray();g.writeEndObject();
         }
         return out.toString();
-    }
-    private static String canonicalProjection(String source,String unitKey,Map<String,Callable> calls,List<Edge> edges) throws IOException {
-        if(unitKey.contains("::") || unitKey.chars().anyMatch(Character::isISOControl))
-            throw unsupported("invalid canonical unit key");
-        var out=new StringWriter();
-        var keys=new HashMap<String,String>();
-        for(var c:calls.values())keys.put(c.id(),c.fn().name()+"/"+c.fn().parameters().size());
-        try(var g=new JsonFactory().createGenerator(out)){
-            g.setRootValueSeparator(new com.fasterxml.jackson.core.io.SerializedString("\n"));
-            g.writeStartObject();
-            g.writeStringField("kind","unit");g.writeStringField("schema","atto-index-facts-v1");g.writeStringField("unit",unitKey);
-            g.writeStringField("source_sha256",hash(source));g.writeStringField("compiler","atto-source.java");
-            g.writeStringField("compiler_version","java-checked-scalar-projection-v1");
-            g.writeStringField("outcome","accepted");g.writeStringField("precision","unknown");g.writeNumberField("lines",source.lines().count());
-            g.writeNullField("compiler_git_sha");g.writeNullField("diagnostic");g.writeEndObject();
-            for(var c:calls.values()){
-                var f=c.fn();var id=keys.get(c.id());
-                g.writeStartObject();g.writeStringField("kind","function");g.writeStringField("id",id);
-                g.writeStringField("qname",f.name());g.writeNumberField("arity",f.parameters().size());
-                g.writeStringField("owner","top");g.writeStringField("ret",f.returnType().name());g.writeBooleanField("suspends",false);
-                unknownPosition(g);g.writeNumberField("end_line",0);g.writeStringField("coverage","partial");
-                g.writeArrayFieldStart("gaps");g.writeString("source positions, full body facts, SSA and argument lineage not exported by this projection");g.writeEndArray();
-                g.writeNullField("rejected");g.writeEndObject();
-                for(int n=0;n<f.parameters().size();n++){
-                    var p=f.parameters().get(n);
-                    g.writeStartObject();g.writeStringField("kind","binding");g.writeStringField("id",id+"#"+p.name()+"@0");
-                    g.writeStringField("fn",id);g.writeStringField("name",p.name());g.writeStringField("type",p.type().name());
-                    g.writeBooleanField("mutable",false);g.writeStringField("role","param");g.writeNumberField("param_index",n);
-                    unknownPosition(g);g.writeEndObject();
-                }
-                for(var e:edges){
-                    if(!e.kind().equals("CALLS")||!e.source().equals(c.id()))continue;
-                    g.writeStartObject();g.writeStringField("kind","call");g.writeStringField("fn",id);
-                    g.writeStringField("callee",keys.get(e.target()));g.writeStringField("call_kind","call");g.writeStringField("certainty","MAY");
-                    unknownPosition(g);g.writeNullField("guard");g.writeArrayFieldStart("args");g.writeEndArray();g.writeEndObject();
-                }
-            }
-        }
-        return out.toString()+"\n";
-    }
-    private static void unknownPosition(com.fasterxml.jackson.core.JsonGenerator g)throws IOException{
-        g.writeNumberField("line",0);g.writeNumberField("col",0);
     }
     private static void budget(List<Node> nodes,List<Edge> edges){
         if(nodes.size()+edges.size()>MAX_FACTS)throw unsupported("fact budget");
