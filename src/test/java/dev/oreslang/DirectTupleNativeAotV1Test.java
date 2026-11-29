@@ -1,0 +1,80 @@
+package dev.oreslang;
+
+import dev.oreslang.compiler.DirectTupleNativeAotV1;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class DirectTupleNativeAotV1Test {
+    @TempDir Path dir;
+    private static final String PREFIX =
+        "pub fnc foo(int v, Tuple[int,int,int] g): int { return v*1000+g[0]*100+g[1]*10+g[2]; } ";
+    private void run(List<String> command) throws Exception {
+        Process p=new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true).start();
+        String output=new String(p.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(0,p.waitFor(),command+"\n"+output);
+    }
+    private void nativeCase(String source,long expected,int status) throws Exception {
+        String c=DirectTupleNativeAotV1.emitC(source);
+        Files.writeString(dir.resolve("guest.c"),c);
+        Files.writeString(dir.resolve("host.c"),"""
+            #include <stdint.h>
+            #include <stdlib.h>
+            #include <stddef.h>
+            #include <assert.h>
+            extern int atto_entry(int64_t *);
+            static unsigned n;
+            void *__real_malloc(size_t);
+            void *__real_calloc(size_t,size_t);
+            void *__real_realloc(void*,size_t);
+            void *__real_aligned_alloc(size_t,size_t);
+            void __real_free(void*);
+            void *__wrap_malloc(size_t s){++n;return __real_malloc(s);}
+            void *__wrap_calloc(size_t a,size_t b){++n;return __real_calloc(a,b);}
+            void *__wrap_realloc(void*p,size_t s){++n;return __real_realloc(p,s);}
+            void *__wrap_aligned_alloc(size_t a,size_t b){++n;return __real_aligned_alloc(a,b);}
+            void __wrap_free(void*p){++n;__real_free(p);}
+            int main(void){
+                for(unsigned i=0;i<100;i++){
+                    int64_t out=123456;
+                    assert(atto_entry(&out)==%d);
+                    assert(out==%d);
+                }
+                assert(atto_entry(NULL)==3);
+                assert(n==0);
+                return 0;
+            }
+            """.formatted(status,status==0?expected:123456));
+        for(String opt:List.of("-O0","-O2")){
+            run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","-c","guest.c","-o","guest.o"));
+            Process nm=new ProcessBuilder("nm","-u","guest.o").directory(dir.toFile()).redirectErrorStream(true).start();
+            String external=new String(nm.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(0,nm.waitFor());assertTrue(external.isBlank(),external);
+            run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","host.c","guest.o",
+                "-Wl,--wrap=malloc","-Wl,--wrap=calloc","-Wl,--wrap=realloc","-Wl,--wrap=aligned_alloc","-Wl,--wrap=free","-o","guest"));
+            run(List.of("./guest"));
+        }
+    }
+    @Test void actualNativeTupleCalls() throws Exception {
+        for(String args:List.of("5,.(1,2,3)","v=5,g=.(1,2,3)","g=.(1,2,3),v=5","5,g=.(1,2,3)"))
+            nativeCase(PREFIX+"pub fnc main(): int { return foo("+args+"); }",5123,0);
+        nativeCase("pub fnc foo(Tuple[int,Tuple[bool,int]] a,Tuple[] z):int {return a[0]+a[1][1];} pub fnc main():int {return foo(z=.(),a=.(20,.(true,22)));}",42,0);
+        nativeCase("pub fnc foo(Tuple[int] a,int b):int {return a[0]+b;} pub fnc id(int x):int {return x;} pub fnc main():int {return foo(b=id(20),a=.(id(22)));}",42,0);
+    }
+    @Test void firstFailingOperandWinsBeforeAbiPlacement() throws Exception {
+        String prefix="pub fnc sink(int a,Tuple[int] b):int {return a+b[0];} pub fnc divide(int x):int {return 1/x;} pub fnc overflow(int x):int {return x+1;} ";
+        nativeCase(prefix+"pub fnc main():int {return sink(b=.(divide(0)),a=overflow(9223372036854775807));}",0,2);
+        nativeCase(prefix+"pub fnc main():int {return sink(a=overflow(9223372036854775807),b=.(divide(0)));}",0,1);
+    }
+    @Test void failClosedBeforeEmittingSource() {
+        for(String source:List.of(
+            PREFIX+"pub fnc main():int {return foo(g=.(1,2),v=5);}",
+            PREFIX+"pub fnc main():int {return foo(g=(:),v=5);}",
+            "pub fnc main():int {stdio.println(42); return 42;}",
+            "pub fnc main():int {return main();}"))
+            assertThrows(IllegalArgumentException.class,()->DirectTupleNativeAotV1.emitC(source),source);
+    }
+}
