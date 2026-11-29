@@ -123,6 +123,17 @@ class AttoIndexFactsV1Test {
             });
     }
 
+    @Test
+    void quartetIntegerOrderProjection() {
+        checkPortable("fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n", "src/int_order.atto", "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f",
+            new String[][] {
+                {"\"kind\":\"function\"", "\"id\":\"choose/2\"", "\"qname\":\"choose\"", "\"arity\":2", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"binding\"", "\"id\":\"choose/2#first@0\"", "\"fn\":\"choose/2\"", "\"name\":\"first\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""},
+                {"\"kind\":\"binding\"", "\"id\":\"choose/2#second@0\"", "\"fn\":\"choose/2\"", "\"name\":\"second\"", "\"type\":\"int\"", "\"param_index\":1", "\"mutable\":false", "\"role\":\"param\""}
+            });
+    }
+
     private static void checkPortable(String source, String unit, String digest, String[][] expected) {
         String output = AttoIndexFactsV1.emit(source, unit, "portable-test");
         String header = output.lines().findFirst().orElseThrow();
@@ -160,5 +171,27 @@ class AttoIndexFactsV1Test {
         assertEquals(1, rejected.exitStatus());
         assertEquals(1, rejected.facts().lines().count());
         assertTrue(rejected.facts().contains("\"outcome\":\"rejected\""));
+    }
+    @Test
+    void exactSourceIdentityRejectsReplacementEncoding() {
+        for (char surrogate : new char[]{0xd800,0xdbff,0xdc00,0xdfff}) {
+            String bad = SRC + "//" + surrogate;
+            assertThrows(IllegalArgumentException.class, () -> AttoIndexFactsV1.emitResult(bad, "src/main.atto", "test"));
+        }
+        assertTrue(AttoIndexFactsV1.exactUtf8Text("src/日本/😀"));
+        assertThrows(IllegalArgumentException.class, () -> AttoIndexFactsV1.emitResult(SRC, "src/main.atto", " "));
+        assertThrows(IllegalArgumentException.class, () -> AttoIndexFactsV1.emitResult(SRC, "src/main.atto", "bad\nversion"));
+    }
+
+    @Test
+    void lfDelimitedLineCountIsPortable() {
+        assertEquals(0, AttoIndexFactsV1.lfLineCount(""));
+        assertEquals(1, AttoIndexFactsV1.lfLineCount("a\rb\r"));
+        assertEquals(2, AttoIndexFactsV1.lfLineCount("a\r\nb\r\n"));
+        assertEquals(2, AttoIndexFactsV1.lfLineCount("a\nb"));
+        assertEquals(1, AttoIndexFactsV1.lfLineCount("a\u0085b\u2028c"));
+        String source = "fnc main():int{\rreturn 42;\r}\r";
+        String header = AttoIndexFactsV1.emit(source, "src/main.atto", "test").split("\n")[0];
+        assertTrue(header.contains("\"lines\":1}"), header);
     }
 }
