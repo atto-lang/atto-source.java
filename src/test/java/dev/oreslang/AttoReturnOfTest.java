@@ -53,6 +53,13 @@ final class AttoReturnOfTest {
 
     @Test
     void projectedTypeCannotAcceptIncompatibleValue() {
+        // A static result projection must retain the Task carrier, rather than
+        // accepting the awaited int payload as the carrier itself.
+        assertThrows(IllegalArgumentException.class, () -> check("""
+                denote type F = ((). -> Task<int>);
+                denote type T = ReturnOf<F>;
+                pub fnc main(): int { val T v = 42; return 42; }
+                """));
         assertThrows(IllegalArgumentException.class, () -> check("""
                 fnc xyz(): int { return 42; }
                 denote type R = ReturnOf<xyz>;
