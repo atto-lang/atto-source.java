@@ -84,7 +84,8 @@ public final class CoreLibrarySources {
             "http.atto",
             "sync.atto", "path_lexical.atto",
             "telemetry_otlp.atto",
-            "metrics.atto", "json.atto", "zorde.atto");
+            "metrics.atto", "json.atto", "zorde.atto",
+            "tensor.ores");
 
     private CoreLibrarySources() { }
 
