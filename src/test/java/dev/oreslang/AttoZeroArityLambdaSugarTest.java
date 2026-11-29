@@ -2,6 +2,11 @@ package dev.oreslang;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.nodes.OresEvalRootNode;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import dev.oreslang.types.TypeChecker;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -72,5 +77,51 @@ final class AttoZeroArityLambdaSugarTest {
     void infixBooleanOrStillParsesAsAnExpression() {
         var expr = binding(Parser.parseVersionedAtto(source("val v = false || true"), 2)).initializer();
         assertInstanceOf(Ast.BinaryExpr.class, expr);
+    }
+
+    @Test
+    void executesAllZeroAritySpellingsAndDelayedDeferInRealGuest() throws Exception {
+        String guest = """
+                fnc message(): String {
+                    stdio.println("invoke");
+                    return "foo";
+                }
+                pub fnc main(): int {
+                    const a = -> "foo";
+                    const ((). -> String) b = -> "foo";
+                    const c = -> { return "foo"; };
+                    const d = || { return "foo"; };
+                    const e = { -> return "foo"; };
+                    const f = || -> "foo";
+                    val delayed = -> message();
+                    stdio.println("before");
+                    stdio.println(a() + b() + c() + d() + e() + f());
+                    stdio.println(delayed());
+                    stdio.println(delayed());
+                    defer(-> stdio.println("first"));
+                    defer(-> { stdio.println("second"); });
+                    defer(|| { stdio.println("third"); });
+                    defer({ -> stdio.println("fourth"); });
+                    stdio.println("body");
+                    return 42;
+                }
+                """;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).out(out).build()) {
+            var entry = context.parse(Source.newBuilder(OresLanguage.ID, guest, "zero-arity-lambdas.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).build());
+            assertEquals(42, entry.execute(OresEvalRootNode.INVOKE_PUBLIC_COMMAND, "main").asInt());
+        }
+        assertEquals("before\nfoofoofoofoofoofoo\ninvoke\nfoo\ninvoke\nfoo\nbody\nfourth\nthird\nsecond\nfirst\n",
+                out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void zeroArityIsNotOneUnitOrIntegerArgument() {
+        for (String argument : new String[] {"1", "()"}) {
+            String source = "pub fnc main(): int { const v = -> 42; return v(" + argument + "); }";
+            var program = Parser.parseVersionedAtto(source, 2);
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(program), argument);
+        }
     }
 }
