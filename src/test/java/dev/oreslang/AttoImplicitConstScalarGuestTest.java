@@ -15,9 +15,9 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Stage-one scalar-only conformance: type-first local == explicit const.
- * In particular, a pure-looking runtime function call is NOT a constant
- * unless the compiler proves its body const-evaluable.
+ * Scalar local v2 conformance: type-first local == explicit const.
+ * Runtime initialization is allowed without changing binding immutability.
+ * Historical v1 fixtures are retained byte-for-byte; their v2 admission differs.
  */
 final class AttoImplicitConstScalarGuestTest {
     @TempDir Path temp;
@@ -42,7 +42,7 @@ final class AttoImplicitConstScalarGuestTest {
         valid("int shorthand = 10; const explicit_right: int = 20; const int explicit_left = 12;"
                 + " return shorthand + explicit_right + explicit_left;");
         rejected("const value: int = 9223372036854775807 + 1; return value;", "E_CONST_OVERFLOW");
-        rejected("const value: int = runtime_value(); return value;", "E_NON_CONST_INITIALIZER");
+        valid("const value: int = runtime_value(); return value;");
         rejected("mut int value = 10; return value;", "E_MUT_QUALIFIER");
         rejected("const mut int value = 10; return value;", "E_CONST_MUT_UNSUPPORTED");
     }
@@ -77,25 +77,24 @@ final class AttoImplicitConstScalarGuestTest {
         valid("string greeting = \"hello\"; const string same = greeting; return 42;");
     }
 
-    @Test void runtimeInitializerNeedsValOrLet() {
+    @Test void runtimeInitializerAllowedForFixedScalarBindings() {
         valid("val int base = runtime_value(); let int offset = 0; "
                 + "offset = base - 40; return 40 + offset;");
-        rejected("int x = runtime_value(); return x;", "E_NON_CONST_INITIALIZER");
-        rejected("const int x = runtime_value(); return x;", "E_NON_CONST_INITIALIZER");
-        rejected("bool x = runtime_value() == 42; return 42;", "E_NON_CONST_INITIALIZER");
+        valid("int x = runtime_value(); return x;");
+        valid("const int x = runtime_value(); return x;");
+        valid("bool x = runtime_value() == 42; return 42;");
     }
 
-    @Test void untypedConstAndIdentityCastsFeedTypedConstantsOnlyWhenFoldable() {
-        // Untyped const stays a readonly binding (stage one); its value feeds a
-        // typed constant only when it folds. Identity casts are not conversions.
+    @Test void typedAndUntypedConstAcceptCheckedRuntimeValues() {
+        // Folding is optional for local fixed bindings. Identity casts are
+        // not conversions, and the existing type checker remains authoritative.
         valid("const base = 40; int answer = base + 2; return answer;");
         valid("const base = (true ? 40 : 0) as int; const int answer = base + 2; return answer;");
         valid("const yes = true; bool same = yes as bool; return 42;");
         valid("const runtime = runtime_value(); return runtime;");
-        rejected("const runtime = runtime_value(); int copy = runtime; return copy;",
-                "E_NON_CONST_INITIALIZER");
-        rejected("val runtime = runtime_value(); const int copy = runtime as int; return copy;",
-                "E_NON_CONST_INITIALIZER");
+        valid("const runtime = runtime_value(); int copy = runtime; return copy;");
+        valid("val runtime = runtime_value(); const int copy = runtime as int; return copy;");
+        rejected("const int x = true; return x;", "initializer");
     }
 
     @Test void checkedOverflowAndMutableConstantFailClosed() {
@@ -112,9 +111,11 @@ final class AttoImplicitConstScalarGuestTest {
     }
 
     @Test void exactSharedSourcesHaveIdenticalCompilerBehavior() throws Exception {
-        // All eight blobs are independently checked against LLVM and .NET.
+        // Keep the historical corpus bytes; the two runtime-const cases
+        // move to the positive group under the local-bindings v2 amendment.
         for (String name : new String[] {
-                "literal-equivalence", "const-arithmetic", "bool-local", "runtime-val-let", "const-reference"
+                "literal-equivalence", "const-arithmetic", "bool-local", "runtime-val-let", "const-reference",
+                "implicit-nonconst", "explicit-nonconst"
         }) {
             Path fixture = Path.of("contracts/implicit-const-scalar-v1/" + name + ".atto");
             assertTrue(Files.isRegularFile(fixture), name);
@@ -126,7 +127,6 @@ final class AttoImplicitConstScalarGuestTest {
             assertEquals(42, result.exitStatus(), name);
         }
         for (String name : new String[] {
-                "implicit-nonconst", "explicit-nonconst",
                 "const-mut-scalar", "const-overflow", "implicit-rebind", "explicit-rebind"
         }) {
             Path fixture = Path.of("contracts/implicit-const-scalar-v1/" + name + ".atto");
@@ -134,7 +134,6 @@ final class AttoImplicitConstScalarGuestTest {
             RuntimeException error = assertThrows(RuntimeException.class,
                     () -> LinkedProgramRunner.validate(fixture), name);
             String expected = switch (name) {
-                case "implicit-nonconst", "explicit-nonconst" -> "E_NON_CONST_INITIALIZER";
                 case "const-mut-scalar" -> "E_CONST_MUT_UNSUPPORTED";
                 case "const-overflow" -> "E_CONST_OVERFLOW";
                 case "implicit-rebind", "explicit-rebind" -> "E_IMMUTABLE_REBIND";
