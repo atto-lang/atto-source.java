@@ -1,0 +1,41 @@
+name: Java scalar mask and real guest switch qualification
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'pom.xml'
+      - 'verification/ScalarSwitchMaskWitness.java'
+      - '.github/workflows/scalar-switch-mask-reference.yml'
+permissions:
+  contents: read
+jobs:
+  java-mask:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and standalone primitive helper
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          test -z "$(git status --porcelain)"
+          git hash-object src/main/java/dev/oreslang/ast/ScalarSwitchMask.java src/main/java/dev/oreslang/ast/Ast.java src/main/java/dev/oreslang/nodes/OresEvalRootNode.java verification/ScalarSwitchMaskWitness.java src/test/java/dev/oreslang/ScalarColonSwitchTest.java
+          java -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/mask" src/main/java/dev/oreslang/ast/ScalarSwitchMask.java verification/ScalarSwitchMaskWitness.java
+          for mode in normal interpreted; do
+            flags=()
+            if [[ "$mode" == interpreted ]]; then flags=(-Xint); fi
+            java "${flags[@]}" -cp "$RUNNER_TEMP/mask" ScalarSwitchMaskWitness | tee "$RUNNER_TEMP/mask.log"
+            grep -Fx 'JAVA_MASK_REFERENCE groups=4023 checks=340317 rejected=4041' "$RUNNER_TEMP/mask.log"
+          done
+      - name: Full compiler and real guest regression (JVM, not Native Image)
+        run: |
+          set -euo pipefail
+          mvn -B -Dtest=ScalarColonSwitchTest -Dsurefire.failIfNoSpecifiedTests=true test
+          git diff --exit-code HEAD
