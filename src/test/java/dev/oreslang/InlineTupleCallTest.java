@@ -74,6 +74,26 @@ final class InlineTupleCallTest {
         // NAMED_CALL_BINDING_UNSUPPORTED error into an expected success.
         for(String args : new String[]{"v=5,g=.(1,2,3)","g=.(1,2,3),v=5","5,g=.(1,2,3)","v:5,g:.(1,2,3)"}) execute(program(args),5123);
     }
+    @Test void namedDirectCheckedPlanPreservesWholeTupleAndOrder() throws Exception {
+        execute("pub fnc foo(Tuple[int,int] a, Tuple[int,int] b): int { return a[0]*1000+a[1]*100+b[0]*10+b[1]; } pub fnc main(): int { return foo(b=.(3,4),a=.(1,2)); }",1234);
+        execute("pub fnc foo(Tuple[int,Tuple[int,int]] g): int { return g[0]+g[1][0]+g[1][1]; } pub fnc main(): int { return foo(g=.(10,.(12,20))); }",42);
+        execute("pub fnc foo(Tuple[] g): int { return 42; } pub fnc main(): int { return foo(g=.()); }",42);
+        execute("pub fnc foo(Tuple[int] g): int { return g[0]; } pub fnc main(): int { return foo(g=.(42)); }",42);
+        var checked=OresCompiler.parseAndTypeCheckStrictAtto(program("g=.(1,2,3),v=5"));
+        var plans=dev.oreslang.ast.CheckedDispatchPlansV1.forProgram(checked);
+        var plan=plans.values().stream().filter(p -> p.argumentBinding()!=null).findFirst().orElseThrow();
+        assertEquals(java.util.List.of(1,0),plan.argumentBinding().abiToSource());
+        assertEquals(java.util.List.of(0,1),plan.argumentBinding().sourceOrder().stream().map(s -> s.callItemIndex()).toList());
+    }
+    @Test void unsupportedNamedProfilesRemainFailClosed() {
+        for (String source : new String[]{
+            "pub fnc foo(Tuple[i32] g): i32 { return g[0]; } pub fnc main(): i32 { return foo(g=.(42)); }",
+            "pub fnc foo(Tuple[] g): int { return 42; } pub fnc main(): int { return foo(g=(:)); }",
+            "pub fnc foo(int g): int { return g; } pub fnc main(): int { return foo(g=.(42)); }",
+            "pub fnc foo(Tuple[int,int] g): int { return g[0]; } pub fnc main(): int { return foo(g=.(1,true)); }"}) {
+            assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(source),source);
+        }
+    }
     @Test void productionCallPlannerPreservesWholeTupleAndLexicalItemIdentity() {
         for(String args : new String[]{"5,.(1,2,3)","v=5,g=.(1,2,3)","g=.(1,2,3),v=5","5,g=.(1,2,3)","v:5,g:.(1,2,3)"}) {
             var parsed=call(args);
