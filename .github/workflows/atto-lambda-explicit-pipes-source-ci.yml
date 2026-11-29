@@ -83,6 +83,9 @@ jobs:
                   "infixBooleanOrStillParsesAsAnExpression",
                   "executesAllZeroAritySpellingsAndDelayedDeferInRealGuest",
                   "zeroArityIsNotOneUnitOrIntegerArgument",
+                  "typedLambdaHeadersPreserveBodyKindAndStaticResult",
+                  "groupedAnnotationOnlyBeforeImperativeBody",
+                  "explicitAnnotationRejectsWrongTypesAndNonvoidFallthrough",
               },
               "dev.oreslang.AttoFourLambdaStylesConformanceTest": {
                   "fixtureBlobsMatchConformancePr240",
