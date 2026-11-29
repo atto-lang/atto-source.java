@@ -124,4 +124,52 @@ final class AttoZeroArityLambdaSugarTest {
             assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(program), argument);
         }
     }
+
+    @Test
+    void typedLambdaHeadersPreserveBodyKindAndStaticResult() {
+        for (String head : new String[] {"-> <int> 42", "-> int { return 42; }",
+                "-> <int> { return 42; }"}) {
+            var program = Parser.parseVersionedAtto(source("const v = " + head), 2);
+            var lambda = assertInstanceOf(Ast.LambdaExpr.class, binding(program).initializer());
+            assertEquals("int", lambda.declaredReturnType().name(), head);
+            assertTrue(lambda.parameters().isEmpty(), head);
+            assertDoesNotThrow(() -> TypeChecker.check(program), head);
+        }
+        var program = Parser.parseVersionedAtto(source("const v = |int x| -> <int> x + 1"), 2);
+        var lambda = assertInstanceOf(Ast.LambdaExpr.class, binding(program).initializer());
+        assertEquals(1, lambda.parameters().size());
+        assertEquals("int", lambda.declaredReturnType().name());
+        assertDoesNotThrow(() -> TypeChecker.check(program));
+    }
+
+    @Test
+    void groupedAnnotationOnlyBeforeImperativeBody() {
+        var grouped = Parser.parseVersionedAtto(source("const v = -> (20 + 22)"), 2);
+        var value = assertInstanceOf(Ast.LambdaExpr.class, binding(grouped).initializer());
+        assertNull(value.declaredReturnType());
+        assertNotNull(value.expressionBody());
+        for (String head : new String[] {"-> <void> do if true then return; fi",
+                "-> (void) do if true then return; fi"}) {
+            var p = Parser.parseVersionedAtto(source("val v = " + head), 2);
+            var lambda = assertInstanceOf(Ast.LambdaExpr.class, binding(p).initializer());
+            assertEquals("void", lambda.declaredReturnType().name());
+            assertNull(lambda.expressionBody());
+            assertInstanceOf(Ast.IfStmt.class, lambda.blockBody().getFirst());
+            assertDoesNotThrow(() -> TypeChecker.check(p), head);
+        }
+    }
+
+    @Test
+    void explicitAnnotationRejectsWrongTypesAndNonvoidFallthrough() {
+        for (String head : new String[] {"-> <int> \"foo\"",
+                "-> <int> do if true then return; fi",
+                "-> (int) do if true then return; fi"}) {
+            var p = Parser.parseVersionedAtto(source("val v = " + head), 2);
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(p), head);
+        }
+        for (String head : new String[] {"-> <int 42", "-> <int>"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> Parser.parseVersionedAtto(source("val v = " + head), 2), head);
+        }
+    }
 }
