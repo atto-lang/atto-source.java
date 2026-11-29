@@ -166,7 +166,11 @@ final class AttoReturnOfTest {
                     new Case("const int offset = 10; val f = |int x| -> x+offset; return f(4*8);", 42),
                     new Case("const int ignored = 99; const int offset = 10; val f = |int x| -> x+offset; return f(32);", 42),
                     new Case("const int x = 99; val f = |int x| -> x+1; return f(41);", 42),
-                    new Case("const int offset = 9223372036854775807; val f = |int x| -> offset-x; return f(9223372036854775796);", 11)
+                    new Case("const int offset = 9223372036854775807; val f = |int x| -> offset-x; return f(9223372036854775796);", 11),
+                    new Case("const int offset = 10; val f = |int x| -> x+offset; return f(1)+f(21);", 42),
+                    new Case("const int a = 20; const int b = 3; val f = |int x| -> b-a+x; return f(34)-f(17);", 17),
+                    new Case("const int offset = 3; val f = |int x,int y| -> x-y+offset; return f(3*7,1+3)+f(20,1);", 42),
+                    new Case("val f = |int x| -> x*2; return f(10)+f(11);", 42)
             }) {
                 String body = fixture.body();
                 java.nio.file.Files.writeString(source, "pub fnc main(): int { " + body + " }");
