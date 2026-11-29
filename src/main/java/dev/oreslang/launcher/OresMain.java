@@ -85,6 +85,19 @@ public final class OresMain {
     }
 
     private static int runForExitStatus(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("--index-facts-v1")) {
+            if (args.length != 3 || !args[1].endsWith(".atto"))
+                throw new UsageException("usage: --index-facts-v1 source.atto logical/unit/path.atto");
+            if (!dev.oreslang.compiler.AttoIndexFactsV1.validUnitPath(args[2]))
+                throw new UsageException("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path");
+            Path input = Path.of(args[1]);
+            if (!Files.isRegularFile(input, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new UsageException("index facts require a regular .atto source");
+            var emission = dev.oreslang.compiler.AttoIndexFactsV1.emitResult(readBoundedOresSource(input), args[2], "java-checked-v1");
+            System.out.writeBytes(emission.facts().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : emission.exitStatus();
+        }
         if (args.length > 0 && args[0].equals("--index-facts")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
                 throw new UsageException("usage: --index-facts source.atto workspace-unit-key");

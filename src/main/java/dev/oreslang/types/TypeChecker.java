@@ -3604,11 +3604,13 @@ public final class TypeChecker {
                         binding.initializer(), env, "initializer for " + binding.name());
             }
 
-            // Stage-one scalar contract: both `int x = e` and
-            // `const int x = e` parse to CONST and must evaluate at compile
-            // time. Do not turn a non-constant expression into runtime `val`.
-            // Aggregate const / legacy const mut have a separately tracked
-            // ownership migration; this gate cannot certify those shapes.
+            // Local bindings v2 (2026-11-27): a typed scalar CONST is a
+            // fixed, once-initialized binding, not a mandatory constexpr.
+            // Preserve the declared type and immutable binding kind; folding
+            // supplies optional metadata only. Explicit compile-time contexts
+            // (class/module constants and selectors) remain independently checked.
+            // Retain existing overflow/budget diagnostics pending their separate
+            // migration; aggregate const and const mut are outside this slice.
             Object scalarConstant = null;
             Object untypedScalarConstant = null;
             if (binding.kind() == Ast.BindingKind.CONST && isScalarConstLocal(binding)) {
@@ -3622,17 +3624,12 @@ public final class TypeChecker {
                     throw new IllegalArgumentException(
                             "E_CONST_OVERFLOW: constant initializer for '" + binding.name() + "'", overflow);
                 }
-                if (scalarConstant == null) {
-                    throw new IllegalArgumentException(
-                            "E_NON_CONST_INITIALIZER: constant initializer for '" + binding.name()
-                                    + "' is not compile-time evaluable");
-                }
+                // A null fold result means runtime initialization. The ordinary
+                // type/effect/ownership checks above still apply.
             } else if (binding.kind() == Ast.BindingKind.CONST && binding.declaredType() == null
                     && !binding.mutableReferent()) {
-                // Untyped const keeps its stage-one meaning (a readonly binding,
-                // runtime-initialised when needed). Record a value only when it
-                // folds, so later typed constants may reference it; an
-                // overflow or budget failure stays a runtime evaluation.
+                // Preserve the inferred fixed-binding route. Record a value
+                // only when it folds; otherwise use ordinary runtime initialization.
                 try {
                     untypedScalarConstant = evaluateScalarConstant(binding.initializer(), env, 0);
                 } catch (ArithmeticException | IllegalArgumentException notConstant) {
