@@ -1,6 +1,6 @@
 # Actor stacks and heaps: gap audit against atto-spec (2026-11-21)
 
-Status: **DRAFT audit.** Done by reading source and PR descriptions only.
+Status: **Historical audit snapshot (2026-11-21; not a current status ledger).** Done by reading source and PR descriptions only.
 Nothing was built or executed for this document, so every status below is
 **NOT EXECUTED** unless it quotes another PR's recorded evidence.
 
