@@ -158,7 +158,15 @@ final class AttoReturnOfTest {
                     new Case("val f = |int x, int y| -> y-x; return f(1+3,3*7);", 17),
                     new Case("val f = |int x, int y| -> x-y; return f((3+2)*13,2*17);", 31),
                     new Case("val f = |int x, int y| -> x*y; return f(-9223372036854775807-1,0);", 0),
-                    new Case("val f = |int x| -> -x; return f(-(10+9));", 19)
+                    new Case("val f = |int x| -> -x; return f(-(10+9));", 19),
+                    new Case("const int offset = 10; val f = |int x| -> x+offset; return f(32);", 42),
+                    new Case("const int a = 20; const int b = 3; val f = |int x| -> b-a+x; return f(34);", 17),
+                    new Case("const int offset = 10; val f = |int x| -> offset+x+offset; return f(22);", 42),
+                    new Case("const int a = 10; const int b = a+2; val f = |int x| -> b+x; return f(30);", 42),
+                    new Case("const int offset = 10; val f = |int x| -> x+offset; return f(4*8);", 42),
+                    new Case("const int ignored = 99; const int offset = 10; val f = |int x| -> x+offset; return f(32);", 42),
+                    new Case("const int x = 99; val f = |int x| -> x+1; return f(41);", 42),
+                    new Case("const int offset = 9223372036854775807; val f = |int x| -> offset-x; return f(9223372036854775796);", 11)
             }) {
                 String body = fixture.body();
                 java.nio.file.Files.writeString(source, "pub fnc main(): int { " + body + " }");
