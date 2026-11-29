@@ -57,6 +57,23 @@ class AttoIndexFactsV1Test {
     }
 
     @Test
+    void typedRuntimeConstHasImmutableBindingAndDerivedLineage() {
+        String source = "fnc main(): int { val seed = 6; const scaled: int = seed * 7; return scaled; }";
+        String out = AttoIndexFactsV1.emit(source, "src/local_chain.atto", "test");
+        assertTrue(out.contains("\"outcome\":\"accepted\""), out);
+        assertTrue(out.contains("\"coverage\":\"full\""), out);
+        assertEquals(1L, out.lines().filter(line ->
+            line.contains("\"kind\":\"binding\"")
+            && line.contains("\"id\":\"main/0#scaled@0\"")
+            && line.contains("\"mutable\":false")).count(), out);
+        assertEquals(1L, out.lines().filter(line ->
+            line.contains("\"kind\":\"flow\"")
+            && line.contains("\"dst\":\"main/0#scaled@0\"")
+            && line.contains("\"src\":\"main/0#seed@0\"")
+            && line.contains("\"rel\":\"DERIVED_FROM\"")).count(), out);
+    }
+
+    @Test
     void rejectedProgramsEmitOnlyARejectedHeader() {
         String out = AttoIndexFactsV1.emit("fnc main(): int {\n  return missing_name;\n}\n", "src/bad.atto", "test");
         assertTrue(out.contains("\"outcome\":\"rejected\""), out);
