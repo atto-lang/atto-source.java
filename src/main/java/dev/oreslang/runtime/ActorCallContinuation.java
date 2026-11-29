@@ -269,7 +269,7 @@ final class ActorCallContinuation {
         byte[] encoded = arena.read(execution, frame.ref(), offset,
                 GuestScalarFrameCodec.SLOT_BYTES);
         try {
-            return GuestScalarFrameCodec.decode(encoded).getFirst();
+            return GuestScalarFrameCodec.decodeCallScalar(encoded);
         } catch (RuntimeException malformed) {
             throw corrupt("invalid actor call-frame scalar slot");
         }
