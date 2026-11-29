@@ -6,6 +6,7 @@ on:
       - 'pom.xml'
       - 'verification/ScalarSwitchMaskWitness.java'
       - 'verification/ScalarSwitchAllocationWitness.java'
+      - 'verification/scalar-switch-mask-absolute-residue.smt2'
       - '.github/workflows/scalar-switch-mask-reference.yml'
 permissions:
   contents: read
@@ -38,6 +39,13 @@ jobs:
             java "${flags[@]}" -cp "$RUNNER_TEMP/mask" ScalarSwitchAllocationWitness | tee "$RUNNER_TEMP/mask-alloc.log"
             grep -E '^JAVA_MASK_ALLOC_PASS lookups=1048576 hits=32768 bytes=0 control_bytes=[0-9]+$' "$RUNNER_TEMP/mask-alloc.log"
           done
+      - name: Prove mask semantics with bit-vector SMT and negative controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 verification/scalar-switch-mask-absolute-residue.smt2 | tee "$RUNNER_TEMP/mask-smt.log"
+          test "$(grep -Ex 'sat|unsat' "$RUNNER_TEMP/mask-smt.log" | paste -sd ' ' -)" = 'unsat unsat unsat unsat sat sat sat'
       - name: Full compiler and real guest regression (JVM, not Native Image)
         run: |
           set -euo pipefail
