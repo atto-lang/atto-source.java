@@ -515,7 +515,12 @@ public final class CapabilityChecker {
             Ast.MethodDecl staticMethod = findStaticMethod(c.callee(), c.arguments().size());
             if (staticMethod != null) checkReferencedMethod(staticMethod, policy);
             checkExpr(c.callee(), policy);
-            for (Ast.Expr arg : c.arguments()) checkExpr(arg, policy);
+            // A label carries no authority. Inspect the actual operand, in
+            // lexical order, exactly as for a positional call. NamedArgExpr
+            // outside a call remains rejected by the fail-closed visitor.
+            for (Ast.Expr arg : c.arguments()) {
+                checkExpr(arg instanceof Ast.NamedArgExpr named ? named.value() : arg, policy);
+            }
         } else if (expr instanceof Ast.MemberExpr m) {
             String path = memberPath(m);
             if (path != null) {
