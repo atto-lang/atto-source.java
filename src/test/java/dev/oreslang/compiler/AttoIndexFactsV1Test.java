@@ -106,6 +106,17 @@ class AttoIndexFactsV1Test {
             });
     }
 
+    @Test
+    void quartetIntegerOrderProjection() {
+        checkPortable("fnc choose(int first, int second): int { return first - second; }\nfnc main(): int { return choose(42, 21); }\n", "src/int_order.atto", "efc616bcd76ee5ea8699ccc0463f75adeac3da7d1a9fe5a960756031a945904f",
+            new String[][] {
+                {"\"kind\":\"function\"", "\"id\":\"choose/2\"", "\"qname\":\"choose\"", "\"arity\":2", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"function\"", "\"id\":\"main/0\"", "\"qname\":\"main\"", "\"arity\":0", "\"owner\":\"top\"", "\"ret\":\"int\"", "\"suspends\":false"},
+                {"\"kind\":\"binding\"", "\"id\":\"choose/2#first@0\"", "\"fn\":\"choose/2\"", "\"name\":\"first\"", "\"type\":\"int\"", "\"param_index\":0", "\"mutable\":false", "\"role\":\"param\""},
+                {"\"kind\":\"binding\"", "\"id\":\"choose/2#second@0\"", "\"fn\":\"choose/2\"", "\"name\":\"second\"", "\"type\":\"int\"", "\"param_index\":1", "\"mutable\":false", "\"role\":\"param\""}
+            });
+    }
+
     private static void checkPortable(String source, String unit, String digest, String[][] expected) {
         String output = AttoIndexFactsV1.emit(source, unit, "portable-test");
         String header = output.lines().findFirst().orElseThrow();
