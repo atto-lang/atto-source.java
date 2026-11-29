@@ -688,6 +688,8 @@ public final class TreeShaker {
                         constructor,
                         methods,
                         klass.actorConcurrency(),
+                        // Keep sealed actor state, class markers and the receives/sends
+                        // contract: shaking only prunes unreachable members.
                         klass.sealedStateFields(),
                         klass.annotations(),
                         klass.actorMessageContract());
