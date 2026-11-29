@@ -126,7 +126,7 @@ public final class Lexer {
                     add(ELLIPSIS);
                 } else add(DOT);
             }
-            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
+            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
             case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> add(match('>') ? PIPE_FORWARD : PIPE); case '&' -> add(AMP);
             case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
             case '⧖', '∂' -> add(SUSPENDS);
@@ -135,11 +135,12 @@ public final class Lexer {
             // canonical NEQ token kind so precedence and typed backend lowering
             // are identical to the word 'neq', without a runtime rewrite.
             // A following identifier character prevents prefix tokenization.
+            case '¬' -> add(UNICODE_NOT);
             case '!' -> {
                 if (match('=')) add(BANG_EQUAL); // .ores legacy != remains valid
                 else if (source.startsWith("eq", current)
                         && (current + 2 == source.length()
-                            || !isIdentPart(source.charAt(current + 2)))) {
+                            || !isIdentPart(source.codePointAt(current + 2)))) {
                     advance();
                     advance();
                     add(NEQ);
@@ -159,7 +160,10 @@ public final class Lexer {
             case '#' -> symbol();
             default -> {
                 if (isDigit(c)) number();
-                else if (isIdentStart(c)) identifier();
+                else if (isIdentStart(source.codePointAt(start))) {
+                    if (Character.isHighSurrogate(c)) advance();
+                    identifier();
+                }
                 else throw error("unexpected character '" + c + "'");
             }
         }
@@ -250,6 +254,7 @@ public final class Lexer {
     }
 
     private void string(char quote) {
+        int tokenLine = line;
         StringBuilder value = new StringBuilder();
         while (!isAtEnd() && peek() != quote) {
             char c = advance();
@@ -272,7 +277,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated string");
         advance();
         validateDecodedUnicode(value, "string");
-        tokens.add(new Token(STRING, value.toString(), line, startColumn));
+        tokens.add(new Token(STRING, value.toString(), tokenLine, startColumn, quote));
     }
 
     private void validateDecodedUnicode(CharSequence value, String kind) {
@@ -304,6 +309,23 @@ public final class Lexer {
     }
 
     private void number() {
+        // 0b / 0o / 0x integer literals (with '_' separators between digits).
+        if (source.charAt(start) == '0' && (peek() == 'b' || peek() == 'B' || peek() == 'o'
+                || peek() == 'O' || peek() == 'x' || peek() == 'X')) {
+            char mark = Character.toLowerCase(peek());
+            String allowed = mark == 'b' ? "01" : mark == 'o' ? "01234567" : "0123456789abcdefABCDEF";
+            advance();
+            if (allowed.indexOf(peek()) < 0) throw error("malformed 0" + mark + " integer literal");
+            while (allowed.indexOf(peek()) >= 0 || peek() == '_') {
+                if (peek() == '_' && allowed.indexOf(peekNext()) < 0) {
+                    throw error("malformed 0" + mark + " integer separator");
+                }
+                advance();
+            }
+            if (isIdentPart(peek())) throw error("malformed 0" + mark + " integer literal");
+            add(INT);
+            return;
+        }
         // All decimal runs use one lexical separator rule, including actor
         // configuration integers, floating-point fractions, imaginary
         // literals and exponents. Never normalize malformed input in the
@@ -345,13 +367,16 @@ public final class Lexer {
     }
 
     private void identifier() {
-        while (isIdentPart(peek())) advance();
+        while (!isAtEnd() && isIdentPart(source.codePointAt(current))) {
+            int count = Character.charCount(source.codePointAt(current));
+            for (int i = 0; i < count; i++) advance();
+        }
         String text = source.substring(start, current);
         // Keep contextual bare identifiers and inequality tokens unchanged.
         if (isBangKeyword(text)
                 && peek() == '!' && peekNext() != '='
                 && !(source.startsWith("!eq", current)
-                    && (current + 3 == source.length() || !isIdentPart(source.charAt(current + 3))))) {
+                    && (current + 3 == source.length() || !isIdentPart(source.codePointAt(current + 3))))) {
             int after = current + (text.equals("copy") && peekNext() == '!' ? 2 : 1);
             if (after >= source.length() || " \t\r\n\u000b\f".indexOf(source.charAt(after)) < 0) {
                 throw error("E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword");
@@ -365,7 +390,7 @@ public final class Lexer {
         if (text.equals("nb") && source.startsWith("-select", current)
                 && (current + 7 == source.length()
                     || (source.charAt(current + 7) != '-'
-                        && !isIdentPart(source.charAt(current + 7))))) {
+                        && !isIdentPart(source.codePointAt(current + 7))))) {
             add(NB);
             advance(); // ASCII hyphen-minus, U+002D
             int keywordColumn = column;
@@ -380,7 +405,7 @@ public final class Lexer {
                 && peek() == '!' && peekNext() != '='
                 && !(source.startsWith("!eq", current)
                     && (current + 3 == source.length()
-                        || !isIdentPart(source.charAt(current + 3))))) {
+                        || !isIdentPart(source.codePointAt(current + 3))))) {
             advance();
         }
         add(type);
@@ -397,8 +422,8 @@ public final class Lexer {
     private void newline() { line++; column = 1; }
     private void add(Token.Type type) { tokens.add(new Token(type, source.substring(start, current), line, startColumn)); }
     private boolean isDigit(char c) { return c >= '0' && c <= '9'; }
-    private boolean isIdentStart(char c) { return Character.isLetter(c) || c == '_'; }
-    private boolean isIdentPart(char c) { return isIdentStart(c) || isDigit(c); }
+    private boolean isIdentStart(int c) { return Character.isLetter(c) || c == '_' || c == 0x3007; }
+    private boolean isIdentPart(int c) { return isIdentStart(c) || (c >= '0' && c <= '9'); }
     private static IllegalArgumentException sourceAdmissionError(
             int line, int column, String message) {
         return new IllegalArgumentException(
