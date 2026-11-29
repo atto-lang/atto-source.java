@@ -8,7 +8,7 @@ Apply `docs/runtime/sql/durable_actor_v0.sql` through an operator-controlled mig
 
 The adapter bounds each actor to 256 unconsumed inbox messages and 256 unacknowledged outbox operations by default, with a separate 32 MiB byte budget per queue. Quota checks run while the actor database row is locked, including when accepting mail for a dormant actor. Retried delivery IDs remain harmless even at capacity; exceeding the quota returns a fail-closed admission error, not silently dropped work. A caller should translate this to backpressure and retry with the original delivery ID rather than fabricate a new ID. Each pending message is additionally capped at 16 MiB. Historical consumed/delivered records are retained for deduplication; bounded retention/compaction is still needed before production use.
 
-The host may `initialize(address, snapshot-v0)` exactly once, then `activate(address)`; activation **always increments a durable epoch** (including after an unclean JVM crash), fencing earlier incarnations. `enqueue` admits mail while dormant. `commitTurn` consumes one inbox message, updates a versioned snapshot, and inserts outbox intents in **one PostgreSQL transaction**. A duplicate outbox intent rolls back the whole transition. `acknowledge` persists receipts after a real external result, not during guest execution.
+The host may `initialize(address, snapshot-v0)` exactly once, then `activate(address)`. Activation is refused while another owner holds a live lease; once the lease has expired on the database clock (60 s, `LEASE_SECONDS`), activation **increments a durable epoch**, fencing earlier incarnations, including after an unclean JVM crash. `enqueue` admits mail while dormant. `commitTurn` consumes one inbox message, updates a versioned snapshot, and inserts outbox intents in **one PostgreSQL transaction**. A duplicate outbox intent rolls back the whole transition. `acknowledge` persists receipts after a real external result, not during guest execution.
 
 ## Safety and non-goals
 
@@ -18,14 +18,10 @@ The host may `initialize(address, snapshot-v0)` exactly once, then `activate(add
 - Snapshot **byte encoding, cryptographic digest, codec upgrades and state/code migrations are not implemented**. Format/schema/generation mismatches are rejected during turn commit. The common-source canonical digest contract remains pending implementation in the guest codec.
 - Native file handles, sockets, Java continuations, promises, borrows and private heap pointers must not be serialized. Only explicit application-owned encoded state belongs in `Snapshot`.
 - Timers, event log and state-machine definition upgrades are outside this v0 adapter. No automatic merge/deployment policy is provided.
-- `activate` deliberately permits fencing takeover of an older epoch. Production placement should add heartbeat/lease expiry or supervised takeover admission before activating an apparently healthy actor.
+- `activate` only takes over an activation whose lease has expired on the database clock; a healthy owner keeps the actor (`StaleActivationException: live or unverified activation lease`). Turn commits re-check lease ownership inside the same transaction (`requireOwnedActivation`).
 
 ## Tested behavior
 
-`tools/durable-actor-test/PostgresStoreSmoke.java` runs against a disposable PostgreSQL 16 service, using only a test-local credential. It exercises restart by reconstructing a fresh adapter against the same database, inbox deduplication, transactional rollback on outbox conflict, receipt conflict and stale-epoch rejection.
+`tools/durable-actor-test/PostgresStoreSmoke.java` runs against a disposable PostgreSQL 16 service, using only a test-local credential. It exercises restart by reconstructing a fresh adapter against the same database, lease-expiry takeover (`PostgresQuotaSmoke`), inbox deduplication, transactional rollback on outbox conflict, receipt conflict and stale-epoch rejection.
 
 Validation must run at an **exact pinned source commit**. The private CI carrier tests the scoped adapter and SQL files, not the full GraalVM runtime or JUnit suite. Keep that distinction in PR review.
-
-## Exact source hardening evidence
-
-Private runner result: `ores-dummy-org-oreslang-stack/ores-dummy-org-oreslang-stack-infra` Actions run `39164754801` verified eight exact source Git blobs and executed ten webhook tests, the restart recovery smoke and the concurrent Postgres quota regression. The quota regression exercises eight simultaneous writers to one mailbox credit, idempotence at capacity, rollback when an outbox is full, and credit restoration after a stored receipt. These host tests are not yet full actor compiler/runtime coverage.

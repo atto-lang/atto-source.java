@@ -49,7 +49,7 @@ final class ProjectedBorrowOwnershipTest {
     void storedProjectionGuardsEntireOwnerAgainstMove() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(TYPES + """
-                        fnc consume(Holder h): void { return; }
+                        fnc consume(take! Holder h): void { return; }
                         fnc bad(Holder holder): void {
                           val borrow Item view = rt borrow holder.items[0];
                           consume(holder);
@@ -117,7 +117,7 @@ final class ProjectedBorrowOwnershipTest {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(TYPES + """
                         fnc bad(Holder mut holder): void {
-                          val view = &mut holder.items[0];
+                          val view = rt mut borrow holder.items[0];
                           return;
                         }
                         """)));

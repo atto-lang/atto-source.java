@@ -5,6 +5,7 @@ import dev.oreslang.parser.Parser;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,6 +25,8 @@ import java.util.Set;
  */
 public final class TreeShaker {
     private static final Object UNKNOWN = new Object();
+    private static final int MAX_SEMANTIC_SYMBOLS = 100_000;
+    private static final int MAX_REACHABLE_SYMBOLS = 100_000;
 
     private TreeShaker() { }
 
@@ -37,11 +40,23 @@ public final class TreeShaker {
             Ast.Program program,
             Set<String> retainedSymbols,
             Set<String> removedSymbols,
-            Map<String, Object> compileTimeConstants) {
+            Map<String, Object> compileTimeConstants,
+            Set<String> rootSymbols,
+            boolean libraryBuild,
+            Set<String> semanticSymbols) {
         public Result {
+            if (program == null || retainedSymbols == null ||
+                    removedSymbols == null || compileTimeConstants == null ||
+                    rootSymbols == null || semanticSymbols == null) {
+                throw new IllegalArgumentException(
+                        "tree-shaker result fields cannot be null");
+            }
             retainedSymbols = Set.copyOf(retainedSymbols);
             removedSymbols = Set.copyOf(removedSymbols);
-            compileTimeConstants = Map.copyOf(compileTimeConstants);
+            compileTimeConstants = Collections.unmodifiableMap(
+                    new LinkedHashMap<>(compileTimeConstants));
+            rootSymbols = Set.copyOf(rootSymbols);
+            semanticSymbols = Set.copyOf(semanticSymbols);
         }
 
         public boolean retained(String symbol) {
@@ -77,6 +92,7 @@ public final class TreeShaker {
         private final Set<String> scannedModuleMetadata = new LinkedHashSet<>();
 
         private final LinkedHashSet<String> retained = new LinkedHashSet<>();
+        private final LinkedHashSet<String> roots = new LinkedHashSet<>();
         private final LinkedHashSet<String> externalBindings = new LinkedHashSet<>();
         private final ArrayDeque<String> work = new ArrayDeque<>();
 
@@ -107,7 +123,14 @@ public final class TreeShaker {
             Ast.Program pruned = pruneProgram(rewritten);
             LinkedHashSet<String> removed = new LinkedHashSet<>(symbols.keySet());
             removed.removeAll(retained);
-            return new Result(pruned, retained, removed, constantValues);
+            return new Result(
+                    pruned,
+                    retained,
+                    removed,
+                    constantValues,
+                    roots,
+                    options.preservePublicApi(),
+                    Set.copyOf(symbols.keySet()));
         }
 
         private void collectConstants() {
@@ -116,7 +139,11 @@ public final class TreeShaker {
                     if (declaration instanceof Ast.FieldDecl field
                             && field.bindingKind() == Ast.BindingKind.CONST) {
                         String qualified = qualify(module.name(), field.name());
-                        constants.put(qualified, field);
+                        Ast.FieldDecl prior = constants.putIfAbsent(qualified, field);
+                        if (prior != null) {
+                            throw new IllegalArgumentException(
+                                    "duplicate compile-time constant identity '" + qualified + "'");
+                        }
                         String previous = uniqueConstants.putIfAbsent(field.name(), qualified);
                         if (previous != null && !previous.equals(qualified)) {
                             uniqueConstants.remove(field.name());
@@ -132,7 +159,11 @@ public final class TreeShaker {
                 for (Ast.Decl declaration : module.declarations()) {
                     if (!(declaration instanceof Ast.FunctionDecl function)) continue;
                     String qualified = qualify(module.name(), function.name());
-                    inlineFunctions.put(qualified, function);
+                    Ast.FunctionDecl prior = inlineFunctions.putIfAbsent(qualified, function);
+                    if (prior != null) {
+                        throw new IllegalArgumentException(
+                                "duplicate inline function identity '" + qualified + "'");
+                    }
                     String previous = uniqueInlineFunctions.putIfAbsent(function.name(), qualified);
                     if (previous != null && !previous.equals(qualified)) {
                         uniqueInlineFunctions.remove(function.name());
@@ -197,6 +228,7 @@ public final class TreeShaker {
             if (expression instanceof Ast.LambdaExpr) return true;
             if (expression instanceof Ast.TypeTestExpr test) return containsLambda(test.value());
             if (expression instanceof Ast.PatternTestExpr test) return containsLambda(test.value());
+            if (expression instanceof Ast.CaptureExpr capture) return containsLambda(capture.value());
             if (expression instanceof Ast.CastExpr cast) return containsLambda(cast.value());
             if (expression instanceof Ast.SpreadExpr spread) return containsLambda(spread.expression());
             if (expression instanceof Ast.BinaryExpr binary) {
@@ -211,6 +243,19 @@ public final class TreeShaker {
                 return containsLambda(conditional.condition())
                         || containsLambda(conditional.whenTrue())
                         || containsLambda(conditional.whenFalse());
+            }
+            if (expression instanceof Ast.MatchExpr matched) {
+                // The constant-call inliner only substitutes expressions. A
+                // lexical value-arm block has statement-local declarations and
+                // effects, so keep the call uninlined until statement-aware
+                // substitution is proven.
+                if (containsLambda(matched.subject())) return true;
+                for (Ast.MatchValueArm arm : matched.arms()) {
+                    if (!arm.prefixStatements().isEmpty()) return true;
+                    if (arm.guard() != null && containsLambda(arm.guard())) return true;
+                    if (containsLambda(arm.value())) return true;
+                }
+                return false;
             }
             if (expression instanceof Ast.RuntimeCallExpr runtime) {
                 return runtime.arguments().stream().anyMatch(this::containsLambda);
@@ -227,6 +272,9 @@ public final class TreeShaker {
                 return created.arguments().stream().anyMatch(this::containsLambda);
             }
             if (expression instanceof Ast.AwaitExpr awaited) return containsLambda(awaited.expression());
+            // Task bodies are independently scheduled effect regions. Never
+            // constant-inline a callable through this boundary.
+            if (expression instanceof Ast.TaskExpr) return true;
             if (expression instanceof Ast.ListExpr list) {
                 return list.elements().stream().anyMatch(this::containsLambda);
             }
@@ -275,11 +323,16 @@ public final class TreeShaker {
                 Ast.Expr subject = substitute(matched.subject(), substitutions, shadowed);
                 List<Ast.MatchValueArm> arms = new ArrayList<>();
                 for (Ast.MatchValueArm arm : matched.arms()) {
+                    if (!arm.prefixStatements().isEmpty()) {
+                        throw new IllegalStateException(
+                                "statement-aware substitution is required for block value-match arms");
+                    }
                     LinkedHashSet<String> armLocals = new LinkedHashSet<>(shadowed);
                     addPatternLocalNames(arm.pattern(), armLocals);
                     arms.add(new Ast.MatchValueArm(
                             arm.pattern(),
                             substitute(arm.guard(), substitutions, armLocals),
+                            List.of(),
                             substitute(arm.value(), substitutions, armLocals)));
                 }
                 return new Ast.MatchExpr(subject, arms, matched.resultType());
@@ -294,6 +347,9 @@ public final class TreeShaker {
                 return new Ast.PatternTestExpr(
                         substitute(test.value(), substitutions, shadowed),
                         test.pattern());
+            }
+            if (expression instanceof Ast.CaptureExpr capture) {
+                return new Ast.CaptureExpr(substitute(capture.value(), substitutions, shadowed), capture.name());
             }
             if (expression instanceof Ast.CastExpr cast) {
                 return new Ast.CastExpr(
@@ -341,11 +397,13 @@ public final class TreeShaker {
                 for (Ast.Expr argument : call.arguments()) {
                     arguments.add(substitute(argument, substitutions, shadowed));
                 }
-                return new Ast.CallExpr(
+                Ast.CallExpr substituted = new Ast.CallExpr(
                         substitute(call.callee(), substitutions, shadowed),
                         call.typeArguments(),
                         call.typeArgumentsPresent(),
                         arguments);
+                Ast.copyCheckedMetadata(call, substituted);
+                return substituted;
             }
             if (expression instanceof Ast.MemberExpr member) {
                 return new Ast.MemberExpr(
@@ -353,8 +411,11 @@ public final class TreeShaker {
                         member.member());
             }
             if (expression instanceof Ast.IndexExpr indexed) {
+                Ast.Expr substitutedReceiver =
+                        substitute(indexed.receiver(), substitutions, shadowed);
+                Ast.copyCheckedMetadata(indexed.receiver(), substitutedReceiver);
                 return new Ast.IndexExpr(
-                        substitute(indexed.receiver(), substitutions, shadowed),
+                        substitutedReceiver,
                         substitute(indexed.index(), substitutions, shadowed));
             }
             if (expression instanceof Ast.NewExpr created) {
@@ -397,7 +458,8 @@ public final class TreeShaker {
                         lambda.parameters(),
                         substitute(lambda.expressionBody(), substitutions, nestedShadowed),
                         lambda.blockBody(),
-                        lambda.nonLexical());
+                        lambda.nonLexical(),
+                        lambda.declaredReturnType());
             }
             throw new IllegalStateException(
                     "unhandled expression during specialization " + expression.getClass().getSimpleName());
@@ -457,16 +519,10 @@ public final class TreeShaker {
         }
 
         private boolean constantEquals(Object left, Object right) {
+            if (left instanceof Number a && right instanceof Number b)
+                return dev.oreslang.types.NumericValueEquality.equals(a, b);
             if (left == right) return true;
             if (left == null || right == null) return false;
-            if (left instanceof Number a && right instanceof Number b) {
-                boolean aIntegral = a instanceof Byte || a instanceof Short
-                        || a instanceof Integer || a instanceof Long;
-                boolean bIntegral = b instanceof Byte || b instanceof Short
-                        || b instanceof Integer || b instanceof Long;
-                if (aIntegral && bIntegral) return a.longValue() == b.longValue();
-                return a.doubleValue() == b.doubleValue();
-            }
             return Objects.equals(left, right);
         }
 
@@ -489,7 +545,9 @@ public final class TreeShaker {
                 if (operand == UNKNOWN) return UNKNOWN;
                 if (unary.operator().equals("!") && operand instanceof Boolean value) return !value;
                 if (unary.operator().equals("+") && operand instanceof Number) return operand;
-                if (unary.operator().equals("-") && operand instanceof Long value) return -value;
+                // Never erase a possible checked overflow; leave it to runtime.
+                if (unary.operator().equals("-") && operand instanceof Long value)
+                    return value == Long.MIN_VALUE ? UNKNOWN : -value;
                 if (unary.operator().equals("-") && operand instanceof Double value) return -value;
                 return UNKNOWN;
             }
@@ -522,7 +580,8 @@ public final class TreeShaker {
 
         private Object compare(Object left, Object right, java.util.function.IntPredicate predicate) {
             if (left instanceof Number l && right instanceof Number r) {
-                return predicate.test(Double.compare(l.doubleValue(), r.doubleValue()));
+                int c = dev.oreslang.types.NumericValueOrdering.compare(l, r);
+                return c != dev.oreslang.types.NumericValueOrdering.UNORDERED && predicate.test(c);
             }
             if (left instanceof String l && right instanceof String r) {
                 return predicate.test(l.compareTo(r));
@@ -627,7 +686,13 @@ public final class TreeShaker {
                         klass.interfaces(),
                         fields,
                         constructor,
-                        methods);
+                        methods,
+                        klass.actorConcurrency(),
+                        // Keep sealed actor state, class markers and the receives/sends
+                        // contract: shaking only prunes unreachable members.
+                        klass.sealedStateFields(),
+                        klass.annotations(),
+                        klass.actorMessageContract());
             }
             return declaration;
         }
@@ -690,6 +755,14 @@ public final class TreeShaker {
                 return List.of(new Ast.BlockStmt(
                         rewriteStatements(block.body(), module, new LinkedHashMap<>(locals))));
             }
+            if (statement instanceof Ast.TaskScopeStmt scope) {
+                // Preserve the structured-concurrency boundary exactly. It is
+                // a physical-quiescence effect and must never be folded into a
+                // plain block even when its children appear side-effect free.
+                return List.of(new Ast.TaskScopeStmt(
+                        rewriteStatements(scope.body(), module, new LinkedHashMap<>(locals)),
+                        scope.deadlineMillis(), scope.supervise()));
+            }
             if (statement instanceof Ast.BreakStmt || statement instanceof Ast.ContinueStmt) {
                 return List.of(statement);
             }
@@ -697,15 +770,21 @@ public final class TreeShaker {
                 return List.of(new Ast.LoopStmt(
                         rewriteStatements(loop.body(), module, new LinkedHashMap<>(locals))));
             }
+            if (statement instanceof Ast.DoWhileStmt loop) {
+                return List.of(new Ast.DoWhileStmt(
+                        rewriteStatements(loop.body(), module, new LinkedHashMap<>(locals)),
+                        rewriteExpression(loop.condition(), module, locals)));
+            }
             if (statement instanceof Ast.IfStmt conditional) {
                 List<Ast.IfBranch> branches = new ArrayList<>();
                 List<Ast.Stmt> elseBody = rewriteStatements(
                         conditional.elseBody(), module, new LinkedHashMap<>(locals));
                 for (Ast.IfBranch branch : conditional.branches()) {
-                    Ast.Expr condition = rewriteExpression(branch.condition(), module, locals);
-                    Object known = evaluate(condition, module, locals);
+                    Map<String, Object> conditionLocals = new LinkedHashMap<>(locals);
+                    Ast.Expr condition = rewriteExpression(branch.condition(), module, conditionLocals);
+                    Object known = evaluate(condition, module, conditionLocals);
                     List<Ast.Stmt> body = rewriteStatements(
-                            branch.body(), module, new LinkedHashMap<>(locals));
+                            branch.body(), module, new LinkedHashMap<>(conditionLocals));
                     if (known instanceof Boolean value) {
                         if (!value) continue;
                         if (branches.isEmpty()) {
@@ -849,10 +928,12 @@ public final class TreeShaker {
                 for (Ast.MatchValueArm arm : matched.arms()) {
                     LinkedHashMap<String, Object> armLocals = new LinkedHashMap<>(locals);
                     addPatternLocals(arm.pattern(), armLocals);
+                    Ast.Expr guard = rewriteExpression(arm.guard(), module, armLocals);
+                    List<Ast.Stmt> prefix = rewriteStatements(
+                            arm.prefixStatements(), module, armLocals);
+                    Ast.Expr result = rewriteExpression(arm.value(), module, armLocals);
                     arms.add(new Ast.MatchValueArm(
-                            arm.pattern(),
-                            rewriteExpression(arm.guard(), module, armLocals),
-                            rewriteExpression(arm.value(), module, armLocals)));
+                            arm.pattern(), guard, prefix, result));
                 }
                 return new Ast.MatchExpr(subject, arms, matched.resultType());
             }
@@ -866,6 +947,11 @@ public final class TreeShaker {
                 return new Ast.PatternTestExpr(
                         rewriteExpression(test.value(), module, locals),
                         test.pattern());
+            }
+            if (expression instanceof Ast.CaptureExpr capture) {
+                Ast.Expr value = rewriteExpression(capture.value(), module, locals);
+                locals.put(capture.name(), UNKNOWN);
+                return new Ast.CaptureExpr(value, capture.name());
             }
             if (expression instanceof Ast.CastExpr cast) {
                 return new Ast.CastExpr(
@@ -930,6 +1016,7 @@ public final class TreeShaker {
                         call.typeArguments(),
                         call.typeArgumentsPresent(),
                         arguments);
+                Ast.copyCheckedMetadata(call, rewritten);
 
                 InlineTarget target = resolveInlineTarget(callee, module, locals);
                 if (target != null && canInlineConstantCall(target, rewritten, arguments)) {
@@ -943,8 +1030,11 @@ public final class TreeShaker {
                         member.member());
             }
             if (expression instanceof Ast.IndexExpr indexed) {
+                Ast.Expr rewrittenReceiver =
+                        rewriteExpression(indexed.receiver(), module, locals);
+                Ast.copyCheckedMetadata(indexed.receiver(), rewrittenReceiver);
                 return new Ast.IndexExpr(
-                        rewriteExpression(indexed.receiver(), module, locals),
+                        rewrittenReceiver,
                         rewriteExpression(indexed.index(), module, locals));
             }
             if (expression instanceof Ast.NewExpr created) {
@@ -956,6 +1046,15 @@ public final class TreeShaker {
             }
             if (expression instanceof Ast.AwaitExpr awaited) {
                 return new Ast.AwaitExpr(rewriteExpression(awaited.expression(), module, locals));
+            }
+            if (expression instanceof Ast.TaskExpr task) {
+                return new Ast.TaskExpr(
+                        task.domain(),
+                        rewriteStatements(
+                                task.body(),
+                                module,
+                                new LinkedHashMap<>(locals)),
+                        task.legacyNb(), task.typedDefaultSelectI64(), task.typedCountedSelectI64(), task.zeroCountSourceName(), task.dynamicCountName(), task.zeroCountWitnesses(), task.payloadType());
             }
             if (expression instanceof Ast.ChannelOpExpr operation) {
                 return new Ast.ChannelOpExpr(
@@ -969,6 +1068,23 @@ public final class TreeShaker {
                         selected.mode(),
                         selected.policy(),
                         rewriteExpression(selected.cases(), module, locals));
+            }
+            if (expression instanceof Ast.SelectExpr selected) {
+                List<Ast.SelectArm> arms = new ArrayList<>();
+                List<Ast.Expr> values = new ArrayList<>();
+                for (int i = 0; i < selected.select().arms().size(); i++) {
+                    Ast.SelectArm arm = selected.select().arms().get(i);
+                    arms.add(new Ast.SelectArm(arm.operation(),
+                            rewriteExpression(arm.channel(), module, locals),
+                            rewriteExpression(arm.value(), module, locals),
+                            arm.bindingKind(), arm.bindingName(), List.of(),
+                            arm.mutableReferent(), arm.bindingType()));
+                    Map<String, Object> armLocals = new java.util.HashMap<>(locals);
+                    if (arm.bindingName() != null) armLocals.put(arm.bindingName(), UNKNOWN);
+                    values.add(rewriteExpression(selected.armValues().get(i), module, armLocals));
+                }
+                return new Ast.SelectExpr(new Ast.SelectStmt(selected.select().mode(),
+                        selected.select().policy(), arms, false), values);
             }
             if (expression instanceof Ast.ListExpr list) {
                 List<Ast.Expr> elements = new ArrayList<>();
@@ -1002,7 +1118,8 @@ public final class TreeShaker {
                         lambda.blockBody() == null
                                 ? null
                                 : rewriteStatements(lambda.blockBody(), module, lambdaLocals),
-                        lambda.nonLexical());
+                        lambda.nonLexical(),
+                        lambda.declaredReturnType());
             }
             throw new IllegalStateException("unhandled expression " + expression.getClass().getSimpleName());
         }
@@ -1014,8 +1131,16 @@ public final class TreeShaker {
                     String name = declarationName(declaration);
                     if (name == null) continue;
                     String id = qualify(module.name(), name);
+                    if (symbols.size() >= MAX_SEMANTIC_SYMBOLS) {
+                        throw new IllegalArgumentException(
+                                "tree-shaking semantic symbol budget exceeded");
+                    }
                     Symbol symbol = new Symbol(id, module.name(), declaration);
-                    symbols.put(id, symbol);
+                    Symbol prior = symbols.putIfAbsent(id, symbol);
+                    if (prior != null) {
+                        throw new IllegalArgumentException(
+                                "duplicate semantic symbol identity '" + id + "'");
+                    }
                     String previous = uniqueSymbols.putIfAbsent(name, id);
                     if (previous != null && !previous.equals(id)) {
                         uniqueSymbols.remove(name);
@@ -1028,7 +1153,7 @@ public final class TreeShaker {
         private void seedRoots() {
             if (options.preservePublicApi()) {
                 for (Symbol symbol : symbols.values()) {
-                    if (isPublicApi(symbol.declaration())) mark(symbol.id());
+                    if (isPublicApi(symbol.declaration())) markRoot(symbol.id());
                 }
             }
 
@@ -1038,7 +1163,7 @@ public final class TreeShaker {
                     throw new IllegalArgumentException(
                             "build entry point '" + requested + "' was not found");
                 }
-                mark(root);
+                markRoot(root);
             }
         }
 
@@ -1058,8 +1183,19 @@ public final class TreeShaker {
             return declaration instanceof Ast.TypeAliasDecl;
         }
 
+        private void markRoot(String id) {
+            if (id != null) roots.add(id);
+            mark(id);
+        }
+
         private void mark(String id) {
-            if (id != null && symbols.containsKey(id) && retained.add(id)) work.addLast(id);
+            if (id == null || !symbols.containsKey(id) || retained.contains(id)) return;
+            if (retained.size() >= MAX_REACHABLE_SYMBOLS) {
+                throw new IllegalArgumentException(
+                        "tree-shaking reachable symbol budget exceeded");
+            }
+            retained.add(id);
+            work.addLast(id);
         }
 
         private void markRuntimeModuleMembers(String moduleName) {
@@ -1134,6 +1270,16 @@ public final class TreeShaker {
             if (declaration instanceof Ast.ClassDecl klass) {
                 for (Ast.TypeRef parent : klass.parents()) scanType(parent);
                 for (Ast.TypeRef iface : klass.interfaces()) scanType(iface);
+                // Actor DATA contracts and sealed-state types are part of its
+                // immutable public/behavioral ABI. They must keep their nominal
+                // dependencies reachable even when no body mentions them.
+                scanType(klass.actorMessageContract().receives());
+                scanType(klass.actorMessageContract().sends());
+                for (Ast.ProtectedStateField field : klass.sealedStateFields()) {
+                    scanType(field.type());
+                    scanExpression(module, field.initializer(), Set.of("self"));
+                }
+                for (Ast.Annotation annotation : klass.annotations()) scanAnnotation(annotation);
                 for (Ast.FieldDecl field : klass.fields()) {
                     scanType(field.type());
                     scanExpression(module, field.initializer(), Set.of("self"));
@@ -1211,12 +1357,18 @@ public final class TreeShaker {
                     scanExpression(module, deferred.expression(), locals);
                 } else if (statement instanceof Ast.BlockStmt block) {
                     scanStatements(module, block.body(), new LinkedHashSet<>(locals));
+                } else if (statement instanceof Ast.TaskScopeStmt scope) {
+                    scanStatements(module, scope.body(), new LinkedHashSet<>(locals));
                 } else if (statement instanceof Ast.LoopStmt loop) {
                     scanStatements(module, loop.body(), new LinkedHashSet<>(locals));
+                } else if (statement instanceof Ast.DoWhileStmt loop) {
+                    scanStatements(module, loop.body(), new LinkedHashSet<>(locals));
+                    scanExpression(module, loop.condition(), locals);
                 } else if (statement instanceof Ast.IfStmt conditional) {
                     for (Ast.IfBranch branch : conditional.branches()) {
-                        scanExpression(module, branch.condition(), locals);
-                        scanStatements(module, branch.body(), new LinkedHashSet<>(locals));
+                        Set<String> conditionLocals = new LinkedHashSet<>(locals);
+                        scanExpression(module, branch.condition(), conditionLocals);
+                        scanStatements(module, branch.body(), new LinkedHashSet<>(conditionLocals));
                     }
                     scanStatements(module, conditional.elseBody(), new LinkedHashSet<>(locals));
                 } else if (statement instanceof Ast.MatchStmt matched) {
@@ -1318,6 +1470,7 @@ public final class TreeShaker {
                     addPatternLocalNames(arm.pattern(), armLocals);
                     scanPatternTypes(arm.pattern());
                     scanExpression(module, arm.guard(), armLocals);
+                    scanStatements(module, arm.prefixStatements(), armLocals);
                     scanExpression(module, arm.value(), armLocals);
                 }
                 return;
@@ -1328,6 +1481,9 @@ public final class TreeShaker {
             } else if (expression instanceof Ast.PatternTestExpr test) {
                 scanExpression(module, test.value(), locals);
                 scanPatternTypes(test.pattern());
+            } else if (expression instanceof Ast.CaptureExpr capture) {
+                scanExpression(module, capture.value(), locals);
+                locals.add(capture.name());
             } else if (expression instanceof Ast.CastExpr cast) {
                 scanExpression(module, cast.value(), locals);
                 scanType(cast.targetType());
@@ -1361,12 +1517,27 @@ public final class TreeShaker {
                 for (Ast.Expr argument : created.arguments()) scanExpression(module, argument, locals);
             } else if (expression instanceof Ast.AwaitExpr awaited) {
                 scanExpression(module, awaited.expression(), locals);
+            } else if (expression instanceof Ast.TaskExpr task) {
+                // Task execution is deferred but its referenced code/types are
+                // still reachable from the enclosing executable.
+                scanStatements(module, task.body(), new LinkedHashSet<>(locals));
             }
             else if (expression instanceof Ast.ChannelOpExpr operation) {
                 scanExpression(module, operation.channel(), locals);
                 scanExpression(module, operation.value(), locals);
             } else if (expression instanceof Ast.DynamicSelectExpr selected) {
                 scanExpression(module, selected.cases(), locals);
+            } else if (expression instanceof Ast.SelectExpr selected) {
+                for (Ast.SelectArm arm : selected.select().arms()) {
+                    scanExpression(module, arm.channel(), locals);
+                    scanExpression(module, arm.value(), locals);
+                }
+                for (int i = 0; i < selected.armValues().size(); i++) {
+                    Set<String> armLocals = new java.util.HashSet<>(locals);
+                    String bound = selected.select().arms().get(i).bindingName();
+                    if (bound != null) armLocals.add(bound);
+                    scanExpression(module, selected.armValues().get(i), armLocals);
+                }
             } else if (expression instanceof Ast.ListExpr list) {
                 for (Ast.Expr element : list.elements()) scanExpression(module, element, locals);
             } else if (expression instanceof Ast.TupleExpr tuple) {
@@ -1384,6 +1555,9 @@ public final class TreeShaker {
                     scanType(parameter.type());
                     nested.add(parameter.name());
                 }
+                if (lambda.declaredReturnType() != null) {
+                    scanType(lambda.declaredReturnType());
+                }
                 scanExpression(module, lambda.expressionBody(), nested);
                 if (lambda.blockBody() != null) scanStatements(module, lambda.blockBody(), nested);
             }
@@ -1396,6 +1570,12 @@ public final class TreeShaker {
                 locals.put(typed.binding(), UNKNOWN);
             } else if (pattern instanceof Ast.StructuralPattern structural && structural.binding() != null) {
                 locals.put(structural.binding(), UNKNOWN);
+            } else if (pattern instanceof Ast.SequencePattern sequence) {
+                for (Ast.SequenceElement element : sequence.elements())
+                    if (element.binding() != null && !element.binding().equals("_"))
+                        locals.put(element.binding(), UNKNOWN);
+                if (sequence.tail() != null && !sequence.tail().equals("_"))
+                    locals.put(sequence.tail(), UNKNOWN);
             } else if (pattern instanceof Ast.TuplePattern tuple) {
                 for (Ast.Pattern nested : tuple.elements()) addPatternLocals(nested, locals);
             } else if (pattern instanceof Ast.ConstructorPattern constructor) {
@@ -1410,6 +1590,12 @@ public final class TreeShaker {
                 locals.add(typed.binding());
             } else if (pattern instanceof Ast.StructuralPattern structural && structural.binding() != null) {
                 locals.add(structural.binding());
+            } else if (pattern instanceof Ast.SequencePattern sequence) {
+                for (Ast.SequenceElement element : sequence.elements())
+                    if (element.binding() != null && !element.binding().equals("_"))
+                        locals.add(element.binding());
+                if (sequence.tail() != null && !sequence.tail().equals("_"))
+                    locals.add(sequence.tail());
             } else if (pattern instanceof Ast.TuplePattern tuple) {
                 for (Ast.Pattern nested : tuple.elements()) addPatternLocalNames(nested, locals);
             } else if (pattern instanceof Ast.ConstructorPattern constructor) {
