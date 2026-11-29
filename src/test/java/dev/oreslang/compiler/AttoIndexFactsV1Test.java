@@ -155,4 +155,26 @@ class AttoIndexFactsV1Test {
         assertEquals(1, rejected.facts().lines().count());
         assertTrue(rejected.facts().contains("\"outcome\":\"rejected\""));
     }
+    @Test
+    void exactSourceIdentityRejectsReplacementEncoding() {
+        for (char surrogate : new char[]{0xd800,0xdbff,0xdc00,0xdfff}) {
+            String bad = SRC + "//" + surrogate;
+            assertThrows(IllegalArgumentException.class, () -> AttoIndexFactsV1.emitResult(bad, "src/main.atto", "test"));
+        }
+        assertTrue(AttoIndexFactsV1.exactUtf8Text("src/日本/😀"));
+        assertThrows(IllegalArgumentException.class, () -> AttoIndexFactsV1.emitResult(SRC, "src/main.atto", " "));
+        assertThrows(IllegalArgumentException.class, () -> AttoIndexFactsV1.emitResult(SRC, "src/main.atto", "bad\nversion"));
+    }
+
+    @Test
+    void lfDelimitedLineCountIsPortable() {
+        assertEquals(0, AttoIndexFactsV1.lfLineCount(""));
+        assertEquals(1, AttoIndexFactsV1.lfLineCount("a\rb\r"));
+        assertEquals(2, AttoIndexFactsV1.lfLineCount("a\r\nb\r\n"));
+        assertEquals(2, AttoIndexFactsV1.lfLineCount("a\nb"));
+        assertEquals(1, AttoIndexFactsV1.lfLineCount("a\u0085b\u2028c"));
+        String source = "fnc main():int{\rreturn 42;\r}\r";
+        String header = AttoIndexFactsV1.emit(source, "src/main.atto", "test").split("\n")[0];
+        assertTrue(header.contains("\"lines\":1}"), header);
+    }
 }
