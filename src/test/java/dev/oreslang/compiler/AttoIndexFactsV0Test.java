@@ -13,14 +13,19 @@ class AttoIndexFactsV0Test {
     }
     @Test void emitsCanonicalPartialJsonlWithoutInventingPositions() throws Exception {
         String source="fnc identity(int input) -> int { return input; }\nfnc main() -> int { return identity(42); }";
-        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
         String result=AttoIndexFactsV0.emitV1(source,"main.atto");
-        var records=result.lines().map(line->{try{return mapper.readTree(line);}catch(Exception e){throw new AssertionError(e);}}).toList();
-        assertEquals("atto-index-facts-v1",records.getFirst().get("schema").asText());
-        assertEquals("unknown",records.getFirst().get("precision").asText());
-        assertTrue(records.stream().anyMatch(n->n.path("kind").asText().equals("function")&&n.path("id").asText().equals("identity/1")&&n.path("coverage").asText().equals("partial")));
-        assertTrue(records.stream().anyMatch(n->n.path("kind").asText().equals("call")&&n.path("callee").asText().equals("identity/1")&&n.path("certainty").asText().equals("MAY")));
-        assertTrue(records.stream().skip(1).allMatch(n->n.path("line").asInt(-1)==0));
+        var records=result.lines().toList();
+        assertTrue(records.getFirst().contains("\"schema\":\"atto-index-facts-v1\""));
+        assertTrue(records.getFirst().contains("\"precision\":\"unknown\""));
+        assertTrue(records.stream().anyMatch(n->n.contains("\"kind\":\"function\"")&&n.contains("\"id\":\"identity/1\"")&&n.contains("\"coverage\":\"partial\"")));
+        assertTrue(records.stream().anyMatch(n->n.contains("\"kind\":\"call\"")&&n.contains("\"callee\":\"identity/1\"")&&n.contains("\"certainty\":\"MAY\"")));
+        assertTrue(records.stream().skip(1).allMatch(n->n.contains("\"line\":0")));
+        for(String line:records){
+            try(var parser=new com.fasterxml.jackson.core.JsonFactory().createParser(line)){
+                assertEquals(com.fasterxml.jackson.core.JsonToken.START_OBJECT,parser.nextToken());
+                parser.skipChildren();assertNull(parser.nextToken());
+            }
+        }
     }
     @Test void rejectsUnsupportedControlFlowAndInvalidTypes() {
         assertThrows(IllegalArgumentException.class,()->AttoIndexFactsV0.emit("fnc main() -> int { if true { return 1; } return 2; }","main.atto"));
