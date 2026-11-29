@@ -45,7 +45,7 @@ final class InlineTupleCallTest {
         var fn=p.modules().stream().flatMap(m -> m.declarations().stream())
             .filter(d -> d instanceof Ast.FunctionDecl f && f.name().equals("foo"))
             .map(d -> (Ast.FunctionDecl)d).findFirst().orElseThrow();
-        assertEquals(Ast.TypeRef.tupleType(java.util.List.of(Ast.TypeRef.simple("int"),Ast.TypeRef.simple("int"),Ast.TypeRef.simple("int"))),fn.params().get(1).type());
+        assertEquals(Ast.TypeRef.tupleType(java.util.List.of(Ast.TypeRef.simple("int"),Ast.TypeRef.simple("int"),Ast.TypeRef.simple("int"))),fn.parameters().get(1).type());
         var body=main("pub fnc main(): void { const Tuple t=.(); const Tuple u=(||); const Record r=(:); const Record s={||}; return; }").body();
         assertEquals(((Ast.BindingStmt)body.get(0)).initializer(),((Ast.BindingStmt)body.get(1)).initializer());
         assertEquals(((Ast.BindingStmt)body.get(2)).initializer(),((Ast.BindingStmt)body.get(3)).initializer());
