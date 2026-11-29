@@ -40,6 +40,8 @@ final class OwnershipBangAliasesTest {
         sameAst("rt share foo", "share! foo", "share!foo");
         sameAst("rt mut borrow foo", "mut borrow! foo", "mut borrow!foo");
         sameAst("rt mut borrow foo", "borrow! mut foo", "borrow!mut foo");
+        assertEquals(source("rt mut borrow foo"), source("borrow!\nmut foo"));
+        assertEquals(source("rt mut borrow foo"), source("borrow! /* checked loan */mut foo"));
         sameAst("rt borrow mut foo", "borrow! mut foo", "borrow!mut foo");
         sameAst("rt mut borrow(foo)", "mut borrow! (foo)", "mut borrow!(foo)");
         sameAst("rt mut borrow(foo)", "borrow! mut (foo)", "borrow!mut(foo)");
@@ -185,6 +187,27 @@ final class OwnershipBangAliasesTest {
                 """;
         separatorDenied("borrow!item");
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(base.formatted("borrow! item")));
+    }
+
+    @Test
+    void pubSubPublishArgumentCanonicalShareBangMatchesLegacyOwnershipAst() {
+        // Topic.try_publish guest lowering is independent of ownership spelling.
+        // This is a REAL production Parser AST equivalence gate, not a guest test.
+        String program = """
+                pub suspends fnc main(): void {
+                  val String event = "ready";
+                  val group = actor.group("payments");
+                  val topic = group.topic<String>("events", "reliable", 1);
+                  val receipt = topic.try_publish(%s)?;
+                  return;
+                }
+                """;
+        Ast.Program legacy = Parser.parse(program.formatted("rt share event"));
+        assertEquals(legacy, Parser.parse(program.formatted("share! event")));
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse(program.formatted("share!event")));
+        assertThrows(RuntimeException.class,
+                () -> Parser.parse(program.formatted("share !event")),
+                "whitespace between share and ! must not grant ownership authority");
     }
 
     @Test

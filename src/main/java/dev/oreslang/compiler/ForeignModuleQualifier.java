@@ -52,7 +52,7 @@ final class ForeignModuleQualifier {
             declarations.add(qualifier.rewriteDecl(declaration, Set.of()));
         }
         return new Ast.ModuleDecl(module.name(), module.annotations(), module.contracts(),
-                declarations);
+                declarations, module.visibility());
     }
 
     static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass) {
@@ -93,6 +93,7 @@ final class ForeignModuleQualifier {
             case Ast.StandaloneActorDecl value -> rewriteStandaloneActorDecl(value, scope);
             case Ast.ExternalActorMethodDecl value -> rewriteExternalActorMethodDecl(value, scope);
             case Ast.SingletonDecl value -> rewriteSingletonDecl(value, scope);
+            case Ast.EnumDecl value -> rewriteEnumDecl(value, scope);
         };
     }
 
@@ -313,6 +314,19 @@ final class ForeignModuleQualifier {
                 members,
                 node.moduleContract(),
                 node.declarationKind());
+    }
+
+    /** Enum case payload types are qualified like any other declared type. */
+    private Ast.EnumDecl rewriteEnumDecl(Ast.EnumDecl node, Set<String> scope) {
+        List<Ast.EnumCase> cases = new ArrayList<>(node.cases().size());
+        boolean changed = false;
+        for (Ast.EnumCase enumCase : node.cases()) {
+            Ast.TypeRef payload = enumCase.payload() == null ? null : qualifyType(enumCase.payload(), scope);
+            changed |= payload != enumCase.payload();
+            cases.add(payload == enumCase.payload() ? enumCase
+                    : new Ast.EnumCase(enumCase.name(), payload, enumCase.tag()));
+        }
+        return changed ? new Ast.EnumDecl(node.name(), cases) : node;
     }
 
     private Ast.TypeAliasDecl rewriteTypeAliasDecl(Ast.TypeAliasDecl node, Set<String> outer) {
