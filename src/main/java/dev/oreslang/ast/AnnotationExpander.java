@@ -154,8 +154,13 @@ public final class AnnotationExpander {
             }
             String methodSignature = signature(method.name(), method.arity());
             if (signatures.putIfAbsent(methodSignature, method) != null) {
-                throw new IllegalArgumentException("duplicate method signature '" + klass.name() + "."
-                        + methodSignature + "' in @FromJson accessor admission");
+                // This index is built for every class, even when no JSON
+                // accessor is requested. Preserve the general method-slot
+                // diagnostic and fail closed before synthesizing accessors.
+                throw new IllegalArgumentException("method '" + klass.name() + "." + method.name()
+                        + "' already has arity " + method.arity()
+                        + "; overload identity is name + arity only; "
+                        + "parameter types and return types do not participate");
             }
         }
 
