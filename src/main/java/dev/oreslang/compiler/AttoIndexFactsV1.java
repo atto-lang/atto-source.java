@@ -121,6 +121,7 @@ public final class AttoIndexFactsV1 {
         }
     }
 
+    private AttoIndexDependencyEvidenceV1 dependencyEvidence;
     private final Map<String, String> functionKeys = new HashMap<>();   // name -> qname/arity (no overloads)
     private final Map<String, List<Ast.Param>> functionParams = new HashMap<>();
     private final Map<String, String> functionReturns = new HashMap<>();
@@ -146,6 +147,19 @@ public final class AttoIndexFactsV1 {
     }
 
     public static Emission emitResult(String source, String unit, String compilerVersion) {
+        return emitResult(source,unit,compilerVersion,null);
+    }
+
+    /** Declared direct-call projection from the checked Java traversal; not completeness. */
+    public static String emitDependencyEvidence(String source, String unit, String compilerVersion) {
+        var evidence = new AttoIndexDependencyEvidenceV1();
+        var emission = emitResult(source,unit,compilerVersion,evidence);
+        if (!emission.accepted()) throw new IllegalArgumentException("E_INDEX_DEPENDENCY_EVIDENCE: rejected source");
+        return evidence.bundle(unit,source,emission.facts());
+    }
+
+    private static Emission emitResult(String source, String unit, String compilerVersion,
+                                       AttoIndexDependencyEvidenceV1 evidence) {
         if (!validUnitPath(unit)) throw new IllegalArgumentException("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path");
         if (!exactUtf8Text(source)) throw new IllegalArgumentException("E_INDEX_SOURCE_ID: malformed UTF-16 source");
         if (!exactUtf8Text(compilerVersion) || compilerVersion.isBlank()
@@ -165,15 +179,20 @@ public final class AttoIndexFactsV1 {
                 : "{\"code\":\"E_JAVA_CHECK\",\"message\":" + esc(rejected.length() > 300 ? rejected.substring(0, 300) : rejected) + ",\"line\":0,\"col\":0}")
             .append(",\"precision\":\"none\",\"lines\":").append(lines).append("}\n");
         if (p == null) return new Emission(out.toString(), false);
-        new AttoIndexFactsV1().program(p, out);
+        var producer = new AttoIndexFactsV1();
+        producer.dependencyEvidence = evidence;
+        producer.program(p, out);
         return new Emission(out.toString(), true);
     }
 
     private void program(Ast.Program p, StringBuilder out) {
         List<Ast.FunctionDecl> fns = new ArrayList<>();
+        if (dependencyEvidence != null && p.modules().size() != 1) dependencyEvidence.unsupported();
         for (Ast.ModuleDecl m : p.modules())
-            for (Ast.Decl d : m.declarations())
+            for (Ast.Decl d : m.declarations()) {
                 if (d instanceof Ast.FunctionDecl f && f.kind() == Ast.CallableKind.FNC && f.actorKind() == Ast.ActorKind.NONE) fns.add(f);
+                else if (dependencyEvidence != null) dependencyEvidence.unsupported();
+            }
         Map<String, Integer> seen = new HashMap<>();
         Map<String, Integer> signatureCounts = new HashMap<>();
         for (Ast.FunctionDecl f : fns) {
@@ -212,6 +231,9 @@ public final class AttoIndexFactsV1 {
             fn.gaps.add("non-scalar return type");
         fn.scopes.push(new HashMap<>());
         stmts(fn, f.body());
+        if (dependencyEvidence != null)
+            dependencyEvidence.declare(key,fn.gaps.isEmpty() && !f.suspends()
+                && Set.of("int","bool","void").contains(typeName(f.returnType())));
         out.append("{\"kind\":\"function\",\"id\":").append(esc(fn.id)).append(",\"qname\":").append(esc(f.name()))
             .append(",\"arity\":").append(f.parameters().size()).append(",\"owner\":\"top\",\"ret\":")
             .append(esc(typeName(f.returnType()))).append(",\"suspends\":").append(f.suspends())
@@ -387,6 +409,7 @@ public final class AttoIndexFactsV1 {
         }
         fn.calls.add("{\"kind\":\"call\",\"fn\":" + esc(fn.id) + ",\"callee\":" + esc(callee) + ",\"call_kind\":" + esc(kind)
             + ",\"certainty\":\"EXACT\",\"line\":0,\"col\":0,\"guard\":" + fn.guard() + ",\"args\":" + args + "}");
+        if (dependencyEvidence != null) dependencyEvidence.call(fn.id,callee,kind.equals("call"));
         for (int i = 0; i < argReads.size(); i++) {
             String rel = c.arguments().get(i) instanceof Ast.NameExpr ? "PASSED_AS" : "PASSED_DERIVED";
             for (String r : argReads.get(i)) fn.flow(callee + "#param" + i, r, rel);
