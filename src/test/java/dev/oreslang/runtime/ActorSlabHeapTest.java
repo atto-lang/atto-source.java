@@ -151,6 +151,34 @@ final class ActorSlabHeapTest {
     }
 
     @Test
+    void packedHandlePathPreservesResultsAndAccounting() {
+        try (ActorSlabHeap h = new ActorSlabHeap(1 << 20, 1 << 20, 64 * 1024, 16, 0)) {
+            byte[] bytes = new byte[32];
+            long checksum = 0;
+            for (int i = 0; i < 10000; i++) {
+                long allocated = h.allocateHandlePacked(32, 8);
+                assertEquals(OK, ActorSlabHeap.packedStatus(allocated));
+                int handle = ActorSlabHeap.packedWord(allocated);
+                long resolved = h.resolveHandlePacked(handle);
+                assertEquals(OK, ActorSlabHeap.packedStatus(resolved));
+                int word = ActorSlabHeap.packedWord(resolved);
+                assertEquals(OK, h.write(word, bytes, bytes.length));
+                assertEquals(OK, h.read(word, bytes, bytes.length));
+                assertEquals(OK, h.freeHandle(handle));
+                assertEquals(ActorSlabHeap.Status.STALE_HANDLE,
+                    ActorSlabHeap.packedStatus(h.resolveHandlePacked(handle)));
+                checksum += word;
+            }
+            assertEquals(5210000L, checksum);
+            assertEquals(0, h.liveObjects());
+            assertEquals(ActorSlabHeap.Status.INVALID_SIZE,
+                ActorSlabHeap.packedStatus(h.allocatePacked(0, 8)));
+            assertEquals(ActorSlabHeap.Status.INVALID_ALIGNMENT,
+                ActorSlabHeap.packedStatus(h.allocatePacked(8, 3)));
+        }
+    }
+
+    @Test
     void retireIsTerminal() {
         ActorSlabHeap h = new ActorSlabHeap(1 << 20, 1 << 20);
         int r = h.allocate(100, 8).word();
