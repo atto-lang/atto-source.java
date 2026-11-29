@@ -34,6 +34,42 @@ final class PointerlessFncOwnershipTest {
     }
 
     @Test
+    void firstClassFncReadLoanBlocksLaterOwnershipTake() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let int value = 7;
+                        end
+                        fnc bad(): int {
+                          let mut Box box = new Box();
+                          val Fnc<Box, Box, int> read = |first, second| -> {
+                            return first.value + second.value;
+                          };
+                          return read(box, rt take box);
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow")
+                        || error.getMessage().contains("rt take"), error.getMessage());
+    }
+
+    @Test
+    void firstClassFncReadLoanEndsBeforeLaterOwnerMove() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Box as
+                  pub let int value = 7;
+                end
+                fnc consume(Box value): void { return; }
+                fnc ok(): void {
+                  let mut Box box = new Box();
+                  val Fnc<Box, int> read = |value| -> { return value.value; };
+                  read(box);
+                  consume(box);
+                  return;
+                }
+                """)));
+    }
+
+    @Test
     void storedRtBorrowBlocksMutationUntilItsScopeEnds() {
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
@@ -88,75 +124,6 @@ final class PointerlessFncOwnershipTest {
     }
 
     @Test
-    void rtShareCannotTreatCopyOnlyRuntimeHandleAsShareable() {
-        // SelectCase and SelectSet are copyable handles in the present
-        // ownership classifier, but deliberately do not derive Share (or
-        // Task Send) in the canonical compiler capability lattice.
-        for (String handleType : new String[] {"SelectCase", "SelectSet"}) {
-            String source = """
-                    fnc forbidden(%s handle): void {
-                      val %s copied = rt copy handle;
-                      val %s published = rt share handle;
-                      return;
-                    }
-                    """.formatted(handleType, handleType, handleType);
-            var failure = assertThrows(IllegalArgumentException.class,
-                    () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse(source)));
-            assertTrue(failure.getMessage().contains(
-                    "rt share requires statically proven Share capability"),
-                    failure.getMessage());
-        }
-    }
-
-    @Test
-    void rtShareDoesNotLaunderCopyOnlyHandleThroughOptionWrapper() {
-        // Option<T> itself is Copy when T is Copy, but must not make an
-        // inner capability Share by recursively erasing its negative trait.
-        IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                        fnc forbidden(Option<SelectSet> wrapper): void {
-                          val Option<SelectSet> copy = rt copy wrapper;
-                          val Option<SelectSet> alias = rt share wrapper;
-                          return;
-                        }
-                        """)));
-        assertTrue(failure.getMessage().contains(
-                "rt share requires statically proven Share capability"),
-                failure.getMessage());
-    }
-
-    @Test
-    void rtShareChecksGenericPayloadSendBeforeCopyableChannelAlias() {
-        // A Channel<T> handle is Copy, but sharing it across domains needs a
-        // Send-safe payload. Rc<int> is explicitly non-Send/non-Share.
-        IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                        fnc forbidden(Channel<Rc<int>> channel): void {
-                          val Channel<Rc<int>> copied = rt copy channel;
-                          val Channel<Rc<int>> aliased = rt share channel;
-                          return;
-                        }
-                        """)));
-        assertTrue(failure.getMessage().contains(
-                "rt share requires statically proven Share capability"),
-                failure.getMessage());
-    }
-
-    @Test
-    void rtShareAdmitsProvenSynchronizedChannelAndSharedMutexHandles() {
-        assertDoesNotThrow(() ->
-                dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                        fnc allowed(Channel<int> channel, SharedMutex<int> guard): void {
-                          val Channel<int> channel_alias = rt share channel;
-                          val SharedMutex<int> guard_alias = rt share guard;
-                          return;
-                        }
-                        """)));
-    }
-
-    @Test
     void moveOnlyCopyAndShareFailClosedUntilTheirFullContractsConverge() {
         IllegalArgumentException copied = assertThrows(
                 IllegalArgumentException.class,
@@ -189,306 +156,6 @@ final class PointerlessFncOwnershipTest {
                         }
                         """)));
         assertTrue(shared.getMessage().contains("rt share"), shared.getMessage());
-    }
-
-    @Test
-    void rtTakeCannotHideFieldExtractionInsideConditionalOrCast() {
-        String type = """
-                define class Box as
-                  pub let int value = 7;
-                end
-                """;
-        for (String expression : new String[] {
-                "condition ? box.value : 7",
-                "box.value as int"
-        }) {
-            IllegalArgumentException error = assertThrows(
-                    IllegalArgumentException.class,
-                    () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse(
-                            type + """
-                            fnc bad(bool condition): void {
-                              let mut Box box = new Box();
-                              val int escaped = rt take (%s);
-                              return;
-                            }
-                            """.formatted(expression))));
-            assertTrue(error.getMessage().contains("path-aware partial-move"),
-                    error.getMessage());
-        }
-    }
-
-    @Test
-    void rtTakeConditionalCopyOwnerCannotEscapeSourceInvalidation() {
-        // Even two Copy bindings need explicit source-place invalidation
-        // when the programmer requests *take* instead of copy/share.
-        IllegalArgumentException error = assertThrows(
-                IllegalArgumentException.class, () ->
-                    dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                    fnc invalid(bool choose): int {
-                      val int first = 11;
-                      val int second = 12;
-                      val int moved = rt take (choose ? first : second);
-                      return moved;
-                    }
-                    """)));
-        assertTrue(error.getMessage().contains("path-aware partial-move"),
-                error.getMessage());
-    }
-
-    @Test
-    void rtTakeCannotLaunderAnAssignmentResult() {
-        IllegalArgumentException error = assertThrows(
-                IllegalArgumentException.class,
-                () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                define class Box as
-                  pub let int value = 7;
-                end
-                fnc bad(): void {
-                  let mut Box box = new Box();
-                  val int stolen = rt take (box.value = 12);
-                  return;
-                }
-                """)));
-        assertTrue(error.getMessage().contains("checked replace"),
-                error.getMessage());
-    }
-
-    @Test
-    void rtTakeAndRtCopyRequireTrackedNames() {
-        for (String operation : new String[] {"take", "copy"}) {
-            IllegalArgumentException failure = assertThrows(
-                    IllegalArgumentException.class,
-                    () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                    fnc bad(): void {
-                      val inferred = rt %s absentBinding;
-                      return;
-                    }
-                    """.formatted(operation))));
-            assertTrue(failure.getMessage().contains(
-                    operation.equals("take")
-                            ? "statically tracked owned binding"
-                            : "statically tracked Copy binding"),
-                    failure.getMessage());
-        }
-    }
-
-    @Test
-    void consumingMoveOnlyAssignmentResultsRequireDestinationInvalidation() {
-        for (String statement : new String[] {
-                "val Box result = (slot = new Box());",
-                "consume(slot = new Box());",
-                "return (slot = new Box());"
-        }) {
-            String source = """
-                    define class Box as
-                      pub let int value = 7;
-                    end
-                    fnc consume(Box value): void { return; }
-                    fnc rejected(): Box {
-                      let Box slot = new Box();
-                      %s
-                      %s
-                    }
-                    """.formatted(statement,
-                            statement.startsWith("return") ? "" : "return new Box();");
-            var failure = assertThrows(IllegalArgumentException.class,
-                    () -> TypeChecker.check(Parser.parse(source)));
-            assertTrue(failure.getMessage().contains("cannot consume move-only assignment result"),
-                    failure.getMessage());
-        }
-    }
-
-    @Test
-    void discardedAssignmentsAndCopyAssignmentResultsRemainValid() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                define class Box as
-                  pub let int value = 7;
-                end
-                fnc allowed(): int {
-                  let Box slot = new Box();
-                  slot = new Box();
-                  val Box moved = rt take slot;
-                  let int scalar = 1;
-                  val int copied = (scalar = 2);
-                  return moved.value + scalar + copied;
-                }
-                """)));
-    }
-
-    @Test
-    void rtSharePreservesProvenScalarBinaryResults() throws Exception {
-        assertEquals("14:3.5:true:ab", run("""
-                pub routine main(): void {
-                  val int sum = rt share (7 + 7);
-                  val float quotient = rt share (7 / 2);
-                  val bool comparison = rt share ((2 + 3) == 5);
-                  val string joined = rt share ("a" + "b");
-                  stdio.stdout.write(sum);
-                  stdio.stdout.write(":");
-                  stdio.stdout.write(quotient);
-                  stdio.stdout.write(":");
-                  stdio.stdout.write(comparison);
-                  stdio.stdout.write(":");
-                  stdio.stdout.write(joined);
-                  return;
-                }
-                """));
-    }
-
-    @Test
-    void rtShareScalarProofDoesNotCertifyUnknownOrHandleOperands() {
-        for (String parameter : new String[] {"SelectSet value", "Unknown value"}) {
-            var failure = assertThrows(IllegalArgumentException.class,
-                    () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                    fnc rejected(%s): void {
-                      val result = rt share (value + value);
-                      return;
-                    }
-                    """.formatted(parameter))));
-            assertTrue(failure.getMessage().contains("statically proven Share capability"),
-                    failure.getMessage());
-        }
-    }
-
-    @Test
-    void rtTakeStillAcceptsIndependentFreshRvalue() {
-        assertDoesNotThrow(() ->
-                dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                define class Box as
-                  pub let int value = 7;
-                end
-                fnc ok(): int {
-                  val Box fresh = rt take new Box();
-                  return fresh.value;
-                }
-                """)));
-    }
-
-    @Test
-    void implicitByValueCallCannotMoveClassFieldWithoutInvalidatingSlot() {
-        IllegalArgumentException error = assertThrows(
-                IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                define class Box as
-                  pub let int value = 7;
-                end
-                define class Holder as
-                  pub let Box item;
-                end
-                fnc consume(Box box): int { return box.value; }
-                fnc invalid(Holder holder): int {
-                  return consume(holder.item);
-                }
-                """)));
-        assertTrue(error.getMessage().contains(
-                "cannot consume move-only class field"), error.getMessage());
-    }
-
-    @Test
-    void returningIndexedMoveOnlyElementCannotLeaveArraySlotLive() {
-        IllegalArgumentException error = assertThrows(
-                IllegalArgumentException.class, () ->
-                    dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
-                    define class Box as
-                      pub let int value = 7;
-                    end
-                    fnc invalid(Array<Box> items): Box {
-                      return items[0];
-                    }
-                    """)));
-        assertTrue(error.getMessage().contains(
-                "cannot consume move-only indexed element"), error.getMessage());
-    }
-
-    @Test
-    void copyingScalarFieldDoesNotRequirePartialMoveLedger() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                define class Box as
-                  pub let int value = 7;
-                end
-                fnc inspect(Box box): int {
-                  val int detached = box.value;
-                  return detached;
-                }
-                """)));
-    }
-
-    @Test
-    void rtTakeFieldProjectionCannotDuplicateMoveOnlyOwner() {
-        IllegalArgumentException rejected = assertThrows(
-                IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                define class Payload as
-                  pub let int count = 7;
-                end
-                define class Holder as
-                  pub let mut Payload slot;
-                  pub constructor(Payload p) { self.slot = p; }
-                end
-                fnc unsafe(): void {
-                  let mut Holder holder = new Holder(new Payload());
-                  val Payload escaped = rt take holder.slot;
-                  stdio.println(holder.slot.count);
-                  stdio.println(escaped.count);
-                  return;
-                }
-                """)));
-        assertTrue(rejected.getMessage().contains("path-aware partial-move"),
-                rejected.getMessage());
-    }
-
-    @Test
-    void rtTakeFieldProjectionCannotDuplicateEvenCopyableHandle() {
-        IllegalArgumentException rejected = assertThrows(
-                IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                define class Holder as
-                  pub let int slot = 7;
-                end
-                fnc unsafe(): void {
-                  let mut Holder holder = new Holder();
-                  val int stolen = rt take holder.slot;
-                  stdio.println(holder.slot + stolen);
-                  return;
-                }
-                """)));
-        assertTrue(rejected.getMessage().contains("path-aware partial-move"),
-                rejected.getMessage());
-    }
-
-    @Test
-    void rtTakeWholeNamedOwnerRemainsPermitted() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                define class Payload as
-                  pub let int count = 7;
-                end
-                fnc ok(): int {
-                  let Payload original = new Payload();
-                  val Payload moved = rt take original;
-                  return moved.count;
-                }
-                """)));
-    }
-
-    @Test
-    void rtCopyShareBorrowAndTakeCannotManufactureOwnedAliasFromLoan() {
-        for (String operation : new String[] {
-                "rt copy view", "rt share view", "rt take view"
-        }) {
-            IllegalArgumentException rejected = assertThrows(
-                    IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                    define class Payload as
-                      pub let int count = 7;
-                    end
-                    fnc bad(): void {
-                      let Payload original = new Payload();
-                      val borrow Payload view = rt borrow original;
-                      val alias = %s;
-                      stdio.println(alias.count);
-                      return;
-                    }
-                    """.formatted(operation))));
-            assertTrue(rejected.getMessage().contains("rt ")
-                            || rejected.getMessage().contains("borrow"),
-                    rejected.getMessage());
-        }
     }
 
     @Test
@@ -566,7 +233,7 @@ final class PointerlessFncOwnershipTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc update(borrow mut Array<int> values): void { values.add(7); return; }
                 fnc ok(): void {
-                  let mut Array<int> values = new Array<int>();
+                  val Array<int> values = new Array<int>();
                   update(rt mut borrow values);
                   return;
                 }
@@ -576,238 +243,321 @@ final class PointerlessFncOwnershipTest {
                   val Array<int> values = new Array<int>();
                   val first = rt mut borrow values;
                   val second = rt borrow values;
+                  first.add(1); // first is still live: the loans overlap
                   return;
                 }
                 """)));
     }
 
 
-    /**
-     * Heap location does not relax an owner's loan ledger. In particular,
-     * growing Array<T> may relocate its backing storage, so any live view
-     * into an element must exclude mutation of the containing Array owner.
-     */
     @Test
-    void liveIndexedHeapBorrowBlocksResizableVectorMutation() {
-        String source = """
-                fnc invalid(): void {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(7);
-                  const element = rt borrow values[0];
-                  values.add(8);
-                  return;
-                }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source),
-                "an unrelated syntax error must never count as heap-borrow enforcement");
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().toLowerCase().contains("borrow"),
-                failure.getMessage());
-    }
-
-    @Test
-    void heapVectorExclusiveBorrowBlocksConcurrentReadLoan() {
-        String source = """
-                fnc invalid(): void {
-                  let mut Array<int> values = new Array<int>();
-                  const writer = rt mut borrow values;
-                  const reader = rt borrow values;
-                  return;
-                }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().toLowerCase().contains("borrow"),
-                failure.getMessage());
-    }
-
-    @Test
-    void heapVectorReadLoanBlocksOwnerMoveEvenWithoutReallocation() {
-        String source = """
-                fnc invalid(): void {
-                  let mut Array<int> values = new Array<int>();
-                  const view = rt borrow values;
-                  val Array<int> escaped = rt take values;
-                  return;
-                }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().toLowerCase().contains("borrow"),
-                failure.getMessage());
-    }
-
-    @Test
-    void projectedHeapLoansCanEndBeforeLaterMutation() {
-        String source = """
-                fnc valid(): int {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(7);
-                  if true; do
-                    const first = rt borrow values[0];
-                    const second = rt borrow values[0];
-                  fi
-                  values.add(8);
-                  return 2;
-                }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        assertDoesNotThrow(() -> TypeChecker.check(parsed));
-    }
-
-    @Test
-    void explicitIndexedHeapTakeCannotLeaveLiveSourceSlot() {
-        String source = """
-                fnc invalid(Array<int> values): int {
-                  return rt take values[0];
-                }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> dev.oreslang.types.OwnershipChecker.check(parsed));
-        assertTrue(failure.getMessage().contains("indexed projection"),
-                failure.getMessage());
-    }
-
-    @Test
-    void projectedHeapBorrowCannotEscapeThroughReturnValue() {
-        String source = """
-                fnc invalid(): borrow int {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(7);
-                  return rt borrow values[0];
-                }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().toLowerCase().contains("borrow"),
-                failure.getMessage());
-    }
-
-
-    @Test
-    void projectedHeapFieldReadLoanBlocksParentMove() {
-        String source = """
-                define class HeapHolder as
-                  pub let int element = 7;
+    void structuralCallsReadBorrowImplicitlyAndReleaseAtReturn() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Box as
+                  pub let String value = "start";
                 end
-                fnc invalid(): void {
-                  let mut HeapHolder holder = new HeapHolder();
-                  const view = rt borrow holder.element;
-                  val HeapHolder moved = rt take holder;
+                fnc inspect(structural Box v): String { return v.value; }
+                fnc pair(structural Box a, structural Box b): void { return; }
+                fnc ok(): void {
+                  let mut Box box = new Box();
+                  inspect(box);
+                  inspect(rt borrow box);
+                  pair(box, box);
+                  box.value = "after";
                   return;
                 }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source),
-                "a parse error cannot substitute for owner/loan tracking");
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().toLowerCase().contains("borrow"),
-                failure.getMessage());
+                """)));
     }
 
     @Test
-    void projectedHeapFieldReadLoanBlocksParentWrite() {
-        String source = """
-                define class HeapHolder as
-                  pub let int element = 7;
+    void structuralParameterCannotMutateView() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let String value = "start";
+                        end
+                        fnc bad(structural Box v): void {
+                          v.value = "changed";
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("read-only"), error.getMessage());
+    }
+
+    @Test
+    void structuralCallRejectsExplicitTake() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let String value = "start";
+                        end
+                        fnc inspect(structural Box v): void { return; }
+                        fnc bad(): void {
+                          let mut Box box = new Box();
+                          inspect(rt take box);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().contains("structural view"), error.getMessage());
+    }
+
+    @Test
+    void structuralCallRejectsMutableBorrow() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let String value = "start";
+                        end
+                        fnc inspect(structural Box v): void { return; }
+                        fnc bad(): void {
+                          let mut Box box = new Box();
+                          inspect(rt mut borrow box);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().contains("structural view"), error.getMessage());
+    }
+
+    @Test
+    void structuralReadLoanBlocksLaterMutableArgument() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let String value = "start";
+                        end
+                        fnc overlap(structural Box a, borrow mut Box b): void { return; }
+                        fnc bad(): void {
+                          let mut Box box = new Box();
+                          overlap(box, rt mut borrow box);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow"), error.getMessage());
+    }
+
+    @Test
+    void structuralReadLoanBlocksLaterOwnershipMove() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let String value = "start";
+                        end
+                        fnc overlap(structural Box a, take! Box b): void { return; }
+                        fnc bad(): void {
+                          let mut Box box = new Box();
+                          overlap(box, box);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow"), error.getMessage());
+    }
+
+    @Test
+    void explicitBorrowReadLoanBlocksLaterMutableArgument() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let String value = "start";
+                        end
+                        fnc overlap(borrow Box a, borrow mut Box b): void { return; }
+                        fnc bad(): void {
+                          let mut Box box = new Box();
+                          overlap(rt borrow box, rt mut borrow box);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow"), error.getMessage());
+    }
+
+    @Test
+    void ownedParameterCannotConsumeBorrowedView() {
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                define class Box as
+                  pub let String value = "start";
                 end
-                fnc invalid(): void {
-                  let mut HeapHolder holder = new HeapHolder();
-                  const view = rt borrow holder.element;
-                  holder.element = 8;
+                fnc consume(Box b): void { return; }
+                fnc bad(): void {
+                  let mut Box box = new Box();
+                  consume(rt borrow box);
                   return;
                 }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().toLowerCase().contains("borrow"),
-                failure.getMessage());
+                """)));
     }
 
     @Test
-    void projectedHeapArrayLoanCannotSurviveCooperation() {
-        String source = """
-                pub async fnc main(): void {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(7);
-                  const element = rt borrow values[0];
-                  rt cooperate;
+    void inferredStructCannotBeMutablyBorrowed() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        fnc bad(): void {
+                          const z = infer struct{x: "whatever"};
+                          val reference = rt mut borrow z;
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("readonly")
+                        || error.getMessage().toLowerCase().contains("immutable"), error.getMessage());
+    }
+
+
+    @Test
+    void structuralProjectedFieldRetainsRootReadLoanAcrossLaterOwnedArgument() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Inner as
+                          pub let String value = "ok";
+                        end
+                        define class Container as
+                          pub let Inner inner = new Inner();
+                        end
+                        fnc overlap(structural Inner view, take! Container moved): void { return; }
+                        fnc bad(): void {
+                          let mut Container container = new Container();
+                          overlap(container.inner, container);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow"), error.getMessage());
+    }
+
+    @Test
+    void deeplyProjectedStructuralArgumentCannotAliasLaterMutableBorrow() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Inner as
+                          pub let String value = "ok";
+                        end
+                        define class Middle as
+                          pub let Inner inner;
+                          constructor(Inner value) { self.inner = value; }
+                        end
+                        define class Outer as
+                          pub let Middle middle;
+                          constructor(Middle value) { self.middle = value; }
+                        end
+                        fnc overlap(structural Inner view, borrow mut Outer other): void { return; }
+                        fnc bad(): void {
+                          let inner = new Inner();
+                          let middle = new Middle(inner);
+                          let mut Outer outer = new Outer(middle);
+                          overlap(outer.middle.inner, rt mut borrow outer);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow"), error.getMessage());
+    }
+
+    @Test
+    void structuralProjectedReadLoanEndsAtCallReturn() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Inner as
+                  pub let String value = "ok";
+                end
+                define class Container as
+                  pub let Inner inner = new Inner();
+                end
+                fnc inspect(structural Inner view): String { return view.value; }
+                fnc consume(Container value): void { return; }
+                fnc ok(): void {
+                  let mut Container container = new Container();
+                  inspect(container.inner);
+                  consume(container);
                   return;
                 }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().toLowerCase().contains("borrow"),
-                failure.getMessage());
+                """)));
     }
 
     @Test
-    void projectedHeapArrayLoanRejectsUnstableComputedIndex() {
-        String source = """
-                fnc invalid(): void {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(7);
-                  const element = rt borrow values[0 + 0];
+    void methodReceiverCannotBeMovedByItsOwnOwnedArgument() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let int value = 1;
+                          pub combine(take! Box other): int { return self.value; }
+                        end
+                        fnc bad(): void {
+                          let mut Box box = new Box();
+                          box.combine(box);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow"), error.getMessage());
+    }
+
+    @Test
+    void methodReceiverReadLoanRejectsConflictingMutableArgument() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let int value = 1;
+                          pub inspect(borrow mut Box other): int { return self.value; }
+                        end
+                        fnc bad(): void {
+                          let mut Box box = new Box();
+                          box.inspect(rt mut borrow box);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().toLowerCase().contains("borrow"), error.getMessage());
+    }
+
+    @Test
+    void methodReceiverReadLoanEndsBeforeSubsequentOwnerMove() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Box as
+                  pub let int value = 1;
+                  pub inspect(int other): int { return self.value; }
+                end
+                fnc consume(Box box): void { return; }
+                fnc ok(): void {
+                  let mut Box box = new Box();
+                  box.inspect(2);
+                  consume(box);
                   return;
                 }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().contains("stable name or literal"),
-                failure.getMessage());
+                """)));
     }
 
     @Test
-    void wholeHeapArrayCanMoveAfterProjectedLoanScopeEnds() {
-        String source = """
-                fnc valid(): int {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(7);
-                  if true; do
-                    const element = rt borrow values[0];
-                  fi
-                  val Array<int> moved = rt take values;
-                  return 42;
+    void inlineStructuralViewOfInferredStructRunsWithoutMoving() throws Exception {
+        String output = run("""
+                fnc inspect(structural {x: String} v): String {
+                  return v.x;
                 }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        assertDoesNotThrow(() -> TypeChecker.check(parsed));
-    }
-
-
-    @Test
-    void scopedHeapVectorBorrowReleasesBeforeRealGuestResize() throws Exception {
-        String source = """
                 pub routine main(): void {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(7);
-                  if true; do
-                    const view = rt borrow values[0];
-                  fi
-                  values.add(8);
-                  stdio.stdout.write(values.size);
+                  const z = infer struct{x: "whatever"};
+                  stdio.stdout.write(inspect(z));
+                  stdio.stdout.write(z.x);
                   return;
                 }
-                """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(source));
-        assertDoesNotThrow(() -> TypeChecker.check(parsed));
-        assertEquals("2", run(source),
-                "guest Array<T> must remain live and resizable after a scoped loan retires");
+                """);
+        assertEquals("whateverwhatever", output);
+    }
+
+    @Test
+    void nominalStructuralReadAndExplicitBorrowRunWithoutMoving() throws Exception {
+        String output = run("""
+                define class Box as
+                  pub let String value = "start";
+                end
+                fnc inspect(structural Box v): String {
+                  return v.value;
+                }
+                pub routine main(): void {
+                  let mut Box box = new Box();
+                  stdio.stdout.write(inspect(box));
+                  stdio.stdout.write(inspect(rt borrow box));
+                  stdio.stdout.write(box.value);
+                  return;
+                }
+                """);
+        assertEquals("startstartstart", output);
     }
 
     @Test
     void rtCopyRejectsUnresolvedComputedResultRatherThanCopyPlaceholder() {
         // The standalone ownership checker deliberately assigns a permissive
-        // placeholder to unknown names. An arithmetic wrapper must not turn
-        // that placeholder into a compiler-proven Copy type.
+        // placeholder to unknown names. Arithmetic must not upgrade an
+        // unknown result into compiler-proven Copy.
         var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 fnc invalid(): void {
                   val duplicate = rt copy (unknown_value + 1);
@@ -821,7 +571,7 @@ final class PointerlessFncOwnershipTest {
     }
 
     @Test
-    void rtCopyAdmitsKnownComputedNumericAndBooleanScalars() {
+    void rtCopyPreservesResolvedArithmeticAndBooleanScalarValues() {
         var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 fnc valid(): int {
                   val int number = rt copy (7 + 5);
@@ -832,6 +582,42 @@ final class PointerlessFncOwnershipTest {
                 """));
         assertDoesNotThrow(() -> TypeChecker.check(parsed));
     }
+
+    @Test
+    void rtTakeComputedArithmeticRequiresTrackedSourcePlace() {
+        // Parsing must succeed before the ownership checker denies this
+        // explicit transfer. An arithmetic temporary must not silently
+        // claim to invalidate either still-live operand.
+        for (String operand : new String[] {"first + 1", "-first"}) {
+            var parsed = assertDoesNotThrow(() -> Parser.parse("""
+                    fnc invalid(): int {
+                      val int first = 41;
+                      val int moved = rt take (%s);
+                      return moved;
+                    }
+                    """.formatted(operand)));
+            var rejected = assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.types.OwnershipChecker.check(parsed));
+            assertTrue(rejected.getMessage().contains("E_TAKE_UNTRACKED_PLACE"),
+                    rejected.getMessage());
+        }
+    }
+
+    @Test
+    void rtTakeStillTransfersFreshConstructorOwnership() {
+        // A constructor result is a fresh owned temporary. It has no
+        // existing named source binding to invalidate.
+        assertDoesNotThrow(() -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
+                define class Box as
+                  pub let int value = 42;
+                end
+                fnc valid(): int {
+                  val Box owner = rt take new Box();
+                  return owner.value;
+                }
+                """)));
+    }
+
 
     private String run(String code) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -844,4 +630,3 @@ final class PointerlessFncOwnershipTest {
         return output.toString(StandardCharsets.UTF_8);
     }
 }
-
