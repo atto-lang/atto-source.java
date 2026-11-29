@@ -119,6 +119,38 @@ final class ActorSlabHeapTest {
     }
 
     @Test
+    void handleTableLifecycleMatchesNativeBackends() {
+        try (ActorSlabHeap h = new ActorSlabHeap(1 << 20, 1 << 20, 64 * 1024, 3, 2)) {
+            int bits = h.handleSlotBits();
+            byte[] bytes = new byte[32];
+            for (int gen = 1; gen <= h.handleMaxGeneration(); gen++) {
+                for (int slot = 1; slot <= 3; slot++) {
+                    int candidate = (gen << bits) | slot;
+                    long objects = h.liveObjects(), committed = h.committedBytes();
+                    assertEquals(ActorSlabHeap.Status.STALE_HANDLE, h.resolveHandle(candidate).status());
+                    assertEquals(ActorSlabHeap.Status.STALE_HANDLE, h.freeHandle(candidate));
+                    assertEquals(objects, h.liveObjects());
+                    assertEquals(committed, h.committedBytes());
+                    var issued = h.allocateHandle(32, 8);
+                    assertTrue(issued.ok());
+                    assertEquals(candidate, issued.word());
+                    var resolved = h.resolveHandle(issued.word());
+                    assertTrue(resolved.ok());
+                    assertEquals(OK, h.read(resolved.word(), bytes, bytes.length));
+                    for (byte value : bytes) assertEquals(0, value);
+                    java.util.Arrays.fill(bytes, (byte) 0x5a);
+                    assertEquals(OK, h.write(resolved.word(), bytes, bytes.length));
+                    assertEquals(OK, h.freeHandle(issued.word()));
+                    assertEquals(ActorSlabHeap.Status.STALE_HANDLE, h.resolveHandle(issued.word()).status());
+                }
+            }
+            assertEquals(3, h.quarantinedHandles());
+            assertEquals(0, h.liveObjects());
+            assertEquals(ActorSlabHeap.Status.HANDLE_TABLE_FULL, h.allocateHandle(32, 8).status());
+        }
+    }
+
+    @Test
     void retireIsTerminal() {
         ActorSlabHeap h = new ActorSlabHeap(1 << 20, 1 << 20);
         int r = h.allocate(100, 8).word();
