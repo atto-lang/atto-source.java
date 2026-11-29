@@ -126,7 +126,7 @@ public final class Lexer {
                     add(ELLIPSIS);
                 } else add(DOT);
             }
-            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
+            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
             case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> add(match('>') ? PIPE_FORWARD : PIPE); case '&' -> add(AMP);
             case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
             case '⧖', '∂' -> add(SUSPENDS);
@@ -254,6 +254,7 @@ public final class Lexer {
     }
 
     private void string(char quote) {
+        int tokenLine = line;
         StringBuilder value = new StringBuilder();
         while (!isAtEnd() && peek() != quote) {
             char c = advance();
@@ -276,7 +277,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated string");
         advance();
         validateDecodedUnicode(value, "string");
-        tokens.add(new Token(STRING, value.toString(), line, startColumn));
+        tokens.add(new Token(STRING, value.toString(), tokenLine, startColumn, quote));
     }
 
     private void validateDecodedUnicode(CharSequence value, String kind) {
@@ -308,6 +309,23 @@ public final class Lexer {
     }
 
     private void number() {
+        // 0b / 0o / 0x integer literals (with '_' separators between digits).
+        if (source.charAt(start) == '0' && (peek() == 'b' || peek() == 'B' || peek() == 'o'
+                || peek() == 'O' || peek() == 'x' || peek() == 'X')) {
+            char mark = Character.toLowerCase(peek());
+            String allowed = mark == 'b' ? "01" : mark == 'o' ? "01234567" : "0123456789abcdefABCDEF";
+            advance();
+            if (allowed.indexOf(peek()) < 0) throw error("malformed 0" + mark + " integer literal");
+            while (allowed.indexOf(peek()) >= 0 || peek() == '_') {
+                if (peek() == '_' && allowed.indexOf(peekNext()) < 0) {
+                    throw error("malformed 0" + mark + " integer separator");
+                }
+                advance();
+            }
+            if (isIdentPart(peek())) throw error("malformed 0" + mark + " integer literal");
+            add(INT);
+            return;
+        }
         // All decimal runs use one lexical separator rule, including actor
         // configuration integers, floating-point fractions, imaginary
         // literals and exponents. Never normalize malformed input in the
