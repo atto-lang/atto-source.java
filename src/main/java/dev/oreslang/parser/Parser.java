@@ -11189,19 +11189,35 @@ public final class Parser {
                 };
     }
 
-    // A parenthesized result annotation is recognized only before a
-    // syntactically imperative do body. Ordinary grouped values and calls
-    // remain expression bodies, without speculative name resolution.
-    private boolean groupedResultBeforeImperativeBody() {
+    // Grouping wins when the following token can continue a value or
+    // terminate the surrounding expression. Only a distinct body start
+    // selects a parenthesized result annotation, without name lookup.
+    private boolean groupedResultBeforeLambdaBody() {
         if (!check(LPAREN)) return false;
         int depth = 0;
         for (int i = current; i < tokens.size(); i++) {
-            Token.Type kind = tokens.get(i).type();
-            if (kind == LPAREN) depth++;
-            else if (kind == RPAREN && --depth == 0) {
-                if (i + 2 >= tokens.size() || tokens.get(i + 1).type() != DO) return false;
-                return switch (tokens.get(i + 2).type()) {
-                    case MATCH, SWITCH, IF, IFNOT, UNLESS -> true;
+            Token token = tokens.get(i);
+            if (token.type() == LPAREN) depth++;
+            else if (token.type() == RPAREN && --depth == 0) {
+                if (i + 1 >= tokens.size()) return false;
+                Token next = tokens.get(i + 1);
+                // Do not absorb a new statement after an implicit terminator.
+                if (next.line() != token.line()) return false;
+                if (next.type() == DO) {
+                    return i + 2 < tokens.size()
+                            && switch (tokens.get(i + 2).type()) {
+                                case MATCH, SWITCH, IF, IFNOT, UNLESS -> true;
+                                default -> false;
+                            };
+                }
+                return switch (next.type()) {
+                    case LBRACE, INT, FLOAT, IMAG, STRING, TEMPLATE_LITERAL,
+                            SYMBOL_LITERAL, TRUE, FALSE, NULL, SELF, SUPER,
+                            MATCH, SWITCH, IF, IFNOT, UNLESS, NEW, SPAWN,
+                            AWAIT, TRAP, SELECT, INFER, STRUCT, ARR, OBJ -> true;
+                    case IDENT -> !java.util.Set.of("on", "in", "over", "case",
+                            "when", "ashr", "pipe", "rpipe", "with",
+                            "and", "or", "xor", "eq", "neq").contains(next.lexeme());
                     default -> false;
                 };
             }
@@ -11298,9 +11314,9 @@ public final class Parser {
                         "$ignored_lambda_" + i, param.structural(), param.mutable()));
             }
         }
-        if (match(COLON)) {
-            // Canonical `|n| : int -> expr` / `|n| : int -> { ... }`: the result
-            // type precedes the arrow. Lower an expression body to `{ return expr; }`.
+        if (match(COLON, FAT_ARROW)) {
+            // Both prefix result annotations have identical semantics.
+            // Preserve the established explicit braceless return path.
             Ast.TypeRef declared = parseTypeRef();
             consume(ARROW, "lambdas use the slim arrow '->'");
             if (check(LBRACE)) {
@@ -11326,7 +11342,7 @@ public final class Parser {
             consume(GT, "expected '>' after lambda result type");
             return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
         }
-        if (groupedResultBeforeImperativeBody()) {
+        if (groupedResultBeforeLambdaBody()) {
             consume(LPAREN, "expected '(' before lambda result type");
             Ast.TypeRef declared = parseTypeRef();
             consume(RPAREN, "expected ')' after lambda result type");
