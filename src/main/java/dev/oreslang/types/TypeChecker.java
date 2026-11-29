@@ -14914,6 +14914,11 @@ public final class TypeChecker {
                     }
                     callable = local != null ? local.type() : localType;
                 } else {
+                    // This initial profile is deliberately narrower than the
+                    // ordinary actor/module import and capability machinery.
+                    if (insideActorLexicalBoundary()) {
+                        throw new IllegalArgumentException("E_RETURN_OF_UNSUPPORTED: actor external projection requires checked import visibility");
+                    }
                     int candidates = aliases.size() + fields.size() + (function ? 1 : 0);
                     if (candidates != 1) {
                         throw new IllegalArgumentException("E_RETURN_OF_UNRESOLVED_OR_AMBIGUOUS: " + name);
