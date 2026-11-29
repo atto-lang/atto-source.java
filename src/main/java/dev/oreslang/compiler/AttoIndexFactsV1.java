@@ -48,6 +48,19 @@ public final class AttoIndexFactsV1 {
         return o.append('"').toString();
     }
 
+    // String.getBytes(UTF_8) silently replaces isolated UTF-16 surrogates.
+    // A fact header must never bind a different source's replacement bytes.
+    static boolean exactUtf8Text(String text) {
+        return text != null && text.codePoints().noneMatch(c -> c >= 0xd800 && c <= 0xdfff);
+    }
+
+    // Canonical facts header counts LF-delimited lines, not Java's
+    // String.lines() interpretation of a standalone CR.
+    static long lfLineCount(String text) {
+        if (text.isEmpty()) return 0;
+        return text.chars().filter(c -> c == '\n').count() + (text.endsWith("\n") ? 0 : 1);
+    }
+
     private static String sha256(String text) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
@@ -134,12 +147,16 @@ public final class AttoIndexFactsV1 {
 
     public static Emission emitResult(String source, String unit, String compilerVersion) {
         if (!validUnitPath(unit)) throw new IllegalArgumentException("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path");
+        if (!exactUtf8Text(source)) throw new IllegalArgumentException("E_INDEX_SOURCE_ID: malformed UTF-16 source");
+        if (!exactUtf8Text(compilerVersion) || compilerVersion.isBlank()
+                || compilerVersion.codePoints().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("E_INDEX_PRODUCER_ID: invalid compiler version");
         StringBuilder out = new StringBuilder();
         Ast.Program p;
         String rejected = null;
         try { p = OresCompiler.parseAndTypeCheckStrictAtto(source); }
         catch (RuntimeException e) { p = null; rejected = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
-        long lines = source.lines().count();
+        long lines = lfLineCount(source);
         out.append("{\"kind\":\"unit\",\"schema\":\"atto-index-facts-v1\",\"unit\":").append(esc(unit))
             .append(",\"source_sha256\":").append(esc(sha256(source)))
             .append(",\"compiler\":\"atto-source.java\",\"compiler_version\":").append(esc(compilerVersion))
