@@ -2,6 +2,8 @@ package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.imports.ImportRules;
+import dev.oreslang.parser.Parser;
+import dev.oreslang.stdlib.CoreLibrarySources;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -41,8 +43,37 @@ final class ImportGraph {
         String resolved = importResolutions
                 .getOrDefault(normalizedUnitId, Map.of())
                 .get(imported.path());
+
+        // Reserved std/core/alloc identities must not be resolved through
+        // the general relative/source/package fallback. The trusted source
+        // closure collector registers an exact dependency on the built-in
+        // unit; an arbitrary caller-supplied path must never substitute for
+        // that namespace, even if it is present in the compilation unit set.
+        String expectedBuiltin = CoreLibrarySources.requiredRegisteredBuiltinUnitId(imported.path());
+        if (expectedBuiltin != null) {
+            if (resolved == null) {
+                throw new IllegalArgumentException(
+                        "registered built-in import '" + imported.path()
+                                + "' requires an authenticated source-unit resolution");
+            }
+            String target = normalizeUnitId(resolved);
+            if (!expectedBuiltin.equals(target)) {
+                throw new IllegalArgumentException(
+                        "built-in import '" + imported.path()
+                                + "' cannot be redirected to '" + target
+                                + "' (expected '" + expectedBuiltin + "')");
+            }
+            rejectSelfImport(normalizedUnitId, imported.path(), target);
+            if (!available.contains(target)) {
+                throw new IllegalArgumentException(
+                        "registered built-in source unit is missing: '" + target + "'");
+            }
+            return target;
+        }
+
         if (resolved != null) {
             String normalizedResolved = normalizeUnitId(resolved);
+            ImportRules.requireGuestSafePath(normalizedResolved);
             rejectSelfImport(normalizedUnitId, imported.path(), normalizedResolved);
             if (!available.contains(normalizedResolved)) {
                 throw new IllegalArgumentException(
@@ -58,6 +89,7 @@ final class ImportGraph {
                 ? (parent == null ? Path.of(raw) : parent.resolve(raw)).normalize()
                 : Path.of(raw).normalize();
         String candidate = normalizeUnitId(candidatePath.toString());
+        ImportRules.requireGuestSafePath(candidate);
         if (!available.contains(candidate) && !candidate.endsWith(".atto")
                 && !candidate.endsWith(".ores") && !candidate.endsWith(".java")) {
             if (available.contains(candidate + ".atto")) candidate += ".atto";
@@ -131,10 +163,20 @@ final class ImportGraph {
         int matches = 0;
         for (Ast.ModuleDecl module : program.modules()) {
             if (kind == Ast.ImportKind.MODULE) {
-                if (module.name().equals(name)) matches++;
+                // Imported modules are public nominal exports, not just any
+                // source-level namespace. Private/default modules cannot be
+                // selected through a cross-file `import module` declaration.
+                if (!module.name().equals(Parser.ROOT_MODULE)
+                        && module.name().equals(name)
+                        && module.visibility() == Ast.Visibility.PUBLIC) matches++;
                 continue;
             }
 
+            // A declaration marked public does not escape a private
+            // containing module. For file-root exports the synthetic root
+            // acts as the ordinary public source surface.
+            if (!module.name().equals(Parser.ROOT_MODULE)
+                    && module.visibility() != Ast.Visibility.PUBLIC) continue;
             for (Ast.Decl decl : module.declarations()) {
                 boolean matched = switch (kind) {
                     case FUNCTION -> decl instanceof Ast.FunctionDecl fn
@@ -142,6 +184,8 @@ final class ImportGraph {
                             && fn.kind() == Ast.CallableKind.FNC
                             && fn.actorKind() == Ast.ActorKind.NONE
                             && fn.genericParameters().isEmpty()
+                            // Imported first-class signatures cannot erase suspend effects.
+                            && !fn.suspends()
                             && fn.name().equals(name);
                     case ACTOR -> decl instanceof Ast.ClassDecl klass
                             && klass.actorKind() != Ast.ActorKind.NONE
@@ -152,7 +196,7 @@ final class ImportGraph {
                             && klass.actorKind() == Ast.ActorKind.NONE
                             && klass.name().equals(name);
                     case INTERFACE -> decl instanceof Ast.InterfaceDecl iface
-                            && !iface.moduleContract()
+                            && iface.declarationKind() == Ast.InterfaceKind.INTERFACE
                             && iface.visibility() == Ast.Visibility.PUBLIC
                             && iface.name().equals(name);
                     case CONTRACT -> decl instanceof Ast.InterfaceDecl iface
@@ -163,12 +207,23 @@ final class ImportGraph {
                             && alias.visibility() == Ast.Visibility.PUBLIC
                             && alias.name().equals(name);
                     case TYPES -> (decl instanceof Ast.InterfaceDecl iface
+                                    // A type-selector cannot import a module
+                                    // contract as an ordinary nominal value
+                                    // interface or trait authority.
+                                    && iface.declarationKind() != Ast.InterfaceKind.CONTRACT
+                                    && !iface.moduleContract()
                                     && iface.visibility() == Ast.Visibility.PUBLIC
                                     && iface.name().equals(name))
                             || (decl instanceof Ast.TypeAliasDecl alias
                                     && alias.visibility() == Ast.Visibility.PUBLIC
                                     && alias.name().equals(name));
-                    case TRAIT, STRUCT -> false;
+                    // Traits and interfaces share an AST record but never
+                    // nominal declaration kind or import authority.
+                    case TRAIT -> decl instanceof Ast.InterfaceDecl iface
+                            && iface.declarationKind() == Ast.InterfaceKind.TRAIT
+                            && iface.visibility() == Ast.Visibility.PUBLIC
+                            && iface.name().equals(name);
+                    case STRUCT -> false;
                     case ALL -> (decl instanceof Ast.FunctionDecl fn
                                     && fn.visibility() == Ast.Visibility.PUBLIC
                                     && fn.name().equals(name))
