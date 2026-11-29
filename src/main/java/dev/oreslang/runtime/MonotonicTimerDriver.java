@@ -110,7 +110,14 @@ final class MonotonicTimerDriver {
                     action.run();
                 } catch (Throwable failure) {
                     Thread.UncaughtExceptionHandler h = thread.getUncaughtExceptionHandler();
-                    if (h != null) h.uncaughtException(thread, failure);
+                    if (h != null) {
+                        try {
+                            h.uncaughtException(thread, failure);
+                        } catch (Throwable reportingFailure) {
+                            // Like the JVM's uncaught-handler dispatch, a failing
+                            // reporter must not terminate the runtime timer driver.
+                        }
+                    }
                 }
             }
             if (fired > 0) continue;
