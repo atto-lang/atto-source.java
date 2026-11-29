@@ -97,7 +97,7 @@ define pub class BoundedIntSet as
       let bool include = (operation eq 0 && (a || b)) ||
                          (operation eq 1 && a && b) ||
                          (operation eq 2 && a && !b) ||
-                         (operation eq 3 && (a ^^ b));
+                         (operation eq 3 && (a neq b));
       if include; do
         if !result.insert(i); do rt fail("alloc/set: inconsistent fresh set"); fi
       fi
