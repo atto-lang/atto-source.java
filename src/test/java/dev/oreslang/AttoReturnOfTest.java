@@ -59,4 +59,37 @@ final class AttoReturnOfTest {
                 pub fnc main(): int { val R v = "wrong"; return 42; }
                 """));
     }
+
+    @Test
+    void projectionDoesNotExecuteNamedCallableAndRetainsResult() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("atto-return-of-");
+        java.nio.file.Path source = dir.resolve("main.atto");
+        try {
+            java.nio.file.Files.writeString(source, """
+                    fnc must_not_run(): int {
+                        stdio.println("unexpected invocation");
+                        return 99;
+                    }
+                    denote type R = ReturnOf<must_not_run>;
+                    denote type F = ((). -> Task<int>);
+                    denote type T = ReturnOf<F>;
+                    pub fnc main(): int {
+                        const R answer = 42;
+                        return answer;
+                    }
+                    """);
+            dev.oreslang.runtime.LinkedProgramRunner.validate(source, java.util.Map.of());
+            var stdout = new java.io.ByteArrayOutputStream();
+            var stderr = new java.io.ByteArrayOutputStream();
+            var result = dev.oreslang.runtime.LinkedProgramRunner.runWithExitStatus(
+                    source, dev.oreslang.runtime.IsolatePolicy.developer(),
+                    dev.oreslang.runtime.ExecutionProfile.serverJit(), stdout, stderr);
+            assertEquals(42, result.exitStatus());
+            assertEquals("", stdout.toString(java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("", stderr.toString(java.nio.charset.StandardCharsets.UTF_8));
+        } finally {
+            java.nio.file.Files.deleteIfExists(source);
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
 }
