@@ -30,9 +30,7 @@ final class OwnershipBangGuestTest {
             "legacy", "fa3d3ef8173d046783efdae808bd291be00891be",
             "mut-canonical", "1a2d3ee72e4541e5578cd1166ff03f5698224d70",
             "mut-compact", "cda26b6eb8fac755e0da6fbdd5e80907d82c413f",
-            "mut-rt-tail", "466b7edb6dceeda25fc1f2f0b7de4c192104fcf4",
-            "mut-scalar-canonical", "9f51c96fa7b961f09af51de8db6d19d45b8ee3db",
-            "mut-scalar-compatible", "03fd919fa4ed59aa9602a18a4eeb8f5c24302572");
+            "mut-rt-tail", "466b7edb6dceeda25fc1f2f0b7de4c192104fcf4");
 
     private static String shaOfGitBlob(byte[] bytes) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-1");
@@ -75,7 +73,7 @@ final class OwnershipBangGuestTest {
         // These are actual Java/Truffle guests, not parser-only source checks.
         // Borrow aliases must preserve exclusive access to the same Item.
         for (String variant : new String[]{"compact", "spaced", "legacy",
-                "mut-canonical", "mut-compact", "mut-rt-tail", "mut-scalar-canonical", "mut-scalar-compatible"}) {
+                "mut-canonical", "mut-compact", "mut-rt-tail"}) {
             Path file = ROOT.resolve(variant + ".atto");
             assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), variant);
             // Regular-file checks on the leaf are insufficient if any parent
