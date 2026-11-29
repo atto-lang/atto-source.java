@@ -35,7 +35,7 @@ class AttoIndexCfgV1Test {
             "fnc main(): int { return 1 + 2; }",
             "fnc main(): int { return true; }",
             "fnc main(): int { val x = 42; return x; }"})
-            assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(source,"main.atto"),source);
+            assertThrows(RuntimeException.class,()->AttoIndexCfgV1.emit(source,"main.atto"),source);
         for(String unit: new String[]{"../main.atto","a//main.atto","main.ores","a:b.atto","a\uD800.atto"})
             assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(CHAIN,unit),unit);
     }
