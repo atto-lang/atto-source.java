@@ -99,4 +99,31 @@ final class AttoReturnOfTest {
             java.nio.file.Files.deleteIfExists(dir);
         }
     }
+
+    @Test
+    void sharedDirectCallableFixturesPreserveParameterOrderAndGrouping() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("atto-callable-shared-");
+        java.nio.file.Path source = dir.resolve("main.atto");
+        try {
+            for (String body : new String[] {
+                    "const f = |int x| -> (x) + 1; return f(41);",
+                    "const f = |int x| -> (x) * 2; return f(21);",
+                    "const f = |int x, int y| -> <int> x * 10 + y; return f(4, 2);"
+            }) {
+                java.nio.file.Files.writeString(source, "pub fnc main(): int { " + body + " }");
+                dev.oreslang.runtime.LinkedProgramRunner.validate(source, java.util.Map.of());
+                var stdout = new java.io.ByteArrayOutputStream();
+                var stderr = new java.io.ByteArrayOutputStream();
+                var result = dev.oreslang.runtime.LinkedProgramRunner.runWithExitStatus(
+                        source, dev.oreslang.runtime.IsolatePolicy.developer(),
+                        dev.oreslang.runtime.ExecutionProfile.serverJit(), stdout, stderr);
+                assertEquals(42, result.exitStatus(), body);
+                assertEquals("", stdout.toString(java.nio.charset.StandardCharsets.UTF_8), body);
+                assertEquals("", stderr.toString(java.nio.charset.StandardCharsets.UTF_8), body);
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(source);
+            java.nio.file.Files.deleteIfExists(dir);
+        }
+    }
 }
