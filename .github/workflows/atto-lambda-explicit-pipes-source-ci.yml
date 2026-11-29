@@ -92,7 +92,10 @@ jobs:
                   "executesAllZeroAritySpellingsAndDelayedDeferInRealGuest",
                   "zeroArityIsNotOneUnitOrIntegerArgument",
                   "typedLambdaHeadersPreserveBodyKindAndStaticResult",
-                  "groupedAnnotationOnlyBeforeImperativeBody",
+                  "groupedAnnotationPreservesOrdinaryGroupingAndImperativeBody",
+                  "allFiveExplicitAnnotationStylesExecuteTheSameGuestResult",
+                  "parenthesizedResultSupportsNullaryExpressionsAndBlocks",
+                  "groupedValuesKeepPostfixInfixAndStatementBoundaries",
                   "explicitAnnotationRejectsWrongTypesAndNonvoidFallthrough",
               },
               "dev.oreslang.AttoFourLambdaStylesConformanceTest": {

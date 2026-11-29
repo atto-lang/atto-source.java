@@ -143,7 +143,7 @@ final class AttoZeroArityLambdaSugarTest {
     }
 
     @Test
-    void groupedAnnotationOnlyBeforeImperativeBody() {
+    void groupedAnnotationPreservesOrdinaryGroupingAndImperativeBody() {
         var grouped = Parser.parseVersionedAtto(source("const v = -> (20 + 22)"), 2);
         var value = assertInstanceOf(Ast.LambdaExpr.class, binding(grouped).initializer());
         assertNull(value.declaredReturnType());
@@ -171,5 +171,53 @@ final class AttoZeroArityLambdaSugarTest {
             assertThrows(IllegalArgumentException.class,
                     () -> Parser.parseVersionedAtto(source("val v = " + head), 2), head);
         }
+    }
+
+    @Test
+    void allFiveExplicitAnnotationStylesExecuteTheSameGuestResult() throws Exception {
+        for (String head : new String[] {"|int x| : int -> x + 1",
+                "|int x| => int -> x + 1", "|int x| -> <int> x + 1",
+                "|int x| -> (int) x + 1", "|int x| -> int { return x + 1; }"}) {
+            String guest = "pub fnc main(): int { const v = " + head + "; return v(41); }";
+            for (int edition : new int[] {1, 2}) {
+                var program = Parser.parseVersionedAtto(guest, edition);
+                var lambda = assertInstanceOf(Ast.LambdaExpr.class, binding(program).initializer());
+                assertEquals("int", lambda.declaredReturnType().name(), head);
+                assertEquals(1, lambda.parameters().size(), head);
+                assertDoesNotThrow(() -> TypeChecker.check(program), head);
+            }
+            try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build()) {
+                var entry = context.parse(Source.newBuilder(OresLanguage.ID, guest, "typed-lambda.atto")
+                        .mimeType(OresLanguage.MIME_TYPE).build());
+                assertEquals(42, entry.execute(OresEvalRootNode.INVOKE_PUBLIC_COMMAND, "main").asInt(), head);
+            }
+        }
+    }
+
+    @Test
+    void parenthesizedResultSupportsNullaryExpressionsAndBlocks() {
+        for (String head : new String[] {"-> (int) 42", "-> (int) { return 42; }",
+                "-> (String) \"foo\""}) {
+            var program = Parser.parseVersionedAtto(source("const v = " + head), 2);
+            var lambda = assertInstanceOf(Ast.LambdaExpr.class, binding(program).initializer());
+            assertTrue(lambda.parameters().isEmpty(), head);
+            assertNotNull(lambda.declaredReturnType(), head);
+            assertDoesNotThrow(() -> TypeChecker.check(program), head);
+        }
+        var mismatch = Parser.parseVersionedAtto(source("val v = -> (int) \"foo\""), 2);
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(mismatch));
+    }
+
+    @Test
+    void groupedValuesKeepPostfixInfixAndStatementBoundaries() {
+        for (String head : new String[] {"-> (x + y)", "-> (x) + 1",
+                "-> (factory)(42)", "-> (items)[0]", "-> (item).value"}) {
+            var program = Parser.parseVersionedAtto(source("val v = " + head), 2);
+            var lambda = assertInstanceOf(Ast.LambdaExpr.class, binding(program).initializer());
+            assertNull(lambda.declaredReturnType(), head);
+            assertNotNull(lambda.expressionBody(), head);
+        }
+        assertThrows(IllegalArgumentException.class, () ->
+                Parser.parseVersionedAtto(source("val v = -> (1 + 2) 42"), 2));
     }
 }
