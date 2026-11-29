@@ -51,8 +51,38 @@ final class AttoReturnOfTest {
         }
     }
 
+    // An unused alias proves only admission, not preservation of the carrier.
+    // Use each projected type in both directions with a declared Task<int>
+    // and require the payload-only assignment to fail.
+    private static void assertTaskCarrierProjection() {
+        String declarations = """
+                denote type F = ((). -> Task<int>);
+                denote type T = ReturnOf<F>;
+                """;
+        String control = """
+                fnc forward(Task<int> value): Task<int> { return value; }
+                fnc reverse(Task<int> value): Task<int> { return value; }
+                pub fnc main(): int { return 42; }
+                """;
+        String projected = """
+                fnc forward(T value): Task<int> { return value; }
+                fnc reverse(Task<int> value): T { return value; }
+                pub fnc main(): int { return 42; }
+                """;
+        assertDoesNotThrow(() -> check(control), "unprojected carrier control");
+        assertDoesNotThrow(() -> check(declarations + projected),
+                "ReturnOf must preserve Task<int> in both signature positions");
+        assertThrows(IllegalArgumentException.class, () -> check("""
+                pub fnc main(): int { val Task<int> wrong = 42; return 42; }
+                """), "unprojected payload assignment control");
+        assertThrows(IllegalArgumentException.class, () -> check(declarations + """
+                pub fnc main(): int { val T wrong = 42; return 42; }
+                """), "projected carrier must not accept its bare int payload");
+    }
+
     @Test
     void projectedTypeCannotAcceptIncompatibleValue() {
+        assertTaskCarrierProjection();
         assertThrows(IllegalArgumentException.class, () -> check("""
                 fnc xyz(): int { return 42; }
                 denote type R = ReturnOf<xyz>;
