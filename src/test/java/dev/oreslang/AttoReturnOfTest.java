@@ -135,11 +135,20 @@ final class AttoReturnOfTest {
         java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("atto-callable-shared-");
         java.nio.file.Path source = dir.resolve("main.atto");
         try {
-            for (String body : new String[] {
-                    "const f = |int x| -> (x) + 1; return f(41);",
-                    "const f = |int x| -> (x) * 2; return f(21);",
-                    "const f = |int x, int y| -> <int> x * 10 + y; return f(4, 2);"
+            record Case(String body, int expected) {}
+            for (Case fixture : new Case[] {
+                    new Case("const f = |int x| -> (x) + 1; return f(41);", 42),
+                    new Case("const f = |int x| -> (x) * 2; return f(21);", 42),
+                    new Case("const f = |int x, int y| -> <int> x * 10 + y; return f(4, 2);", 42),
+                    new Case("val f = -> 42 - 42; return f();", 0),
+                    new Case("val f = -> 20 - 3; return f();", 17),
+                    new Case("val f = -> 3 + 2 * 13; return f();", 29),
+                    new Case("val f = -> (3 + 2) * 13; return f();", 65),
+                    new Case("val f = -> -(-19); return f();", 19),
+                    new Case("val f = -> 100 - (70 - 1); return f();", 31),
+                    new Case("val f = -> 9223372036854775807 - 9223372036854775796; return f();", 11)
             }) {
+                String body = fixture.body();
                 java.nio.file.Files.writeString(source, "pub fnc main(): int { " + body + " }");
                 dev.oreslang.runtime.LinkedProgramRunner.validate(source, java.util.Map.of());
                 var stdout = new java.io.ByteArrayOutputStream();
@@ -147,7 +156,7 @@ final class AttoReturnOfTest {
                 var result = dev.oreslang.runtime.LinkedProgramRunner.runWithExitStatus(
                         source, dev.oreslang.runtime.IsolatePolicy.developer(),
                         dev.oreslang.runtime.ExecutionProfile.serverJit(), stdout, stderr);
-                assertEquals(42, result.exitStatus(), body);
+                assertEquals(fixture.expected(), result.exitStatus(), body);
                 assertEquals("", stdout.toString(java.nio.charset.StandardCharsets.UTF_8), body);
                 assertEquals("", stderr.toString(java.nio.charset.StandardCharsets.UTF_8), body);
             }
