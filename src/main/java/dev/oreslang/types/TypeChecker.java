@@ -272,6 +272,7 @@ public final class TypeChecker {
                     // loan, code image or typed dispatch is lowered yet.
                     if (!actor.methods().isEmpty()) {
                         try {
+                            dev.oreslang.compiler.VirtualActorPortableMirV1.lower(actor).verify();
                             dev.oreslang.compiler.VirtualActorLogicalCallMirV1.lower(
                                     program.namespace(), module.name(), actor);
                         } catch (IllegalArgumentException invalidMir) {
