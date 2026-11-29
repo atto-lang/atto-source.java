@@ -5037,11 +5037,8 @@ public final class TypeChecker {
                 }
             }
 
-            if (call.arguments().stream().anyMatch(Ast.NamedArgExpr.class::isInstance)) {
-                throw new IllegalArgumentException(
-                        "NAMED_CALL_BINDING_UNSUPPORTED: named arguments are parsed and preserved, "
-                                + "but cannot execute until checked call plans are consumed by type, "
-                                + "ownership, synchronous and suspendable runtime lowering");
+            if (DirectNamedCallV1.hasNamed(call)) {
+                return checkDirectNamedCallV1(call, env, generics, self);
             }
             // A host/compiler-side type_of query table exists, but the guest
             // intrinsic has no typed HIR or AOT machine-code lowering yet.
@@ -13031,6 +13028,56 @@ public final class TypeChecker {
                     "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES: "
                     + "numeric source " + actual + " cannot flow to " + expected
                     + " in " + where + " without an explicit conversion");
+        }
+    }
+
+    // Restricted first executable slice: strict source, resolved local root fnc,
+    // Copy int/bool finite products, no generic/actor/virtual/async target.
+    private Type checkDirectNamedCallV1(Ast.CallExpr call, Env env, Set<String> generics, Type self) {
+        if (!strictAttoEquality || currentFunction == null || currentClassOwner != null
+                || currentActorKind != Ast.ActorKind.NONE
+                || !(call.callee() instanceof Ast.NameExpr name)
+                || env.lookup(name.name()) != null || importedFunctions.containsKey(name.name())
+                || !Parser.ROOT_MODULE.equals(unqualifiedFunctionOwners.get(name.name()))) {
+            throw DirectNamedCallV1.unsupported();
+        }
+        Ast.FunctionDecl target = findFunction(name.name(), call.arguments().size());
+        if (target == null || target != findQualifiedFunction(Parser.ROOT_MODULE + "." + name.name(), call.arguments().size())) {
+            throw DirectNamedCallV1.unsupported();
+        }
+        CheckedCallPlan binding = DirectNamedCallV1.bind(call, target);
+        List<Ast.Expr> values = DirectNamedCallV1.sourceArguments(call);
+        List<Ast.Param> params = DirectNamedCallV1.sourceParameters(target, binding);
+        Type result = checkGenericCallable(List.of(), params, target.returnType(), values,
+                env, generics, self, null, Map.of(), "function " + name.name());
+        for (int i = 0; i < values.size(); i++) {
+            requireNamedProductSource(params.get(i).type(), values.get(i), env);
+        }
+        rejectImplicitClassCallable(name.name());
+        recordStaticFunctionCall(target);
+        var dispatch = new CheckedDispatchPlansV1.Plan(AotDispatchPlannerV1.CallKind.FREE_FUNCTION,
+                AotDispatchPlannerV1.Strategy.DIRECT_SYMBOL, name.name(), target.parameters().size(),
+                target, null, null, binding);
+        dispatch.requireCallShape(call);
+        var previous = checkedDispatchPlans.putIfAbsent(call, dispatch);
+        if (previous != null && !dispatch.sameTargets(previous)) {
+            throw new IllegalStateException("inconsistent checked named call");
+        }
+        return result;
+    }
+
+    private void requireNamedProductSource(Ast.TypeRef expected, Ast.Expr value, Env env) {
+        if (expected.isTupleType()) {
+            if (value instanceof Ast.TupleExpr tuple) {
+                if (tuple.elements().size() != expected.arguments().size()) throw DirectNamedCallV1.unsupported();
+                for (int i = 0; i < tuple.elements().size(); i++) {
+                    requireNamedProductSource(expected.arguments().get(i), tuple.elements().get(i), env);
+                }
+            } else if (!expected.equals(strictSourceRef(value, env))) {
+                throw DirectNamedCallV1.unsupported();
+            }
+        } else {
+            requireStrictNumericSourceAssignment(expected, value, env, "named call argument");
         }
     }
 

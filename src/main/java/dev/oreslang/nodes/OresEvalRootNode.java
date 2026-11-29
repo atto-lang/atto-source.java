@@ -6643,7 +6643,23 @@ public final class OresEvalRootNode extends RootNode {
                         });
                 return;
             }
-            rejectUnloweredNamedArguments(call.arguments(), "suspendable call");
+            if (dev.oreslang.types.DirectNamedCallV1.hasNamed(call)) {
+                var target = requireDirectNamedTarget(call, env);
+                evalSuspendableArguments(task, dev.oreslang.types.DirectNamedCallV1.sourceArguments(call), env,
+                        (t, values, failure) -> {
+                            if (failure != null) { continuation.accept(t, null, failure); return; }
+                            Invocation invocation;
+                            try {
+                                invocation = functionInvocation(target.function(),
+                                        dev.oreslang.types.DirectNamedCallV1.abiValues(target.argumentBinding(), values));
+                            } catch (RuntimeException | Error invalid) {
+                                continuation.accept(t, null, invalid);
+                                return;
+                            }
+                            completeSourceInvocation(t, invocation, false, env, continuation, tail);
+                        });
+                return;
+            }
             if (call.origin() == Ast.CallOrigin.VALUE_PIPE_ARGUMENT
                     && call.callee() instanceof Ast.LambdaExpr) {
                 // Preserve left-to-right value-first evaluation even when the
@@ -9104,6 +9120,12 @@ public final class OresEvalRootNode extends RootNode {
 
         private Invocation prepareInvocation(Ast.CallExpr call, Env env) {
             CheckedDispatchPlansV1.Plan plan = checkedDispatchPlans.get(call);
+            if (dev.oreslang.types.DirectNamedCallV1.hasNamed(call)) {
+                var target = requireDirectNamedTarget(call, env);
+                var values = evaluateArguments(dev.oreslang.types.DirectNamedCallV1.sourceArguments(call), env);
+                return functionInvocation(target.function(),
+                        dev.oreslang.types.DirectNamedCallV1.abiValues(target.argumentBinding(), values));
+            }
             if (call.origin() == Ast.CallOrigin.VALUE_PIPE_ARGUMENT
                     && call.callee() instanceof Ast.LambdaExpr) {
                 // A pipeline is value-first. Constructing a closure can read
@@ -9529,7 +9551,19 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private boolean isBooleanIntrinsicCall(Ast.CallExpr call, Env env) {
-            return booleanIntrinsicName(call, env) != null;
+            return !dev.oreslang.types.DirectNamedCallV1.hasNamed(call) && booleanIntrinsicName(call, env) != null;
+        }
+
+        private CheckedDispatchPlansV1.Plan requireDirectNamedTarget(Ast.CallExpr call, Env env) {
+            var plan = checkedDispatchPlans.get(call);
+            if (plan == null || plan.argumentBinding() == null
+                    || !(call.callee() instanceof Ast.NameExpr name)
+                    || env.lookup(name.name()) != Env.MISSING
+                    || findFunction(name.name(), call.arguments().size()) != plan.function()) {
+                throw new IllegalStateException("named call missing verified direct target and static binding");
+            }
+            requireExplicitClassCallableImport(env, name.name());
+            return plan;
         }
 
         private String booleanIntrinsicName(Ast.CallExpr call, Env env) {
@@ -10286,7 +10320,6 @@ public final class OresEvalRootNode extends RootNode {
                 return applyScopedMapOwnership(runtime, value, env);
             }
             if (expr instanceof Ast.CallExpr call) {
-                rejectUnloweredNamedArguments(call.arguments(), "synchronous call");
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));
             }
