@@ -81,6 +81,8 @@ jobs:
                   "callbacksInArgumentsAndDeferAreAdmittedByParser",
                   "rejectMissingBodiesAndArrowlessParameterizedHeads",
                   "infixBooleanOrStillParsesAsAnExpression",
+                  "executesAllZeroAritySpellingsAndDelayedDeferInRealGuest",
+                  "zeroArityIsNotOneUnitOrIntegerArgument",
               },
               "dev.oreslang.AttoFourLambdaStylesConformanceTest": {
                   "fixtureBlobsMatchConformancePr240",
