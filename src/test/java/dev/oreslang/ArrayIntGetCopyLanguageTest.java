@@ -141,42 +141,50 @@ final class ArrayIntGetCopyLanguageTest {
         rejectedByBothCheckers(source, "moved");
     }
 
+    private static void assertExclusiveLoanBlocksCheckedCopy(String index) {
+        Ast.Program parsed = parsedGuest(("""
+                        pub fnc main(): void {
+                          let mut Array<int> values = new Array<int>();
+                          values.add(42);
+                          val borrow mut Array<int> exclusive = rt mut borrow values;
+                          val missed = values.get_copy(%s);
+                          stdio.stdout.write(exclusive.size);
+                          return;
+                        }
+                        """).formatted(index));
+        IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(parsed));
+        rejectedByBothCheckers(parsed, "cannot read 'values' while it is mutably borrowed");
+        // A parser error mentioning "borrow" (or a generic unsupported
+        // feature) must NOT be mistaken for an ownership proof. This exact
+        // diagnostic comes from the live-owner check in OwnershipChecker,
+        // BEFORE an invalid get_copy index could produce None.
+        assertTrue(rejected.getMessage().contains(
+                "cannot read 'values' while it is mutably borrowed"),
+                rejected::toString);
+    }
+
     @Test
     void copyWhileRootMutablyBorrowedIsRejectedEvenForMiss() {
-        // Prove the declared exclusive loan itself is supported before
-        // attributing rejection to the subsequent checked-copy access.
-        admittedByBothCheckers("""
-                pub fnc main(): void {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(42);
-                  val borrow mut Array<int> exclusive = rt mut borrow values;
-                  stdio.stdout.write(exclusive.size);
-                  return;
-                }
-                """);
-        Ast.Program source = parsedGuest("""
-                pub fnc main(): void {
-                  let mut Array<int> values = new Array<int>();
-                  values.add(42);
-                  val borrow mut Array<int> exclusive = rt mut borrow values;
-                  val missed = values.get_copy(-1);
-                  stdio.stdout.write(exclusive.size);
-                  return;
-                }
-                """);
-        rejectedByBothCheckers(source, "borrow");
+        assertExclusiveLoanBlocksCheckedCopy("-1");
+    }
+
+    @Test
+    void hugePositiveAndMinimumNegativeCopyMissesCannotBypassExclusiveLoan() {
+        assertExclusiveLoanBlocksCheckedCopy("9223372036854775807");
+        assertExclusiveLoanBlocksCheckedCopy("-9223372036854775808");
     }
 
     @Test
     void temporaryCollectionCannotForgeNamedCopyRoot() {
-        Ast.Program candidate = parsedGuest("""
+        var candidate = Parser.parse("""
                 pub fnc main(): void {
                   val copied = new Array<int>().get_copy(0);
                   return;
                 }
                 """);
-        IllegalArgumentException rejected = assertThrows(
-                IllegalArgumentException.class, () -> TypeChecker.check(candidate));
+        IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(candidate));
         assertTrue(rejected.getMessage().contains("named builtin"),
                 rejected::toString);
     }
@@ -208,19 +216,18 @@ final class ArrayIntGetCopyLanguageTest {
 
     @Test
     void unsupportedMoveOnlyElementCopyNeverLowers() {
-        Ast.Program candidate = parsedGuest("""
-                define class Record as
-                  pub let int number = 1;
-                end
-                pub fnc main(): void {
-                  let mut Array<Record> values = new Array<Record>();
-                  values.add(new Record());
-                  val copied = values.get_copy(0);
-                  return;
-                }
-                """);
-        IllegalArgumentException rejected = assertThrows(
-                IllegalArgumentException.class, () -> TypeChecker.check(candidate));
+        IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Record as
+                          pub let int number = 1;
+                        end
+                        pub fnc main(): void {
+                          let mut Array<Record> values = new Array<Record>();
+                          values.add(new Record());
+                          val copied = values.get_copy(0);
+                          return;
+                        }
+                        """)));
         assertTrue(rejected.getMessage().contains("get_copy"),
                 rejected::toString);
     }
