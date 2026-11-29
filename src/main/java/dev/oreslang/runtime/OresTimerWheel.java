@@ -133,10 +133,28 @@ public final class OresTimerWheel<T> {
      * Advance to {@code nowNanos} and emit up to {@code max} expired timers in
      * FIFO expiry order into the caller's reusable arrays. Emitted handles are
      * invalid on return. A clock reading earlier than the last one is treated
-     * as the last one (monotonic clamp).
+     * as the last one (monotonic clamp). For a positive maximum both output
+     * arrays must have capacity for {@code max} entries. An incompatible
+     * covariant output array may advance time but leaves every timer queued.
      */
     public int poll(long nowNanos, int max, long[] outHandles, Object[] outValues) {
+        if (max < 0 || (max > 0 && (outHandles == null || outValues == null
+                || outHandles.length < max || outValues.length < max))) {
+            throw new IllegalArgumentException("timer poll output capacity");
+        }
         advance(nowNanos);
+        // Object[] is the allocation-free driver path. For a covariant array,
+        // validate the entire emitted prefix before unlinking any record.
+        if (max > 0 && outValues.getClass() != Object[].class) {
+            Class<?> component = outValues.getClass().getComponentType();
+            int checked = 0;
+            for (int i = head[DUE]; i != NIL && checked < max; i = next[i], checked++) {
+                Object value = attachment[i];
+                if (value != null && !component.isInstance(value)) {
+                    throw new ArrayStoreException("incompatible timer poll output component");
+                }
+            }
+        }
         int n = 0;
         while (n < max && head[DUE] != NIL) {
             int i = head[DUE];
