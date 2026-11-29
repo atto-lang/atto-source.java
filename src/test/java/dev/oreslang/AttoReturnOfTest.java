@@ -146,7 +146,12 @@ final class AttoReturnOfTest {
                     new Case("val f = -> (3 + 2) * 13; return f();", 65),
                     new Case("val f = -> -(-19); return f();", 19),
                     new Case("val f = -> 100 - (70 - 1); return f();", 31),
-                    new Case("val f = -> 9223372036854775807 - 9223372036854775796; return f();", 11)
+                    new Case("val f = -> 9223372036854775807 - 9223372036854775796; return f();", 11),
+                    new Case("val f = |int x, int y| -> x + y; return f(40,2);", 42),
+                    new Case("val f = |int x, int y| -> x - y; return f(20,3);", 17),
+                    new Case("val f = |int x, int y| -> y - x; return f(3,20);", 17),
+                    new Case("val f = |int x, int y| -> x * y; return f(7,6);", 42),
+                    new Case("val f = |int x, int y| -> x * y; return f((-9223372036854775807-1),0);", 0)
             }) {
                 String body = fixture.body();
                 java.nio.file.Files.writeString(source, "pub fnc main(): int { " + body + " }");
