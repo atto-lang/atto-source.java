@@ -39,6 +39,14 @@ public final class AttoIndexFactsV0 {
     /** Caller owns workspace identity and config fingerprint; output is one
      * protocol unit, not a complete delta or source freshness attestation. */
     public static String emit(String source,String unitKey) throws IOException {
+        return emitInternal(source,unitKey,false);
+    }
+    /** Canonical JSONL declaration/call projection; unknown locations are zero,
+     * not fabricated source positions. Every function is explicitly partial. */
+    public static String emitV1(String source,String unitKey) throws IOException {
+        return emitInternal(source,unitKey,true);
+    }
+    private static String emitInternal(String source,String unitKey,boolean v1) throws IOException {
         if(unitKey.isBlank() || unitKey.length()>512 || unitKey.indexOf(0)>=0)
             throw unsupported("invalid unit key");
         Ast.Program p=OresCompiler.parseAndTypeCheckStrictAtto(source);
@@ -94,6 +102,7 @@ public final class AttoIndexFactsV0 {
             }
             if(!returned)throw unsupported("missing return");
         }
+        if(v1) return canonicalProjection(source,unitKey,calls,edges);
         StringWriter out=new StringWriter();
         try(var g=new JsonFactory().createGenerator(out)){
             g.writeStartObject();g.writeStringField("id",unit);
@@ -104,6 +113,46 @@ public final class AttoIndexFactsV0 {
             g.writeEndArray();g.writeArrayFieldStart("edges");
             for(Edge e:edges){g.writeStartObject();g.writeStringField("source",e.source());g.writeStringField("target",e.target());g.writeStringField("kind",e.kind());g.writeStringField("certainty",e.certainty());g.writeStringField("evidence",e.evidence());g.writeEndObject();}
             g.writeEndArray();g.writeEndObject();
+        }
+        return out.toString();
+    }
+    private static String canonicalProjection(String source,String unitKey,Map<String,Callable> calls,List<Edge> edges) throws IOException {
+        if(unitKey.contains("::") || unitKey.chars().anyMatch(Character::isISOControl))
+            throw unsupported("invalid canonical unit key");
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        var out=new StringBuilder();
+        var header=mapper.createObjectNode();
+        header.put("kind","unit").put("schema","atto-index-facts-v1").put("unit",unitKey)
+            .put("source_sha256",hash(source)).put("compiler","atto-source.java")
+            .put("compiler_version","java-checked-scalar-projection-v1")
+            .put("outcome","accepted").put("precision","unknown").put("lines",source.lines().count());
+        header.putNull("compiler_git_sha");header.putNull("diagnostic");
+        out.append(mapper.writeValueAsString(header)).append('\n');
+        var keys=new HashMap<String,String>();
+        for(var c:calls.values())keys.put(c.id(),c.fn().name()+"/"+c.fn().parameters().size());
+        for(var c:calls.values()){
+            var f=c.fn();var id=keys.get(c.id());
+            var fn=mapper.createObjectNode();
+            fn.put("kind","function").put("id",id).put("qname",f.name()).put("arity",f.parameters().size())
+                .put("owner","top").put("ret",f.returnType().name()).put("suspends",false)
+                .put("line",0).put("col",0).put("end_line",0).put("coverage","partial");
+            fn.putArray("gaps").add("source positions, full body facts, SSA and argument lineage not exported by this projection");
+            fn.putNull("rejected");out.append(mapper.writeValueAsString(fn)).append('\n');
+            for(int n=0;n<f.parameters().size();n++){
+                var p=f.parameters().get(n);var b=mapper.createObjectNode();
+                b.put("kind","binding").put("id",id+"#"+p.name()+"@0").put("fn",id).put("name",p.name())
+                    .put("type",p.type().name()).put("mutable",false).put("role","param")
+                    .put("param_index",n).put("line",0).put("col",0);
+                out.append(mapper.writeValueAsString(b)).append('\n');
+            }
+            for(var e:edges){
+                if(!e.kind().equals("CALLS")||!e.source().equals(c.id()))continue;
+                var call=mapper.createObjectNode();
+                call.put("kind","call").put("fn",id).put("callee",keys.get(e.target()))
+                    .put("call_kind","call").put("certainty","MAY").put("line",0).put("col",0);
+                call.putNull("guard");call.putArray("args");
+                out.append(mapper.writeValueAsString(call)).append('\n');
+            }
         }
         return out.toString();
     }
