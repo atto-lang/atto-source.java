@@ -43,6 +43,8 @@ public final class ActorSlabHeap implements AutoCloseable {
     private static final int CLASSES = CLASS_BYTES.length;
     private static final int BITMAP_BITS = (HEADER_BYTES - 16) * 8;
     private static final int NONE = 0;
+    // Internal table state; never part of a public Handle32 word.
+    private static final int HANDLE_LIVE = 1 << 31;
     private static final long MAX_SPAN = Integer.MAX_VALUE & ~(long) (PAGE_BYTES - 1); // direct buffer limit
 
     public enum Status { OK, OUT_OF_MEMORY, BUDGET_EXCEEDED, INVALID_SIZE, INVALID_ALIGNMENT, INVALID_REF,
@@ -401,7 +403,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         int nx = entryWord(slot), gen = entryGen(slot);
         freeSlotHead = nx;
         if (nx == NONE) freeSlotTail = NONE;
-        writeEntry(slot, obj.word(), gen);
+        writeEntry(slot, obj.word(), gen | HANDLE_LIVE);
         return new Result(Status.OK, (gen << slotBits) | (slot + 1));
     }
 
@@ -410,7 +412,8 @@ public final class ActorSlabHeap implements AutoCloseable {
         int slot1 = handle & ((1 << slotBits) - 1);
         if (handleCapacity == 0 || slot1 == 0 || slot1 > handleCapacity) return new Result(Status.INVALID_REF, 0);
         int w = entryWord(slot1 - 1), gen = entryGen(slot1 - 1);
-        if (gen == 0 || (handle >>> slotBits) != gen || w == 0) return new Result(Status.STALE_HANDLE, 0);
+        if ((gen & HANDLE_LIVE) == 0 || (handle >>> slotBits) != (gen & ~HANDLE_LIVE) || w == 0)
+            return new Result(Status.STALE_HANDLE, 0);
         return new Result(Status.OK, w);
     }
 
@@ -420,7 +423,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         Status s = free(r.word());
         if (s != Status.OK) return s;
         int slot = (handle & ((1 << slotBits) - 1)) - 1;
-        int gen = entryGen(slot);
+        int gen = entryGen(slot) & ~HANDLE_LIVE;
         if (gen == maxGen) {
             writeEntry(slot, NONE, 0); // quarantine: never wrap, never reuse
             quarantined++;
