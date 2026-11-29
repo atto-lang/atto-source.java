@@ -4147,10 +4147,24 @@ public final class Parser {
                 throw error(peek(), "Map bracket shorthand accepts exactly one dimension");
             return new Ast.TypeRef(name, args, false);
         }
+        // Intrinsic Tuple[T1,...,Tn] is the finite positional type, not
+        // a sequence dimension or a generic collection with erased arity.
+        if (canonicalAttoSource && name.equals("Tuple") && check(LBRACKET)) {
+            if (infer || !args.isEmpty())
+                throw error(peek(), "Tuple bracket type cannot follow generic arguments");
+            advance();
+            List<Ast.TypeRef> elements = new ArrayList<>();
+            while (!check(RBRACKET)) {
+                if (elements.size() >= 4096)
+                    throw error(peek(), "E_SOURCE_LIMIT: tuple type exceeds 4096 elements");
+                elements.add(parseTypeRef());
+                if (!match(COMMA)) break;
+                if (check(RBRACKET)) throw error(peek(), "empty tuple type element");
+            }
+            consume(RBRACKET, "expected ']' after finite Tuple type");
+            return Ast.TypeRef.tupleType(elements);
+        }
         while (match(LBRACKET)) {
-            // Zero-arity Tuple[] is a named tuple type.
-            // Model the empty intrinsic with the existing finite tuple type
-            // rather than allowing an empty sequence shape for every collection.
             if (name.equals("Tuple") && !infer && args.isEmpty() && check(RBRACKET)) {
                 advance();
                 return Ast.TypeRef.tupleType(List.of());
@@ -9107,7 +9121,29 @@ public final class Parser {
         return new Ast.ClosedRecurExpr(dev.oreslang.ast.ClosedRecurPlan.create(names, initial, guards, results, updates));
     }
 
+    // Explicit dotted Tuple is an expression at any nesting level, never
+    // an argument-list spread or a grouped scalar. Keep a bounded AST.
+    private Ast.TupleExpr parseDottedTuple() {
+        consume(LPAREN, "expected '(' after explicit Tuple dot");
+        List<Ast.Expr> elements = new ArrayList<>();
+        while (!check(RPAREN)) {
+            if (elements.size() >= 4096)
+                throw error(peek(), "E_SOURCE_LIMIT: tuple exceeds 4096 items");
+            if (startsParenthesizedRecordItem() || startsInlinePairRecordItem())
+                throw error(peek(), "E_LITERAL_KIND: named item in explicit Tuple");
+            elements.add(parseExpression());
+            if (!match(COMMA)) break;
+        }
+        consume(RPAREN, "expected ')' after explicit Tuple");
+        return new Ast.TupleExpr(List.copyOf(elements));
+    }
+
     private Ast.Expr parsePrimary() {
+        if (canonicalAttoSource && check(DOT) && checkNext(LPAREN)
+                && adjacent(tokens.get(current), tokens.get(current + 1))) {
+            advance();
+            return parseDottedTuple();
+        }
         if (check(LOOP) && checkNext(LPAREN) && current + 2 < tokens.size()
                 && tokens.get(current + 2).type() == VAL) return parseClosedRecur();
         // Canonical expression-position braces are a Record constructor,
@@ -9305,6 +9341,15 @@ public final class Parser {
         if (match(LPAREN)) {
             if (canonicalAttoSource) {
                 if (match(RPAREN)) return new Ast.TupleExpr(List.of());
+                if (check(COLON) && checkNext(RPAREN)) {
+                    advance(); advance();
+                    return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
+                }
+                if (checkAdjacentPair(PIPE) && current + 2 < tokens.size()
+                        && tokens.get(current + 2).type() == RPAREN) {
+                    advance(); advance(); advance();
+                    return new Ast.TupleExpr(List.of());
+                }
                 if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord();
             }
             Ast.Expr first = parseExpression();
@@ -10382,6 +10427,11 @@ public final class Parser {
         consume(LBRACE, "expected '{' before Record");
         List<Ast.ObjectField> fields = new ArrayList<>();
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        if (checkAdjacentPair(PIPE) && current + 2 < tokens.size()
+                && tokens.get(current + 2).type() == RBRACE) {
+            advance(); advance(); advance();
+            return new Ast.ObjectExpr(fields, Ast.ObjectKind.RECORD, List.of());
+        }
         if (check(RBRACE)) {
             if (!explicit) throw error(peek(), "E_LITERAL_KIND: empty anonymous braces require explicit Record syntax");
             advance();
