@@ -93,8 +93,10 @@ public final class OresMain {
             Path input = Path.of(args[1]);
             if (!Files.isRegularFile(input, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 throw new UsageException("index facts require a regular .atto source");
-            System.out.print(dev.oreslang.compiler.AttoIndexFactsV1.emit(readBoundedOresSource(input), args[2], "java-checked-v1"));
-            return 0;
+            var emission = dev.oreslang.compiler.AttoIndexFactsV1.emitResult(readBoundedOresSource(input), args[2], "java-checked-v1");
+            System.out.writeBytes(emission.facts().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : emission.exitStatus();
         }
         if (args.length > 0 && args[0].equals("--index-facts")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
