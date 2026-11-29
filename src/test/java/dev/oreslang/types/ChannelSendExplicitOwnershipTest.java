@@ -72,4 +72,35 @@ final class ChannelSendExplicitOwnershipTest {
                 }
                 """));
     }
+
+    @Test
+    void selectCandidatesCannotConsumeOuterOwnerDuringRegistration() {
+        for (String prefix : new String[]{"select", "nb select", "try select"}) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> check(withOwner(prefix + " { case writech values, take! value: { } }")));
+            assertTrue(error.getMessage().contains("selected-only ownership reservation"),
+                    error.getMessage());
+        }
+    }
+
+    @Test
+    void staticSelectCannotImplicitlyConsumeOuterOwnerOnWinningPath() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> check(withOwner("select { case writech values, value: { } }")));
+        assertTrue(error.getMessage().contains("selected-only ownership reservation"),
+                error.getMessage());
+    }
+
+    @Test
+    void scalarSelectRemainsNonConsuming() {
+        assertDoesNotThrow(() -> check("""
+                fnc publish(): void {
+                  val Channel<int> values = Channel.new<int>(2);
+                  val int value = 42;
+                  select { case writech values, value: { } }
+                  val int result = value;
+                  return;
+                }
+                """));
+    }
 }
