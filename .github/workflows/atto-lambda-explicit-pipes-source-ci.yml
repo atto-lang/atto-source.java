@@ -82,6 +82,7 @@ jobs:
                   "projectsInferredModuleLambdaWithoutInvokingIt",
                   "rejectsNoncallablesWrongArityAmbiguityAndCycles",
                   "projectedTypeCannotAcceptIncompatibleValue",
+                  "projectionDoesNotExecuteNamedCallableAndRetainsResult",
               },
               "dev.oreslang.AttoZeroArityLambdaSugarTest": {
                   "allHeadsNormalizeToExistingClosureNodes",
