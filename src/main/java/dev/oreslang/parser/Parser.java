@@ -7457,7 +7457,7 @@ public final class Parser {
             branches.add(new Ast.IfBranch(condition, arm.body()));
         }
         return new Ast.BlockStmt(List.of(
-                new Ast.BindingStmt(Ast.BindingKind.CONST, Ast.TypeRef.simple("int"), slot, subject, false),
+                new Ast.BindingStmt(Ast.BindingKind.VAL, Ast.TypeRef.simple("int"), slot, subject, false),
                 new Ast.IfStmt(branches, defaultBody)));
     }
 
