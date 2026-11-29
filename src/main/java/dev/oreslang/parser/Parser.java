@@ -126,6 +126,7 @@ public final class Parser {
     private final AttoCallableVersion attoCallableVersion;
     /** Canonical AttoLang source rules, never guessed from a legacy filename. */
     private final boolean canonicalAttoSource;
+    private boolean strictStaticTemplateKeys;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private static final java.util.Set<String> BUILTIN_OF_TYPES =
             java.util.Set.of("Map", "Array", "Tuple", "Record");
@@ -701,13 +702,10 @@ public final class Parser {
                 throw new IllegalArgumentException("ATTO_STRICT_INVALID_EQUALITY_TOKEN at "
                         + token.line() + ":" + token.column() + ": use eq / neq / !eq");
             }
-            if (token.type() == TEMPLATE_LITERAL) {
-                throw new IllegalArgumentException("ATTO_STRICT_TEMPLATE_UNSUPPORTED at "
-                        + token.line() + ":" + token.column()
-                        + ": template interpolation requires profile-preserving typed lowering");
-            }
         }
-        return new Parser(scanned, null, true, false).parseProgram();
+        Parser parser = new Parser(scanned, null, true, false);
+        parser.strictStaticTemplateKeys = true;
+        return parser.parseProgram();
     }
 
 
@@ -1048,7 +1046,7 @@ public final class Parser {
                 }
                 // Compatibility: both `pub define fnc` and `define pub fnc`
                 // denote the same file-root callable, with identical modifiers.
-                if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead()) {
+                if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead(true) || looksLikeReceiverlessReturnFirstMethodHead()) {
                     Ast.Decl callable = parseDeclarationAfterModifiers(annotations, modifiers);
                     if (callable != null) {
                         rootDeclarations.add(callable);
@@ -1756,7 +1754,7 @@ public final class Parser {
             }
             // Legacy nested `define` is accepted, but never creates a new
             // scope or changes the callable's public symbol identity.
-            if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead()) {
+            if (check(FNC) || check(ROUTINE) || looksLikeReturnFirstCallableHead(true) || looksLikeReceiverlessReturnFirstMethodHead()) {
                 return parseDeclarationAfterModifiers(annotations, modifiers);
             }
             rejectUnimplementedInvertedAggregate();
@@ -1836,7 +1834,8 @@ public final class Parser {
         }
         // Return-type-first declarations are ordinary free/module fnc values,
         // not a new callable kind. The marker is checked by the lexer.
-        if (looksLikeReturnFirstCallableHead()) {
+        if (looksLikeReturnFirstCallableHead(true) || looksLikeReceiverlessReturnFirstMethodHead()) {
+            if (looksLikeReceiverlessReturnFirstMethodHead()) advance();
             if (modifiers.shared || modifiers.untrusted || modifiers.isStatic) {
                 throw error(peek(), "return-first free fnc cannot carry actor/static modifiers");
             }
@@ -2070,6 +2069,18 @@ public final class Parser {
             throw error(peek(), "return-first callable requires '<-' or '•'");
         }
         return type;
+    }
+
+    private boolean looksLikeReceiverlessReturnFirstMethodHead() {
+        if (!isContextualIdentifier("mtd")) return false;
+        if (checkNext(LT) && adjacent(tokens.get(current), tokens.get(current + 1))) return false;
+        int mark = current;
+        try {
+            advance();
+            return looksLikeReturnFirstCallableHead(true);
+        } finally {
+            current = mark;
+        }
     }
 
     private Ast.TypeRef validateReturnFirstType(Ast.TypeRef type, List<Ast.Annotation> annotations) {
@@ -2375,11 +2386,9 @@ public final class Parser {
             rejectObsoleteMethodIntroducer();
             boolean explicitFnc = match(FNC);
             boolean explicitMethod = matchExplicitMethodMarker();
-            if (!explicitMethod && isContextualIdentifier("mtd") && checkNext(LT)) {
-                int mark = current;
+            if (!explicitMethod && looksLikeReceiverlessReturnFirstMethodHead()) {
                 advance();
-                explicitMethod = looksLikeReturnFirstCallableHead(true);
-                if (!explicitMethod) current = mark;
+                explicitMethod = true;
             }
             if (explicitFnc && explicitMethod) {
                 throw error(previous(), "an instance member cannot combine 'fnc' and 'mtd' markers");
@@ -3157,6 +3166,10 @@ public final class Parser {
             if (mods.isStatic && !explicitFnc) {
                 consume(FNC, "static actor functions must be declared with 'static fnc'");
             }
+            if (check(LT) || (isContextualIdentifier("mtd") && checkNext(LT)
+                    && !adjacent(tokens.get(current), tokens.get(current + 1)))) {
+                throw error(peek(), "wrapped return-first actor methods require dedicated lifecycle admission");
+            }
             // A return-type-first head leaves the return type at peek(), not
             // the method name. Do not let this spelling bypass the dedicated
             // lifecycle/CONTROL admission rules below.
@@ -3432,6 +3445,7 @@ public final class Parser {
             if (!moduleContract) rejectObsoleteMethodIntroducer();
             boolean explicitFnc = match(FNC);
             boolean explicitMtd = !moduleContract && isContextualIdentifier("mtd")
+                    && !(checkNext(LT) && adjacent(tokens.get(current), tokens.get(current + 1)))
                     && looksLikeNominalInterfaceCallableHead(current + 1);
             if (explicitMtd) {
                 if (explicitFnc) {
@@ -10607,7 +10621,11 @@ public final class Parser {
             return new Ast.LiteralExpr(new Ast.Imaginary(Double.parseDouble(raw)));
         }
         if (match(STRING)) return new Ast.LiteralExpr(previous().lexeme());
-        if (match(TEMPLATE_LITERAL)) return TemplateLiterals.lower(previous().lexeme());
+        if (match(TEMPLATE_LITERAL)) {
+            if (strictStaticTemplateKeys) throw error(previous(),
+                    "ATTO_STRICT_TEMPLATE_UNSUPPORTED: only static Record template labels are supported");
+            return TemplateLiterals.lower(previous().lexeme());
+        }
         if (match(SYMBOL_LITERAL)) return new Ast.LiteralExpr(dev.oreslang.runtime.OresSymbol.process(previous().lexeme()));
         if (match(TRUE)) return new Ast.LiteralExpr(Boolean.TRUE);
         if (match(FALSE)) return new Ast.LiteralExpr(Boolean.FALSE);
@@ -10790,7 +10808,12 @@ public final class Parser {
                     advance(); advance(); advance();
                     return new Ast.TupleExpr(List.of());
                 }
-                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord();
+                if (check(COLON) && checkNext(COMMA)) {
+                    advance(); advance();
+                    if (check(RPAREN)) throw error(peek(), "E_RECORD_FIELD: expected item after Record marker");
+                    return parseParenthesizedRecord(true);
+                }
+                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord(false);
             }
             Ast.Expr first = parseExpression();
             if (match(COMMA)) {
@@ -11847,17 +11870,53 @@ public final class Parser {
     private String checkedQuotedRecordLabel(Token label) {
         if (label.stringQuote() != '"')
             throw error(label, "E_RECORD_LABEL: expected ordinary double-quoted identifier label");
+        return checkedNormalizedRecordLabel(label, label.lexeme());
+    }
+
+    private String checkedNormalizedRecordLabel(Token label, String key) {
         List<Token> decoded;
         try {
-            decoded = new Lexer(label.lexeme()).scan();
+            decoded = new Lexer(key).scan();
         } catch (IllegalArgumentException invalid) {
             throw error(label, "E_RECORD_LABEL: invalid decoded identifier");
         }
         if (decoded.size() != 2 || decoded.getFirst().type() != IDENT
-                || !decoded.getFirst().lexeme().equals(label.lexeme())
-                || label.lexeme().codePoints().anyMatch(Character::isISOControl))
+                || !decoded.getFirst().lexeme().equals(key)
+                || key.codePoints().anyMatch(Character::isISOControl))
             throw error(label, "E_RECORD_LABEL: invalid decoded identifier");
-        return label.lexeme();
+        return key;
+    }
+
+    // Parser-only constexpr literal subset. Do not resolve lexical names in
+    // the parser: that requires typed scope/initializer and effect analysis.
+    private String literalRecordKey(Ast.Expr expr, Token at, int depth) {
+        if (depth > 64) throw error(at, "E_RECORD_LABEL: computed key nesting limit");
+        String key;
+        if (expr instanceof Ast.LiteralExpr literal && literal.value() instanceof String text) {
+            key = text;
+        } else if (expr instanceof Ast.BinaryExpr binary && binary.operator().equals("+")) {
+            key = literalRecordKey(binary.left(), at, depth + 1)
+                    + literalRecordKey(binary.right(), at, depth + 1);
+        } else {
+            throw error(at, "E_RECORD_LABEL: computed key requires a proven constexpr string");
+        }
+        if (key.length() > 4096) throw error(at, "E_RECORD_LABEL: computed key length limit");
+        return key;
+    }
+
+    private String explicitRecordKey(boolean normalized) {
+        Token label = peek();
+        String key;
+        if (match(LBRACKET)) {
+            key = literalRecordKey(parseRecordFieldValue(), label, 0);
+            consume(RBRACKET, "expected ']' after computed Record key");
+        } else if (match(TEMPLATE_LITERAL)) {
+            key = literalRecordKey(TemplateLiterals.lowerStaticKey(label.lexeme()), label, 0);
+        } else {
+            key = consume(STRING, "expected static Record label").lexeme();
+        }
+        consume(EQUAL, "expected '=' after static Record label");
+        return normalized ? checkedNormalizedRecordLabel(label, key) : key;
     }
 
     private Ast.Expr parseRecordFieldValue() {
@@ -11868,11 +11927,13 @@ public final class Parser {
         return value;
     }
 
-    private Ast.ObjectExpr parseParenthesizedRecord() {
+    private Ast.ObjectExpr parseParenthesizedRecord(boolean marked) {
         List<Ast.ObjectField> fields = new ArrayList<>();
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
         while (!check(RPAREN)) {
-            if (!startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
+            boolean bareCapture = marked && check(IDENT) && (checkNext(COMMA) || checkNext(RPAREN));
+            boolean explicitKey = marked && (check(LBRACKET) || check(TEMPLATE_LITERAL) || check(STRING));
+            if (!bareCapture && !explicitKey && !startsParenthesizedRecordItem() && !startsInlinePairRecordItem())
                 throw error(peek(), "E_LITERAL_KIND: mixed Record and Tuple items");
             Token label = peek();
             String name;
@@ -11881,6 +11942,12 @@ public final class Parser {
                 label = consume(IDENT, "expected identifier after Record capture ':'");
                 name = label.lexeme();
                 value = new Ast.NameExpr(name);
+            } else if (bareCapture) {
+                name = advance().lexeme();
+                value = new Ast.NameExpr(name);
+            } else if (explicitKey) {
+                name = explicitRecordKey(true);
+                value = parseRecordFieldValue();
             } else {
                 advance();
                 name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
@@ -11929,13 +11996,22 @@ public final class Parser {
                     name = label.lexeme();
                     if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
                     fields.add(Ast.ObjectField.named(name, new Ast.NameExpr(name)));
+                } else if (explicit && (check(STRING) || check(TEMPLATE_LITERAL) || check(LBRACKET))) {
+                    name = explicitRecordKey(false);
+                    if (name.isEmpty() || name.codePoints().anyMatch(Character::isISOControl))
+                        throw error(label, "E_RECORD_LABEL: invalid explicit key");
+                    if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
+                    fields.add(Ast.ObjectField.named(name, parseRecordFieldValue()));
                 } else {
                     if (!check(IDENT) && !check(STRING))
                         throw error(label, "E_LITERAL_KIND: expected named Record field or spread");
                     advance();
                     name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
                     if (label.type() == STRING) consume(EQUAL, "expected '=' after quoted Record field name");
-                    else if (match(COLON_ASSIGN)) pairEntry = true;
+                    else if (match(COLON_ASSIGN)) {
+                        if (explicit) throw error(previous(), "E_LITERAL_KIND: reflective Pair storage requires checked lowering");
+                        pairEntry = true;
+                    }
                     else if (!match(EQUAL, COLON)) throw error(peek(), "expected '=', ':' or ':=' after Record field name");
                     if (!names.add(name)) throw error(label, "E_DUPLICATE: duplicate Record field '" + name + "'");
                     fields.add(Ast.ObjectField.named(name, parseRecordFieldValue()));
