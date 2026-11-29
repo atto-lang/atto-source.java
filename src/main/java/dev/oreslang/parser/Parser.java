@@ -4926,6 +4926,13 @@ public final class Parser {
                     consume(IDENT, "typeof requires a binding name").lexeme());
         }
 
+        // The dotted empty pipe list is a zero-parameter callable type, not a tuple or union.
+        if (checkAdjacentPair(PIPE) && current + 3 < tokens.size()
+                && tokens.get(current + 2).type() == DOT
+                && (tokens.get(current + 3).type() == ARROW || tokens.get(current + 3).type() == FAT_ARROW)) {
+            advance(); advance(); advance(); advance();
+            return Ast.TypeRef.functionType(List.of(), parseTypeRef());
+        }
         if (check(LPAREN) && looksLikeFunctionType()) return parseFunctionTypeSignature();
         if (match(LPAREN)) {
             Ast.TypeRef grouped = parseTypeRef();
@@ -5156,7 +5163,11 @@ public final class Parser {
     private Ast.TypeRef parseFunctionTypeSignature() {
         consume(LPAREN, "expected '(' in function type");
         List<Ast.TypeRef> params = parseFunctionTypeParametersAfterOpen();
-        consume(FAT_ARROW, "function types use the fat arrow '=>'");
+        if (match(DOT)) {
+            if (!match(ARROW, FAT_ARROW)) throw error(peek(), "expected callable type arrow after '.'");
+        } else {
+            consume(FAT_ARROW, "function types use the fat arrow '=>'");
+        }
         Ast.TypeRef result = parseTypeRef();
         return Ast.TypeRef.functionType(params, result);
     }
@@ -5181,7 +5192,9 @@ public final class Parser {
             if (type == LPAREN) depth++;
             else if (type == RPAREN) {
                 depth--;
-                if (depth == 0) return i + 1 < tokens.size() && tokens.get(i + 1).type() == FAT_ARROW;
+                if (depth == 0) return i + 1 < tokens.size() && (tokens.get(i + 1).type() == FAT_ARROW
+                        || (tokens.get(i + 1).type() == DOT && i + 2 < tokens.size()
+                            && (tokens.get(i + 2).type() == ARROW || tokens.get(i + 2).type() == FAT_ARROW)));
             }
         }
         return false;
