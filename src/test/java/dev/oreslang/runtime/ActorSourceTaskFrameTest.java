@@ -261,6 +261,50 @@ final class ActorSourceTaskFrameTest {
     }
 
     @Test
+    void arenaReusesSingleFrameQuotaWithoutRearmingRetiredExecution() {
+        ExecutionContext origin = ExecutionContext.actor(20, 1, 30, 7, 1, 0, 0);
+        ActorFrameArena arena = new ActorFrameArena(origin.allocationDomain(), 1, 8);
+        ExecutionContext previous = null;
+        ActorFrameArena.FrameRef old = null;
+        for (int i = 0; i < 4; i++) {
+            ExecutionContext current = arena.newActorTaskExecution(20);
+            ActorFrameArena.FrameRef frame = arena.push(current, 8);
+            assertEquals(1, arena.liveFrames());
+            assertEquals(8, arena.usedBytes());
+            assertArrayEquals(new byte[8], arena.read(current, frame, 0, 8));
+            if (previous != null) {
+                assertNotEquals(previous.id(), current.id());
+                final ActorFrameArena.FrameRef stale = old;
+                assertThrows(SecurityException.class,
+                        () -> arena.read(current, stale, 0, 8));
+                arena.cancel(previous); // duplicate old cancellation is inert
+                assertEquals(1, arena.liveFrames());
+                assertEquals(8, arena.usedBytes());
+            }
+            byte[] value = {(byte)(40 + i)};
+            arena.write(current, frame, 0, value);
+            arena.suspend(current, frame);
+            if (i % 2 == 0) {
+                arena.cancel(current);
+                arena.cancel(current);
+            } else {
+                arena.resume(current, frame);
+                assertArrayEquals(value, arena.read(current, frame, 0, 1));
+                arena.pop(current, frame);
+            }
+            assertEquals(0, arena.liveFrames());
+            assertEquals(0, arena.usedBytes());
+            assertFalse(arena.isPoisoned());
+            previous = current;
+            old = frame;
+        }
+        assertEquals(8, arena.peakBytes());
+        arena.retireQuiesced();
+        assertTrue(arena.isRetired());
+        assertThrows(IllegalStateException.class, () -> arena.newActorTaskExecution(20));
+    }
+
+    @Test
     void sourceTaskFrameRejectsExternalExecutionAndOldActorGeneration() {
         ExecutionContext original = ExecutionContext.actor(20, 1, 30, 7, 1, 0, 0);
         ExecutionContext restarted = ExecutionContext.actor(20, 2, 30, 7, 2, 0, 0);
