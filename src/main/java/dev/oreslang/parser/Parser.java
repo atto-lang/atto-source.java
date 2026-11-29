@@ -3152,6 +3152,8 @@ public final class Parser {
         }
         List<Ast.Stmt> body;
         if (mods.isAbstract || implicitAbstract) {
+            // A required slot has no body regardless of return-type position.
+            // Require the literal semicolon; an empty block is not a signature.
             consume(SEMICOLON, "abstract method should end with ';'");
             body = List.of();
         } else if (prefixReturnType != null) {
