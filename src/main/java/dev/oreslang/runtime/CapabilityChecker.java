@@ -485,7 +485,8 @@ public final class CapabilityChecker {
                 for (Ast.Expr argument : runtime.arguments()) checkExpr(argument, policy);
                 return;
             }
-            if (!Set.of("copy", "copy!!", "take", "borrow", "share", "cooperate", "fail").contains(runtime.operation())) {
+            if (!Set.of("copy", "copy!!", "take", "borrow", "share", "cooperate", "fail",
+                    "throw", "raise", "panic", "recover", "typeof", "detach", "propagate").contains(runtime.operation())) {
                 throw new SecurityException(
                         "runtime intrinsic 'rt " + runtime.operation() + "' is not admitted on this compiler head");
             }
@@ -591,6 +592,17 @@ public final class CapabilityChecker {
         else if (expr instanceof Ast.TypeTestExpr e) {
             checkExpr(e.value(), policy);
             checkType(e.targetType(), policy);
+        }
+        // Value matches: the subject, every pattern, guard, prefix statement and arm value.
+        else if (expr instanceof Ast.MatchExpr e) {
+            checkExpr(e.subject(), policy);
+            if (e.resultType() != null) checkType(e.resultType(), policy);
+            for (Ast.MatchValueArm arm : e.arms()) {
+                checkPattern(arm.pattern(), policy);
+                if (arm.guard() != null) checkExpr(arm.guard(), policy);
+                checkStatements(arm.prefixStatements(), policy);
+                checkExpr(arm.value(), policy);
+            }
         }
         else if (expr instanceof Ast.TaskExpr e) {
             // The type checker and evaluator still reject gpu task outright;

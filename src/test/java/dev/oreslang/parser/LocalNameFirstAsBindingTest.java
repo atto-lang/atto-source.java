@@ -62,7 +62,8 @@ final class LocalNameFirstAsBindingTest {
             assertTrue(alias.mutableReferent());
         }
         assertEquals(Ast.BindingKind.CONST, binding("const int x = 42;").kind());
-        assertThrows(IllegalArgumentException.class, () -> binding("val mut int x = 42;"));
+        // Owner ruling 2026-11-20: `val mut` compiles with a warning and means `val`.
+        assertEquals(binding("val int x = 42;"), binding("val mut int x = 42;"));
     }
 
     @Test void postfixCastStaysAnExpressionNotADeclarationAnnotation() {
