@@ -60,6 +60,12 @@ final class ColonCaptureRecordMarkerTest {
         assertEquals(parse(".{`a\"b'c`=42}"), parse(".{[\"a\\\"b'c\"]=42}"));
     }
 
+    @Test void ordinaryStrictTemplatesStillFailClosed() {
+        assertThrows(IllegalArgumentException.class, () -> parse("`foo`"));
+        assertThrows(IllegalArgumentException.class, () -> parse(".{x: `foo`}"));
+        assertThrows(IllegalArgumentException.class, () -> parse(".{`${call()}`=1}"));
+    }
+
     @Test void computedLiteralKeysRejectDuplicatesAndUnprovenBindings() {
         for (String expr : new String[] {
                 ".{`foo`=1,[\"foo\"]=2}",

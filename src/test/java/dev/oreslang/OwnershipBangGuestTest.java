@@ -47,7 +47,7 @@ final class OwnershipBangGuestTest {
                 fnc value(): int { return 40 + 2; }
                 pub fnc main(): int {
                     const flag: bool = true;
-                    return (copy!!flag && !(copy! !flag)) ? copy!!value() : 0;
+                    return (copy!! flag && !(copy! !flag)) ? copy!! value() : 0;
                 }
                 """;
         OresCompiler.parseAndTypeCheck(text);
@@ -99,6 +99,14 @@ final class OwnershipBangGuestTest {
             assertEquals(PINS.get(variant), shaOfGitBlob(bytes),
                     "reviewed Git blob drift for " + variant);
             String text = new String(bytes, StandardCharsets.UTF_8);
+            // Historical compact fixture bytes remain pinned, but the current
+            // bang separator rule requires whitespace before identifier operands.
+            if (variant.equals("compact") || variant.equals("mut-compact")) {
+                var rejection = assertThrows(IllegalArgumentException.class,
+                        () -> OresCompiler.parseAndTypeCheck(text), variant);
+                assertTrue(rejection.getMessage().contains("E_BANG_KEYWORD_WHITESPACE"), variant);
+                continue;
+            }
             assertNotNull(OresCompiler.parseAndTypeCheck(text),
                     "compiler AST/ownership admission missing for " + variant);
 

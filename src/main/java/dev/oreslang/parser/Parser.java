@@ -126,6 +126,7 @@ public final class Parser {
     private final AttoCallableVersion attoCallableVersion;
     /** Canonical AttoLang source rules, never guessed from a legacy filename. */
     private final boolean canonicalAttoSource;
+    private boolean strictStaticTemplateKeys;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private static final java.util.Set<String> BUILTIN_OF_TYPES =
             java.util.Set.of("Map", "Array", "Tuple", "Record");
@@ -701,13 +702,10 @@ public final class Parser {
                 throw new IllegalArgumentException("ATTO_STRICT_INVALID_EQUALITY_TOKEN at "
                         + token.line() + ":" + token.column() + ": use eq / neq / !eq");
             }
-            if (token.type() == TEMPLATE_LITERAL) {
-                throw new IllegalArgumentException("ATTO_STRICT_TEMPLATE_UNSUPPORTED at "
-                        + token.line() + ":" + token.column()
-                        + ": template interpolation requires profile-preserving typed lowering");
-            }
         }
-        return new Parser(scanned, null, true, false).parseProgram();
+        Parser parser = new Parser(scanned, null, true, false);
+        parser.strictStaticTemplateKeys = true;
+        return parser.parseProgram();
     }
 
 
@@ -3167,6 +3165,10 @@ public final class Parser {
             }
             if (mods.isStatic && !explicitFnc) {
                 consume(FNC, "static actor functions must be declared with 'static fnc'");
+            }
+            if (check(LT) || (isContextualIdentifier("mtd") && checkNext(LT)
+                    && !adjacent(tokens.get(current), tokens.get(current + 1)))) {
+                throw error(peek(), "wrapped return-first actor methods require dedicated lifecycle admission");
             }
             // A return-type-first head leaves the return type at peek(), not
             // the method name. Do not let this spelling bypass the dedicated
@@ -10619,7 +10621,11 @@ public final class Parser {
             return new Ast.LiteralExpr(new Ast.Imaginary(Double.parseDouble(raw)));
         }
         if (match(STRING)) return new Ast.LiteralExpr(previous().lexeme());
-        if (match(TEMPLATE_LITERAL)) return TemplateLiterals.lower(previous().lexeme());
+        if (match(TEMPLATE_LITERAL)) {
+            if (strictStaticTemplateKeys) throw error(previous(),
+                    "ATTO_STRICT_TEMPLATE_UNSUPPORTED: only static Record template labels are supported");
+            return TemplateLiterals.lower(previous().lexeme());
+        }
         if (match(SYMBOL_LITERAL)) return new Ast.LiteralExpr(dev.oreslang.runtime.OresSymbol.process(previous().lexeme()));
         if (match(TRUE)) return new Ast.LiteralExpr(Boolean.TRUE);
         if (match(FALSE)) return new Ast.LiteralExpr(Boolean.FALSE);
@@ -11905,7 +11911,7 @@ public final class Parser {
             key = literalRecordKey(parseRecordFieldValue(), label, 0);
             consume(RBRACKET, "expected ']' after computed Record key");
         } else if (match(TEMPLATE_LITERAL)) {
-            key = literalRecordKey(TemplateLiterals.lower(label.lexeme()), label, 0);
+            key = literalRecordKey(TemplateLiterals.lowerStaticKey(label.lexeme()), label, 0);
         } else {
             key = consume(STRING, "expected static Record label").lexeme();
         }
