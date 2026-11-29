@@ -34,11 +34,11 @@ final class AttoZeroArityLambdaSugarTest {
     @Test
     void standaloneStringInferenceAndGroupedCallableTypes() {
         for (int edition : new int[] {1, 2}) {
-            String inferred = "pub fnc main(): String { const v = -> \"foo\"; return v(); }";
+            String inferred = "pub fnc main(): int { const v = -> \"foo\"; val String result = v(); return 42; }";
             assertDoesNotThrow(() -> TypeChecker.check(Parser.parseVersionedAtto(inferred, edition)));
             for (String type : new String[] {"(). -> String", "(). => String",
                     "||. -> String", "||. => String"}) {
-                String typed = "pub fnc main(): String { const (" + type + ") v = -> \"foo\"; return v(); }";
+                String typed = "pub fnc main(): int { const (" + type + ") v = -> \"foo\"; val String result = v(); return 42; }";
                 var program = Parser.parseVersionedAtto(typed, edition);
                 assertTrue(assertInstanceOf(Ast.LambdaExpr.class, binding(program).initializer()).parameters().isEmpty());
                 assertDoesNotThrow(() -> TypeChecker.check(program), type);
@@ -47,7 +47,7 @@ final class AttoZeroArityLambdaSugarTest {
     }
 
     @Test
-    void callbacksInArgumentsAndDeferParseWithoutCallingTheirBodies() {
+    void callbacksInArgumentsAndDeferAreAdmittedByParser() {
         for (String head : new String[] {"-> work()", "-> { work(); }",
                 "|| { work(); }", "{ -> work(); }"}) {
             for (int edition : new int[] {1, 2}) {
