@@ -8092,7 +8092,16 @@ public final class TypeChecker {
             try {
                 currentMaySuspend = false;
                 if (lambda.expressionBody() != null) {
-                    result = typeOf(lambda.expressionBody(), lambdaEnv, generics, self);
+                    if (declaredLambdaResult != null) {
+                        Type actual = typeOfAgainstExpected(lambda.expressionBody(),
+                                declaredLambdaResult, lambdaEnv, generics, self);
+                        requireReadonlyCapabilityPreserved(actual, declaredLambdaResult,
+                                "lambda expression body");
+                        requireAssignable(actual, declaredLambdaResult, "lambda expression body");
+                        result = declaredLambdaResult;
+                    } else {
+                        result = typeOf(lambda.expressionBody(), lambdaEnv, generics, self);
+                    }
                 } else if (declaredLambdaResult != null) {
                     checkCallableBlock(lambda.blockBody(), lambdaEnv, generics, declaredLambdaResult, self);
                     if (declaredLambdaResult != Primitive.VOID
