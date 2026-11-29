@@ -3010,6 +3010,21 @@ public final class OwnershipChecker {
     }
 
     private ValueInfo checkCall(Ast.CallExpr call, Scope scope) {
+        if (DirectNamedCallV1.hasNamed(call)) {
+            var dispatch = dev.oreslang.ast.CheckedDispatchPlansV1.forProgram(checkedProgram).get(call);
+            if (dispatch == null || dispatch.argumentBinding() == null
+                    || !(call.callee() instanceof Ast.NameExpr name)
+                    || scope.lookup(name.name()) != null || currentInstanceMethodOwner != null
+                    || findFunction(name.name(), call.arguments().size()) != dispatch.function()) {
+                throw DirectNamedCallV1.unsupported();
+            }
+            Ast.FunctionDecl target = dispatch.function();
+            recordRuntimeParkingCall(target, scope, target.name());
+            checkArguments(DirectNamedCallV1.sourceArguments(call),
+                    DirectNamedCallV1.sourceParameters(target, dispatch.argumentBinding()), scope,
+                    "function " + target.name(), false);
+            return new ValueInfo(target.returnType(), kindOfType(target.returnType()), null);
+        }
         if (call.origin() == Ast.CallOrigin.DIRECT
                 && currentInstanceMethodOwner != null
                 && currentInstanceMethodOwner.actorKind() != Ast.ActorKind.NONE
