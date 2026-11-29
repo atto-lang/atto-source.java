@@ -26,7 +26,9 @@ import java.util.*;
  * <p>The Java AST carries no general source positions, so the unit reports
  * {@code precision: none} and every position is 0. Keys are position-free by
  * construction: a binding is {@code name@n} by declaration order, and guards
- * are numbered in check order, matching the rs exporter.
+ * are numbered in check order, matching the rs exporter. Statement site keys
+ * use the checked traversal ordinal; they do not imply a physical source span
+ * or executable probe. Same-arity overloads are explicitly partial.
  */
 public final class AttoIndexFactsV1 {
     private AttoIndexFactsV1() {}
@@ -136,7 +138,11 @@ public final class AttoIndexFactsV1 {
             for (Ast.Decl d : m.declarations())
                 if (d instanceof Ast.FunctionDecl f && f.kind() == Ast.CallableKind.FNC && f.actorKind() == Ast.ActorKind.NONE) fns.add(f);
         Map<String, Integer> seen = new HashMap<>();
-        for (Ast.FunctionDecl f : fns) seen.merge(f.name(), 1, Integer::sum);
+        Map<String, Integer> signatureCounts = new HashMap<>();
+        for (Ast.FunctionDecl f : fns) {
+            seen.merge(f.name(), 1, Integer::sum);
+            signatureCounts.merge(f.name() + "/" + f.parameters().size(), 1, Integer::sum);
+        }
         for (Ast.FunctionDecl f : fns) {
             if (seen.get(f.name()) == 1) {
                 functionKeys.put(f.name(), f.name() + "/" + f.parameters().size());
@@ -144,11 +150,19 @@ public final class AttoIndexFactsV1 {
                 functionReturns.put(f.name(), typeName(f.returnType()));
             }
         }
-        for (Ast.FunctionDecl f : fns) function(f, out);
+        for (int i = 0; i < fns.size(); i++) {
+            Ast.FunctionDecl f = fns.get(i);
+            String base = f.name() + "/" + f.parameters().size();
+            boolean collision = signatureCounts.get(base) > 1;
+            // Build-scoped fallback only: declaration order is not a
+            // verified cross-backend resolved-call identity.
+            function(f, collision ? base + "~" + i : base, collision, out);
+        }
     }
 
-    private void function(Ast.FunctionDecl f, StringBuilder out) {
-        Fn fn = new Fn(f.name() + "/" + f.parameters().size());
+    private void function(Ast.FunctionDecl f, String key, boolean collision, StringBuilder out) {
+        Fn fn = new Fn(key);
+        if (collision) fn.gaps.add("overload identity is build-local; cross-backend resolution is unqualified");
         fn.scopes.push(new HashMap<>());
         if (f.async() || f.suspends() || f.generator() || !f.genericParameters().isEmpty())
             fn.gaps.add("async, suspending, generator or generic callable");
@@ -179,7 +193,9 @@ public final class AttoIndexFactsV1 {
     }
 
     private void site(Fn fn) {
-        fn.sites.add("{\"kind\":\"site\",\"fn\":" + esc(fn.id) + ",\"line\":0,\"col\":0,\"guard\":" + fn.guard() + "}");
+        String key = fn.id + "/site/" + fn.sites.size();
+        fn.sites.add("{\"kind\":\"site\",\"id\":" + esc(key) + ",\"fn\":" + esc(fn.id)
+            + ",\"line\":0,\"col\":0,\"guard\":" + fn.guard() + "}");
     }
 
     private void stmt(Fn fn, Ast.Stmt s) {

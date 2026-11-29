@@ -43,6 +43,17 @@ class AttoIndexFactsV1Test {
         // else arm negates both earlier arms
         assertTrue(out.contains("\"form\":\"else\",\"arm\":2,\"line\":0,\"col\":0,\"text\":\"\",\"reads\":[],\"negates\":[\"charge/2/g0\",\"charge/2/g1\"]"), out);
         assertTrue(out.contains("\"coverage\":\"full\""));
+        assertTrue(out.contains("\"id\":\"apply_discount/1/site/0\""), out);
+        assertTrue(out.contains("\"id\":\"charge/2/site/0\""), out);
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (String line : out.lines().filter(l -> l.startsWith("{\"kind\":\"site\"")).toList()) {
+            String key = line.substring(line.indexOf("\"id\":\"") + 6);
+            key = key.substring(0, key.indexOf('"'));
+            assertTrue(keys.add(key), "duplicate site " + key);
+            assertTrue(key.matches(".+/site/[0-9]+"), key);
+            assertTrue(line.contains("\"line\":0,\"col\":0"), "never invent source locations");
+        }
+        assertFalse(keys.isEmpty());
     }
 
     @Test
