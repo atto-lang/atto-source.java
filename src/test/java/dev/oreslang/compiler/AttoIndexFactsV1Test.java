@@ -131,4 +131,17 @@ class AttoIndexFactsV1Test {
         assertTrue(AttoIndexFactsV1.validUnitPath("src/日本.atto"));
         assertFalse(AttoIndexFactsV1.validUnitPath(String.valueOf((char)0xd800)));
     }
+    @Test
+    void checkedEmissionOutcomeIsExplicit() {
+        var accepted = AttoIndexFactsV1.emitResult(SRC, "src/日本.atto", "test");
+        assertTrue(accepted.accepted());
+        assertEquals(0, accepted.exitStatus());
+        assertEquals(AttoIndexFactsV1.emit(SRC, "src/日本.atto", "test"), accepted.facts());
+        String invalid = "fnc main(): int { return missing_name; }";
+        var rejected = AttoIndexFactsV1.emitResult(invalid, "src/bad.atto", "test");
+        assertFalse(rejected.accepted());
+        assertEquals(1, rejected.exitStatus());
+        assertEquals(1, rejected.facts().lines().count());
+        assertTrue(rejected.facts().contains("\"outcome\":\"rejected\""));
+    }
 }
