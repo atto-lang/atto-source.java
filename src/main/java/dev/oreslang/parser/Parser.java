@@ -5194,7 +5194,12 @@ public final class Parser {
     }
 
     private List<Ast.Stmt> parseBlock() {
+        return parseBlock(false);
+    }
+
+    private List<Ast.Stmt> parseBlock(boolean zeroArityHead) {
         consume(LBRACE, "expected '{'");
+        if (zeroArityHead) consume(ARROW, "expected '->' inside zero-arity lambda");
         localTypeScopes.push(new java.util.HashSet<>());
         boolean outerCommaBody = commaBodyMode;
         commaBodyMode = false; // braces restore ordinary statement terminators
@@ -8789,7 +8794,9 @@ public final class Parser {
             // |> starts the NEXT stage, not part of this lambda body.
             // Parentheses allow a nested pipeline in the lambda expression.
             Ast.Expr stage;
-            if (check(PIPE)) {
+            if (check(ARROW)) {
+                stage = parseZeroArityArrow(true);
+            } else if (check(PIPE)) {
                 stage = parsePipeLambda(false, true);
             } else if (check(NLEX) && checkNext(PIPE)) {
                 advance();
@@ -10534,6 +10541,11 @@ public final class Parser {
     }
 
     private Ast.Expr parsePrimary() {
+        // Expression-start only: infix Entry/arm arrows are not lambda heads.
+        if (check(ARROW)) return parseZeroArityArrow(false);
+        if (check(LBRACE) && checkNext(ARROW)) {
+            return new Ast.LambdaExpr(List.of(), null, parseBlock(true), false);
+        }
         if (canonicalAttoSource && check(DOT) && checkNext(LPAREN)
                 && adjacent(tokens.get(current), tokens.get(current + 1))) {
             advance();
@@ -11139,7 +11151,7 @@ public final class Parser {
     private Ast.LambdaExpr parseLambda(boolean nonLexical) {
         // The shipping legacy parser still accepts anonymous fnc(...) and
         // parenthesized (...) -> lambdas. The explicit Atto v1/v2 grammar
-        // requires |...| on every lambda/function expression; do not silently
+        // requires explicit parameter delimiters on parameterized lambdas; do not silently
         // reinterpret legacy heads when a language version is selected.
         if (attoCallableVersion != null) {
             throw error(peek(), "E_LAMBDA_PIPES: Atto lambda expressions require |...| parameter delimiters");
@@ -11151,11 +11163,26 @@ public final class Parser {
         return parseLambdaBody(params, nonLexical);
     }
 
+    private Ast.LambdaExpr parseZeroArityArrow(boolean inlinePipelineStage) {
+        consume(ARROW, "expected '->'");
+        if (check(LBRACE)) {
+            return new Ast.LambdaExpr(List.of(), null, parseBlock(), false);
+        }
+        return new Ast.LambdaExpr(List.of(),
+                inlinePipelineStage ? parseConditional() : parseExpression(), null, false);
+    }
+
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical) {
         return parsePipeLambda(nonLexical, false);
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage) {
+        if (!nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
+                && tokens.get(current + 2).type() == LBRACE) {
+            advance();
+            advance();
+            return new Ast.LambdaExpr(List.of(), null, parseBlock(), false);
+        }
         consume(PIPE, "expected '|'");
         List<Ast.Param> params = new ArrayList<>();
         if (!check(PIPE)) {
