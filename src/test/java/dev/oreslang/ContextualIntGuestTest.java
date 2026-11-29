@@ -170,4 +170,26 @@ final class ContextualIntGuestTest {
         })assertThrows(IllegalArgumentException.class,()->OresCompiler.parseAndTypeCheckNumericProfile(
             source("int factor, int offset","factor * value + offset",body),true),body);
     }
+
+    @Test void boundedSlotsAndAliasCopies(){
+        StringBuilder body=new StringBuilder("let n = 6;");
+        for(int i=0;i<61;i++)body.append("set n = 6;");
+        body.append("const x = Scale::(n);set n = 9;const y = x;");
+        // 62 scalar versions, one capture, one new scalar version, zero alias slots.
+        guest(single(body+"return y.apply(7);"),42);
+        String invalid=single(body+"set n = 10;return y.apply(7);");
+        var error=assertThrows(IllegalArgumentException.class,
+            ()->OresCompiler.parseAndTypeCheckNumericProfile(invalid,true));
+        assertTrue(error.getMessage().contains("immutable scalar slot budget"),error.getMessage());
+    }
+    @Test void contextSchemaIdentityAndEightCaptureLimit(){
+        String names="int a,int b,int c,int d,int e,int f,int g,int h";
+        guest(source(names,"a+h+value","return Scale::(h=14,g=1,f=1,e=1,d=1,c=1,b=1,a=1).apply(27);"),42);
+        for(String invalid:new String[]{
+            source(names+",int z","a+h+value","return Scale::(1,1,1,1,1,1,1,14,0).apply(27);"),
+            single("return Scale::(6).apply(7);").replace("fnc apply","fnc Scale").replace(".apply(",".Scale("),
+            single("return Scale::(6).apply(7);").replace("int factor","int super").replace("factor * value","super * value")
+        })assertThrows(IllegalArgumentException.class,
+            ()->OresCompiler.parseAndTypeCheckNumericProfile(invalid,true),invalid);
+    }
 }
