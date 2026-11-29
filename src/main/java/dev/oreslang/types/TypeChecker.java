@@ -12879,7 +12879,7 @@ public final class TypeChecker {
                     .contains(receiver.name()) && receiver.arguments().size() == 1) {
                 return receiver.arguments().getFirst();
             }
-            if (receiver.name().equals("Tuple")
+            if ((receiver.isTupleType() || receiver.name().equals("Tuple"))
                     && index.index() instanceof Ast.LiteralExpr literal
                     && literal.value() instanceof Long n
                     && n >= 0 && n < receiver.arguments().size()) {

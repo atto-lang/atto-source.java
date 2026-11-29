@@ -67,6 +67,18 @@ final class InlineTupleCallTest {
             }
         }
     }
+    @Test void finiteTupleProjectionRetainsExactSourceWidth() {
+        for (String source : new String[]{
+                "pub fnc foo(Tuple[int,Tuple[int,int]] g): int { return g[0]+g[1][0]+g[1][1]; }",
+                "pub fnc foo(Tuple[i32] g): i32 { return g[0]; }",
+                "pub fnc foo(Tuple[i64] g): i64 { return g[0]; }"}) {
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(source),source);
+        }
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "pub fnc foo(Tuple[i32] g): i64 { return g[0]; }"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "pub fnc foo(Tuple[int] g): int { return g[1]; }"));
+    }
     @Test void typeAndSlotMismatchesRejectBeforeGuest() {
         for(String args : new String[]{"5,.(1,2)","5,.(1,2,true)","5,.(1,2,3,4)","5,.()","5,(:)","5,{x:1,y:2,z:3}","5,v=6,g=.(1,2,3)","v=5,h=.(1,2,3)","g=.(1,2,3)"})
             assertThrows(IllegalArgumentException.class,()->OresCompiler.parseAndTypeCheckStrictAtto(program(args)),args);
