@@ -52,9 +52,9 @@ final class CanonicalStdioTypedAdmissionTest {
 
     @Test void opaqueCallbackMustNotEraseTransitivePotentialParking() {
         String output = "fnc output(): void { stdio.out.write(\"x\"); return; } ";
-        String direct = "fnc bad(borrow int x, Fnc<int, int> cb): int { return cb(1); }";
-        String indirect = "fnc helper(Fnc<int, int> cb): int { return cb(1); } "
-                + "fnc bad(borrow int x, Fnc<int, int> cb): int { return helper(cb); }";
+        String direct = "fnc bad(borrow int x, Fnc<int, int> callback): int { return callback(1); }";
+        String indirect = "fnc helper(Fnc<int, int> callback): int { return callback(1); } "
+                + "fnc bad(borrow int x, Fnc<int, int> callback): int { return helper(callback); }";
         for (String source : new String[]{direct, indirect}) {
             var error = assertThrows(IllegalArgumentException.class, () -> checkOnly(output + source));
             assertTrue(error.getMessage().contains("runtime-parking"), error.getMessage());
@@ -65,7 +65,7 @@ final class CanonicalStdioTypedAdmissionTest {
 
     @Test void opaqueCallbackWithoutLiveLoanRemainsCheckableButNotExecutableStdout() {
         String source = "fnc output(): void { process.stdout.write(\"x\"); return; } "
-                + "fnc helper(Fnc<int, int> cb): int { return cb(1); }";
+                + "fnc helper(Fnc<int, int> callback): int { return callback(1); }";
         assertDoesNotThrow(() -> checkOnly(source));
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(source)));
     }
