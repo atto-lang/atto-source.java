@@ -1,0 +1,40 @@
+name: Exact Atto lifecycle JVM guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-lifecycle/**'
+      - 'scripts/test_vrtl_lifecycle_jvm.sh'
+      - '.github/workflows/vrtl-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixture
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git hash-object tests/vrtl-lifecycle/lifecycle.atto)" = "b2e900250142f1d2b0a05d503427c1da5e1d5aec"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Set up existing GraalVM toolchain
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Build real guest launcher
+        run: |
+          java -version
+          mvn -B -ntp -DskipTests package
+          mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=target/conformance-classpath.txt
+      - name: Execute lifecycle source and reference matrix
+        run: bash scripts/test_vrtl_lifecycle_jvm.sh tests/vrtl-lifecycle/lifecycle.atto
