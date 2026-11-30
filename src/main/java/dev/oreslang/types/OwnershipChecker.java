@@ -112,6 +112,8 @@ public final class OwnershipChecker {
     private BorrowMirAuditV1.Collector borrowMirAudit;
     private final RuntimeParkingLoanGraph runtimeParking = new RuntimeParkingLoanGraph();
     private Object currentParkingCallable;
+    // Conservative stand-in only for unproved call targets in the staged typed lane.
+    private final Object unresolvedParkingTarget = new Object();
     // Check-only provenance from the exact expanded/type-checked AST; null for legacy passes.
     private Set<Ast.CallExpr> typedParkingSites;
     private final Set<Ast.CallExpr> visitedTypedParkingSites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
@@ -1724,6 +1726,15 @@ public final class OwnershipChecker {
                 suspensionLoanViolation(scope, "call potentially runtime-parking " + label));
     }
 
+    private void recordUnresolvedRuntimeParkingCall(Scope scope, String label) {
+        // Do not change existing production ownership rules while canonical
+        // stdout remains gated. A check-only program with typed parking sites
+        // must not infer nonparking through an opaque dispatch/callback.
+        if (typedParkingSites == null || typedParkingSites.isEmpty()) return;
+        runtimeParking.markParking(unresolvedParkingTarget);
+        recordRuntimeParkingCall(unresolvedParkingTarget, scope, label);
+    }
+
     private void checkBinding(Ast.BindingStmt binding, Scope scope) {
         boolean recursiveLambda = binding.initializer() instanceof Ast.LambdaExpr;
         VarState placeholder = null;
@@ -3067,6 +3078,7 @@ public final class OwnershipChecker {
             // The other source unit's effects and parameter lifetimes are not
             // yet linked. An active borrow or MutexGuard cannot escape.
             checkSuspensionBorrows(scope, "call imports::" + qualified.member());
+            recordUnresolvedRuntimeParkingCall(scope, "unresolved imported callable " + qualified.member());
             for (Ast.Expr arg : call.arguments()) {
                 ValueInfo passed = checkExpr(arg, scope, true);
                 if (isBorrowValue(passed) || passed.borrowSource != null
@@ -3906,8 +3918,13 @@ public final class OwnershipChecker {
                 CallSignature signature = specializeCall(
                         allGenerics, method.genericParameters(),
                         method.parameters(), method.returnType(), call, scope, ownerBindings);
-                // Known declaration edge; virtual override closure remains a separate gate.
-                if (!method.async()) recordRuntimeParkingCall(method, scope, method.name());
+                // The declared method alone cannot prove the runtime override
+                // nonparking. Keep its exact edge and conservatively include
+                // an opaque target until the dispatch-family proof is wired.
+                if (!method.async()) {
+                    recordRuntimeParkingCall(method, scope, method.name());
+                    recordUnresolvedRuntimeParkingCall(scope, "unresolved instance dispatch " + method.name());
+                }
                 if (method.suspends()) checkSuspensionBorrows(scope, "suspends call " + method.name());
                 if (method.explicitReceiverType() != null
                         && method.explicitReceiverType().isBorrow()
@@ -4020,6 +4037,9 @@ public final class OwnershipChecker {
                             }
                         }
                     }
+                    // Check while invocation-created read loans are still live;
+                    // checking only before argument evaluation misses them.
+                    recordUnresolvedRuntimeParkingCall(scope, "unresolved first-class Fnc");
                 } finally {
                     for (int i = callLoans.size() - 1; i >= 0; i--) {
                         VarState root = callLoans.get(i);
@@ -4033,6 +4053,7 @@ public final class OwnershipChecker {
         }
 
         // Unknown host/dynamic callables remain conservative and consuming.
+        recordUnresolvedRuntimeParkingCall(scope, "unresolved dynamic callable");
         for (Ast.Expr arg : call.arguments()) {
             ValueInfo argument = checkExpr(arg, scope, true);
             if (containsMutexGuardType(argument.type)) {
