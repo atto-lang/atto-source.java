@@ -379,6 +379,20 @@ public final class OresTimers implements AutoCloseable {
 
     /** Demand-driven fixed-delay interval: only next() arms a timer. */
     public Interval intervalNanos(long periodNanos) {
+        return openInterval(periodNanos, false);
+    }
+
+    /**
+     * Host-only fixed-phase monotonic interval. The epoch is captured at
+     * admission; next() selects the latest due release or the next future
+     * release, never queues obsolete releases. Returned indices may skip.
+     * This does not implement guest periodic actors or deadline guarantees.
+     */
+    public Interval phaseLockedIntervalNanos(long periodNanos) {
+        return openInterval(periodNanos, true);
+    }
+
+    private Interval openInterval(long periodNanos, boolean phaseLocked) {
         if (periodNanos <= 0) {
             throw new IllegalArgumentException("interval period must be positive");
         }
@@ -391,7 +405,7 @@ public final class OresTimers implements AutoCloseable {
                 throw new RejectedExecutionException("global interval admission is full");
             }
             try {
-                Interval interval = new Interval(periodNanos);
+                Interval interval = new Interval(periodNanos, phaseLocked);
                 intervals.add(interval);
                 return interval;
             } catch (RuntimeException | Error failure) {
@@ -403,12 +417,16 @@ public final class OresTimers implements AutoCloseable {
 
     public final class Interval implements AutoCloseable {
         private final long periodNanos;
+        private final boolean phaseLocked;
+        private final long epochNanos;
         private long delivered;
         private boolean cancelled;
         private OresFuture<Long> pending;
 
-        private Interval(long periodNanos) {
+        private Interval(long periodNanos, boolean phaseLocked) {
             this.periodNanos = periodNanos;
+            this.phaseLocked = phaseLocked;
+            this.epochNanos = phaseLocked ? System.nanoTime() : 0;
         }
 
         /**
@@ -420,9 +438,23 @@ public final class OresTimers implements AutoCloseable {
             if (pending != null) {
                 throw new IllegalStateException("interval already has an awaiting consumer");
             }
+            // A signed nanoTime subtraction is valid for spans < 2^63 ns.
+            // Fail closed on an unrepresentable span or release, before arming.
+            final long previousIndex = delivered;
+            final long nextIndex;
+            final long delay;
+            if (phaseLocked) {
+                PhaseLockedIntervalSchedule.Release release = PhaseLockedIntervalSchedule.next(
+                        periodNanos, previousIndex, System.nanoTime() - epochNanos);
+                nextIndex = release.index();
+                delay = release.delayNanos();
+            } else {
+                nextIndex = previousIndex + 1; // preserve legacy asynchronous overflow outcome
+                delay = periodNanos;
+            }
             final OresFuture<Void> wake;
             try {
-                wake = afterNanos(periodNanos);
+                wake = afterNanos(delay);
             } catch (RejectedExecutionException rejected) {
                 // Owner close racing with next() is a cancellation, not a
                 // surprise synchronous exception from the interval API.
@@ -447,21 +479,18 @@ public final class OresTimers implements AutoCloseable {
                         result.cancel(false);
                     } else if (failure != null) {
                         result.failFromRuntime(OresFuture.unwrap(failure));
+                    } else if (nextIndex <= 0) {
+                        result.failFromRuntime(new ArithmeticException(
+                                "interval tick counter overflow"));
                     } else {
-                        long nextIndex = delivered + 1;
-                        if (nextIndex <= 0) {
-                            result.failFromRuntime(new ArithmeticException(
-                                    "interval tick counter overflow"));
-                        } else {
-                            // A Future may invoke runtime observers inline during
-                            // settlement. Publish the monotonic sequence before
-                            // those observers can re-enter next()/delivered().
-                            // An external cancellation can beat the terminal CAS,
-                            // in which case roll back before releasing this lock.
-                            delivered = nextIndex;
-                            if (!result.completeFromRuntime(nextIndex)) {
-                                delivered = nextIndex - 1;
-                            }
+                        // A Future may invoke runtime observers inline during
+                        // settlement. Publish the monotonic sequence before
+                        // those observers can re-enter next()/delivered().
+                        // An external cancellation can beat the terminal CAS,
+                        // in which case roll back before releasing this lock.
+                        delivered = nextIndex;
+                        if (!result.completeFromRuntime(nextIndex)) {
+                            delivered = previousIndex;
                         }
                     }
                 }
@@ -494,6 +523,7 @@ public final class OresTimers implements AutoCloseable {
             cancel();
         }
 
+        /** Last published release index (not a count in phase-locked mode). */
         public synchronized long delivered() {
             return delivered;
         }
