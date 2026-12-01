@@ -792,6 +792,49 @@ final class SourceLoopSoftPreemptionTest {
         return output.toString(StandardCharsets.UTF_8);
     }
 
+    @Test
+    void trustedHostQuantumChangesActualSourceTaskCooperation() throws Exception {
+        String source = """
+                async fnc count(): int {
+                  let total = 0;
+                  for (let i = 0; i < 4096; i = i + 1) {
+                    total = total + 1;
+                  }
+                  return total;
+                }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await count());
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """;
+        String frequent = runConfigured(source, 128);
+        String sparse = runConfigured(source, 65536);
+        assertTrue(frequent.startsWith("4096|"), frequent);
+        assertTrue(sparse.startsWith("4096|"), sparse);
+        // The clock threshold is effectively disabled; allow independent watchdog
+        // requests but require the frequent threshold to produce real handoffs.
+        long frequentCount = Long.parseLong(frequent.substring("4096|".length()));
+        long sparseCount = Long.parseLong(sparse.substring("4096|".length()));
+        assertTrue(frequentCount >= 1, frequent);
+        assertTrue(frequentCount > sparseCount, frequent + " vs " + sparse);
+    }
+
+    private static String runConfigured(String sourceText, int backedges) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Source source = Source.newBuilder(OresLanguage.ID, sourceText, "source-loop-quantum.ores")
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).allowExperimentalOptions(true)
+                .option("ores.SourceQuantumBackedges", Integer.toString(backedges))
+                .option("ores.SourceQuantumNanos", Long.toString(Long.MAX_VALUE))
+                .out(output).build()) {
+            context.eval(source);
+        }
+        return output.toString(StandardCharsets.UTF_8);
+    }
+
     private static String run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(
