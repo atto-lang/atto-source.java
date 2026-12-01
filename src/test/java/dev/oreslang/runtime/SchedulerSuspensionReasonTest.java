@@ -65,4 +65,49 @@ final class SchedulerSuspensionReasonTest {
             scheduler.close();
         }
     }
+
+    @Test void pendingRegistrationCanCompleteBeforePhysicalTurnRelease() {
+        var queue = new java.util.ArrayDeque<Runnable>();
+        var pending = new OresFuture<Integer>();
+        var turns = new java.util.concurrent.atomic.AtomicInteger();
+        var guestResumes = new java.util.concurrent.atomic.AtomicInteger();
+        var completedInsideTurn = new java.util.concurrent.atomic.AtomicBoolean();
+        var queuedInsideTurn = new java.util.concurrent.atomic.AtomicInteger(-1);
+        var scheduler = OresScheduler.runtimeOwned("early-wake-before-release", 1,
+                queue::add, turn -> {
+                    turn.run();
+                    // The guest has returned its Await step and registered the
+                    // waiter, but the TurnExecutor has not returned: the
+                    // scheduler's afterCarrierTurn has not released its lease.
+                    if (turns.incrementAndGet() == 1) {
+                        completedInsideTurn.set(pending.completeFromRuntime(42));
+                        queuedInsideTurn.set(queue.size());
+                    }
+                });
+        try {
+            var result = scheduler.<Integer>start(resume -> {
+                if (resume.initial()) return OresScheduler.await(pending);
+                guestResumes.incrementAndGet();
+                return OresScheduler.done((Integer) resume.value());
+            });
+            queue.remove().run();
+            assertTrue(completedInsideTurn.get());
+            assertEquals(0, queuedInsideTurn.get(), "no dispatch while lease is held");
+            assertEquals(1, scheduler.pendingWaitAttempts(FUTURE_WAIT));
+            assertEquals(0, scheduler.readyWaitFastPaths(FUTURE_WAIT));
+            assertEquals(0, guestResumes.get(), "producer must not resume guest inline");
+            assertFalse(result.isDone());
+            assertEquals(1, queue.size(), "one continuation after lease release");
+            queue.remove().run();
+            assertTrue(result.isDone());
+            assertEquals(42, result.join());
+            assertEquals(1, guestResumes.get());
+            assertEquals(2, turns.get());
+            assertTrue(queue.isEmpty());
+        } finally {
+            pending.cancel(false);
+            while (!queue.isEmpty()) queue.remove().run();
+            scheduler.close();
+        }
+    }
 }
