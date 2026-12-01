@@ -33,7 +33,8 @@ jobs:
       - name: Execute typed CFG projection and checked guest regression separately
         run: |
           set -euo pipefail
-          mvn -B -ntp -Dtest=AttoIndexCfgV1Test,AttoCheckedI64ProfileTest,GraalI64RuntimeCharacterizationTest -DfailIfNoTests=true test
+          mvn -B -ntp -Dtest=AttoIndexCfgV1Test,AttoCheckedI64ProfileTest,GraalI64RuntimeCharacterizationTest -DfailIfNoTests=true test | tee "$RUNNER_TEMP/java-cfg.log"
+          grep -F 'GRADUAL_JAVA_CFG_GUEST_PASS fixtures=4 guest_executions=4' "$RUNNER_TEMP/java-cfg.log"
           test -s target/surefire-reports/dev.oreslang.compiler.AttoIndexCfgV1Test.txt
           test -s target/surefire-reports/dev.oreslang.AttoCheckedI64ProfileTest.txt
           test -s target/surefire-reports/dev.oreslang.GraalI64RuntimeCharacterizationTest.txt
