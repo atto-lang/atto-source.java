@@ -64,6 +64,7 @@ public final class AsyncNioTcp {
     interface TcpListener extends AutoCloseable {
         int port() throws IOException;
         void accept(CompletionHandler<TcpSocket, Void> handler);
+        default OresFuture<Void> awaitDeregistered() { return OresFuture.completed(null); }
         @Override void close() throws IOException;
     }
 
@@ -204,13 +205,13 @@ public final class AsyncNioTcp {
         public OresFuture<Void> closeAsync() {
             try {
                 close();
-                return OresFuture.completed(null);
+                return channel.awaitDeregistered();
             } catch (IOException failure) {
                 return OresFuture.failed(failure);
             }
         }
 
-        @Override public void close() throws IOException {
+        @Override public synchronized void close() throws IOException {
             if (!closed.compareAndSet(false, true)) return;
             context.nativeIo().unregister(this);
             channel.close();

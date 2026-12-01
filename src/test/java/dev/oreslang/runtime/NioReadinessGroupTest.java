@@ -138,6 +138,47 @@ final class NioReadinessGroupTest {
     }
 
     @Test
+    void closeReceiptWaitsForSelectorDeregistrationBeforeRebinding() throws Exception {
+        NioReadinessGroup group = new NioReadinessGroup(() -> {});
+        try (group; ServerSocketChannel server = ServerSocketChannel.open()) {
+            server.bind(new InetSocketAddress("127.0.0.1", 0));
+            var address = server.getLocalAddress();
+            OresFuture<Integer> accept = group.watch(server, SelectionKey.OP_ACCEPT);
+            assertTrue(group.pollShared(false), "install the pending accept key");
+
+            server.close();
+            assertTrue(accept.cancel(false));
+            OresFuture<Void> receipt = group.awaitDeregistered(server);
+            assertFalse(receipt.isDone(), "retirement requires a selector turn");
+            assertTrue(group.pollShared(false), "run the close command even with no live watches");
+            receipt.get(1, TimeUnit.SECONDS);
+            try (ServerSocketChannel replacement = ServerSocketChannel.open()) {
+                replacement.bind(address);
+            }
+            assertEquals(0, group.pendingCount());
+        }
+        assertTrue(group.awaitStopped(2, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void groupShutdownSettlesQueuedCloseReceipt() throws Exception {
+        NioReadinessGroup group = new NioReadinessGroup(() -> {});
+        try (group; ServerSocketChannel server = ServerSocketChannel.open()) {
+            server.bind(new InetSocketAddress("127.0.0.1", 0));
+            group.watch(server, SelectionKey.OP_ACCEPT);
+            group.pollShared(false);
+            server.close();
+            OresFuture<Void> receipt = group.awaitDeregistered(server);
+            assertFalse(receipt.isDone());
+            group.close();
+            var failure = assertThrows(ExecutionException.class,
+                    () -> receipt.get(1, TimeUnit.SECONDS));
+            assertInstanceOf(RejectedExecutionException.class, failure.getCause());
+        }
+        assertTrue(group.awaitStopped(2, TimeUnit.SECONDS));
+    }
+
+    @Test
     void duplexInterestsRetireIndependentlyAndTimeoutAllowsRearm() throws Exception {
         NioReadinessGroup group = new NioReadinessGroup();
         try (group; ServerSocketChannel listener = ServerSocketChannel.open()) {

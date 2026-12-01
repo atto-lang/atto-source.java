@@ -12,8 +12,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -106,6 +108,46 @@ final class PackagedAttoCliIT {
         } finally {
             server.destroyForcibly();
             for (Socket client : clients) client.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void executableRunsActorsAndTimerWhileTcpReadWaits(boolean sharedSelector) throws Exception {
+        Path source = directory.resolve("actor_timer_tcp.atto");
+        try (var fixture = getClass().getResourceAsStream("/control-loop/actor_timer_tcp.atto")) {
+            assertNotNull(fixture);
+            Files.copy(fixture, source);
+        }
+        String permission = "--allow-net=127.0.0.1:0";
+        assertEquals(0, run("--check", permission, source.toString()), this::diagnostic);
+
+        Process guest = launch(sharedSelector, permission, "--control-workers=2", source.toString());
+        try (BufferedReader output = guest.inputReader(StandardCharsets.UTF_8);
+                Socket client = new Socket()) {
+            String port = output.readLine();
+            assertNotNull(port, this::diagnostic);
+            client.connect(new InetSocketAddress("127.0.0.1", Integer.parseInt(port)), 3000);
+            client.setSoTimeout(5000);
+            var pending = new HashSet<>(Set.of("reader-armed", "timer-resumed",
+                    "shared-resumed", "isolated-resumed"));
+            for (int i = 0; i < 4; i++) {
+                String marker = output.readLine();
+                assertTrue(pending.remove(marker), () -> "unexpected marker " + marker + "\n" + diagnostic());
+            }
+            assertEquals("progress:19|23|7|8|10|20|30", output.readLine(), this::diagnostic);
+
+            // The guest must reach the preceding result before we release the TCP read.
+            client.getOutputStream().write(42);
+            assertEquals(42, client.getInputStream().read(), this::diagnostic);
+            assertEquals(-1, client.getInputStream().read(), this::diagnostic);
+            assertTrue(guest.waitFor(5, TimeUnit.SECONDS), this::diagnostic);
+            assertEquals(0, guest.exitValue(), this::diagnostic);
+            assertEquals("reader-resumed", output.readLine());
+            assertEquals("done:1", output.readLine());
+            assertNull(output.readLine());
+        } finally {
+            guest.destroyForcibly();
         }
     }
 

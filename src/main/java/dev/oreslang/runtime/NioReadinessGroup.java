@@ -10,11 +10,13 @@ import java.nio.channels.Selector;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -50,6 +52,7 @@ final class NioReadinessGroup implements AutoCloseable {
     private final IdentityHashMap<SelectableChannel, List<Watch>> watches =
             new IdentityHashMap<>();
     private final ArrayDeque<Runnable> commands = new ArrayDeque<>();
+    private final Set<OresFuture<Void>> deregistrations = new HashSet<>();
     private final PriorityQueue<Watch> deadlines =
             new PriorityQueue<>(Comparator.comparingLong(watch -> watch.deadlineNanos));
     private final CountDownLatch stopped = new CountDownLatch(1);
@@ -189,6 +192,55 @@ final class NioReadinessGroup implements AutoCloseable {
         wakeup(wake);
         if (wakeCarrier != null) wakeCarrier.run();
         return watch.future;
+    }
+
+    /**
+     * A closed selectable channel may still own its descriptor until the
+     * selector consumes the cancelled key. Use the reactor's normal command
+     * admission so close_async can await that fence without blocking a carrier.
+     */
+    OresFuture<Void> awaitDeregistered(SelectableChannel channel) {
+        final Selector wake;
+        final OresFuture<Void> receipt;
+        synchronized (lifecycle) {
+            if (channel.isOpen()) {
+                return OresFuture.failed(new IllegalStateException("channel must be closed first"));
+            }
+            if (selector == null || channel.keyFor(selector) == null) {
+                return OresFuture.completed(null);
+            }
+            if (closed || deregistrations.size() >= commandCapacity) {
+                return OresFuture.failed(new RejectedExecutionException("NIO close receipt unavailable"));
+            }
+            receipt = new OresFuture<>();
+            if (!enqueueLocked(() -> deregisterOnReactor(channel, receipt))) {
+                return OresFuture.failed(new RejectedExecutionException(
+                        "NIO readiness command capacity exhausted"));
+            }
+            deregistrations.add(receipt);
+            wake = selector;
+        }
+        wakeup(wake);
+        if (wakeCarrier != null) wakeCarrier.run();
+        return receipt;
+    }
+
+    private void deregisterOnReactor(SelectableChannel channel, OresFuture<Void> receipt) {
+        Throwable failure = null;
+        try {
+            selector.selectNow();
+            if (channel.keyFor(selector) != null) {
+                failure = new IOException("closed channel is still registered");
+            }
+        } catch (IOException | RuntimeException error) {
+            failure = error;
+        }
+        synchronized (lifecycle) {
+            // Shutdown may have claimed failure while selectNow was in flight.
+            if (!deregistrations.remove(receipt)) return;
+        }
+        if (failure == null) receipt.completeFromRuntime(null);
+        else receipt.failFromRuntime(failure);
     }
 
     private void ensureStartedLocked() throws IOException {
@@ -470,35 +522,41 @@ final class NioReadinessGroup implements AutoCloseable {
     }
 
     private void failAllFromReactor(Throwable failure) {
-        List<Watch> snapshot = snapshotAndFence();
-        for (Watch watch : snapshot) {
+        final RetiredWork snapshot;
+        synchronized (lifecycle) {
+            snapshot = snapshotAndFenceLocked();
+        }
+        failRetiredWork(snapshot, failure);
+    }
+
+    private void retireAllFromReactor() {
+        failAllFromReactor(new RejectedExecutionException("NIO readiness group closed"));
+    }
+
+    private record RetiredWork(List<Watch> watches, List<OresFuture<Void>> deregistrations) {}
+
+    private RetiredWork snapshotAndFenceLocked() {
+        closed = true;
+        var snapshot = new RetiredWork(allWatchesLocked(), List.copyOf(deregistrations));
+        watches.clear();
+        pending = 0;
+        commands.clear();
+        deregistrations.clear();
+        deadlines.clear();
+        lifecycle.notifyAll();
+        return snapshot;
+    }
+
+    private void failRetiredWork(RetiredWork work, Throwable failure) {
+        for (Watch watch : work.watches()) {
+            SelectionKey key = watch.key;
+            if (key != null) key.cancel();
             if (watch.retired.compareAndSet(false, true) && !watch.future.isDone()) {
                 watch.future.failFromRuntime(failure);
             }
         }
-    }
-
-    private void retireAllFromReactor() {
-        List<Watch> snapshot = snapshotAndFence();
-        RejectedExecutionException closedFailure =
-                new RejectedExecutionException("NIO readiness group closed");
-        for (Watch watch : snapshot) {
-            if (watch.retired.compareAndSet(false, true) && !watch.future.isDone()) {
-                watch.future.failFromRuntime(closedFailure);
-            }
-        }
-    }
-
-    private List<Watch> snapshotAndFence() {
-        synchronized (lifecycle) {
-            closed = true;
-            List<Watch> snapshot = allWatchesLocked();
-            watches.clear();
-            pending = 0;
-            commands.clear();
-            deadlines.clear();
-            lifecycle.notifyAll();
-            return snapshot;
+        for (OresFuture<Void> receipt : work.deregistrations()) {
+            receipt.failFromRuntime(failure);
         }
     }
 
@@ -519,31 +577,17 @@ final class NioReadinessGroup implements AutoCloseable {
 
     @Override
     public void close() {
-        final List<Watch> snapshot;
+        final RetiredWork snapshot;
         final Selector wake;
         final boolean neverStarted;
         synchronized (lifecycle) {
             if (closed) return;
-            closed = true;
-            snapshot = allWatchesLocked();
-            watches.clear();
-            pending = 0;
-            commands.clear();
-            deadlines.clear();
+            snapshot = snapshotAndFenceLocked();
             wake = selector;
             neverStarted = !started;
-            lifecycle.notifyAll();
         }
 
-        RejectedExecutionException failure =
-                new RejectedExecutionException("NIO readiness group closed");
-        for (Watch watch : snapshot) {
-            SelectionKey key = watch.key;
-            if (key != null) key.cancel();
-            if (watch.retired.compareAndSet(false, true) && !watch.future.isDone()) {
-                watch.future.failFromRuntime(failure);
-            }
-        }
+        failRetiredWork(snapshot, new RejectedExecutionException("NIO readiness group closed"));
 
         if (neverStarted) stopped.countDown();
         wakeup(wake);

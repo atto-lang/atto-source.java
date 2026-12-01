@@ -78,11 +78,15 @@ final class ChannelFlowOperatorTest {
 
     @Test
     void aWriterSuspendedOnAFullChannelResumesWhenAReaderDrainsIt() throws Exception {
-        assertEquals("false|1|2|3", run("""
+        assertEquals("true|1|2|3", run("""
                 async fnc produce(Channel<int> data, Channel<bool> ready): void {
                   data << 1;
-                  val bool admitted = try writech data, 99;
-                  ready << admitted;
+                  val bool was_full = match try writech data, 99 over
+                    on Accepted -> false
+                    on Full(rejected) -> rejected == 99
+                    on Closed(rejected) -> false
+                  end;
+                  ready << was_full;
                   data << 2;
                   data << 3;
                   return;

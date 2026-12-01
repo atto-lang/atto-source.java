@@ -49,6 +49,10 @@ final class ReactorTcp {
             return ((InetSocketAddress) server.getLocalAddress()).getPort();
         }
 
+        @Override public OresFuture<Void> awaitDeregistered() {
+            return reactor.awaitDeregistered(server);
+        }
+
         @Override public void accept(CompletionHandler<AsyncNioTcp.TcpSocket, Void> handler) {
             runWhenReady(SelectionKey.OP_ACCEPT, 0, () -> {
                 SocketChannel accepted = server.accept();
