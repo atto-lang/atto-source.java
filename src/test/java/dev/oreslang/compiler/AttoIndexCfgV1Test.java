@@ -68,10 +68,41 @@ class AttoIndexCfgV1Test {
         System.out.println("GRADUAL_JAVA_CFG_GUEST_PASS fixtures=4 guest_executions=4");
     }
 
+    @Test void sameSourceCheckedDivisionAndActualGuest() throws Exception {
+        String[][] cases={
+            {"positive","84, 2","42"},
+            {"negative","0 - 7, 3","-2"},
+            {"negative_divisor","7, 0 - 3","-2"},
+            {"zero","42, 0","ORES_I64_DIVISION_BY_ZERO"},
+            {"overflow","0 - 9223372036854775807 - 1, 0 - 1","ORES_I64_OVERFLOW"}
+        };
+        for (String[] f:cases) {
+            String source="fnc calculate(int a, int b): int { return a / b; }\n"+
+                "pub fnc main(): int { return calculate("+f[1]+"); }\n";
+            String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8)));
+            String unit="src/division_"+f[0]+".atto";
+            String cfg=AttoIndexCfgV1.emit(source,unit);
+            assertTrue(cfg.contains("\"source_sha256\":\""+sha+"\""),cfg);
+            assertTrue(cfg.contains("\"id\":2,\"type\":\"int\",\"op\":\"CheckedDivide\",\"left\":0,\"right\":1"),cfg);
+            assertEquals(cfg,AttoIndexCfgV1.emit(source,unit));
+            try(Context context=Context.newBuilder("ores").allowAllAccess(false).build()) {
+                Source input=Source.newBuilder("ores",source,unit).build();
+                if (f[2].startsWith("ORES_")) {
+                    PolyglotException failure=assertThrows(PolyglotException.class,()->context.eval(input));
+                    assertTrue(failure.getMessage().contains(f[2]),failure.getMessage());
+                } else {
+                    assertEquals(Long.parseLong(f[2]),context.eval(input).asLong());
+                }
+            }
+            System.out.println("GRADUAL_JAVA_DIVISION fixture="+f[0]+" source_sha256="+sha+" result="+f[2]);
+        }
+        System.out.println("GRADUAL_JAVA_DIVISION_PASS fixtures=5 guest_executions=5");
+    }
+
     @Test void unsupportedOrMalformedInputsReject() {
         for(String source: new String[]{
             "fnc main(): int { return missing; }",
-            "fnc main(): int { return 1 / 2; }",
+            "fnc main(): int { return true / false; }",
             "fnc main(): int { return true + false; }",
             "fnc main(): int { return true; }",
             "fnc main(): int { val x = 42; return x; }"})

@@ -126,6 +126,7 @@ public final class AttoIndexCfgV1 {
                     case "+" -> "CheckedAdd";
                     case "-" -> "CheckedSubtract";
                     case "*" -> "CheckedMultiply";
+                    case "/" -> "CheckedDivide";
                     default -> throw bad("unsupported binary expression");
                 };
                 Value left=lower(b.left(),depth+1);
