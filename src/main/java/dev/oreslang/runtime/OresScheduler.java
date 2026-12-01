@@ -328,6 +328,29 @@ public final class OresScheduler implements AutoCloseable {
     private final AtomicReference<Throwable> physicalRetirementFailure = new AtomicReference<>();
     private volatile Runnable actorStopQuiescenceListener;
     private final AtomicLong watchdogOverruns = new AtomicLong();
+    // Fixed-size scheduler-local host counters. No callbacks or per-event objects.
+    // Counts are cumulative modulo 2^64; readers must detect wrap independently.
+    private final java.util.concurrent.atomic.AtomicLongArray pendingWaitAttempts =
+            new java.util.concurrent.atomic.AtomicLongArray(14);
+    private final java.util.concurrent.atomic.AtomicLongArray readyWaitFastPaths =
+            new java.util.concurrent.atomic.AtomicLongArray(14);
+    private final AtomicLong admittedCooperativeYields = new AtomicLong();
+
+    /** A pending Future was observed immediately before registration was attempted.
+     * Completion or STOP may win before carrier release; this is not park duration. */
+    public long pendingWaitAttempts(SuspensionReason reason) {
+        return pendingWaitAttempts.get(Objects.requireNonNull(reason).id());
+    }
+
+    /** A terminal Future was observed on the no-registration path. */
+    public long readyWaitFastPaths(SuspensionReason reason) {
+        return readyWaitFastPaths.get(Objects.requireNonNull(reason).id());
+    }
+
+    /** Successful RUNNING-to-WAITING transition for runnable cooperate handoffs. */
+    public long admittedCooperativeYields() {
+        return admittedCooperativeYields.get();
+    }
     /** Built once: a per-turn lambda here allocated on every dispatch. */
     private final java.util.function.Consumer<ActorTurnWatchdog.Lease> onWatchdogOverrun =
             ignored -> watchdogOverruns.incrementAndGet();
@@ -1232,7 +1255,7 @@ public final class OresScheduler implements AutoCloseable {
                 }
 
                 if (step instanceof Await<?> await) {
-                    armAwait(await.future());
+                    armAwait(await.future(), SuspensionReason.FUTURE_WAIT);
                     return;
                 }
 
@@ -1315,6 +1338,8 @@ public final class OresScheduler implements AutoCloseable {
             }
             if (!phase.compareAndSet(RUNNING, WAITING)) {
                 pendingResume.compareAndSet(resume, null);
+            } else {
+                admittedCooperativeYields.incrementAndGet();
             }
             // afterCarrierTurn() owns requeueing so this dispatch fully
             // unwinds before the continuation becomes runnable again.
@@ -1340,7 +1365,7 @@ public final class OresScheduler implements AutoCloseable {
                     revokeOwnedProducer();
                     return;
                 }
-                armAwait(timer);
+                armAwait(timer, SuspensionReason.TIMER_WAIT);
                 if (phase.get() == TERMINAL) revokeOwnedProducer();
             } catch (RuntimeException | Error failure) {
                 if (timer != null) timer.cancel(false);
@@ -1372,7 +1397,7 @@ public final class OresScheduler implements AutoCloseable {
                     phase.compareAndSet(RUNNING, WAITING);
                     return;
                 }
-                armAwait(admission);
+                armAwait(admission, SuspensionReason.BACKPRESSURE);
                 if (phase.get() == TERMINAL) revokeOwnedProducer();
             } catch (RuntimeException | Error failure) {
                 if (admission != null) admission.cancel(false);
@@ -1385,7 +1410,7 @@ public final class OresScheduler implements AutoCloseable {
             if (owned != null) owned.cancel(false);
         }
 
-        private void armAwait(OresFuture<?> awaited) {
+        private void armAwait(OresFuture<?> awaited, SuspensionReason reason) {
             // Awaiting the task's own completion creates an unresolvable
             // dependency (including Future.flatten() cycles). Reject before
             // publishing a waiter, rather than retaining the task forever.
@@ -1403,6 +1428,7 @@ public final class OresScheduler implements AutoCloseable {
                 // part in a *pending* cycle. Keep their fast path lock-free.
                 Object alreadyTerminal = awaited.runtimeTerminalStateOrNull();
                 if (alreadyTerminal != null) {
+                    readyWaitFastPaths.incrementAndGet(reason.id());
                     deliverAwaitCompletion(
                             OresFuture.runtimeTerminalValue(alreadyTerminal),
                             OresFuture.runtimeTerminalFailure(alreadyTerminal));
@@ -1417,6 +1443,7 @@ public final class OresScheduler implements AutoCloseable {
                     // over a now-obsolete await graph.
                     Object terminal = awaited.runtimeTerminalStateOrNull();
                     if (terminal != null) {
+                        readyWaitFastPaths.incrementAndGet(reason.id());
                         deliverAwaitCompletion(
                                 OresFuture.runtimeTerminalValue(terminal),
                                 OresFuture.runtimeTerminalFailure(terminal));
@@ -1445,6 +1472,7 @@ public final class OresScheduler implements AutoCloseable {
                 // through a later dispatch after the current stack unwinds.
                 Object terminal = awaited.runtimeTerminalStateOrNull();
                 if (terminal != null) {
+                    readyWaitFastPaths.incrementAndGet(reason.id());
                     deliverAwaitCompletion(
                             OresFuture.runtimeTerminalValue(terminal),
                             OresFuture.runtimeTerminalFailure(terminal));
@@ -1455,6 +1483,7 @@ public final class OresScheduler implements AutoCloseable {
                 // target, avoiding a new captured lambda for every await. The
                 // detachable registration remains per suspension so scheduler
                 // close/task cancellation can sever retention safely.
+                pendingWaitAttempts.incrementAndGet(reason.id());
                 OresFuture.RuntimeWaiterRegistration<?> registration =
                         awaited.whenCompleteRuntimeCancellable(this);
 
