@@ -172,6 +172,7 @@ public final class OresMain {
         String controlWorkers = System.getenv("ORES_CONTROL_WORKERS");
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
         boolean strict = false;
+        boolean strictStandaloneAtto = false;
         boolean checkOnly = false;
         boolean analyzeOnly = false;
         boolean buildAnalysis = false;
@@ -193,6 +194,7 @@ public final class OresMain {
         for (String arg : args) {
             try {
                 if (arg.equals("--strict-isolate")) strict = true;
+                else if (arg.equals("--strict-atto-standalone")) strictStandaloneAtto = true;
                 else if (arg.equals("--check")) checkOnly = true;
                 else if (arg.equals("--analyze")) analyzeOnly = true;
                 else if (arg.equals("--core-perf")) corePerf = true;
@@ -288,6 +290,9 @@ public final class OresMain {
             }
         }
 
+        if (strictStandaloneAtto && (analyzeOnly || buildAnalysis)) {
+            throw new UsageException("--strict-atto-standalone supports execution and --check only");
+        }
         // Report mutually exclusive CLI flags before opening/discovering a file.
         // An invalid invocation is status 2 even when the source path is absent.
         if ((checkOnly && buildAnalysis) || (analyzeOnly && (checkOnly || buildAnalysis))) {
@@ -345,8 +350,11 @@ public final class OresMain {
         }
         if (!Files.isRegularFile(path)) throw new IllegalArgumentException("not a file: " + path);
 
+        if (strictStandaloneAtto && !filename.endsWith(".atto")) {
+            throw new UsageException("--strict-atto-standalone requires .atto source");
+        }
         String directOresSource = isGuestSourceFile(filename) ? readBoundedOresSource(path) : null;
-        if (directOresSource != null) {
+        if (directOresSource != null && !strictStandaloneAtto) {
             formatSyntaxWarnings(path, directOresSource).forEach(System.err::println);
             formatSelectReturnWarnings(path, directOresSource).forEach(System.err::println);
         }
@@ -449,7 +457,7 @@ public final class OresMain {
                         path,
                         System.getenv(),
                         policy,
-                        permissionCheckMode);
+                        permissionCheckMode, strictStandaloneAtto);
             } catch (Exception error) {
                 System.err.println(formatCheckDiagnostic(path, error));
                 return 1;
@@ -458,6 +466,12 @@ public final class OresMain {
         }
 
         ExecutionProfile profile = ExecutionProfile.parse(mode, platform);
+        if (strictStandaloneAtto) {
+            return LinkedProgramRunner.runStrictStandaloneAtto(
+                    path, policy, permissions, permissionCheckMode, profile, allowedHostClasses,
+                    System.getenv(), policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
+                            ? System.in : null, System.out, System.err).exitStatus();
+        }
         int exitStatus = (policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                 ? LinkedProgramRunner.runWithInput(
                         path, policy, permissions, permissionCheckMode, profile,
@@ -579,7 +593,7 @@ public final class OresMain {
                         + "[--allow-ffi[=PATH,...]] [--deny-ffi[=PATH,...]] "
                         + "[--allow-import[=PATH,...]] [--deny-import[=PATH,...]] "
                         + "[--no-prompt] [--define=name=value ...] [--entry=symbol ...] [--reachability-report=FILE] "
-                        + "[--strict-isolate] [--core-perf|--no-core-perf] [--core-debug|--no-core-debug] "
+                        + "[--strict-isolate] [--strict-atto-standalone] [--core-perf|--no-core-perf] [--core-debug|--no-core-debug] "
                         + "[--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] [--mode=aot|jit|hybrid] "
                         + "[--platform=server|windows|macos|linux|android|ios] "
                         + "[--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "
