@@ -1,4 +1,4 @@
-name: Exact immutable Atto DSP JVM guests
+name: Exact canonical and immutable Atto DSP JVM guests
 on:
   pull_request:
     paths:
@@ -17,12 +17,15 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Verify exact checkout and source
+        id: identity
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object tests/vrtl-dsp-v2/moving_average.atto)" = "b1f809623e4528d4ae74c43dcd365b2e8ccac244"
+          test "$(git hash-object tests/vrtl-dsp-v2/moving_average_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+          git rev-parse HEAD HEAD^{tree}
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
           version: '25.3'
@@ -30,8 +33,12 @@ jobs:
           distribution: graalvm
           cache: maven
       - name: Build actual guest launcher
+        id: launcher
         run: |
           mvn -B -ntp -DskipTests package
           mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=target/conformance-classpath.txt
-      - name: Execute actual Atto JVM guests
-        run: bash scripts/test_vrtl_dsp_v2_jvm.sh
+      - name: Execute current canonical source
+        run: bash scripts/test_vrtl_dsp_v2_jvm.sh canonical
+      - name: Execute immutable candidate independently
+        if: ${{ !cancelled() && steps.identity.outcome == 'success' && steps.launcher.outcome == 'success' }}
+        run: bash scripts/test_vrtl_dsp_v2_jvm.sh immutable
