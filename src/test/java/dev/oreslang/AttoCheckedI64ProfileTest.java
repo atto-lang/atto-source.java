@@ -187,6 +187,71 @@ final class AttoCheckedI64ProfileTest {
         }
     }
 
+
+    private static String i64BoundaryLiteral(long n) {
+        return n == Long.MIN_VALUE ? "(-9223372036854775807 - 1)" : Long.toString(n);
+    }
+
+    @TestFactory
+    Stream<DynamicTest> canonicalAttoBoundaryMatrixMatchesSharedArithmeticOracle() {
+        long[] points = {Long.MIN_VALUE, Long.MIN_VALUE + 1, -2, -1, 0, 1, 2,
+                Long.MAX_VALUE - 1, Long.MAX_VALUE};
+        List<DynamicTest> tests = new ArrayList<>();
+        int success = 0, overflow = 0;
+        // Division is intentionally excluded: Java's current canonical / returns
+        // float, while the JS checked scalar lane admits an integer quotient.
+        for (String op : List.of("+", "-", "*")) {
+            for (long a : points) {
+                for (long b : points) {
+                    java.math.BigInteger lhs = java.math.BigInteger.valueOf(a);
+                    java.math.BigInteger rhs = java.math.BigInteger.valueOf(b);
+                    java.math.BigInteger exact = switch (op) {
+                        case "+" -> lhs.add(rhs);
+                        case "-" -> lhs.subtract(rhs);
+                        case "*" -> lhs.multiply(rhs);
+                        default -> throw new AssertionError(op);
+                    };
+                    boolean fits = exact.compareTo(java.math.BigInteger.valueOf(Long.MIN_VALUE)) >= 0
+                            && exact.compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) <= 0;
+                    if (fits) success++; else overflow++;
+                    String text = "fnc calculate(int a, int b): int { return a " + op + " b; }\n"
+                            + "pub fnc main(): int { return calculate(" + i64BoundaryLiteral(a)
+                            + ", " + i64BoundaryLiteral(b) + "); }\n";
+                    String id = a + " " + op + " " + b;
+                    tests.add(DynamicTest.dynamicTest(id, () -> {
+                        try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
+                            Source source = Source.newBuilder("ores", text, "boundary.atto").build();
+                            if (fits) {
+                                Value value = context.eval(source);
+                                assertTrue(value.fitsInLong(), id);
+                                assertEquals(exact.longValueExact(), value.asLong(), id);
+                            } else {
+                                PolyglotException error = assertThrows(PolyglotException.class,
+                                        () -> context.eval(source), id);
+                                assertTrue(error.getMessage().contains("ORES_I64_OVERFLOW"), id);
+                            }
+                        }
+                    }));
+                }
+            }
+        }
+        assertEquals(243, tests.size());
+        assertEquals(169, success);
+        assertEquals(74, overflow);
+        return tests.stream();
+    }
+
+    @Test
+    void canonicalAttoIntermediateOverflowCannotBeCancelled() throws Exception {
+        String text = "fnc calculate(int a, int b): int { return (a + b) - b; }\n"
+                + "pub fnc main(): int { return calculate(9223372036854775807, 1); }\n";
+        try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
+            Source source = Source.newBuilder("ores", text, "intermediate.atto").build();
+            PolyglotException error = assertThrows(PolyglotException.class, () -> context.eval(source));
+            assertTrue(error.getMessage().contains("ORES_I64_OVERFLOW"));
+        }
+    }
+
     @Test
     void canonicalAttoImportGraphFailsClosedBeforeGuestEvaluation() throws Exception {
         String source = "import * as imported from \"./unchecked\";\n"
