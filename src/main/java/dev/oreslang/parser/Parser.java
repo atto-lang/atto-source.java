@@ -7773,9 +7773,13 @@ public final class Parser {
 
     /** A forward pipeline supplies the subject directly, without a synthetic call or lambda. */
     private Ast.MatchExpr parseValueMatch(Ast.Expr injectedSubject) {
+        return parseValueMatch(injectedSubject, false);
+    }
+
+    private Ast.MatchExpr parseValueMatch(Ast.Expr injectedSubject, boolean valueSwitch) {
         // A single result type is an expression constraint, not the subject type.
         // Preserve the historical <ret=T> spelling while preferring <T>.
-        boolean canonicalFirst = matchContextualIdentifier("first");
+        boolean canonicalFirst = !valueSwitch && matchContextualIdentifier("first");
         Ast.TypeRef declaredResult = null;
         if (match(LT)) {
             if (check(IDENT) && checkNext(EQUAL)) {
@@ -7792,7 +7796,7 @@ public final class Parser {
         // Selected canonical order: match first<T> subject over ...
         // Preserve historical match<T> first subject over ... as input.
         // Unlike ordinary match, the first form authorizes ordered overlaps.
-        boolean legacyFirst = !canonicalFirst && matchContextualIdentifier("first");
+        boolean legacyFirst = !valueSwitch && !canonicalFirst && matchContextualIdentifier("first");
 
         Ast.Expr subject = injectedSubject;
         if (subject == null) {
@@ -7813,6 +7817,14 @@ public final class Parser {
 
         // Both outer delimiter styles are equivalent value matches.
         boolean braced = match(LBRACE);
+        if (valueSwitch && (isContextualIdentifier("case") || check(DEFAULT))) {
+            return parseScalarValueSwitchArms(subject, declaredResult, braced);
+        }
+        // Preserve the previously admitted typed switch-as-match input alias.
+        // Untyped case/default switches use the new restricted scalar grammar.
+        if (valueSwitch && declaredResult == null) {
+            throw error(peek(), "value switch requires case/default arms");
+        }
         List<Ast.MatchValueArm> valueArms = new ArrayList<>();
         boolean seenDefault = false;
         boolean seenUnconditionalWildcard = false;
@@ -7984,6 +7996,56 @@ public final class Parser {
             throw error(previous(), construct + " early or nested arm return requires ownership CFG lowering");
         }
         return List.copyOf(prefix);
+    }
+
+    /**
+     * Bounded scalar switch expression profile: one signed integer literal per
+     * case and a final default. Lower to existing checked value-match joins,
+     * not a synthetic callable or a procedural SwitchStmt. Grouped labels,
+     * predicates and other case domains require a separately checked lowering.
+     */
+    private Ast.MatchExpr parseScalarValueSwitchArms(
+            Ast.Expr subject, Ast.TypeRef resultType, boolean braced) {
+        List<Ast.MatchValueArm> arms = new ArrayList<>();
+        java.util.Set<Long> labels = new java.util.HashSet<>();
+        boolean seenDefault = false;
+        while (!check(EOF) && !(braced ? check(RBRACE) : check(END))) {
+            if (seenDefault) throw error(peek(), "value switch default must be last");
+            Ast.Pattern pattern;
+            if (matchContextualKeyword("case")) {
+                Ast.Expr label = parseExpression();
+                Long value = colonSwitchInteger(label);
+                if (value == null) {
+                    throw error(previous(), "value switch requires a scalar integer literal case");
+                }
+                if (!labels.add(value)) throw error(previous(), "duplicate value switch case");
+                pattern = new Ast.LiteralPattern(value);
+            } else if (match(DEFAULT)) {
+                seenDefault = true;
+                pattern = new Ast.WildcardPattern();
+            } else {
+                throw error(peek(), "value switch requires case/default arms");
+            }
+            if (match(COLON)) {
+                Ast.TypeRef armType = parseTypeRef();
+                if (resultType == null || !resultType.equals(armType)) {
+                    throw error(previous(), "value switch arm type must equal explicit result type");
+                }
+            }
+            consume(ARROW, "value switch requires '->' result arms");
+            if (check(LBRACE)) {
+                List<Ast.Stmt> body = parseBlock();
+                // Use the same lexical prefix/result validation as value match.
+                // In particular, reject nested early transfers before CFG support.
+                arms.add(canonicalBracedValueMatchArm(pattern, null, body));
+            } else {
+                arms.add(new Ast.MatchValueArm(pattern, null, parseExpression()));
+            }
+            if (!match(COMMA)) match(SEMICOLON);
+        }
+        if (!seenDefault) throw error(peek(), "value switch requires a default arm");
+        consume(braced ? RBRACE : END, "expected closing delimiter for value switch");
+        return new Ast.MatchExpr(subject, arms, resultType, false);
     }
 
     private Ast.MatchValueArm canonicalBracedValueMatchArm(
@@ -10673,8 +10735,8 @@ public final class Parser {
         }
         if (match(MATCH)) return parseValueMatch();
         if (canonicalAttoSource && match(IF, IFNOT, UNLESS)) return parseValueIf(previous().type());
-        // Typed value `switch<T> subject over ... end` is the same checked value match.
-        if (check(SWITCH) && checkNext(LT)) { advance(); return parseValueMatch(); }
+        // Restricted scalar value switch shares checked lexical value joins.
+        if (match(SWITCH)) return parseValueMatch(null, true);
         if (match(INT)) {
             Token number = previous();
             long value = parseSignedI64(number);
