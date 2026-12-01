@@ -538,7 +538,7 @@ final class SourceLoopSoftPreemptionTest {
 
                 define actor Worker as
                   receive(ActorMail<String> mail): void {
-                    self.send(count_in_helper(4096));
+                    self.send(imports::count_in_helper(4096));
                     self.end();
                     return;
                   }
