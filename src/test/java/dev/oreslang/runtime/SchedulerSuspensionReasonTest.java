@@ -110,4 +110,7 @@ final class SchedulerSuspensionReasonTest {
             scheduler.close();
         }
     }
+    @Test void atomicReleasePublicationAuthority() throws Exception {
+        SuspensionReleaseAuthorityHarness.verify();
+    }
 }
