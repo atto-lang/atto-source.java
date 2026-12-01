@@ -18,6 +18,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
@@ -60,6 +61,44 @@ final class ActorTimerTcpControlLoopGuestTest {
             assertNotNull(value, () -> "guest output so far: " + turns.keySet());
             return value;
         }
+    }
+
+    @Test
+    @Timeout(15)
+    void bufferedReadyOperationsStayInTurnAndBackpressureResumesFreshTurns() throws Exception {
+        var capture = new Capture();
+        String previousWorkers = System.getProperty(ROOT_WORKERS);
+        System.setProperty(ROOT_WORKERS, "1");
+        try (var file = getClass().getResourceAsStream("/control-loop/channel_ready_or_park.atto");
+             Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                     .out(capture).build()) {
+            assertNotNull(file);
+            String program = new String(file.readAllBytes(), StandardCharsets.UTF_8);
+            context.eval(Source.newBuilder(OresLanguage.ID, program, "channel_ready_or_park.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).buildLiteral());
+        } finally {
+            if (previousWorkers == null) System.clearProperty(ROOT_WORKERS);
+            else System.setProperty(ROOT_WORKERS, previousWorkers);
+        }
+        Turn readyStart = capture.turns.get("ready-start");
+        assertNotNull(readyStart);
+        assertTrue(readyStart.dispatch() > 0);
+        assertEquals(readyStart, capture.turns.get("ready:42"));
+        assertResumed(capture, "root-before-empty", "root-after-empty:1");
+        assertResumed(capture, "writer-before", "writer-after");
+        assertTrue(capture.turns.containsKey("answer:42"));
+    }
+
+    private static void assertResumed(Capture capture, String beforeMessage, String afterMessage) {
+        Turn before = capture.turns.get(beforeMessage);
+        Turn after = capture.turns.get(afterMessage);
+        assertNotNull(before);
+        assertNotNull(after);
+        assertTrue(before.dispatch() > 0);
+        assertTrue(after.dispatch() > 0);
+        assertSame(before.task(), after.task());
+        assertSame(before.carrier(), after.carrier());
+        assertNotEquals(before.dispatch(), after.dispatch());
     }
 
     @ParameterizedTest

@@ -143,7 +143,10 @@ for policy in ("locality", "fifo"):
                "scope-cleanup", "scope-retired"])
         check(budget + [str(fixtures / "channel_backpressure.atto")],
               ["submitted", "result:1|2|40", "select-future:42", "await-select:43"])
-        print(f"{policy}, {label(workers)}: generators, cooperation, critical, deadlines, channel backpressure, and select")
+        check(budget + [str(fixtures / "channel_ready_or_park.atto")],
+              ["ready-start", "ready:42", "root-before-empty", "writer-before", "root-after-empty:1",
+               "writer-after", "answer:42"])
+        print(f"{policy}, {label(workers)}: generators, cooperation, critical, deadlines, ready and parked channel transfers, and select")
 
 policy_fixture = str(fixtures / "scheduler_policy.atto")
 env_policy = os.environ | {"ORES_READY_QUEUE_POLICY": "fifo"}

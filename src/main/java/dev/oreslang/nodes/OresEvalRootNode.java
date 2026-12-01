@@ -6500,6 +6500,13 @@ public final class OresEvalRootNode extends RootNode {
                                                 "cannot readch while holding a live MutexGuard"));
                                 return;
                             }
+                            if (operation.mode() == Ast.WaitMode.BLOCKING) {
+                                Object buffered = channel.tryTakeBufferedUncontended();
+                                if (buffered != null) {
+                                    continuation.accept(t, buffered, null);
+                                    return;
+                                }
+                            }
                             OresFuture<Object> future =
                                     channel.readAsync();
                             if (operation.mode()
@@ -6612,6 +6619,11 @@ public final class OresEvalRootNode extends RootNode {
                                                 t2, null,
                                                 new IllegalStateException(
                                                         "cannot writech while holding a live MutexGuard"));
+                                        return;
+                                    }
+                                    if (operation.mode() == Ast.WaitMode.BLOCKING
+                                            && channel.tryPutBufferedUncontended(value)) {
+                                        continuation.accept(t2, null, null);
                                         return;
                                     }
                                     OresFuture<Void> future =
@@ -9086,9 +9098,11 @@ public final class OresEvalRootNode extends RootNode {
                     }
                     case NONBLOCKING -> context.actors()
                             .ownCurrentActorFuture(channel.readAsync());
-                    case BLOCKING -> awaitBlockingChannelFuture(
-                            channel.readAsync(),
-                            "readch");
+                    case BLOCKING -> {
+                        Object buffered = channel.tryTakeBufferedUncontended();
+                        yield buffered != null ? buffered
+                                : awaitBlockingChannelFuture(channel.readAsync(), "readch");
+                    }
                 };
             }
 
@@ -9130,9 +9144,9 @@ public final class OresEvalRootNode extends RootNode {
                 case NONBLOCKING -> context.actors()
                         .ownCurrentActorFuture(channel.writeAsync(value));
                 case BLOCKING -> {
-                    awaitBlockingChannelFuture(
-                            channel.writeAsync(value),
-                            "writech");
+                    if (!channel.tryPutBufferedUncontended(value)) {
+                        awaitBlockingChannelFuture(channel.writeAsync(value), "writech");
+                    }
                     yield null;
                 }
             };
