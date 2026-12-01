@@ -59,6 +59,7 @@ impl<'de> Deserialize<'de> for StrictObject {
 fn upstreams(repository: &str) -> Option<&'static [&'static str]> {
     match repository {
         "oreslang-source.java" => Some(&["oreslang-common-source", "oreslang-target-profiles"]),
+        "atto-source.java" => Some(&["atto-common-source", "atto-target-profiles"]),
         "oreslang-source.llvm" => Some(&["oreslang-common-source", "oreslang-target-profiles"]),
         "oreslang-source.wasm" => Some(&[
             "oreslang-source.llvm",
@@ -106,9 +107,10 @@ fn verify_bytes(raw: &[u8], repository_name: &str) -> Result<BTreeMap<String, Va
         Some(Value::String(protocol)) if protocol == PROTOCOL => {}
         _ => return Err(invalid("unsupported protocol")),
     }
+    let owner = if repository_name == "atto-source.java" { "atto-lang" } else { "ores-truffle-oreslang" };
     match value.get("repository") {
         Some(Value::String(repository))
-            if repository == &format!("ores-truffle-oreslang/{repository_name}") => {}
+            if repository == &format!("{owner}/{repository_name}") => {}
         _ => return Err(invalid("repository identity mismatch")),
     }
     match value.get("role") {
@@ -372,6 +374,25 @@ mod tests {
         for repo in repos {
             let verified = verify_bytes(&valid(repo), repo).unwrap();
             assert_eq!(verified["evidence"], Value::String("not-attested".into()));
+        }
+    }
+
+    #[test]
+    fn migrated_java_identity_is_exact_and_not_attested() {
+        let raw = include_bytes!("../../../.oreslang/integration.json");
+        assert!(verify_bytes(raw, "atto-source.java").is_ok());
+        assert!(verify_bytes(raw, "oreslang-source.java").is_err());
+        assert!(verify_bytes(raw, "atto-source.net").is_err());
+        assert!(verify_bytes(&valid("oreslang-source.java"), "atto-source.java").is_err());
+        let text = std::str::from_utf8(raw).unwrap();
+        for bad in [
+            text.replace("atto-lang/atto-source.java", "other-org/atto-source.java"),
+            text.replace("atto-lang/atto-source.java", "atto-lang/atto-source.net"),
+            text.replace("atto-common-source", "oreslang-common-source"),
+            text.replace("atto-target-profiles", "unapproved-target"),
+            text.replace("not-attested", "passed"),
+        ] {
+            assert!(verify_bytes(bad.as_bytes(), "atto-source.java").is_err());
         }
     }
 
