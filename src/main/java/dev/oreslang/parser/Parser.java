@@ -5461,6 +5461,7 @@ public final class Parser {
         for (Ast.Stmt stmt : body) {
             if (stmt instanceof Ast.DeferStmt
                     || stmt instanceof Ast.BlockStmt
+                    || stmt instanceof Ast.CriticalStmt
                     || stmt instanceof Ast.IfStmt
                     || stmt instanceof Ast.MatchStmt
                     || stmt instanceof Ast.TryStmt
@@ -5480,6 +5481,14 @@ public final class Parser {
 
     private Ast.Stmt parseStatement() {
         rejectUnsupportedAcceleratorSyntax();
+        if (isContextualIdentifier("critical") && (checkNext(IDENT) || checkNext(LBRACE))) {
+            Token critical = advance();
+            if (check(LBRACE)) {
+                throw error(critical, "E_CRITICAL_UNLOWERED: critical requires a named gate");
+            }
+            String gate = consume(IDENT, "expected critical gate binding").lexeme();
+            return new Ast.CriticalStmt(gate, parseBlock());
+        }
         if (insideStateContainer() && isContextualIdentifier("handle_state") && checkNext(LPAREN)) {
             Object lowered = parseHandleState(true);
             match(SEMICOLON);
