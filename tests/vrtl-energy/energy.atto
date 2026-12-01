@@ -1,0 +1,38 @@
+// Exact scalar signed-i16 energy and saturated subtraction.
+// Error sentinel is outside all valid result ranges.
+pub fnc vrtl_sat_sub(int a, int b): int {
+    if a < -32768 || a > 32767 || b < -32768 || b > 32767 then return -65536; fi
+    val difference = a - b;
+    if difference < -32768 then return -32768; fi
+    if difference > 32767 then return 32767; fi
+    return difference;
+}
+pub fnc vrtl_energy_step(int sum, int count, int sample): int {
+    if count < 0 || count >= 65536 then return -1; fi
+    if sample < -32768 || sample > 32767 then return -1; fi
+    if sum < 0 || sum > count * 1073741824 then return -1; fi
+    return sum + sample * sample;
+}
+pub fnc vrtl_energy_merge(int a, int na, int b, int nb): int {
+    if na < 0 || na > 65536 || nb < 0 || nb > 65536 then return -1; fi
+    if na + nb > 65536 then return -1; fi
+    if a < 0 || a > na * 1073741824 || b < 0 || b > nb * 1073741824 then return -1; fi
+    return a + b;
+}
+pub fnc vrtl_energy_fixture(): int {
+    if vrtl_sat_sub(-32768,1) neq -32768 then return 1; fi
+    if vrtl_sat_sub(32767,-1) neq 32767 then return 2; fi
+    if vrtl_sat_sub(-1,-2) neq 1 then return 3; fi
+    if vrtl_sat_sub(9223372036854775807,0) neq -65536 then return 4; fi
+    if vrtl_energy_step(0,0,-32768) neq 1073741824 then return 5; fi
+    if vrtl_energy_step(0,0,32767) neq 1073676289 then return 6; fi
+    if vrtl_energy_step(70367670435840,65535,-32768) neq 70368744177664 then return 7; fi
+    if vrtl_energy_step(1,0,0) neq -1 then return 8; fi
+    if vrtl_energy_step(0,65536,0) neq -1 then return 9; fi
+    if vrtl_energy_step(0,0,-32769) neq -1 then return 10; fi
+    if vrtl_energy_merge(1073741824,1,1073741824,1) neq 2147483648 then return 11; fi
+    if vrtl_energy_merge(70368744177664,65536,0,1) neq -1 then return 12; fi
+    if vrtl_energy_merge(1,0,0,0) neq -1 then return 13; fi
+    if vrtl_energy_merge(0,0,0,0) neq 0 then return 14; fi
+    return 42;
+}
