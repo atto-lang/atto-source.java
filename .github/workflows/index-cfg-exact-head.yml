@@ -1,0 +1,40 @@
+name: Java scalar CFG exact head
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java'
+      - 'pom.xml'
+      - '.github/workflows/index-cfg-exact-head.yml'
+permissions:
+  contents: read
+jobs:
+  scalar-cfg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source revision
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+          cache: maven
+      - name: Execute typed CFG projection and checked guest regression separately
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=AttoIndexCfgV1Test,AttoCheckedI64ProfileTest,GraalI64RuntimeCharacterizationTest -DfailIfNoTests=true test
+          test -s target/surefire-reports/dev.oreslang.compiler.AttoIndexCfgV1Test.txt
+          test -s target/surefire-reports/dev.oreslang.AttoCheckedI64ProfileTest.txt
+          test -s target/surefire-reports/dev.oreslang.GraalI64RuntimeCharacterizationTest.txt
+          echo JAVA_CFG_RESTRICTED_PROFILE_AND_SEPARATE_CHECKED_GUEST_TESTS
