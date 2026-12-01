@@ -111,6 +111,7 @@ public final class OresVM implements AutoCloseable {
     private final ThreadPoolExecutor physicalStopExecutor;
     private final OresScheduler rootScheduler;
     private final NioReadinessGroup nioReadiness;
+    private final OresTimers guestTimers;
     /**
      * VM-owned NIO2 completion carriers for AsyncNioTcp. Created on first use,
      * bounded, named and marked as NIO workers: completion handlers only
@@ -164,6 +165,7 @@ public final class OresVM implements AutoCloseable {
                 System.getProperty("ores.runtime.nio.shared-selector"));
         this.nioReadiness = sharedSelector
                 ? new NioReadinessGroup(this::signalNioWork) : new NioReadinessGroup();
+        this.guestTimers = new OresTimers(nioReadiness.timerClock());
         this.controlExecutor = new LocalityCarrierPool(controlParallelism,
                 DEFAULT_QUEUE_CAPACITY, factory,
                 sharedSelector && rootAdmission != null ? nioReadiness : null);
@@ -394,6 +396,10 @@ public final class OresVM implements AutoCloseable {
     NioReadinessGroup nioReadiness() {
         if (!started()) throw new IllegalStateException("Oreslang VM is not running");
         return nioReadiness;
+    }
+
+    OresTimers guestTimers() {
+        return guestTimers;
     }
 
     int nioReactorCount() {
@@ -646,6 +652,7 @@ public final class OresVM implements AutoCloseable {
         if (OresScheduler.current() != null
                 || OresScheduler.isSchedulerCarrierThread()
                 || onNioWorker()
+                || MonotonicTimerDriver.settlingTimer()
                 || ActorRuntime.inActorExecution()
                 || ActorRuntime.inActorGroupMailmanExecution()) {
             throw new IllegalStateException(
@@ -670,6 +677,7 @@ public final class OresVM implements AutoCloseable {
                 startupState = StartupState.CLOSED;
                 closed.set(true);
             }
+            guestTimers.close();
             RuntimeException nioFailure = closeNioReadiness();
             try {
                 try {

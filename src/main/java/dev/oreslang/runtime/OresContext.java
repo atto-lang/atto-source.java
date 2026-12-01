@@ -56,8 +56,7 @@ public final class OresContext implements AutoCloseable {
     public AsyncNativeIo nativeIo() { return nativeIo; }
     // Guest-visible timers (process.sleep_async). Revoked before actor and
     // native I/O retirement so no clock callback outlives the context.
-    private final OresTimers guestTimers = new OresTimers();
-    public OresTimers guestTimers() { return guestTimers; }
+    public OresTimers guestTimers() { return vm.guestTimers(); }
     /** Typed intrinsic only; returns guest-owned scalar data, never host handles. */
     public OresFuture<java.util.List<Object>> submitWorkflowGuest(Object payload) {
         requireCapability(IsolatePolicy.Capability.WORKFLOW_STORAGE, "rt workflow_request");
@@ -700,7 +699,7 @@ public final class OresContext implements AutoCloseable {
         // Do not seal stdout yet: actor stop hooks and physical native-I/O
         // retirement can still emit final telemetry. The bounded record queue
         // remains live until all producer shutdown phases have completed.
-        guestTimers.close();
+        guestTimers().close();
         // Revoke workflow admission and drain callbacks before JNI teardown.
         // On timeout, retain the context rather than freeing live host state.
         try {

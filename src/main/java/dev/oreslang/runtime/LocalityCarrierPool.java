@@ -350,8 +350,9 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 while (true) {
                     int mode = runState.get();
                     if (mode == STOP) break;
-                    if (reactor != null && mode == RUNNING && tick == SHARED_CHECK_INTERVAL - 1) {
-                        reactor.pollShared(null);
+                    if (reactor != null && mode == RUNNING) {
+                        if (tick == SHARED_CHECK_INTERVAL - 1) reactor.pollShared(null);
+                        else reactor.pollDueTimers();
                     }
                     Runnable task = next();
                     if (task == null) {

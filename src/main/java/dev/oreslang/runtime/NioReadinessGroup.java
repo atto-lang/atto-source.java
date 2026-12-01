@@ -19,6 +19,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 
@@ -57,9 +58,13 @@ final class NioReadinessGroup implements AutoCloseable {
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicInteger liveReactors = new AtomicInteger();
     private final Runnable wakeCarrier;
+    private final MonotonicTimerDriver timerClock;
     private final ReentrantLock sharedPollOwner = new ReentrantLock();
 
-    private Selector selector;
+    private volatile Selector selector;
+    // Published while holding the lease, before checking the ready queue and
+    // deadlines. A wake can interrupt either the selector or a timer-only park.
+    private volatile Thread poller;
     private volatile int pending;
     private boolean started;
     private boolean closed;
@@ -83,6 +88,11 @@ final class NioReadinessGroup implements AutoCloseable {
         this.maxPending = maxPending;
         this.commandCapacity = commandCapacity;
         this.wakeCarrier = wakeCarrier;
+        this.timerClock = wakeCarrier == null ? null : new MonotonicTimerDriver(this::signalSharedWork);
+    }
+
+    MonotonicTimerDriver timerClock() {
+        return timerClock;
     }
 
     int reactorCount() {
@@ -186,8 +196,8 @@ final class NioReadinessGroup implements AutoCloseable {
             pending++;
             wake = selector;
         }
-        wakeup(wake);
-        if (wakeCarrier != null) wakeCarrier.run();
+        if (wakeCarrier == null) wakeup(wake);
+        else signalSharedWork();
         return watch.future;
     }
 
@@ -253,7 +263,10 @@ final class NioReadinessGroup implements AutoCloseable {
     }
 
     private void requestCancel(Watch watch) {
-        if (retire(watch)) wakeup(selector);
+        if (retire(watch)) {
+            if (wakeCarrier == null) wakeup(selector);
+            else wakeShared();
+        }
     }
 
     private void runLoop() {
@@ -269,10 +282,7 @@ final class NioReadinessGroup implements AutoCloseable {
                 }
 
                 if (selector.selectedKeys().isEmpty()) {
-                    long wait = millisUntilDeadline();
-                    if (queued || wait == 0) selector.selectNow();
-                    else if (wait < 0) selector.select();
-                    else selector.select(wait);
+                    select(queued ? 0 : nanosUntilWatchDeadline());
                 }
                 processSelected(SHARED_READY_BATCH);
                 expireWatches();
@@ -317,57 +327,80 @@ final class NioReadinessGroup implements AutoCloseable {
         }
     }
 
-    /** True if the carrier had a shared selector turn and should check its work queues again. */
+    /** True when the carrier took a poll turn and should recheck its ready queues. */
     boolean pollShared(BooleanSupplier stillIdle) {
-        synchronized (lifecycle) {
-            if (closed || (pending == 0 && commands.isEmpty())) return false;
-        }
-        if (!sharedPollOwner.tryLock()) return false;
+        if ((!timerClock.hasPending() && !hasIoWork()) || !sharedPollOwner.tryLock()) return false;
+        poller = Thread.currentThread();
         try {
-            synchronized (lifecycle) {
-                if (closed) return false;
+            if (hasIoWork()) {
+                OresVM.runAsNioWorker(() -> pollSockets(stillIdle));
+            } else if (stillIdle != null && stillIdle.getAsBoolean()) {
+                long timerWait = timerClock.nanosUntilAlarm();
+                if (timerWait > 0) LockSupport.parkNanos(this, timerWait);
             }
-            OresVM.runAsNioWorker(() -> {
-                try {
-                    drainCommands(SHARED_COMMAND_BATCH);
-                    // Recheck the pool after taking the polling lease. Queue
-                    // publication during this interval must prevent a sleep or
-                    // issue a sticky selector wakeup.
-                    boolean wait = stillIdle != null && stillIdle.getAsBoolean();
-                    synchronized (lifecycle) {
-                        wait = wait && !closed && pending > 0 && commands.isEmpty();
-                    }
-                    if (selector.selectedKeys().isEmpty()) {
-                        long toDeadline = millisUntilDeadline();
-                        if (!wait || toDeadline == 0) selector.selectNow();
-                        else if (toDeadline < 0) selector.select();
-                        else selector.select(toDeadline);
-                    }
-                    // A full ready set can contain thousands of sockets.
-                    // Leave its remaining keys selected for the next poll
-                    // so application turns get their carrier back promptly.
-                    processSelected(SHARED_READY_BATCH);
-                    expireWatches();
-                } catch (IOException | RuntimeException failure) {
-                    failAllFromReactor(failure);
-                } catch (Error failure) {
-                    failAllFromReactor(failure);
-                    throw failure;
-                }
-            });
+            if (timerClock.nanosUntilAlarm() == 0) timerClock.fireDue();
             return true;
+        } finally {
+            poller = null;
+            sharedPollOwner.unlock();
+            stopSharedIfClosed();
+        }
+    }
+
+    /** A busy carrier checks timers every turn without polling sockets at that rate. */
+    void pollDueTimers() {
+        if (timerClock.nanosUntilAlarm() != 0 || !sharedPollOwner.tryLock()) return;
+        try {
+            if (timerClock.nanosUntilAlarm() == 0) timerClock.fireDue();
         } finally {
             sharedPollOwner.unlock();
             stopSharedIfClosed();
         }
     }
 
-    private long millisUntilDeadline() {
+    private boolean hasIoWork() {
+        synchronized (lifecycle) {
+            return !closed && (pending != 0 || !commands.isEmpty());
+        }
+    }
+
+    private void pollSockets(BooleanSupplier stillIdle) {
+        try {
+            drainCommands(SHARED_COMMAND_BATCH);
+            // Recheck after the lease and registration commands. After this
+            // point work arrival or an earlier deadline gives a sticky wake.
+            boolean wait = stillIdle != null && stillIdle.getAsBoolean();
+            synchronized (lifecycle) {
+                if (closed) return;
+                wait = wait && pending > 0 && commands.isEmpty();
+            }
+            if (selector.selectedKeys().isEmpty()) {
+                long socketWait = nanosUntilWatchDeadline();
+                long timerWait = timerClock.nanosUntilAlarm();
+                if (socketWait < 0 || (timerWait >= 0 && timerWait < socketWait)) socketWait = timerWait;
+                select(wait ? socketWait : 0);
+            }
+            // Leave the rest selected if the ready batch fills.
+            processSelected(SHARED_READY_BATCH);
+            expireWatches();
+        } catch (IOException | RuntimeException failure) {
+            failAllFromReactor(failure);
+        } catch (Error failure) {
+            failAllFromReactor(failure);
+            throw failure;
+        }
+    }
+
+    private void select(long waitNanos) throws IOException {
+        if (waitNanos == 0) selector.selectNow();
+        else if (waitNanos < 0) selector.select();
+        else selector.select(1 + TimeUnit.NANOSECONDS.toMillis(waitNanos - 1));
+    }
+
+    private long nanosUntilWatchDeadline() {
         synchronized (lifecycle) {
             Watch next = deadlines.peek();
-            if (next == null) return -1;
-            long left = next.deadlineNanos - System.nanoTime();
-            return left <= 0 ? 0 : 1 + TimeUnit.NANOSECONDS.toMillis(left - 1);
+            return next == null ? -1 : Math.max(0, next.deadlineNanos - System.nanoTime());
         }
     }
 
@@ -383,16 +416,19 @@ final class NioReadinessGroup implements AutoCloseable {
     }
 
     boolean needsPollingCarrier() {
-        return pending != 0 && !sharedPollOwner.isLocked();
+        return (pending != 0 || timerClock.hasPending()) && !sharedPollOwner.isLocked();
+    }
+
+    private void signalSharedWork() {
+        wakeShared();
+        wakeCarrier.run();
     }
 
     void wakeShared() {
-        if (!sharedPollOwner.isLocked()) return;
-        Selector current;
-        synchronized (lifecycle) {
-            current = selector;
-        }
-        wakeup(current);
+        Thread waiting = poller;
+        if (waiting == null) return;
+        wakeup(selector);
+        LockSupport.unpark(waiting);
     }
 
     private void stopSharedIfClosed() {
@@ -407,6 +443,8 @@ final class NioReadinessGroup implements AutoCloseable {
         } finally {
             stopped.countDown();
             sharedPollOwner.unlock();
+            // A timer-only keeper may have yielded to this selector close.
+            if (timerClock.hasPending()) wakeCarrier.run();
         }
     }
 
@@ -552,8 +590,12 @@ final class NioReadinessGroup implements AutoCloseable {
         }
 
         if (neverStarted) stopped.countDown();
-        wakeup(wake);
-        if (wakeCarrier != null) stopSharedIfClosed();
+        if (wakeCarrier == null) {
+            wakeup(wake);
+        } else {
+            wakeShared();
+            stopSharedIfClosed();
+        }
     }
 
     boolean awaitStopped(long timeout, TimeUnit unit) throws InterruptedException {

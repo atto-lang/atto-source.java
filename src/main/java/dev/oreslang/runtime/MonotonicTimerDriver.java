@@ -5,21 +5,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * One monotonic clock thread over one {@link OresTimerWheel}: the host arms
- * exactly one wakeup, for the nearest logical deadline, however many timers
- * are outstanding (contracts/TIMER_ENGINE_V1.md).
- *
- * <p>The driver parks until {@code wheel.nextDeadlineNanos()}. Arming a timer
- * earlier than the parked-until deadline unparks it. The wakeup is race-free:
- * the parked-until deadline is published under the wheel lock before the
- * driver parks, and an arm that lands after that publication observes it and
- * unparks (a permit delivered before {@code park} makes {@code park} return).</p>
- *
- * <p>Expired actions run on the driver thread, outside the lock, in FIFO
- * expiry order, at most {@link #BATCH} per wheel pass. They must only settle
- * runtime state (for example complete an {@code OresFuture}); they never run
- * guest code. An action that throws is reported to the thread's uncaught
- * exception handler and the driver keeps running.</p>
+ * Monotonic wheel and bounded expiry batch. The VM polls the wheel through
+ * its carrier's I/O lease. Standalone timer owners use a shared host thread.
+ * Expiry actions settle runtime state outside the wheel lock.
  */
 final class MonotonicTimerDriver {
     static final int BATCH = 256;
@@ -27,6 +15,11 @@ final class MonotonicTimerDriver {
     private static final int INITIAL_CAPACITY = 1024;
     private static final int MAX_CAPACITY = 1 << 22; // 4M logical timers per driver
     private static final AtomicInteger IDS = new AtomicInteger();
+    private static final ThreadLocal<Boolean> FIRING = new ThreadLocal<>();
+
+    static boolean settlingTimer() {
+        return Boolean.TRUE.equals(FIRING.get());
+    }
 
     private static final class Holder {
         static final MonotonicTimerDriver SHARED = new MonotonicTimerDriver();
@@ -43,15 +36,25 @@ final class MonotonicTimerDriver {
     private final long[] firedHandles = new long[BATCH];
     private final Object[] firedActions = new Object[BATCH];
     private final Thread thread;
-    // Deadline the driver will next wake for; MIN_VALUE while it is running.
+    private final Runnable wakeCarrier;
+    // Published under lock. A cancelled minimum may leave an early wake until
+    // the next poll, but cannot delay another timer or keep an empty wheel live.
+    private volatile long nextAlarm = OresTimerWheel.NO_DEADLINE;
+    // Deadline the standalone driver will next wake for.
     private volatile long parkedUntil = Long.MIN_VALUE;
 
     MonotonicTimerDriver() {
-        wheel = new OresTimerWheel<>(INITIAL_CAPACITY, MAX_CAPACITY, TICK_NANOS, 0L);
-        thread = Thread.ofPlatform().daemon(true)
+        this(null);
+    }
+
+    MonotonicTimerDriver(Runnable wakeCarrier) {
+        this.wakeCarrier = wakeCarrier;
+        wheel = new OresTimerWheel<>(wakeCarrier == null ? INITIAL_CAPACITY : 64,
+                MAX_CAPACITY, TICK_NANOS, 0L);
+        thread = wakeCarrier == null ? Thread.ofPlatform().daemon(true)
                 .name("ores-monotonic-timer-" + IDS.incrementAndGet())
-                .unstarted(this::run);
-        thread.start();
+                .unstarted(this::run) : null;
+        if (thread != null) thread.start();
     }
 
     /** Monotonic nanoseconds since this driver started; never negative. */
@@ -69,19 +72,42 @@ final class MonotonicTimerDriver {
         long now = now();
         long deadline = delayNanos >= Long.MAX_VALUE - now ? Long.MAX_VALUE - 1 : now + delayNanos;
         long handle;
+        boolean earlier;
         synchronized (lock) {
             handle = wheel.arm(deadline, action);
+            if (handle == 0) throw new RejectedExecutionException("monotonic timer wheel is full");
+            earlier = deadline < nextAlarm;
+            nextAlarm = Math.min(nextAlarm, deadline);
         }
-        if (handle == 0) throw new RejectedExecutionException("monotonic timer wheel is full");
-        if (deadline < parkedUntil) LockSupport.unpark(thread);
+        if (wakeCarrier != null) {
+            if (earlier) wakeCarrier.run();
+        } else if (deadline < parkedUntil) {
+            LockSupport.unpark(thread);
+        }
         return handle;
     }
 
     /** True only if the timer was cancelled before its action was dequeued. */
     boolean cancel(long handle) {
+        boolean cancelled;
+        boolean emptied;
         synchronized (lock) {
-            return wheel.cancel(handle);
+            cancelled = wheel.cancel(handle);
+            emptied = cancelled && wheel.size() == 0;
+            if (emptied) nextAlarm = OresTimerWheel.NO_DEADLINE;
         }
+        if (emptied && wakeCarrier != null) wakeCarrier.run();
+        return cancelled;
+    }
+
+    boolean hasPending() {
+        return nextAlarm != OresTimerWheel.NO_DEADLINE;
+    }
+
+    /** Relative wait in nanoseconds, or -1 for an empty wheel. */
+    long nanosUntilAlarm() {
+        long alarm = nextAlarm;
+        return alarm == OresTimerWheel.NO_DEADLINE ? -1 : Math.max(0, alarm - now());
     }
 
     int outstanding() {
@@ -94,33 +120,49 @@ final class MonotonicTimerDriver {
         return Thread.currentThread() == thread;
     }
 
-    private void run() {
-        for (;;) {
-            int fired;
-            long wakeAt;
-            synchronized (lock) {
-                fired = wheel.poll(now(), BATCH, firedHandles, firedActions);
-                wakeAt = fired > 0 ? Long.MIN_VALUE : wheel.nextDeadlineNanos();
-                parkedUntil = wakeAt;
-            }
+    /** Caller holds the carrier poll lease, or is the standalone driver. */
+    int fireDue() {
+        final int fired;
+        synchronized (lock) {
+            fired = wheel.poll(now(), BATCH, firedHandles, firedActions);
+            nextAlarm = wheel.nextDeadlineNanos();
+        }
+        if (fired == 0) return 0;
+        FIRING.set(Boolean.TRUE);
+        try {
+            Thread current = Thread.currentThread();
             for (int i = 0; i < fired; i++) {
                 Runnable action = (Runnable) firedActions[i];
                 firedActions[i] = null;
                 try {
                     action.run();
                 } catch (Throwable failure) {
-                    Thread.UncaughtExceptionHandler h = thread.getUncaughtExceptionHandler();
-                    if (h != null) {
+                    Thread.UncaughtExceptionHandler handler = current.getUncaughtExceptionHandler();
+                    if (handler != null) {
                         try {
-                            h.uncaughtException(thread, failure);
-                        } catch (Throwable reportingFailure) {
-                            // Like the JVM's uncaught-handler dispatch, a failing
-                            // reporter must not terminate the runtime timer driver.
+                            handler.uncaughtException(current, failure);
+                        } catch (Throwable ignored) {
+                            // A broken failure reporter cannot stop timer processing.
                         }
                     }
                 }
             }
-            if (fired > 0) continue;
+        } finally {
+            FIRING.remove();
+        }
+        return fired;
+    }
+
+    private void run() {
+        for (;;) {
+            if (fireDue() > 0) continue;
+            final long wakeAt;
+            synchronized (lock) {
+                wakeAt = nextAlarm;
+                // An arm after this publication sees the new limit. A wakeup
+                // delivered before park stays pending until the thread parks.
+                parkedUntil = wakeAt;
+            }
             if (wakeAt == OresTimerWheel.NO_DEADLINE) {
                 LockSupport.park(this);
             } else {
