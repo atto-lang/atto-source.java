@@ -151,40 +151,96 @@ final class AttoCheckedI64ProfileTest {
     }
 
     @Test
-    void checkedCanonicalAttoKeepsIntegerDivisionFloatingAndChecksItsOperands() throws Exception {
-        // int / int is float in canonical AttoLang, never truncating i64.
-        String sourceText = """
-                fnc half(int numerator, int denominator): float {
+    void canonicalIntQuotientTruncatesAndExplicitFloatDivisionRemainsIeee() throws Exception {
+        String signed = """
+                fnc quotient(int numerator, int denominator): int {
                     return numerator / denominator;
                 }
-                pub fnc main(): float { return half(5, 2); }
+                pub fnc main(): int { return quotient(-5, 2); }
                 """;
         try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
-            Source source = Source.newBuilder("ores", sourceText, "float-division.atto").build();
-            Value result = context.eval(source);
-            assertTrue(result.fitsInDouble(), "int / int should produce a numeric float");
-            assertEquals(2.5d, result.asDouble(), 0.0d,
-                    "int / int must not truncate like signed CIL div");
+            Source source = Source.newBuilder("ores", signed, "integer-division.atto").build();
+            assertEquals(-2L, context.eval(source).asLong());
         }
-
-        // Checked arithmetic must remain checked even when its value is used
-        // as an operand of an otherwise floating-point division.
+        String floating = """
+                fnc quotient(float numerator, float denominator): float {
+                    return numerator / denominator;
+                }
+                pub fnc main(): float { return quotient(5.0, 2.0); }
+                """;
+        try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
+            Source source = Source.newBuilder("ores", floating, "float-division.atto").build();
+            assertEquals(2.5d, context.eval(source).asDouble(), 0.0d);
+        }
+        // Legacy .ores without a checked selector retains its historical quotient.
+        String legacy = """
+                fnc quotient(int numerator, int denominator): float {
+                    return numerator / denominator;
+                }
+                pub fnc main(): float { return quotient(5, 2); }
+                """;
+        try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
+            Source source = Source.newBuilder("ores", legacy, "legacy-division.ores").build();
+            assertEquals(2.5d, context.eval(source).asDouble(), 0.0d);
+        }
         String overflowText = """
-                fnc half_after_increment(int numerator, int denominator): float {
+                fnc quotient_after_increment(int numerator, int denominator): int {
                     return (numerator + 1) / denominator;
                 }
-                pub fnc main(): float {
-                    return half_after_increment(9223372036854775807, 2);
+                pub fnc main(): int {
+                    return quotient_after_increment(9223372036854775807, 0);
                 }
                 """;
         try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
-            Source source = Source.newBuilder("ores", overflowText, "overflow-before-float-division.atto").build();
-            PolyglotException failure = assertThrows(PolyglotException.class,
-                    () -> context.eval(source));
-            assertTrue(failure.getMessage().contains("ORES_I64_OVERFLOW"),
-                    () -> "integer operand overflow must not be hidden by float result: "
-                            + failure.getMessage());
+            Source source = Source.newBuilder("ores", overflowText, "overflow-before-division.atto").build();
+            PolyglotException failure = assertThrows(PolyglotException.class, () -> context.eval(source));
+            assertTrue(failure.getMessage().contains("ORES_I64_OVERFLOW"), failure::getMessage);
+            assertFalse(failure.getMessage().contains("ORES_I64_DIVISION_BY_ZERO"), failure::getMessage);
         }
+    }
+
+    private static String boundaryLiteral(long v) {
+        return v == Long.MIN_VALUE ? "(-9223372036854775807 - 1)" : Long.toString(v);
+    }
+
+    @TestFactory
+    Stream<DynamicTest> canonicalSignedDivisionMatchesIndependentBigIntegerOracle() {
+        long[] points = {Long.MIN_VALUE, Long.MIN_VALUE + 1, -2, -1, 0, 1, 2,
+                Long.MAX_VALUE - 1, Long.MAX_VALUE};
+        List<DynamicTest> cases = new ArrayList<>();
+        int ok = 0, zero = 0, overflow = 0;
+        for (long a : points) for (long b : points) {
+            java.math.BigInteger expected = b == 0 ? null
+                    : java.math.BigInteger.valueOf(a).divide(java.math.BigInteger.valueOf(b));
+            String diagnostic = b == 0 ? "ORES_I64_DIVISION_BY_ZERO"
+                    : expected.bitLength() > 63 ? "ORES_I64_OVERFLOW" : null;
+            if (diagnostic == null) ok++;
+            else if (b == 0) zero++;
+            else overflow++;
+            String id = a + " / " + b;
+            String guest = "fnc calculate(int a,int b):int {return a/b;}\n"
+                    + "pub fnc main():int {return calculate(" + boundaryLiteral(a)
+                    + "," + boundaryLiteral(b) + ");}\n";
+            cases.add(DynamicTest.dynamicTest(id, () -> {
+                Source source = Source.newBuilder("ores", guest, "division-boundary.atto").build();
+                try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
+                    if (diagnostic == null) {
+                        assertEquals(expected.longValueExact(), context.eval(source).asLong(), id);
+                    } else {
+                        PolyglotException failure = assertThrows(PolyglotException.class,
+                                () -> context.eval(source), id);
+                        assertTrue(failure.getMessage().contains(diagnostic), failure::getMessage);
+                        String other = b == 0 ? "ORES_I64_OVERFLOW" : "ORES_I64_DIVISION_BY_ZERO";
+                        assertFalse(failure.getMessage().contains(other), failure::getMessage);
+                    }
+                }
+            }));
+        }
+        assertEquals(71, ok);
+        assertEquals(9, zero);
+        assertEquals(1, overflow);
+        assertEquals(81, cases.size());
+        return cases.stream();
     }
 
     @Test

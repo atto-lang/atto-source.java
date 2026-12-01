@@ -9890,6 +9890,13 @@ public final class Parser {
     }
 
     private Ast.Expr parseDynamicSelect(Ast.WaitMode mode) {
+        // Static select is Future-first for every result/cardinality spelling.
+        // Reject the removed nb value modifier before typed/count lowering can
+        // bypass the ordinary brace/over-end check. Keep legacy dynamic
+        // select-from admission and detached statement migration independent.
+        if (mode == Ast.WaitMode.NONBLOCKING && (check(LPAREN) || check(LT))) {
+            throw error(peek(), "'nb select' is not a static value form: 'select' already returns a Future");
+        }
         // Static select expressions will return a tracked Future, including
         // explicit select<T>. Do not lower them as legacy blocking/detached
         // statements or pretend that parsing a generic admits the feature.
