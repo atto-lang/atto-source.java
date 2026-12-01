@@ -7,6 +7,8 @@ import dev.oreslang.types.BorrowMirShadowReplayV1;
 import dev.oreslang.types.BorrowMirShadowReplayV1Smoke;
 import dev.oreslang.types.BorrowMirAffineReturnReplayV2;
 import dev.oreslang.types.BorrowMirAffineReturnReplayV2Smoke;
+import dev.oreslang.types.BorrowMirLoanReplayV3;
+import dev.oreslang.types.BorrowMirLoanReplayV3Smoke;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -74,6 +76,30 @@ final class BorrowMirCompilerAdmissionV1Test {
     @Test
     void affineReturnModelExhaustsMixedParameterKinds() {
         BorrowMirAffineReturnReplayV2Smoke.main(new String[0]);
+    }
+
+    @Test
+    void lexicalParameterLoansUseProductionCheckerAndExactBinderIds() {
+        String source = """
+                define class Resource as
+                  pub val int id = 7;
+                end
+                fnc observe(Resource x, int result): int {
+                  val a = rt borrow x;
+                  val b = rt borrow x;
+                  return result;
+                }
+                """;
+        var report = OresCompiler.analyzeParameterLoanMirV3(source);
+        assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 2), BorrowMirLoanReplayV3.replay(report));
+        assertEquals(report, OresCompiler.analyzeParameterLoanMirV3(source));
+        var unsupported = OresCompiler.analyzeParameterLoanMirV3("fnc echo(int x): int { return x; }");
+        assertEquals(new BorrowMirLoanReplayV3.Result(0, 1, 0), BorrowMirLoanReplayV3.replay(unsupported));
+    }
+
+    @Test
+    void lexicalLoanReplayExhaustsAcquisitionConflicts() {
+        BorrowMirLoanReplayV3Smoke.main(new String[0]);
     }
 
     @Test
