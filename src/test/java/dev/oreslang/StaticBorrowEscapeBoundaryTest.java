@@ -34,6 +34,25 @@ final class StaticBorrowEscapeBoundaryTest {
     }
 
     @Test
+    void callableWithBorrowedResultCannotBeStoredInOwnedData() {
+        rejects("""
+                define class Unsafe as
+                  pub let Array<Fnc<int, Option<borrow int>>> hidden;
+                end
+                """, "nested borrow");
+    }
+
+    @Test
+    void genericAliasNamedFncCannotDisguiseBorrowedData() {
+        rejects("""
+                type Fnc<T, R> = Array<T>;
+                define class Unsafe as
+                  pub let Fnc<borrow int, int> hidden;
+                end
+                """, "nested borrow");
+    }
+
+    @Test
     void generatorCannotProduceLoanCreatedAtYieldExpression() {
         rejects("""
                 fnc gen* leaked(): Iterator<int> {

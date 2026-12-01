@@ -8083,13 +8083,26 @@ public final class OwnershipChecker {
     private boolean containsBorrowType(Ast.TypeRef type, Set<String> visitingAliases) {
         if (type == null) return false;
         if (type.isBorrow()) return true;
-        for (Ast.TypeRef child : type.arguments()) {
-            if (containsBorrowType(child, visitingAliases)) return true;
+        boolean callableContract = (type.name().equals("Fnc") || type.name().equals("Function"))
+                && !type.arguments().isEmpty()
+                && checkedProgram.imports().stream().noneMatch(imported -> imported.names().stream()
+                        .anyMatch(name -> ImportRules.localName(imported, name).equals(type.name())));
+        if (!callableContract) {
+            for (Ast.TypeRef child : type.arguments()) {
+                if (containsBorrowType(child, visitingAliases)) return true;
+            }
         }
         for (Ast.ModuleDecl module : checkedProgram.modules()) {
             for (Ast.Decl decl : module.declarations()) {
                 if (!(decl instanceof Ast.TypeAliasDecl alias)
                         || !alias.name().equals(type.name())) continue;
+                if (callableContract) {
+                    // User aliases can shadow the built-in callable type.
+                    for (Ast.TypeRef child : type.arguments()) {
+                        if (containsBorrowType(child, visitingAliases)) return true;
+                    }
+                    callableContract = false;
+                }
                 if (type.inferArguments()
                         || type.arguments().size() != alias.genericParameters().size()) {
                     return true;
@@ -8106,7 +8119,9 @@ public final class OwnershipChecker {
                 }
             }
         }
-        return false;
+        // A built-in callable receives its parameter loans from callers.
+        // Captured loans are checked separately when the closure is created.
+        return callableContract && containsBorrowType(type.arguments().getLast(), visitingAliases);
     }
 
     private static boolean containsMutexGuardType(Ast.TypeRef type) {
