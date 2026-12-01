@@ -151,6 +151,47 @@ final class PackagedAttoCliIT {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void executableResumesAndClosesAsyncGenerator(int workers) throws Exception {
+        Path source = directory.resolve("async_generator.atto");
+        try (var fixture = getClass().getResourceAsStream("/control-loop/async_generator.atto")) {
+            assertNotNull(fixture);
+            Files.copy(fixture, source);
+        }
+        Process guest = launch(true, "--control-workers=" + workers, source.toString());
+        try {
+            assertTrue(guest.waitFor(5, TimeUnit.SECONDS), this::diagnostic);
+            assertEquals(0, guest.exitValue(), this::diagnostic);
+            assertEquals("first-yield\nconsumer-progress\nproducer-resumed\n"
+                            + "producer-cleanup\nresult:19|23|true\n",
+                    new String(guest.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        } finally {
+            guest.destroyForcibly();
+        }
+    }
+
+    @Test
+    void executableRunsGeneratorAwaitsInsideSharedAndIsolatedActors() throws Exception {
+        for (String file : List.of("main.atto", "parts.atto")) {
+            try (var fixture = getClass().getResourceAsStream(
+                    "/control-loop/trusted_actor_generators/" + file)) {
+                assertNotNull(fixture);
+                Files.copy(fixture, directory.resolve(file));
+            }
+        }
+        Process guest = launch(true, "--control-workers=2", "--platform=server",
+                directory.resolve("main.atto").toString());
+        try {
+            assertTrue(guest.waitFor(5, TimeUnit.SECONDS), this::diagnostic);
+            assertEquals(0, guest.exitValue(), this::diagnostic);
+            assertEquals("actors:21|41\n",
+                    new String(guest.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        } finally {
+            guest.destroyForcibly();
+        }
+    }
+
     @Test
     void checkAndExecutionBothRejectBorrowAcrossSuspension() throws Exception {
         Path source = Files.writeString(directory.resolve("borrow.atto"), """
