@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.InterruptedByTimeoutException;
 import java.nio.channels.Pipe;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.ServerSocketChannel;
@@ -111,6 +112,13 @@ final class OresVMNioReadinessLifecycleTest {
                     () -> readiness.watchDirection(accepted, SelectionKey.OP_READ, 0)
                             .get(5, TimeUnit.SECONDS)).getCause());
             assertTrue(read.cancel(false));
+
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(20);
+            OresFuture<Integer> timedRead = readiness.watchDirection(
+                    accepted, SelectionKey.OP_READ, deadline);
+            assertInstanceOf(InterruptedByTimeoutException.class, assertThrows(ExecutionException.class,
+                    () -> timedRead.get(5, TimeUnit.SECONDS)).getCause());
+
             OresFuture<Integer> rearmed = readiness.watchDirection(accepted, SelectionKey.OP_READ, 0);
             peer.write(ByteBuffer.wrap(new byte[]{27}));
             assertEquals(SelectionKey.OP_READ, rearmed.get(5, TimeUnit.SECONDS));
