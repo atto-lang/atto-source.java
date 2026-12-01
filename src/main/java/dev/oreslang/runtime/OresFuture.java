@@ -858,9 +858,14 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
             } else {
                 afterStateClaimed.run();
             }
-            RuntimeWaiterRegistration<T> waiter;
-            while ((waiter = waiters.poll()) != null) {
-                notifyWaiter(waiter, terminal);
+            long notifyStarted = CorePerf.start();
+            try {
+                RuntimeWaiterRegistration<T> waiter;
+                while ((waiter = waiters.poll()) != null) {
+                    notifyWaiter(waiter, terminal);
+                }
+            } finally {
+                CorePerf.end(CorePerf.FUTURE_WAITER_NOTIFY, notifyStarted);
             }
             return true;
         } finally {
