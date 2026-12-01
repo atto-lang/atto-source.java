@@ -37,4 +37,4 @@ jobs:
           mvn -B -ntp -DskipTests package
           mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=target/conformance-classpath.txt
       - name: Execute lifecycle source and reference matrix
-        run: bash scripts/test_vrtl_lifecycle_jvm.sh tests/vrtl-lifecycle/lifecycle.atto
+        run: bash scripts/test_vrtl_lifecycle_jvm.sh tests/vrtl-lifecycle/lifecycle.atto tests/vrtl-lifecycle/admission.atto
