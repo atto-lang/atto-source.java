@@ -156,6 +156,14 @@ public final class OresCompiler {
                 checked.program(), checked.shortInferredAliases());
     }
 
+    /** Direct parameter-return diagnostic observer; not a guest or drop certificate. */
+    public static BorrowMirAuditV1.Report analyzeAffineReturnMirV2(String source) {
+        TypeChecker.TypeCheckResult checked =
+                TypeChecker.checkTypesWithDiagnostics(Parser.parse(source));
+        return OwnershipChecker.checkWithAffineReturnAuditV2(
+                checked.program(), checked.shortInferredAliases());
+    }
+
     /**
      * Explicit AttoLang strict-v1 *front-end* admission for AOT build pipelines.
      * It emits a checked AST, not native code or a guest-AOT proof. The caller

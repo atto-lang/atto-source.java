@@ -4054,6 +4054,8 @@ public final class ActorRuntime implements AutoCloseable {
         // deregistration, mailbox/accounting cleanup, and done notification.
         // It belongs to the ref so lookup removal cannot race host waiters.
         private final CountDownLatch retirementBarrier = new CountDownLatch(1);
+        // Conservative host-only one-shot acknowledgement. Never inferred from done().
+        private final AtomicBoolean cleanRetirementAvailable = new AtomicBoolean();
         private volatile ActorOutputStream<Object> outputStream;
 
         private ActorRef(ActorId id, ActorKind kind, long generation) {
@@ -4154,6 +4156,24 @@ public final class ActorRuntime implements AutoCloseable {
             // the cell leaves actors before doneFuture is signaled. Neither
             // observation is a complete host-visible retirement barrier.
             return retirementBarrier.await(timeout, unit);
+        }
+
+        /**
+         * Host-only, one-shot claim of successful runtime-managed retirement
+         * for this exact physical handle. The expected address is correlation,
+         * not authority: the caller must already possess the ActorRef.
+         * No claim on incomplete cleanup, failed termination, or before the
+         * final host barrier. Does not attest JVM GC, external application
+         * resources, or virtual actor CONTROL settlement.
+         */
+        public boolean tryClaimCleanRetirement(ActorAddress expected) {
+            requireSupervisorContext("claim clean actor retirement");
+            requireCallerRuntimeAffinity("claim clean actor retirement");
+            requireBlockingHostContext("claim clean actor retirement");
+            Objects.requireNonNull(expected, "expected");
+            return address().equals(expected)
+                    && retirementBarrier.getCount() == 0
+                    && cleanRetirementAvailable.compareAndSet(true, false);
         }
 
         public void send(M message) {
@@ -11827,6 +11847,13 @@ public final class ActorRuntime implements AutoCloseable {
             finalizedFuture.completeFromRuntime(null);
             // Publish the terminal host barrier only after every teardown step
             // above, including ActorGroup subscription drain and notifications.
+            // Publish only on the conservative all-success path, before the
+            // latch opens. Claimers must observe the latch, so done callbacks
+            // and concurrent host observers cannot claim early.
+            if (virtualPhysicalCleanupComplete && actorAndGroupDeregistered
+                    && parentReleased && ref.terminationCause.get() == null) {
+                ref.cleanRetirementAvailable.set(true);
+            }
             ref.retirementBarrier.countDown();
             lifecycleLock.notifyAll();
         }
