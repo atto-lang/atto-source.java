@@ -175,4 +175,93 @@ final class SchedulerSuspensionReasonTest {
             scheduler.close();
         }
     }
+
+    @Test void epochRegistrationPreservesIdentityAcrossDeliveryAndDetach() throws Exception {
+        var old = new OresFuture<Integer>();
+        var next = new OresFuture<Integer>();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var seenOld = new java.util.concurrent.atomic.AtomicLong();
+        var seenNext = new java.util.concurrent.atomic.AtomicLong();
+        var oldValue = new java.util.concurrent.atomic.AtomicReference<Integer>();
+        var nextValue = new java.util.concurrent.atomic.AtomicReference<Integer>();
+        var producerError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        OresFuture.RuntimeEpochCallback<Integer> callback = (epoch, value, failure) -> {
+            if (epoch == 11) {
+                entered.countDown();
+                try {
+                    if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                        producerError.set(new AssertionError("callback release timed out"));
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    producerError.set(e);
+                    return;
+                }
+                oldValue.set(value);
+                seenOld.set(epoch);
+            } else {
+                nextValue.set(value);
+                seenNext.set(epoch);
+            }
+        };
+        var registration = old.whenCompleteRuntimeCancellable(11, callback);
+        Thread producer = new Thread(() -> {
+            try {
+                if (!old.completeFromRuntime(41)) producerError.set(new AssertionError("publication rejected"));
+            } catch (Throwable t) {
+                producerError.set(t);
+            }
+        });
+        producer.start();
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertFalse(registration.detach(), "claimed callback may still finish");
+            next.whenCompleteRuntimeCancellable(12, callback);
+            assertTrue(next.completeFromRuntime(42));
+            assertEquals(12, seenNext.get());
+            assertEquals(42, nextValue.get());
+            assertEquals(0, seenOld.get());
+        } finally {
+            release.countDown();
+            producer.join(5000);
+        }
+        assertFalse(producer.isAlive());
+        assertNull(producerError.get());
+        assertEquals(11, seenOld.get(), "old callback retains its original epoch");
+        assertEquals(41, oldValue.get());
+    }
+
+    @Test void epochRegistrationHandlesSettledFailureCancellationAndDetach() {
+        var observed = new java.util.concurrent.atomic.AtomicLong();
+        var count = new java.util.concurrent.atomic.AtomicInteger();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        OresFuture.RuntimeEpochCallback<Integer> callback = (epoch, value, error) -> {
+            observed.set(epoch);
+            failure.set(error);
+            count.incrementAndGet();
+        };
+        var ready = new OresFuture<Integer>();
+        assertTrue(ready.completeFromRuntime(7));
+        ready.whenCompleteRuntimeCancellable(21, callback);
+        assertEquals(21, observed.get());
+        assertNull(failure.get());
+        var failed = new OresFuture<Integer>();
+        var cause = new IllegalStateException("test");
+        failed.whenCompleteRuntimeCancellable(22, callback);
+        assertTrue(failed.failFromRuntime(cause));
+        assertEquals(22, observed.get());
+        assertSame(cause, failure.get());
+        var cancelled = new OresFuture<Integer>();
+        cancelled.whenCompleteRuntimeCancellable(23, callback);
+        assertTrue(cancelled.cancel(false));
+        assertEquals(23, observed.get());
+        assertTrue(failure.get() instanceof java.util.concurrent.CancellationException);
+        var detached = new OresFuture<Integer>();
+        assertTrue(detached.whenCompleteRuntimeCancellable(24, callback).detach());
+        assertTrue(detached.completeFromRuntime(8));
+        assertEquals(3, count.get());
+        assertThrows(IllegalArgumentException.class, () -> ready.whenCompleteRuntimeCancellable(0, callback));
+    }
 }
