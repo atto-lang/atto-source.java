@@ -1,0 +1,25 @@
+import module num from "atto.core/num";
+import module arena from "atto.alloc/arena";
+import module io from "atto.std/io";
+
+pub suspends fnc main(): void {
+  let mut cursor = arena.cursor(32);
+  if cursor.try_reserve(3, 1) != 0 then
+    rt fail("first arena reservation");
+  fi
+
+  val Future<int> provider = task {
+    await std.time.sleep(2ms);
+    rt cooperate;
+    return 23;
+  };
+  val int supplied = await provider;
+  if cursor.try_reserve(2, 8) != 8 || cursor.used_bytes() != 10 then
+    rt fail("resumed arena reservation");
+  fi
+
+  io.write_str("library-resumed:");
+  io.write_int(supplied + num.max(cursor.used_bytes() + 9, 0));
+  io.write_line("");
+  return;
+}
