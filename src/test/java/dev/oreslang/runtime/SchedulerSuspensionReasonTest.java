@@ -39,6 +39,8 @@ final class SchedulerSuspensionReasonTest {
             assertEquals(1, scheduler.pendingWaitAttempts(FUTURE_WAIT));
             assertEquals(0, scheduler.readyWaitFastPaths(FUTURE_WAIT));
             assertFalse(result.isDone());
+            assertEquals(1, scheduler.pendingAtLeaseRelease(FUTURE_WAIT));
+            assertEquals(0, scheduler.publishedAtLeaseRelease(FUTURE_WAIT));
             assertThrows(UnsupportedOperationException.class, () -> pending.complete(42),
                     "public completion must not acquire producer authority");
             assertFalse(pending.isDone());
@@ -52,6 +54,8 @@ final class SchedulerSuspensionReasonTest {
             assertEquals(7, ready.join());
             assertEquals(1, scheduler.pendingWaitAttempts(FUTURE_WAIT));
             assertEquals(1, scheduler.readyWaitFastPaths(FUTURE_WAIT));
+            assertEquals(1, scheduler.pendingAtLeaseRelease(FUTURE_WAIT));
+            assertEquals(1, scheduler.publishedAtLeaseRelease(FUTURE_WAIT));
 
             var yielded = scheduler.<Integer>start(resume ->
                     resume.initial() ? OresScheduler.cooperate() : OresScheduler.done(9));
@@ -59,6 +63,8 @@ final class SchedulerSuspensionReasonTest {
             assertEquals(9, yielded.join());
             assertEquals(1, scheduler.admittedCooperativeYields());
             assertEquals(0, scheduler.pendingWaitAttempts(COOPERATIVE_YIELD));
+            assertEquals(0, scheduler.pendingAtLeaseRelease(COOPERATIVE_YIELD));
+            assertEquals(0, scheduler.publishedAtLeaseRelease(COOPERATIVE_YIELD));
         } finally {
             pending.cancel(false);
             while (!queue.isEmpty()) queue.remove().run();
@@ -96,6 +102,8 @@ final class SchedulerSuspensionReasonTest {
             assertEquals(1, scheduler.pendingWaitAttempts(FUTURE_WAIT));
             assertEquals(0, scheduler.readyWaitFastPaths(FUTURE_WAIT));
             assertEquals(0, guestResumes.get(), "producer must not resume guest inline");
+            assertEquals(0, scheduler.pendingAtLeaseRelease(FUTURE_WAIT));
+            assertEquals(1, scheduler.publishedAtLeaseRelease(FUTURE_WAIT));
             assertFalse(result.isDone());
             assertEquals(1, queue.size(), "one continuation after lease release");
             queue.remove().run();
@@ -143,6 +151,8 @@ final class SchedulerSuspensionReasonTest {
             assertTrue(queue.isEmpty(), "revoked task cannot schedule a new guest turn");
             assertEquals(0, resumed.get());
             assertEquals(1, turns.get());
+            assertEquals(0, scheduler.pendingAtLeaseRelease(FUTURE_WAIT));
+            assertEquals(0, scheduler.publishedAtLeaseRelease(FUTURE_WAIT));
         } finally {
             pending.cancel(false);
             while (!queue.isEmpty()) queue.remove().run();
@@ -263,5 +273,38 @@ final class SchedulerSuspensionReasonTest {
         assertTrue(detached.completeFromRuntime(8));
         assertEquals(3, count.get());
         assertThrows(IllegalArgumentException.class, () -> ready.whenCompleteRuntimeCancellable(0, callback));
+    }
+
+    @Test void consecutiveWaitEpochsKeepSeparateReleaseAccounting() {
+        var queue = new java.util.ArrayDeque<Runnable>();
+        var first = new OresFuture<Integer>();
+        var second = new OresFuture<Integer>();
+        var turns = new java.util.concurrent.atomic.AtomicInteger();
+        var scheduler = OresScheduler.runtimeOwned("consecutive-epochs", 1, queue::add, Runnable::run);
+        try {
+            var result = scheduler.<Integer>start(resume -> switch (turns.incrementAndGet()) {
+                case 1 -> OresScheduler.await(first);
+                case 2 -> OresScheduler.await(second);
+                default -> OresScheduler.done((Integer) resume.value());
+            });
+            queue.remove().run();
+            assertEquals(1, scheduler.pendingAtLeaseRelease(FUTURE_WAIT));
+            assertTrue(first.completeFromRuntime(41));
+            queue.remove().run();
+            assertEquals(2, scheduler.pendingAtLeaseRelease(FUTURE_WAIT));
+            assertFalse(result.isDone());
+            assertTrue(queue.isEmpty());
+            assertTrue(second.completeFromRuntime(42));
+            queue.remove().run();
+            assertEquals(42, result.join());
+            assertEquals(3, turns.get());
+            assertEquals(0, scheduler.publishedAtLeaseRelease(FUTURE_WAIT));
+            assertTrue(queue.isEmpty());
+        } finally {
+            first.cancel(false);
+            second.cancel(false);
+            while (!queue.isEmpty()) queue.remove().run();
+            scheduler.close();
+        }
     }
 }
