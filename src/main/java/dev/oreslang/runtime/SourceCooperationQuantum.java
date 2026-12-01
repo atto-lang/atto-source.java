@@ -21,7 +21,13 @@ public final class SourceCooperationQuantum {
     public static final int MAX_BACKEDGES_PER_DISPATCH = 512;
     public static final long SOFT_DISPATCH_QUANTUM_NANOS = 2_000_000L;
 
+    // Host-only candidate bounds; retain the existing 128-edge poll cadence.
+    public static final int MIN_CONFIGURED_BACKEDGES = LOOP_CHECK_INTERVAL;
+    public static final int MAX_CONFIGURED_BACKEDGES = 65_536;
+
     private final LongSupplier monotonicNanos;
+    private final int maxBackedgesPerDispatch;
+    private final long softDispatchQuantumNanos;
     private long lastCooperateAtNanos;
     private long dispatchStartedAtNanos;
     private long backedgesThisDispatch;
@@ -39,7 +45,22 @@ public final class SourceCooperationQuantum {
     }
 
     public SourceCooperationQuantum(LongSupplier monotonicNanos) {
+        this(monotonicNanos, MAX_BACKEDGES_PER_DISPATCH, SOFT_DISPATCH_QUANTUM_NANOS);
+    }
+
+    /** Trusted host configuration, immutable for the logical task. The reduction
+     * threshold is soft: its cold poll may occur up to 127 backedges later.
+     * No clock or scheduler authority is exposed to guest code. */
+    public SourceCooperationQuantum(LongSupplier monotonicNanos,
+            int maxBackedgesPerDispatch, long softDispatchQuantumNanos) {
+        if (maxBackedgesPerDispatch < MIN_CONFIGURED_BACKEDGES
+                || maxBackedgesPerDispatch > MAX_CONFIGURED_BACKEDGES
+                || softDispatchQuantumNanos <= 0) {
+            throw new IllegalArgumentException("invalid cooperation quantum");
+        }
         this.monotonicNanos = Objects.requireNonNull(monotonicNanos, "monotonicNanos");
+        this.maxBackedgesPerDispatch = maxBackedgesPerDispatch;
+        this.softDispatchQuantumNanos = softDispatchQuantumNanos;
         lastCooperateAtNanos = monotonicNanos.getAsLong();
         dispatchStartedAtNanos = lastCooperateAtNanos;
     }
@@ -49,7 +70,7 @@ public final class SourceCooperationQuantum {
         // Await/carrier migration is not a cooperation. Keep overdue work
         // pending until the logical task actually hands off.
         if (!acknowledgedCooperate
-                && backedgesThisDispatch >= MAX_BACKEDGES_PER_DISPATCH) {
+                && backedgesThisDispatch >= maxBackedgesPerDispatch) {
             pendingHandoff = true;
         }
         acknowledgedCooperate = false;
@@ -91,13 +112,13 @@ public final class SourceCooperationQuantum {
         }
         pollDue = false;
         if (pendingHandoff || watchdogRequested
-                || backedgesThisDispatch >= MAX_BACKEDGES_PER_DISPATCH) {
+                || backedgesThisDispatch >= maxBackedgesPerDispatch) {
             pendingHandoff = true;
             return true;
         }
         if (elapsedNanosOrOverdue(
                 monotonicNanos.getAsLong(), dispatchStartedAtNanos)
-                >= SOFT_DISPATCH_QUANTUM_NANOS) {
+                >= softDispatchQuantumNanos) {
             pendingHandoff = true;
             return true;
         }
@@ -119,7 +140,7 @@ public final class SourceCooperationQuantum {
     public boolean pendingHandoffOnNoYieldExit() {
         return pendingHandoff
                 || (!acknowledgedCooperate
-                    && backedgesThisDispatch >= MAX_BACKEDGES_PER_DISPATCH);
+                    && backedgesThisDispatch >= maxBackedgesPerDispatch);
     }
 
     private static long elapsedNanosOrOverdue(long now, long started) {
