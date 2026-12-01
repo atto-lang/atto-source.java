@@ -139,12 +139,12 @@ class ClassifierTests(unittest.TestCase):
     def test_started_but_not_completed_never_proves_failure(self):
         for status in ("queued", "in_progress", None):
             with self.subTest(status=status):
-                self.assertEqual(m.classify(RUN, [job(steps=[
-                    step("Run tests", "failure", status)])], SHA),
-                                 "failure_without_completed_failing_step")
-        self.assertEqual(m.classify(RUN, [job(steps=[
-            {"name": "Run tests", "started_at": "now"}])], SHA),
-                         "failure_without_completed_failing_step")
+                with self.assertRaisesRegex(m.TriageError, "unfinished step has conclusion"):
+                    m.classify(RUN, [job(steps=[
+                        step("Run tests", "failure", status)])], SHA)
+        with self.assertRaisesRegex(m.TriageError, "completed job contains unfinished step"):
+            m.classify(RUN, [job(steps=[
+                {"name": "Run tests", "started_at": "now"}])], SHA)
 
     def test_unknown_purpose_does_not_claim_test_failure(self):
         self.assertEqual(m.classify(RUN, [job(steps=[
@@ -294,8 +294,8 @@ class ClassifierTests(unittest.TestCase):
         run = dict(RUN, conclusion="success")
         sample = step("Run tests")
         del sample["completed_at"]
-        self.assertEqual(m.classify(run, [job("success", steps=[sample])], SHA),
-                         "success_without_substantive_evidence")
+        with self.assertRaisesRegex(m.TriageError, "successful step lacks verified execution interval"):
+            m.classify(run, [job("success", steps=[sample])], SHA)
 
     def test_run_attempt_changed_mid_read_rejected(self):
         calls = []
@@ -344,8 +344,7 @@ class PaginationHardeningTests(unittest.TestCase):
             offset = 100 if "&page=2" in path else 0
             length = 1 if offset else 100
             return {"total_count": 101, "jobs": [
-                {"id": offset + i + 1, "status": "completed",
-                 "conclusion": "failure", "steps": []}
+                job(steps=[], id=offset + i + 1)
                 for i in range(length)]}
         report = m.inspect("org/repo", 42, SHA, fetch=fetch)
         self.assertEqual(report["job_count"], 101)
