@@ -353,7 +353,7 @@ public final class OresMain {
         if (strictStandaloneAtto && !filename.endsWith(".atto")) {
             throw new UsageException("--strict-atto-standalone requires .atto source");
         }
-        String directOresSource = isGuestSourceFile(filename) ? readBoundedOresSource(path) : null;
+        String directOresSource = !strictStandaloneAtto && isGuestSourceFile(filename) ? readBoundedOresSource(path) : null;
         if (directOresSource != null && !strictStandaloneAtto) {
             formatSyntaxWarnings(path, directOresSource).forEach(System.err::println);
             formatSelectReturnWarnings(path, directOresSource).forEach(System.err::println);

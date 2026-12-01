@@ -165,10 +165,9 @@ public final class LinkedProgramRunner {
         LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
         // The v2 legacy manifest is an explicit closed scalar namespace
         // profile. Use the same compiler and policy-controlled runner below.
-        PackageLayout pinnedLayout= PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
-        if (strictStandaloneAtto && pinnedLayout != null) {
-            throw new IllegalArgumentException("ATTO_STRICT_STANDALONE: pinned package graphs require a separate profile");
-        }
+        if (strictStandaloneAtto) PinnedNamespaceFilePlan.rejectForStrictStandalone(entryFile);
+        PackageLayout pinnedLayout = strictStandaloneAtto ? null
+                : PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
         if (pinnedLayout == null) {
             OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
             projectConfig.requireStdJavaBackend();
@@ -356,10 +355,9 @@ public final class LinkedProgramRunner {
         LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
         // The v2 legacy manifest is an explicit closed scalar namespace
         // profile. Use the same compiler and policy-controlled runner below.
-        PackageLayout pinnedLayout= PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
-        if (strictStandaloneAtto && pinnedLayout != null) {
-            throw new IllegalArgumentException("ATTO_STRICT_STANDALONE: pinned package graphs require a separate profile");
-        }
+        if (strictStandaloneAtto) PinnedNamespaceFilePlan.rejectForStrictStandalone(entryFile);
+        PackageLayout pinnedLayout = strictStandaloneAtto ? null
+                : PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
         if (pinnedLayout == null) {
             OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
             projectConfig.requireStdJavaBackend();
