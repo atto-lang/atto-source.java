@@ -39,7 +39,10 @@ final class SchedulerSuspensionReasonTest {
             assertEquals(1, scheduler.pendingWaitAttempts(FUTURE_WAIT));
             assertEquals(0, scheduler.readyWaitFastPaths(FUTURE_WAIT));
             assertFalse(result.isDone());
-            pending.complete(42);
+            assertThrows(UnsupportedOperationException.class, () -> pending.complete(42),
+                    "public completion must not acquire producer authority");
+            assertFalse(pending.isDone());
+            assertTrue(pending.completeFromRuntime(42));
             queue.remove().run();
             assertEquals(42, result.join());
 
