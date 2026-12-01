@@ -1768,6 +1768,7 @@ public final class OresEvalRootNode extends RootNode {
             private final boolean blockAllowsValueReturn;
             private final List<?> arguments;
             private final TaskLaunchAuthority taskLaunchAuthority;
+            private final GeneratorRuntime.ScheduledEmitter<Object> generatorEmitter;
             private Env initialBlockEnv;
             private CountedGuestPlan countedGuestPlan;
             /** Independent Task launch authority is one-shot even if a scheduler mis-dispatches it. */
@@ -1829,6 +1830,14 @@ public final class OresEvalRootNode extends RootNode {
             private SourceTask(
                     Ast.FunctionDecl function,
                     List<?> arguments) {
+                this(function, arguments, null);
+            }
+
+            private SourceTask(
+                    Ast.FunctionDecl function,
+                    List<?> arguments,
+                    GeneratorRuntime.ScheduledEmitter<Object> generatorEmitter) {
+                this.generatorEmitter = generatorEmitter;
                 this.function = Objects.requireNonNull(function, "function");
                 this.method = null;
                 this.receiver = null;
@@ -1843,6 +1852,7 @@ public final class OresEvalRootNode extends RootNode {
                     OresObject receiver,
                     List<?> arguments) {
                 this.function = null;
+                this.generatorEmitter = null;
                 this.method = Objects.requireNonNull(method, "method");
                 this.receiver = receiver;
                 this.blockBody = null;
@@ -1858,6 +1868,7 @@ public final class OresEvalRootNode extends RootNode {
                 this.function = null;
                 this.method = null;
                 this.receiver = null;
+                this.generatorEmitter = null;
                 this.blockBody = List.copyOf(
                         Objects.requireNonNull(blockBody, "blockBody"));
                 this.blockAllowsValueReturn = blockAllowsValueReturn;
@@ -2064,6 +2075,7 @@ public final class OresEvalRootNode extends RootNode {
 
             private void noteCancelledCleanupFailure(Throwable failed) {
                 if (failed == cancellationCause) return;
+                if (generatorEmitter != null) generatorEmitter.cleanupFailed(failed);
                 if (fatalCleanupFailure == null && (failed instanceof Error
                         || failed instanceof dev.oreslang.runtime.UntrappableTaskFailure
                         || failed instanceof java.util.concurrent.RejectedExecutionException)) {
@@ -2210,6 +2222,21 @@ public final class OresEvalRootNode extends RootNode {
             private void finishSourceFlow(
                     SourceTask task,
                     SourceFlow flow) {
+                if (generatorEmitter != null) {
+                    switch (flow.kind()) {
+                        case NORMAL -> done(null);
+                        case RETURN -> {
+                            if (flow.value() != null) {
+                                throw new IllegalStateException("generator cannot return a value");
+                            }
+                            done(null);
+                        }
+                        case THROW -> throw sourceFailure(flow.failure());
+                        case BREAK, CONTINUE -> throw new IllegalStateException(
+                                "loop control crossed a generator boundary");
+                    }
+                    return;
+                }
                 if (blockBody != null) {
                     switch (flow.kind()) {
                         case NORMAL -> done(null);
@@ -2906,6 +2933,7 @@ public final class OresEvalRootNode extends RootNode {
         private boolean statementContainsPotentialSuspension(
                 Ast.Stmt stmt,
                 Set<Object> seen) {
+            if (stmt instanceof Ast.YieldStmt) return true;
             if (stmt instanceof Ast.SelectStmt select) {
                 return select.mode() != Ast.WaitMode.IMMEDIATE
                         || select.arms().stream()
@@ -3554,6 +3582,24 @@ public final class OresEvalRootNode extends RootNode {
                 ArrayDeque<RegisteredDefer> defers,
                 SourceFlowCont continuation) {
             try {
+                if (stmt instanceof Ast.YieldStmt yielded) {
+                    if (task.generatorEmitter == null) {
+                        throw new IllegalStateException("yield executed outside a generator activation");
+                    }
+                    if (env.hasLiveMutexGuards()) {
+                        throw new IllegalStateException("cannot yield while holding a live MutexGuard");
+                    }
+                    evalSuspendableExpr(task, yielded.value(), env, (owner, value, failure) -> {
+                        if (failure != null) {
+                            continuation.accept(owner, SourceFlow.throwing(failure));
+                        } else if (yielded.delegated()) {
+                            runGeneratorDelegate(owner, value, env, continuation);
+                        } else {
+                            suspendGeneratorYield(owner, value, continuation);
+                        }
+                    });
+                    return;
+                }
                 if (stmt instanceof Ast.UsingBorrowStmt) {
                     throw new IllegalStateException(
                             "using request.borrow() as view is not executable without checked loan cleanup");
@@ -4788,6 +4834,61 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 return closing;
             }
+        }
+
+        private void suspendGeneratorYield(
+                SourceTask task, Object value, SourceFlowCont continuation) {
+            final OresFuture<Void> demand;
+            try {
+                context.schedulerSafepoint();
+                demand = task.generatorEmitter.yield(detachAsyncValue(value, new IdentityHashMap<>()));
+            } catch (RuntimeException | Error failure) {
+                continuation.accept(task, SourceFlow.throwing(failure));
+                return;
+            }
+            task.suspend(demand, (owner, ignored, failure) -> continuation.accept(owner,
+                    failure == null ? SourceFlow.normal() : SourceFlow.throwing(failure)));
+        }
+
+        private void runGeneratorDelegate(
+                SourceTask task, Object value, Env env, SourceFlowCont continuation) {
+            final GeneratorRuntime.AsyncGenerator<?> generator;
+            try {
+                generator = sourceAsyncGenerator(value, env);
+            } catch (RuntimeException | Error failure) {
+                continuation.accept(task, SourceFlow.throwing(failure));
+                return;
+            }
+            SourceOwnedClose closer = new SourceOwnedClose(
+                    (java.util.function.Supplier<OresFuture<Void>>) generator::closeAsync);
+            SourceCleanupFrame registered = task.registerSourceCleanup(
+                    (owner, completed) -> finishAsyncForOf(owner, closer, SourceFlow.normal(), completed));
+            pullGeneratorDelegate(task, generator, closer, (owner, flow) -> {
+                owner.disarmSourceCleanup(registered);
+                continuation.accept(owner, flow);
+            });
+        }
+
+        private void pullGeneratorDelegate(SourceTask task, GeneratorRuntime.AsyncGenerator<?> generator,
+                SourceOwnedClose closer, SourceFlowCont continuation) {
+            task.suspend(generator.nextStep(), (owner, value, failure) -> {
+                if (failure != null) {
+                    finishAsyncForOf(owner, closer, SourceFlow.throwing(failure), continuation);
+                    return;
+                }
+                GeneratorRuntime.Step<?> step = (GeneratorRuntime.Step<?>) value;
+                if (step.done()) {
+                    finishAsyncForOf(owner, closer, SourceFlow.normal(), continuation);
+                    return;
+                }
+                suspendGeneratorYield(owner, step.value(), (resumed, flow) -> {
+                    if (flow.kind() == SourceFlowKind.NORMAL) {
+                        pullGeneratorDelegate(resumed, generator, closer, continuation);
+                    } else {
+                        finishAsyncForOf(resumed, closer, flow, continuation);
+                    }
+                });
+            });
         }
 
         private void runAsyncForOf(SourceTask task, Object value, Env env,
@@ -7590,6 +7691,32 @@ public final class OresEvalRootNode extends RootNode {
             return owner.instantiate(klass, args, externalConstruction);
         }
 
+        private GeneratorRuntime.AsyncGenerator<Object> scheduledSourceGenerator(
+                Ast.FunctionDecl function, List<?> arguments) {
+            ActorRuntime actorRuntime = ActorRuntime.currentActorRuntime();
+            var actorId = ActorRuntime.currentActorId();
+            var actorGeneration = ActorRuntime.currentActorGeneration();
+            OresScheduler current = OresScheduler.current();
+            OresScheduler scheduler = current != null ? current : context.vm().rootScheduler();
+            var creatorContext = dev.oreslang.runtime.TaskContext.current();
+            int logicalQuota = dev.oreslang.runtime.LogicalStackQuota.heapCallQuota();
+            int logicalDepth = dev.oreslang.runtime.LogicalStackQuota.chargeHeapCall();
+            return GeneratorRuntime.scheduledGenerator(emitter -> {
+                if (actorRuntime != ActorRuntime.currentActorRuntime()
+                        || !actorId.equals(ActorRuntime.currentActorId())
+                        || !actorGeneration.equals(ActorRuntime.currentActorGeneration())) {
+                    throw new SecurityException("async generator requires its creating execution domain");
+                }
+                SourceTask task = new SourceTask(function, arguments, emitter);
+                task.taskContext = creatorContext;
+                task.logicalQuota = logicalQuota;
+                task.logicalDepth = logicalDepth;
+                return actorRuntime == null
+                        ? scheduler.startTracked(task)
+                        : actorRuntime.startTrackedActorTask(task);
+            });
+        }
+
         private Object callFunctionRaw(Ast.FunctionDecl fn, List<Object> args) {
             if (fn.name().equals("init")) {
                 throw new IllegalStateException(
@@ -7607,6 +7734,10 @@ public final class OresEvalRootNode extends RootNode {
                 List<?> captured = asyncGeneratorProtocol
                         ? detachAsyncArguments(normalized, fn.parameters())
                         : List.copyOf(normalized);
+                if (asyncGeneratorProtocol
+                        && ActorRuntime.currentActorKind() != ActorRuntime.ActorKind.UNTRUSTED) {
+                    return scheduledSourceGenerator(fn, captured);
+                }
                 GeneratorRuntime.Producer<Object> producer = emitter -> {
                     GeneratorRuntime.Emitter<Object> boundaryEmitter = asyncGeneratorProtocol
                             ? value -> emitter.emit(detachAsyncValue(value, new IdentityHashMap<>()))
