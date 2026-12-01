@@ -10,10 +10,12 @@ trap 'rm -rf -- "$work"' EXIT
 # Rewrite exactly the fixture's nineteen statement introducers, not its
 # predicates, transition table, assertion order or return values.
 test "$(grep -Ec '^[[:space:]]*if ' "$fixture")" -eq 19
-sed -E 's/\<int\>/i32/g; s/^([[:space:]]*)if /\1do if /' "$fixture" > "$work/guest.atto"
+# Strict equality requires identical declared widths; unsuffixed numeric
+# literals are int. Introduce typed local constants for equality operands.
+sed -E 's/\<int\>/i32/g; s/^([[:space:]]*)if /\1do if /; s/ eq ([0-3])\>/ eq k\1/g; /pub fnc lifecycle_.*\{$/a\  const i32 k0 = 0; const i32 k1 = 1; const i32 k2 = 2; const i32 k3 = 3;' "$fixture" > "$work/guest.atto"
 test "$(grep -Ec '^[[:space:]]*do if ' "$work/guest.atto")" -eq 19
 test "$(grep -Ec '^[[:space:]]*if ' "$work/guest.atto" || true)" -eq 0
-printf '\npub fnc main(): i32 {\n  do if lifecycle_fixture() neq 42 then return 100; fi\n' >> "$work/guest.atto"
+printf '\npub fnc main(): i32 {\n  const i32 k0 = 0; const i32 k2 = 2; const i32 k3 = 3; const i32 k42 = 42;\n  do if lifecycle_fixture() neq k42 then return 100; fi\n' >> "$work/guest.atto"
 count=0
 for state in -1 0 1 2 3 4; do
   for event in -1 0 1 2 3 4; do
@@ -23,7 +25,7 @@ for state in -1 0 1 2 3 4; do
       1:3|2:2|2:3) expected=3;;
     esac
     count=$((count+1))
-    printf '  do if lifecycle_transition(%s, %s) neq %s then return %s; fi\n' "$state" "$event" "$expected" "$count" >> "$work/guest.atto"
+    printf '  do if lifecycle_transition(%s, %s) neq k%s then return %s; fi\n' "$state" "$event" "$expected" "$count" >> "$work/guest.atto"
   done
 done
 printf '  return 42;\n}\n' >> "$work/guest.atto"
