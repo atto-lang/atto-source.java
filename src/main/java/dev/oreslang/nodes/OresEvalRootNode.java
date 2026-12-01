@@ -2158,17 +2158,25 @@ public final class OresEvalRootNode extends RootNode {
                     // and implicit cooperation stays disabled pending quota
                     // continuity and revocation conformance.
                     boolean checkDue = cooperationQuantum.completedBackedgeNeedsCheck();
-                    if (untrusted || checkDue) {
+                    // A poll can latch a request while a guard forbids yielding.
+                    // Service it at the first subsequent safe committed backedge,
+                    // even off the 128-edge poll cadence. No extra clock sample.
+                    boolean deferredDue = !untrusted
+                            && cooperationQuantum.hasPendingHandoff()
+                            && !guardEnv.hasLiveMutexGuards();
+                    if (untrusted || checkDue || deferredDue) {
                         context.schedulerSafepoint();
-                        // The watchdog is advisory. It cannot interrupt a live
-                        // MutexGuard or hand off without a saved continuation.
-                        if (!untrusted && checkDue
-                                && !guardEnv.hasLiveMutexGuards()
-                                && cooperationQuantum.shouldCooperateAtCheck(
-                                        context.watchdogPreemptionRequested())) {
-                            context.recordSourceLoopCooperate();
-                            cooperate(next);
-                            return;
+                        // Poll under a guard only to record debt; the guard
+                        // still prohibits publishing the actual handoff.
+                        if (!untrusted) {
+                            boolean requested = deferredDue || (checkDue
+                                    && cooperationQuantum.shouldCooperateAtCheck(
+                                            context.watchdogPreemptionRequested()));
+                            if (requested && !guardEnv.hasLiveMutexGuards()) {
+                                context.recordSourceLoopCooperate();
+                                cooperate(next);
+                                return;
+                            }
                         }
                     }
                     next.accept(this, null, null);
