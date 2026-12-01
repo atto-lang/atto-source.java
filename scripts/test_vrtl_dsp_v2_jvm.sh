@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+profile="${1:-immutable}"
+case "$profile" in
+  canonical) fixture=tests/vrtl-dsp-v2/moving_average_const_set.atto; blob=82383c52ee509a95df805c33d498d3dc2f4b6a7c ;;
+  immutable) fixture=tests/vrtl-dsp-v2/moving_average.atto; blob=b1f809623e4528d4ae74c43dcd365b2e8ccac244 ;;
+  *) echo "Unknown fixture profile" >&2; exit 1 ;;
+esac
+test "$(git hash-object "$fixture")" = "$blob"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 cpfile=target/conformance-classpath.txt
@@ -18,12 +25,12 @@ run_guest() {
   fi
   test ! -s "$work/$name.stdout"
   test ! -s "$work/$name.stderr"
-  echo "VRTL_JVM_POLICY name=$name exit=42"
+  echo "VRTL_JVM_DSP profile=$profile name=$name exit=42"
 }
-cat tests/vrtl-dsp-v2/moving_average.atto > "$work/fixture.atto"
+cat "$fixture" > "$work/fixture.atto"
 printf '\npub fnc main(): int { return vrtl_dsp_fixture(); }\n' >> "$work/fixture.atto"
 run_guest fixture
-cat tests/vrtl-dsp-v2/moving_average.atto > "$work/matrix.atto"
+cat "$fixture" > "$work/matrix.atto"
 printf '\npub fnc main(): int {\n' >> "$work/matrix.atto"
 count=0
 for c in 1 2 3 7 127 32768 65535 65536; do
@@ -36,7 +43,11 @@ for c in 1 2 3 7 127 32768 65535 65536; do
   done
  done
 done
+for c in -1 0 65537 9223372036854775807; do
+  printf 'if vrtl_dsp_average(0,%s) neq -9223372036854775807 then return 1; fi\n' "$c" >> "$work/matrix.atto"
+  count=$((count+1))
+done
 printf 'return 42; }\n' >> "$work/matrix.atto"
-test "$count" = 104
+test "$count" = 108
 run_guest matrix
-echo "VRTL_JVM_DSP_V2 independent_cases=$count"
+echo "VRTL_JVM_DSP profile=$profile independent_cases=$count"
