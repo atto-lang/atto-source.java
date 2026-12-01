@@ -1,0 +1,86 @@
+define actor SharedWorker as
+  receive(ActorMail<int> mail): void {
+    val int answer = mail.value * 2;
+    await process.sleep_async(15);
+    stdio.println("shared-resumed");
+    self.send(answer);
+    self.end();
+    return;
+  }
+end
+
+define isoactor IsolatedWorker as
+  receive(ActorMail<int> mail): void {
+    val int answer = mail.value + 1;
+    await process.sleep_async(15);
+    stdio.println("isolated-resumed");
+    self.send(answer);
+    self.end();
+    return;
+  }
+end
+
+define untrusted actor SandboxedWorker as
+  receive(ActorMail<int> mail): void {
+    self.send(mail.value + 1);
+    self.end();
+    return;
+  }
+end
+
+async fnc echo(NioConnection socket): int {
+  stdio.println("reader-armed");
+  val request = await socket.read_bytes_async(1);
+  val int length = request.size;
+  stdio.println("reader-resumed");
+  await socket.write_bytes_async(request);
+  await socket.close_async();
+  return length;
+}
+
+async fnc ticker(Channel<int> output): int {
+  val int first = 19;
+  await process.sleep_async(40);
+  stdio.println("timer-resumed");
+  output << first;
+  writech output, 23;
+  output << 7;
+  return 8;
+}
+
+pub suspends fnc main(): void {
+  val listener = await network.listen_async("127.0.0.1", __TEST_PORT__);
+  stdio.println(await listener.local_port_async());
+  task scope {
+    val socket = await listener.accept_async();
+    val Future<int> reading = echo(socket);
+    val Channel<int> results = Channel.new<int>(0);
+    val Future<int> ticking = ticker(results);
+    val shared = spawn SharedWorker();
+    val isolated = spawn IsolatedWorker();
+    val sandboxed = spawn SandboxedWorker();
+    await shared.get_ready();
+    await isolated.get_ready();
+    await sandboxed.get_ready();
+    shared.send(5);
+    isolated.send(19);
+    sandboxed.send(29);
+    results >> val first;
+    val int second = readch results;
+    val third << results;
+    val int timer = await ticking;
+    val shared_reply = (await shared.outputs.next()).value.unwrap();
+    val isolated_reply = (await isolated.outputs.next()).value.unwrap();
+    val sandboxed_reply = (await sandboxed.outputs.next()).value.unwrap();
+    val int a = shared_reply.value;
+    val int b = isolated_reply.value;
+    val int c = sandboxed_reply.value;
+    await shared.get_done();
+    await isolated.get_done();
+    await sandboxed.get_done();
+    stdio.println("progress:", first, "|", second, "|", third, "|", timer, "|", a, "|", b, "|", c);
+    stdio.println("done:", await reading);
+  }
+  await listener.close_async();
+  return;
+}
