@@ -1749,7 +1749,7 @@ public final class OresEvalRootNode extends RootNode {
             // The reduction counter and clock belong to the heap-owned
             // task, never to the carrier thread or a per-resume stack.
             private final SourceCooperationQuantum cooperationQuantum =
-                    new SourceCooperationQuantum();
+                    context.newSourceCooperationQuantum();
 
             private SourceValueCont pendingLoopContinuation;
             private Env pendingLoopGuardEnv;
