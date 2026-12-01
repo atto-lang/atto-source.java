@@ -31,8 +31,12 @@ final class PhaseLockedIntervalScheduleTest {
                 () -> PhaseLockedIntervalSchedule.next(1, Long.MAX_VALUE, 0));
         assertThrows(ArithmeticException.class,
                 () -> PhaseLockedIntervalSchedule.next(Long.MAX_VALUE, 1, 0));
-        assertEquals(new PhaseLockedIntervalSchedule.Release(Long.MAX_VALUE, 0, Long.MAX_VALUE - 1),
-                PhaseLockedIntervalSchedule.next(1, 0, Long.MAX_VALUE));
+        assertThrows(ArithmeticException.class,
+                () -> PhaseLockedIntervalSchedule.next(1, 0, Long.MAX_VALUE));
+        assertThrows(ArithmeticException.class,
+                () -> PhaseLockedIntervalSchedule.next(1, Long.MAX_VALUE - 1, Long.MAX_VALUE - 1));
+        assertEquals(new PhaseLockedIntervalSchedule.Release(Long.MAX_VALUE - 1, 0, Long.MAX_VALUE - 2),
+                PhaseLockedIntervalSchedule.next(1, 0, Long.MAX_VALUE - 1));
     }
 
     @Test
