@@ -350,7 +350,8 @@ public final class OresScheduler implements AutoCloseable {
         return readyWaitFastPaths.get(Objects.requireNonNull(reason).id());
     }
 
-    /** Successful RUNNING-to-WAITING transition for runnable cooperate handoffs. */
+    /** Admitted epoch with no scheduler payload at physical lease release.
+     * Not a producer-settlement observation or a complete timing receipt. */
     public long pendingAtLeaseRelease(SuspensionReason reason) {
         return pendingAtLeaseRelease.get(Objects.requireNonNull(reason).id());
     }
@@ -360,6 +361,7 @@ public final class OresScheduler implements AutoCloseable {
         return publishedAtLeaseRelease.get(Objects.requireNonNull(reason).id());
     }
 
+    /** Successful RUNNING-to-WAITING transition for runnable cooperate handoffs. */
     public long admittedCooperativeYields() {
         return admittedCooperativeYields.get();
     }
@@ -1324,7 +1326,10 @@ public final class OresScheduler implements AutoCloseable {
                 // Classify relative to scheduler payload publication, not the
                 // producer Future's earlier settlement CAS. Revoked epochs
                 // have no observation; neither counter is a duration receipt.
-                if (activeWaitEpoch != 0 && phase.get() == WAITING) {
+                if (activeWaitEpoch != 0 && phase.get() == WAITING
+                        && (!(task instanceof CleanupAwareTask<?>)
+                            || completion.deferredCancellationCause() == null
+                            || cleanupCancellationInjected.get())) {
                     if (pendingResume.get() == null)
                         pendingAtLeaseRelease.incrementAndGet(activeWaitReason.id());
                     else publishedAtLeaseRelease.incrementAndGet(activeWaitReason.id());
@@ -1463,7 +1468,8 @@ public final class OresScheduler implements AutoCloseable {
 
             try {
                 // Settled futures need no dependency edge and cannot take
-                // part in a *pending* cycle. Keep their fast path lock-free.
+                // part in a *pending* cycle. Skip the VM-wide graph lock;
+                // payload and release still use the per-task publication gate.
                 Object alreadyTerminal = awaited.runtimeTerminalStateOrNull();
                 if (alreadyTerminal != null) {
                     readyWaitFastPaths.incrementAndGet(reason.id());
@@ -1555,19 +1561,23 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         private void deliverAwaitCompletion(long epoch, Object value, Throwable failure) {
+            // Throwable.getCause() can be overridden by host code. Normalize
+            // before acquiring the publication gate, then authenticate the epoch
+            // inside it. No user-controlled exception traversal under the gate.
+            Throwable normalized = failure == null ? null : OresFuture.unwrap(failure);
             boolean duplicate;
             synchronized (pendingResume) {
                 if (epoch != activeWaitEpoch || phase.get() != WAITING
                         || (task instanceof CleanupAwareTask<?>
                             && completion.deferredCancellationCause() != null
                             && !cleanupCancellationInjected.get())) return;
-                Resume resume = Resume.completed(
-                        value, failure == null ? null : OresFuture.unwrap(failure));
+                Resume resume = Resume.completed(value, normalized);
                 duplicate = !pendingResume.compareAndSet(null, resume);
                 // No newer epoch can install a graph edge while this gate is held.
                 if (!duplicate) removeAwaitDependency(this);
             }
             // No arbitrary Future callbacks, failure handling or dispatch under the gate.
+            // Reject repeated payload publication without failing a newer epoch.
             if (duplicate) return;
             scheduleReadyResume(epoch);
         }
