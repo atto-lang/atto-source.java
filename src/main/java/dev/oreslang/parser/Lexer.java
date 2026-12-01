@@ -331,6 +331,16 @@ public final class Lexer {
         // literals and exponents. Never normalize malformed input in the
         // parser or let other grammar productions admit it accidentally.
         decimalDigits("integer");
+        int suffixEnd = current;
+        while (suffixEnd < source.length() && isIdentPart(source.codePointAt(suffixEnd))) {
+            suffixEnd += Character.charCount(source.codePointAt(suffixEnd));
+        }
+        if (suffixEnd != current && suffixEnd - current <= 3
+                && dev.oreslang.runtime.OresDuration.nanosPerUnit(source.substring(current, suffixEnd)) != 0) {
+            while (current < suffixEnd) advance();
+            add(DURATION);
+            return;
+        }
         boolean floating = false;
         if (peek() == '.' && isDigit(peekNext())) {
             floating = true;

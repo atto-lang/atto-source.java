@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Immutable compiler-issued call plans indexed by exact Program and CallExpr
@@ -114,7 +115,9 @@ public final class CheckedDispatchPlansV1 {
     }
 
     private static final ReferenceQueue<Ast.Program> CLEARED_PROGRAMS = new ReferenceQueue<>();
-    private static final Map<ProgramKey, Map<Ast.CallExpr, Plan>> BY_PROGRAM = new HashMap<>();
+    private record Snapshot(Map<Ast.CallExpr, Plan> dispatch, Set<Ast.CallExpr> timerSleeps) { }
+    private static final Snapshot EMPTY = new Snapshot(Map.of(), Set.of());
+    private static final Map<ProgramKey, Snapshot> BY_PROGRAM = new HashMap<>();
 
     private static final class ProgramKey extends WeakReference<Ast.Program> {
         private final int hash;
@@ -144,7 +147,12 @@ public final class CheckedDispatchPlansV1 {
      * holds this full program and its identity-indexed checker-local targets.
      * All entries are copied and shape-validated before any publication.
      */
-    public static synchronized void publish(Ast.Program program, Map<Ast.CallExpr, Plan> resolved) {
+    public static void publish(Ast.Program program, Map<Ast.CallExpr, Plan> resolved) {
+        publish(program, resolved, Set.of());
+    }
+
+    public static synchronized void publish(Ast.Program program, Map<Ast.CallExpr, Plan> resolved,
+                                            Set<Ast.CallExpr> timerSleeps) {
         Objects.requireNonNull(program, "checked program");
         Objects.requireNonNull(resolved, "checked call plans");
         IdentityHashMap<Ast.CallExpr, Plan> snapshot = new IdentityHashMap<>();
@@ -155,22 +163,26 @@ public final class CheckedDispatchPlansV1 {
             snapshot.put(call, plan);
         }
         Map<Ast.CallExpr, Plan> immutable = Collections.unmodifiableMap(snapshot);
+        Set<Ast.CallExpr> sleepSites = Collections.newSetFromMap(new IdentityHashMap<>());
+        sleepSites.addAll(timerSleeps);
         expunge();
         ProgramKey key = new ProgramKey(program, CLEARED_PROGRAMS);
-        Map<Ast.CallExpr, Plan> previous = BY_PROGRAM.get(key);
+        Snapshot previous = BY_PROGRAM.get(key);
         if (previous != null) {
-            if (previous.size() != immutable.size()) {
+            if (previous.dispatch().size() != immutable.size()
+                    || previous.timerSleeps().size() != sleepSites.size()
+                    || !previous.timerSleeps().containsAll(sleepSites)) {
                 throw new IllegalStateException("conflicting checked dispatch snapshot for program");
             }
             for (Map.Entry<Ast.CallExpr, Plan> entry : immutable.entrySet()) {
-                Plan old = previous.get(entry.getKey());
+                Plan old = previous.dispatch().get(entry.getKey());
                 if (!entry.getValue().sameTargets(old)) {
                     throw new IllegalStateException(
                             "same program identity acquired changed call targets");
                 }
             }
         } else {
-            BY_PROGRAM.put(key, immutable);
+            BY_PROGRAM.put(key, new Snapshot(immutable, Collections.unmodifiableSet(sleepSites)));
         }
     }
 
@@ -179,8 +191,15 @@ public final class CheckedDispatchPlansV1 {
      * a single code-image-local immutable copy after verifying all link slots.
      */
     public static synchronized Map<Ast.CallExpr, Plan> forProgram(Ast.Program program) {
-        Objects.requireNonNull(program, "program");
+        return snapshot(program).dispatch();
+    }
+
+    public static synchronized Set<Ast.CallExpr> timerSleeps(Ast.Program program) {
+        return snapshot(program).timerSleeps();
+    }
+
+    private static Snapshot snapshot(Ast.Program program) {
         expunge();
-        return BY_PROGRAM.getOrDefault(new ProgramKey(program, null), Map.of());
+        return BY_PROGRAM.getOrDefault(new ProgramKey(program, null), EMPTY);
     }
 }

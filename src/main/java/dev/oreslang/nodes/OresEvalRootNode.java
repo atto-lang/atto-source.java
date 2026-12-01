@@ -27,6 +27,7 @@ import dev.oreslang.runtime.AtomicI64Cell;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
+import dev.oreslang.runtime.OresDuration;
 import dev.oreslang.runtime.ChannelRuntime;
 import dev.oreslang.runtime.CountedTaskSelection;
 import dev.oreslang.runtime.OresKeyedMap;
@@ -298,6 +299,7 @@ public final class OresEvalRootNode extends RootNode {
                 java.util.Collections.synchronizedMap(new IdentityHashMap<>());
         /** Immutable, AST-identity-indexed proof snapshot; no global lock in guest call hot paths. */
         private final Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans;
+        private final Set<Ast.CallExpr> timerSleeps;
 
         private int checkedOptionDepth(Ast.CallExpr call) {
             synchronized (optionDepthCache) {
@@ -420,6 +422,7 @@ public final class OresEvalRootNode extends RootNode {
             indexDeclarations();
             indexCallableSlots();
             this.checkedDispatchPlans = verifyCheckedDispatchPlans();
+            this.timerSleeps = CheckedDispatchPlansV1.timerSleeps(program);
         }
 
         /**
@@ -3124,6 +3127,7 @@ public final class OresEvalRootNode extends RootNode {
                 return expressionContainsPotentialSuspension(named.value(), seen);
             }
             if (expr instanceof Ast.CallExpr call) {
+                if (timerSleeps.contains(call)) return true;
                 for (Ast.Expr argument : call.arguments()) {
                     if (expressionContainsPotentialSuspension(argument, seen)) return true;
                 }
@@ -6829,6 +6833,28 @@ public final class OresEvalRootNode extends RootNode {
             }
             final boolean tail = isTailPositionCall(task.pendingTailReturn, call);
             if (tail) task.pendingTailReturn = null;
+            if (timerSleeps.contains(call)) {
+                evalSuspendableExpr(task, call.arguments().getFirst(), env, (t, value, failure) -> {
+                    if (failure != null) {
+                        continuation.accept(t, null, failure);
+                        return;
+                    }
+                    if (env.hasLiveMutexGuards()) {
+                        continuation.accept(t, null,
+                                new IllegalStateException("cannot sleep while holding a live MutexGuard"));
+                        return;
+                    }
+                    long nanos;
+                    try {
+                        nanos = ((OresDuration) value).schedulerNanos();
+                    } catch (RuntimeException invalidDuration) {
+                        continuation.accept(t, null, invalidDuration);
+                        return;
+                    }
+                    t.suspend(OresScheduler.sleepNanos(context.guestTimers(), nanos), continuation);
+                });
+                return;
+            }
             Ast.CallExpr implicit;
             try {
                 implicit = implicitSelfMethodCall(call, env);
@@ -10619,6 +10645,9 @@ public final class OresEvalRootNode extends RootNode {
                 return applyScopedMapOwnership(runtime, value, env);
             }
             if (expr instanceof Ast.CallExpr call) {
+                if (timerSleeps.contains(call)) {
+                    throw new IllegalStateException("source sleep requires a scheduler continuation");
+                }
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));
             }
@@ -12034,13 +12063,22 @@ public final class OresEvalRootNode extends RootNode {
                     case "monotonic_ns" -> (Invokable) args -> { requireZero(args, "process.monotonic_ns"); return System.nanoTime(); };
                     case "sleep_async" -> (Invokable) args -> {
                         requireOne(args, "process.sleep_async");
-                        long millis = bytesIndex(args.getFirst(), "process.sleep_async milliseconds");
-                        if (millis < 0 || millis > 86_400_000L) {
-                            throw new IllegalArgumentException(
-                                    "process.sleep_async milliseconds must be 0..86400000");
+                        long nanos;
+                        if (args.getFirst() instanceof OresDuration duration) {
+                            nanos = duration.schedulerNanos();
+                        } else {
+                            long millis = bytesIndex(args.getFirst(), "process.sleep_async milliseconds");
+                            if (millis < 0 || millis > 86_400_000L) {
+                                throw new IllegalArgumentException(
+                                        "process.sleep_async milliseconds must be 0..86400000");
+                            }
+                            nanos = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
                         }
-                        return context.guestTimers().sleepNanos(
-                                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis));
+                        if (nanos > java.util.concurrent.TimeUnit.DAYS.toNanos(1)) {
+                            throw new IllegalArgumentException(
+                                    "process.sleep_async duration must be at most one day");
+                        }
+                        return context.guestTimers().sleepNanos(nanos);
                     };
                     case "unique_id" -> (Invokable) args -> { requireZero(args, "process.unique_id"); return java.util.UUID.randomUUID().toString(); };
                     case "unix_ms" -> (Invokable) args -> { requireZero(args, "process.unix_ms"); return System.currentTimeMillis(); };

@@ -116,6 +116,7 @@ public final class OwnershipChecker {
     private final Object unresolvedParkingTarget = new Object();
     // Check-only provenance from the exact expanded/type-checked AST; null for legacy passes.
     private Set<Ast.CallExpr> typedParkingSites;
+    private final Set<Ast.CallExpr> timerSleeps;
     private final Set<Ast.CallExpr> visitedTypedParkingSites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private int mutexCriticalSectionDepth;
     private int loopDepth;
@@ -142,6 +143,7 @@ public final class OwnershipChecker {
         // separate bindings with identical syntax in different scopes.
         this.checkedProgram =
                 java.util.Objects.requireNonNull(program, "ownership program");
+        this.timerSleeps = dev.oreslang.ast.CheckedDispatchPlansV1.timerSleeps(program);
         this.taskCheckEpoch = Ast.CheckedTaskCaptures.newCheckEpoch();
         // Rechecking an existing immutable Program immediately invalidates
         // older executable Task proofs. A failed check must fail closed.
@@ -3048,6 +3050,12 @@ public final class OwnershipChecker {
     }
 
     private ValueInfo checkCall(Ast.CallExpr call, Scope scope) {
+        if (timerSleeps.contains(call)) {
+            ValueInfo delay = checkExpr(call.arguments().getFirst(), scope, false);
+            rejectRetainedOperandLoan(delay, "cannot sleep on a borrowed duration");
+            checkSuspensionBorrows(scope, "sleep");
+            return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+        }
         if (DirectNamedCallV1.hasNamed(call)) {
             var dispatch = dev.oreslang.ast.CheckedDispatchPlansV1.forProgram(checkedProgram).get(call);
             if (dispatch == null || dispatch.argumentBinding() == null
@@ -7063,7 +7071,7 @@ public final class OwnershipChecker {
                     "f32", "f64", "float", "decimal",
                     "complex64", "complex128", "complex",
                     "bool", "Bool", "string", "String",
-                    "Symbol", "$builtin$Symbol",
+                    "Symbol", "$builtin$Symbol", dev.oreslang.runtime.OresDuration.TYPE_NAME,
                     "ActorId", "ActorKind",
                     "OptionUnwrapError" -> true;
             default -> false;
@@ -8051,6 +8059,8 @@ public final class OwnershipChecker {
                     "bool","Bool","string","String","void",
                     "SelectCase","SelectSet","OptionUnwrapError"
                     -> type.arguments().isEmpty();
+            case dev.oreslang.runtime.OresDuration.TYPE_NAME, "core.time.Duration" ->
+                    type.arguments().isEmpty() && !interfaces.containsKey(type.name());
             case "SharedMutex", "Channel" -> type.arguments().size() == 1;
             case "ActorRef" -> isVerifiedActorReference(type);
             case "Option" -> CoreTypeRegistry.coreSumCarrier("Option", type.arguments().size())
@@ -8153,6 +8163,9 @@ public final class OwnershipChecker {
     }
 
     private Ast.TypeRef inferLiteralType(Object value) {
+        if (value instanceof dev.oreslang.runtime.OresDuration) {
+            return Ast.TypeRef.simple(dev.oreslang.runtime.OresDuration.TYPE_NAME);
+        }
         if (value instanceof Boolean) return Ast.TypeRef.simple("bool");
         if (value instanceof Long) return Ast.TypeRef.simple("int");
         if (value instanceof Double) return Ast.TypeRef.simple("float");

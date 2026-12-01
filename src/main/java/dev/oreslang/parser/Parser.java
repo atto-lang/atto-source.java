@@ -10614,24 +10614,23 @@ public final class Parser {
         if (canonicalAttoSource && match(IF, IFNOT, UNLESS)) return parseValueIf(previous().type());
         // Typed value `switch<T> subject over ... end` is the same checked value match.
         if (check(SWITCH) && checkNext(LT)) { advance(); return parseValueMatch(); }
-        if (match(INT)) {
-            Token number = previous();
-            long value = parseSignedI64(number);
-            // Duration literal `100ms` / `2s` / `1min`: integer milliseconds.
-            if (check(IDENT) && adjacent(number, peek())) {
-                String unit = peek().lexeme();
-                long scale = switch (unit) { case "ms" -> 1L; case "s" -> 1000L; case "min" -> 60_000L; default -> 0L; };
-                if (scale != 0) {
-                    advance();
-                    try {
-                        return new Ast.LiteralExpr(Math.multiplyExact(value, scale));
-                    } catch (ArithmeticException overflow) {
-                        throw error(previous(), "duration literal overflows signed 64-bit milliseconds");
-                    }
+        if (match(DURATION)) {
+            Token token = previous();
+            String text = token.lexeme();
+            int suffix = text.length();
+            while (Character.isLetter(text.charAt(suffix - 1))) suffix--;
+            long scale = dev.oreslang.runtime.OresDuration.nanosPerUnit(text.substring(suffix));
+            try {
+                long value = Long.parseUnsignedLong(text.substring(0, suffix).replace("_", ""));
+                if (Long.compareUnsigned(value, Long.divideUnsigned(-1L, scale)) <= 0) {
+                    return new Ast.LiteralExpr(new dev.oreslang.runtime.OresDuration(value * scale));
                 }
+            } catch (NumberFormatException overflow) {
+                // The lexer has already checked the decimal syntax and separators.
             }
-            return new Ast.LiteralExpr(value);
+            throw error(token, "E_DURATION_RANGE: duration literal exceeds unsigned 64-bit nanoseconds");
         }
+        if (match(INT)) return new Ast.LiteralExpr(parseSignedI64(previous()));
         if (match(FLOAT)) return new Ast.LiteralExpr(Double.parseDouble(previous().lexeme().replace("_", "")));
         if (match(IMAG)) {
             String raw = previous().lexeme().substring(0, previous().lexeme().length() - 1).replace("_", "");

@@ -8,6 +8,7 @@ import dev.oreslang.ast.CallableSelector;
 import dev.oreslang.ast.CheckedDispatchPlansV1;
 import dev.oreslang.compiler.AotDispatchPlannerV1;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.runtime.OresDuration;
 import dev.oreslang.types.Types.Function;
 import dev.oreslang.types.Types.DiscardFunction;
 import dev.oreslang.types.Types.Borrow;
@@ -165,6 +166,9 @@ public final class TypeChecker {
     private boolean canonicalStdoutCheckOnly;
     private boolean canonicalStdoutWildcardImport;
     private final Set<Ast.CallExpr> canonicalStdoutSites = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private static final Type DURATION_TYPE = new Named(OresDuration.TYPE_NAME, List.of());
+    private final Set<Ast.CallExpr> timerSleeps = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Ast.CallExpr> explicitTimerAwaits = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private int loopDepth;
     private boolean inDiscardingSelectArm;
     private final List<String> warnings = new ArrayList<>();
@@ -487,7 +491,7 @@ public final class TypeChecker {
             OwnershipChecker.checkCanonicalStdoutOnly(program, checker.shortInferredTypeNames,
                     checker.canonicalStdoutSites);
         } else {
-            CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+            CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans, checker.timerSleeps);
         }
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
@@ -961,7 +965,7 @@ public final class TypeChecker {
         checker.validateDeclaredEffects(program);
         checker.validateSerializableClasses();
         checker.validate(program);
-        CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+        CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans, checker.timerSleeps);
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
 
@@ -4315,6 +4319,7 @@ public final class TypeChecker {
             Object value = literal.value();
             if (value == null) throw new IllegalArgumentException("standalone null values are forbidden; use Option<T>");
             if (value instanceof Long) return Primitive.INT;
+            if (value instanceof OresDuration) return DURATION_TYPE;
             if (value instanceof Double) return Primitive.FLOAT;
             if (value instanceof Boolean) return Primitive.BOOL;
             if (value instanceof String s) return new StringLiteral(s);
@@ -5247,6 +5252,25 @@ public final class TypeChecker {
                                 new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
                                 call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
                         env, generics, self);
+            }
+            String timer = builtinTimerCall(call, env);
+            if (timer != null) {
+                requireSuspendableCall(true, "timer '" + timer + "'");
+                if (checkingCriticalBody) throw new IllegalArgumentException("cannot sleep inside critical");
+                if (timer.equals("sleep") && !explicitTimerAwaits.contains(call)) {
+                    throw new IllegalArgumentException("sleep(Duration) requires await");
+                }
+                if (call.typeArgumentsPresent() || call.arguments().size() != 1
+                        || call.arguments().getFirst() instanceof Ast.SpreadExpr
+                        || call.arguments().getFirst() instanceof Ast.NamedArgExpr) {
+                    throw new IllegalArgumentException(timer + " expects one Duration argument");
+                }
+                Type delay = typeOf(call.arguments().getFirst(), env, generics, self);
+                if (!DURATION_TYPE.equals(delay)) {
+                    throw new IllegalArgumentException(timer + " expects one Duration argument");
+                }
+                timerSleeps.add(call);
+                return Primitive.VOID;
             }
             // A lexical value shadows all method overloads. A non-callable
             // shadow is an error, not a reason to search another namespace.
@@ -6854,8 +6878,8 @@ public final class TypeChecker {
             }
             if (member.receiver() instanceof Ast.NameExpr sleepName && sleepName.name().equals("process")
                     && env.lookup("process") == null && member.member().equals("sleep_async")) {
-                // Nonblocking timer: suspends the caller, never a scheduler thread.
-                return new Function(List.of(Primitive.INT), new Named("Future", List.of(Primitive.VOID)));
+                return new Function(List.of(Types.unionOf(List.of(Primitive.INT, DURATION_TYPE))),
+                        new Named("Future", List.of(Primitive.VOID)));
             }
             if (member.receiver() instanceof Ast.NameExpr clockName && clockName.name().equals("process")
                     && env.lookup("process") == null
@@ -7563,6 +7587,9 @@ public final class TypeChecker {
             if (awaited.coreAdapter() && env.lookup("std") != null) {
                 throw new IllegalArgumentException(
                         "std.await core adapter cannot resolve through a shadowed 'std' binding");
+            }
+            if (!awaited.coreAdapter() && awaited.expression() instanceof Ast.CallExpr call) {
+                explicitTimerAwaits.add(call);
             }
             Type awaitedType = typeOf(awaited.expression(), env, generics, self);
             if (awaited.coreAdapter()
@@ -8376,12 +8403,32 @@ public final class TypeChecker {
     }
 
     private boolean canonicalStdoutRoot(String name, Env env) {
-        return env.lookup(name) == null && !canonicalStdoutWildcardImport
+        return !canonicalStdoutWildcardImport && unshadowedAmbientName(name, env);
+    }
+
+    private boolean unshadowedAmbientName(String name, Env env) {
+        return env.lookup(name) == null
                 && !importedNames.contains(name) && !modules.containsKey(name)
                 && !classes.containsKey(name) && !ambiguousClasses.contains(name)
                 && !functions.containsKey(name) && !ambiguousFunctions.contains(name)
                 && !interfaces.containsKey(name) && !ambiguousInterfaces.contains(name)
                 && !typeAliases.containsKey(name) && !ambiguousTypeAliases.contains(name);
+    }
+
+    private String builtinTimerCall(Ast.CallExpr call, Env env) {
+        if (call.origin() != Ast.CallOrigin.DIRECT) return null;
+        String name;
+        if (call.callee() instanceof Ast.NameExpr bare && unshadowedAmbientName(bare.name(), env)) {
+            name = bare.name();
+        } else if (call.callee() instanceof Ast.MemberExpr member
+                && member.receiver() instanceof Ast.MemberExpr time && time.member().equals("time")
+                && time.receiver() instanceof Ast.NameExpr root && root.name().equals("std")
+                && unshadowedAmbientName("std", env)) {
+            name = member.member();
+        } else {
+            return null;
+        }
+        return name.equals("sleep") || name.equals("sleep_blocking") ? name : null;
     }
 
     private static boolean canonicalStdoutEndpoint(String name, String member) {
@@ -15453,6 +15500,16 @@ public final class TypeChecker {
         }
 
         validateRegisteredCoreTypeArity(ref, generics);
+
+        if (ref.name().equals(OresDuration.TYPE_NAME)
+                || ((ref.name().equals("Duration") || ref.name().equals("core.time.Duration"))
+                && !generics.contains(ref.name()) && findClass(ref.name()) == null
+                && findInterface(ref.name()) == null)) {
+            if (!ref.arguments().isEmpty() || ref.inferArguments()) {
+                throw new IllegalArgumentException("Duration does not accept type arguments");
+            }
+            return DURATION_TYPE;
+        }
 
         // Primitive and scalar built-in types do not accept higher-kinded
         // application. Previously e.g. int<string> silently resolved to int.

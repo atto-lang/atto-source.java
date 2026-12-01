@@ -1,7 +1,7 @@
 define actor SharedWorker as
-  receive(ActorMail<int> mail): void {
+  suspends receive(ActorMail<int> mail): void {
     val int answer = mail.value * 2;
-    await process.sleep_async(15);
+    await std.time.sleep(15ms);
     stdio.println("shared-resumed");
     self.send(answer);
     self.end();
@@ -10,9 +10,9 @@ define actor SharedWorker as
 end
 
 define isoactor IsolatedWorker as
-  receive(ActorMail<int> mail): void {
+  suspends receive(ActorMail<int> mail): void {
     val int answer = mail.value + 1;
-    await process.sleep_async(15);
+    await sleep(15ms);
     stdio.println("isolated-resumed");
     self.send(answer);
     self.end();
@@ -40,7 +40,7 @@ async fnc echo(NioConnection socket): int {
 
 async fnc ticker(Channel<int> output): int {
   val int first = 19;
-  await process.sleep_async(40);
+  sleep_blocking(40ms);
   stdio.println("timer-resumed");
   output << first;
   writech output, 23;
