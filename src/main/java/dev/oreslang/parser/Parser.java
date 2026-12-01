@@ -10426,6 +10426,11 @@ public final class Parser {
 
     private String consumeMemberName() {
         Token token = peek();
+        // SharedMutex.recover is a member call. The bare keyword still
+        // introduces the recovery construct and cannot bind a local name.
+        if (token.type() == RECOVER && reservedCallableNameFollowedByInvocation(current)) {
+            return advance().lexeme();
+        }
         if (isMemberNameToken(token.type())) {
             if (isReservedCallableName(token.type())
                     && token.type() != DONE
