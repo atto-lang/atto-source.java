@@ -8,6 +8,7 @@ on:
       - "src/main/java/dev/oreslang/types/BorrowMirAffineReturnReplayV2.java"
       - "src/main/java/dev/oreslang/types/BorrowMirLoanReplayV3.java"
       - "src/test/java/dev/oreslang/types/BorrowMirLoanReplayV3Smoke.java"
+      - "src/test/java/dev/oreslang/types/BorrowMirLoanReadV3Smoke.java"
       - "src/test/java/dev/oreslang/types/BorrowMirAffineReturnReplayV2Smoke.java"
       - "src/test/java/dev/oreslang/types/BorrowMirShadowReplayV1Smoke.java"
       - "src/main/java/dev/oreslang/compiler/OresCompiler.java"
@@ -52,6 +53,7 @@ jobs:
             src/main/java/dev/oreslang/types/BorrowMirAffineReturnReplayV2.java \
             src/main/java/dev/oreslang/types/BorrowMirLoanReplayV3.java \
             src/test/java/dev/oreslang/types/BorrowMirLoanReplayV3Smoke.java \
+            src/test/java/dev/oreslang/types/BorrowMirLoanReadV3Smoke.java \
             src/test/java/dev/oreslang/types/BorrowMirAffineReturnReplayV2Smoke.java \
             src/test/java/dev/oreslang/types/BorrowMirShadowReplayV1Smoke.java \
             src/main/java/dev/oreslang/compiler/OresCompiler.java \

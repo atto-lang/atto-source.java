@@ -9,6 +9,7 @@ import dev.oreslang.types.BorrowMirAffineReturnReplayV2;
 import dev.oreslang.types.BorrowMirAffineReturnReplayV2Smoke;
 import dev.oreslang.types.BorrowMirLoanReplayV3;
 import dev.oreslang.types.BorrowMirLoanReplayV3Smoke;
+import dev.oreslang.types.BorrowMirLoanReadV3Smoke;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -127,6 +128,42 @@ final class BorrowMirCompilerAdmissionV1Test {
         var observed = assertThrows(IllegalArgumentException.class, () -> OresCompiler.analyzeParameterLoanMirV3(conflict));
         assertEquals(plain.getMessage(), observed.getMessage());
         assertTrue(observed.getMessage().toLowerCase().contains("borrow"));
+    }
+
+    @Test
+    void directFieldReturnRecordsExactOwnerOrLoanReadIdentity() {
+        String types = """
+                define class Resource as
+                  pub val int id = 7;
+                end
+                """;
+        for (String selected : java.util.List.of("x", "a")) {
+            String source = types + "fnc observe(Resource x): int { val borrow Resource a = rt borrow x; return "
+                    + selected + ".id; }";
+            var report = OresCompiler.analyzeParameterLoanMirV3(source);
+            assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 1), BorrowMirLoanReplayV3.replay(report));
+            var event = report.traces().getFirst().events().get(2);
+            assertEquals(selected.equals("x") ? "READ_OWNER_RETURN" : "READ_LOAN_RETURN", event.op());
+            assertEquals(1, event.owner());
+            assertEquals(selected.equals("x") ? 0 : 1, event.loan());
+        }
+        String exclusive = types + """
+                fnc observe(Resource mut x): int {
+                  val borrow mut Resource a = rt mut borrow x;
+                  return a.id;
+                }
+                """;
+        var report = OresCompiler.analyzeParameterLoanMirV3(exclusive);
+        assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 1), BorrowMirLoanReplayV3.replay(report));
+        String conflict = exclusive.replace("return a.id", "return x.id");
+        var plain = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(conflict));
+        var observed = assertThrows(IllegalArgumentException.class, () -> OresCompiler.analyzeParameterLoanMirV3(conflict));
+        assertEquals(plain.getMessage(), observed.getMessage());
+    }
+
+    @Test
+    void loanReadModelExhaustsOwnerAndLoanIdentities() {
+        BorrowMirLoanReadV3Smoke.main(new String[0]);
     }
 
     @Test

@@ -38,6 +38,15 @@ public final class BorrowMirLoanReplayV3 {
                         live.put(e.loan(), new Loan(e.owner(), mut)); total++;
                     }
                     case "READ_RETURN" -> { require(!selected && nextLoan > 1 && e.loan() == 0 && e.copy() && Boolean.TRUE.equals(owners.get(e.owner()))); selected = true; }
+                    case "READ_OWNER_RETURN" -> {
+                        require(!selected && nextLoan > 1 && e.loan() == 0 && e.copy() && Boolean.FALSE.equals(owners.get(e.owner())));
+                        require(live.values().stream().noneMatch(x -> x.owner() == e.owner() && x.mutable()));
+                        selected = true;
+                    }
+                    case "READ_LOAN_RETURN" -> {
+                        require(!selected && e.copy() && live.containsKey(e.loan()) && live.get(e.loan()).owner() == e.owner());
+                        selected = true;
+                    }
                     case "END_BORROW" -> { require(selected && !e.copy() && live.containsKey(e.loan()) && live.get(e.loan()).owner() == e.owner()); live.remove(e.loan()); }
                     case "RETURN" -> { require(selected && live.isEmpty() && e.owner() == 0 && e.loan() == 0 && !e.copy()); ended = true; }
                     default -> throw new IllegalArgumentException("parameter loan replay: unknown event");
@@ -82,6 +91,12 @@ public final class BorrowMirLoanReplayV3 {
             Integer owner = roots.get(root);
             if (owner == null) { unsupported(); return; }
             add("READ_RETURN",owner,0,true);
+        }
+        void selectedField(Object root, Object binder) {
+            if (!active()) return;
+            Integer owner = roots.get(root), loan = binder == null ? Integer.valueOf(0) : binders.get(binder);
+            if (owner == null || loan == null) { unsupported(); return; }
+            add(binder == null ? "READ_OWNER_RETURN" : "READ_LOAN_RETURN", owner, loan, true);
         }
         void released(Object root, Object binder) {
             if (!active()) return;
