@@ -25,7 +25,7 @@ public final class BorrowMirLoanReplayV3 {
             Map<Integer, Boolean> owners = new HashMap<>();
             Map<Integer, Loan> live = new HashMap<>();
             int ordinal = 0, nextLoan = 1;
-            boolean started = false, selected = false, ended = false;
+            boolean started = false, wrote = false, selected = false, ended = false;
             for (Event e : t.events()) {
                 require(!ended && e.ordinal() == ++ordinal);
                 switch (e.op()) {
@@ -33,9 +33,13 @@ public final class BorrowMirLoanReplayV3 {
                     case "BORROW_SHARED", "BORROW_MUT" -> {
                         started = true;
                         boolean mut = e.op().equals("BORROW_MUT");
-                        require(!selected && !e.copy() && Boolean.FALSE.equals(owners.get(e.owner())) && e.loan() == nextLoan++);
+                        require(!wrote && !selected && !e.copy() && Boolean.FALSE.equals(owners.get(e.owner())) && e.loan() == nextLoan++);
                         require(live.values().stream().noneMatch(x -> x.owner() == e.owner() && (mut || x.mutable())));
                         live.put(e.loan(), new Loan(e.owner(), mut)); total++;
+                    }
+                    case "WRITE_LOAN" -> {
+                        require(!selected && e.copy() && live.containsKey(e.loan()) && live.get(e.loan()).owner() == e.owner() && live.get(e.loan()).mutable());
+                        wrote = true;
                     }
                     case "READ_RETURN" -> { require(!selected && nextLoan > 1 && e.loan() == 0 && e.copy() && Boolean.TRUE.equals(owners.get(e.owner()))); selected = true; }
                     case "READ_OWNER_RETURN" -> {
@@ -85,6 +89,12 @@ public final class BorrowMirLoanReplayV3 {
             Integer owner = roots.get(root);
             if (owner == null || binder == null || binders.containsKey(binder)) { unsupported(); return; }
             int id = binders.size()+1; binders.put(binder,id); add(mutable ? "BORROW_MUT" : "BORROW_SHARED",owner,id,false);
+        }
+        void writeField(Object root, Object binder) {
+            if (!active()) return;
+            Integer owner = roots.get(root), loan = binders.get(binder);
+            if (owner == null || loan == null) { unsupported(); return; }
+            add("WRITE_LOAN",owner,loan,true);
         }
         void selected(Object root) {
             if (!active()) return;

@@ -452,10 +452,20 @@ public final class OwnershipChecker {
                 || fn.async() || fn.suspends() || fn.generator() || fn.structural()
                 || fn.nonLexical() || fn.trapped() || !fn.effects().isEmpty()
                 || fn.body().size() < 2 || fn.body().size() > 480) return false;
+        boolean writing = false;
         for (int i = 0; i < fn.body().size() - 1; i++) {
-            if (!(fn.body().get(i) instanceof Ast.BindingStmt binding)
-                    || directLoanOperandV3(binding) == null) return false;
+            Ast.Stmt stmt = fn.body().get(i);
+            if (stmt instanceof Ast.BindingStmt binding && directLoanOperandV3(binding) != null && !writing) continue;
+            if (stmt instanceof Ast.ExprStmt expression && expression.expression() instanceof Ast.AssignExpr assignment
+                    && assignment.target() instanceof Ast.MemberExpr member
+                    && member.receiver() instanceof Ast.NameExpr
+                    && assignment.value() instanceof Ast.LiteralExpr) {
+                writing = true;
+                continue;
+            }
+            return false;
         }
+        if (!(fn.body().getFirst() instanceof Ast.BindingStmt)) return false;
         return fn.body().getLast() instanceof Ast.ReturnStmt ret
                 && (ret.value() instanceof Ast.NameExpr
                     || ret.value() instanceof Ast.MemberExpr member && member.receiver() instanceof Ast.NameExpr);
@@ -2415,6 +2425,31 @@ public final class OwnershipChecker {
             }
             if (assignment.target() instanceof Ast.NameExpr name) {
                 ownershipRoot(requireState(scope, name.name())).moved = false;
+            }
+            if (loanV3 != null && loanV3.active()) {
+                // Observe only after the existing RHS and target checks have succeeded.
+                // This shadow profile proves authority, not the field value or emitted store.
+                if (!(assignment.target() instanceof Ast.MemberExpr member)
+                        || !(member.receiver() instanceof Ast.NameExpr named)
+                        || !(assignment.value() instanceof Ast.LiteralExpr)) {
+                    loanV3.unsupported();
+                } else {
+                    VarState receiver = scope.lookup(named.name());
+                    VarState root = receiver == null ? null : receiver.borrowSource;
+                    Ast.ClassDecl klass = root == null || root.type == null ? null : findClass(root.type.name());
+                    if (root == null || root.origin != Origin.PARAM || root.kind != ValueKind.MOVE_ONLY
+                            || receiver.kind != ValueKind.MUT_BORROW || !receiver.borrowLease
+                            || receiver.aliasSource != null || root.aliasSource != null || receiver.moved || root.moved
+                            || !root.mutableBorrowed || root.immutableBorrows != 0
+                            || klass == null || root.type.isBorrow() || !root.type.arguments().isEmpty()
+                            || findFieldTarget(klass, root.type, member.member(), new LinkedHashSet<>()) == null
+                            || assigned.kind != ValueKind.COPY || assigned.borrowSource != null || assigned.type == null
+                            || assigned.type.isBorrow() || !assigned.type.arguments().isEmpty()
+                            || !(assigned.type.name().equals("int") || assigned.type.name().equals("bool"))
+                            || hasLocalTypeAliasNamed(assigned.type.name()) || findClass(assigned.type.name()) != null) {
+                        loanV3.unsupported();
+                    } else loanV3.writeField(root, receiver);
+                }
             }
             return assigned;
         }
