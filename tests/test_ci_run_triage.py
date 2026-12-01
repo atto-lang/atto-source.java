@@ -19,7 +19,11 @@ def step(name, conclusion="success", status="completed"):
 
 
 def job(conclusion="failure", steps=None, **kwargs):
+    # Synthetic observations model the API's exact identity fields. Null/empty
+    # steps still mean no executed test evidence even with a runner identity.
     return {"id": 7, "status": "completed", "conclusion": conclusion,
+            "head_sha": SHA, "run_id": RUN["id"], "run_attempt": RUN["run_attempt"],
+            "runner_id": 19, "runner_name": "synthetic-test-runner",
             "steps": steps, **kwargs}
 
 
@@ -36,6 +40,25 @@ class ClassifierTests(unittest.TestCase):
                 broken["status"] = invalid
                 with self.assertRaisesRegex(m.TriageError, "invalid step status"):
                     m.classify(RUN, [job(steps=[broken])], SHA)
+
+    def test_missing_job_identity_or_runner_does_not_certify_steps(self):
+        successful = dict(RUN, conclusion="success")
+        for field in ("head_sha", "run_id"):
+            candidate = job("success", [step("Run tests")])
+            del candidate[field]
+            with self.subTest(field=field), self.assertRaises(m.TriageError):
+                m.classify(successful, [candidate], SHA)
+        for overrides in ({"runner_id": 0}, {"runner_id": None},
+                          {"runner_name": None}, {"runner_name": ""}):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(m.classify(successful, [
+                    job("success", [step("Run tests")], **overrides)], SHA),
+                    "reported_steps_without_runner_evidence")
+        for field in ("runner_id", "runner_name"):
+            candidate = job("success", [step("Run tests")])
+            del candidate[field]
+            self.assertEqual(m.classify(successful, [candidate], SHA),
+                             "reported_steps_without_runner_evidence")
 
     def test_non_string_run_status_and_conclusion_fail_closed(self):
         for field in ("status", "conclusion"):
