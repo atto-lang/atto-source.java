@@ -98,6 +98,38 @@ final class BorrowMirCompilerAdmissionV1Test {
     }
 
     @Test
+    void exclusiveParameterLoanAndConflictingLoanAreCheckedByProductionChecker() {
+        String types = """
+                define class Resource as
+                  pub val int id = 7;
+                end
+                """;
+        String exclusive = types + """
+                fnc observe(Resource mut x, int result): int {
+                  val borrow mut Resource a = rt mut borrow x;
+                  return result;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(exclusive));
+        var report = OresCompiler.analyzeParameterLoanMirV3(exclusive);
+        assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 1), BorrowMirLoanReplayV3.replay(report));
+        assertEquals(java.util.List.of("INIT", "INIT", "BORROW_MUT", "READ_RETURN", "END_BORROW", "RETURN"),
+                report.traces().getFirst().events().stream().map(BorrowMirLoanReplayV3.Event::op).toList());
+        assertEquals(report, OresCompiler.analyzeParameterLoanMirV3(exclusive));
+        String conflict = types + """
+                fnc observe(Resource mut x, int result): int {
+                  val borrow Resource a = rt borrow x;
+                  val borrow mut Resource b = rt mut borrow x;
+                  return result;
+                }
+                """;
+        var plain = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(conflict));
+        var observed = assertThrows(IllegalArgumentException.class, () -> OresCompiler.analyzeParameterLoanMirV3(conflict));
+        assertEquals(plain.getMessage(), observed.getMessage());
+        assertTrue(observed.getMessage().toLowerCase().contains("borrow"));
+    }
+
+    @Test
     void lexicalLoanReplayExhaustsAcquisitionConflicts() {
         BorrowMirLoanReplayV3Smoke.main(new String[0]);
     }

@@ -1043,19 +1043,7 @@ public final class OwnershipChecker {
                 candidateState = null;
             }
         }
-        scope.close();
-        if (loanV3 != null && loanV3.active()) {
-            // Scope.close has actually decremented each lexical lease. The
-            // restricted shape never transfers binders or admits nested scopes.
-            for (VarState state : scope.locals.values()) {
-                VarState root = state.borrowSource;
-                if (root == null || !state.borrowLease || root.immutableBorrows != 0 || root.mutableBorrowed) {
-                    loanV3.unsupported();
-                    break;
-                }
-                loanV3.released(root, state);
-            }
-        }
+        scope.close(loanV3 != null && loanV3.active() ? loanV3 : null);
     }
 
     /**
@@ -8386,19 +8374,32 @@ public final class OwnershipChecker {
             return false;
         }
 
-        private void close() {
+        private void close() { close(null); }
+
+        private void close(BorrowMirLoanReplayV3.Collector observer) {
             if (closed) return;
             closed = true;
             for (VarState state : locals.values()) {
                 if (state.borrowSource != null && state.borrowLease) {
-                    if (state.kind == ValueKind.MUT_BORROW) state.borrowSource.mutableBorrowed = false;
-                    else if (state.kind == ValueKind.IMM_BORROW) {
-                        state.borrowSource.immutableBorrows--;
-                        if (state.borrowSource.immutableBorrows < 0) {
+                    VarState root = state.borrowSource;
+                    if (state.kind == ValueKind.MUT_BORROW) {
+                        boolean wasExclusive = root.mutableBorrowed;
+                        root.mutableBorrowed = false;
+                        if (observer != null && observer.active()) {
+                            if (!wasExclusive || root.immutableBorrows != 0) observer.unsupported();
+                            else observer.released(root, state);
+                        }
+                    } else if (state.kind == ValueKind.IMM_BORROW) {
+                        root.immutableBorrows--;
+                        if (root.immutableBorrows < 0) {
                             throw new IllegalStateException("Atto ownership invariant violated: negative immutable borrow count");
                         }
-                    }
-                }
+                        if (observer != null && observer.active()) {
+                            if (root.mutableBorrowed) observer.unsupported();
+                            else observer.released(root, state);
+                        }
+                    } else if (observer != null && observer.active()) observer.unsupported();
+                } else if (observer != null && observer.active()) observer.unsupported();
             }
         }
     }
