@@ -138,7 +138,10 @@ for policy in ("locality", "fifo"):
         check(budget + ["--platform=server", str(fixtures / "trusted_actor_generators/main.atto")],
               ["actors:21|41"])
         check(budget + [str(fixtures / "critical_uncontended.atto")], ["before", "answer:42"])
-        print(f"{policy}, {label(workers)}: generator demand and cleanup, cooperation, and critical entry")
+        check(budget + [str(fixtures / "task_deadlines.atto")],
+              ["child-cleanup", "child-retired:1|true|#cancelled", "scope-started:42",
+               "scope-cleanup", "scope-retired"])
+        print(f"{policy}, {label(workers)}: generator demand, cooperation, critical entry, and task deadlines")
 
 policy_fixture = str(fixtures / "scheduler_policy.atto")
 env_policy = os.environ | {"ORES_READY_QUEUE_POLICY": "fifo"}

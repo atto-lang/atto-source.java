@@ -3924,12 +3924,11 @@ public final class OresEvalRootNode extends RootNode {
 
                     // deadline(ms): expiry cancels the scope's children with
                     // reason "timeout"; they unwind their own defers/guards.
-                    final java.util.concurrent.ScheduledFuture<?> deadlineTimer;
                     try {
-                        deadlineTimer = taskScope.deadlineMillis() == null ? null
-                                : SourceTaskHandles.cancelScopeAfter(
-                                        runtimeScope,
-                                        ((Number) eval(taskScope.deadlineMillis(), env)).longValue());
+                        if (taskScope.deadlineMillis() != null) {
+                            SourceTaskHandles.cancelScopeAfter(context.guestTimers(), runtimeScope,
+                                    ((Number) eval(taskScope.deadlineMillis(), env)).longValue());
+                        }
                     } catch (RuntimeException | Error failure) {
                         runtimeScope.cancel("task scope deadline rejected");
                         continuation.accept(task, SourceFlow.throwing(failure));
@@ -3946,10 +3945,7 @@ public final class OresEvalRootNode extends RootNode {
                                             runtimeScope,
                                             flow,
                                             taskScope.supervise(),
-                                            (owner, finished) -> {
-                                                if (deadlineTimer != null) deadlineTimer.cancel(false);
-                                                continuation.accept(owner, finished);
-                                            }));
+                                            continuation));
                     return;
                 }
 
@@ -12570,7 +12566,7 @@ public final class OresEvalRootNode extends RootNode {
                                     "Future.cancel_after expects an int number of milliseconds");
                         }
                         return SourceTaskHandles.cancelAfter(
-                                requireOwnedTask(future, "cancel_after"), millis.longValue());
+                                context.guestTimers(), requireOwnedTask(future, "cancel_after"), millis.longValue());
                     };
                     case "is_cancel_requested" -> (Invokable) args -> {
                         requireZero(args, "Future.is_cancel_requested");

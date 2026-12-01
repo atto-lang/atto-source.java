@@ -18,6 +18,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -115,6 +116,81 @@ final class OresVMCarrierTimerTest {
                 release.countDown();
             }
             assertEquals(2, busy.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void taskAndScopeDeadlinesWaitForTheCarrierAndLeaveSharedWaitsAlone() throws Exception {
+        try (var vm = OresVM.createConfigured(Runnable::run, null, null, "1")) {
+            var root = vm.rootScheduler();
+            try (var scope = root.newTaskScope()) {
+                var shared = new OresFuture<Void>();
+                var started = new CountDownLatch(2);
+                OresScheduler.Task<Void> waiter = resume -> {
+                    started.countDown();
+                    return OresScheduler.await(shared);
+                };
+                var direct = root.startTracked(waiter);
+                var child = scope.startTask(waiter);
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+
+                var occupied = new CountDownLatch(1);
+                var release = new CountDownLatch(1);
+                var blocker = root.startSync(() -> {
+                    occupied.countDown();
+                    return release.await(5, TimeUnit.SECONDS);
+                });
+                try {
+                    assertTrue(occupied.await(5, TimeUnit.SECONDS));
+                    assertTrue(SourceTaskHandles.cancelAfter(vm.guestTimers(), direct, 15));
+                    SourceTaskHandles.cancelScopeAfter(vm.guestTimers(), scope, 15);
+                    assertEquals(2, vm.nioReadiness().timerClock().outstanding());
+                    assertThrows(TimeoutException.class,
+                            () -> scope.getDone().get(100, TimeUnit.MILLISECONDS));
+                    assertFalse(direct.isCancellationRequested());
+                    assertFalse(scope.isCancellationRequested());
+                } finally {
+                    release.countDown();
+                }
+
+                assertTrue(blocker.get(5, TimeUnit.SECONDS));
+                var directOutcome = assertInstanceOf(TaskHandle.Cancelled.class,
+                        direct.getDone().get(5, TimeUnit.SECONDS));
+                assertEquals("timeout", directOutcome.reason());
+                scope.getDone().get(5, TimeUnit.SECONDS);
+                var scopeOutcome = assertInstanceOf(TaskHandle.Cancelled.class,
+                        child.getDone().get(5, TimeUnit.SECONDS));
+                assertEquals("timeout", scopeOutcome.reason());
+                assertFalse(shared.isDone(), "the tasks did not own the awaited producer");
+                assertEquals(0, vm.nioReadiness().timerClock().outstanding());
+            }
+        }
+    }
+
+    @Test
+    void normalTaskAndScopeRetirementDisarmLongDeadlines() throws Exception {
+        try (var vm = OresVM.createConfigured(Runnable::run, null, null, "1")) {
+            var root = vm.rootScheduler();
+            try (var scope = root.newTaskScope()) {
+                var ready = new OresFuture<Integer>();
+                OresScheduler.Task<Integer> task = resume -> resume.initial()
+                        ? OresScheduler.await(ready) : OresScheduler.done((Integer) resume.value());
+                var direct = root.startTracked(task);
+                var child = scope.startTask(task);
+                long millis = TimeUnit.HOURS.toMillis(1);
+                assertTrue(SourceTaskHandles.cancelAfter(vm.guestTimers(), direct, millis));
+                SourceTaskHandles.cancelScopeAfter(vm.guestTimers(), scope, millis);
+                scope.seal();
+                assertEquals(2, vm.nioReadiness().timerClock().outstanding());
+                ready.completeFromRuntime(42);
+
+                assertEquals(42, direct.result().get(5, TimeUnit.SECONDS));
+                assertEquals(42, child.result().get(5, TimeUnit.SECONDS));
+                scope.getDone().get(5, TimeUnit.SECONDS);
+                var afterCallbacks = root.startSync(vm.nioReadiness().timerClock()::outstanding);
+                assertEquals(0, afterCallbacks.get(5, TimeUnit.SECONDS));
+                assertFalse(scope.isCancellationRequested());
+            }
         }
     }
 
