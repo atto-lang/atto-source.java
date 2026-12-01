@@ -62,19 +62,22 @@ final class AsyncGeneratorCarrierGuestTest {
             else System.setProperty(WORKERS, previous);
         }
 
-        assertEquals(List.of("first-yield", "consumer-progress", "producer-resumed",
+        assertEquals(List.of("first-yield", "consumer-progress", "consumer-cooperated", "producer-resumed",
                 "producer-cleanup", "result:19|23|true"),
                 output.turns.stream().map(Turn::marker).toList());
         Turn first = output.turns.get(0);
         Turn consumer = output.turns.get(1);
-        Turn resumed = output.turns.get(2);
-        Turn cleanup = output.turns.get(3);
+        Turn cooperated = output.turns.get(2);
+        Turn resumed = output.turns.get(3);
+        Turn cleanup = output.turns.get(4);
         assertNotNull(first.scheduler());
         assertNotNull(first.domain());
         assertEquals(1, first.scheduler().parallelism());
         assertTrue(output.producerParked,
                 "the generator must have returned its carrier while waiting for demand");
         assertSame(first.carrier(), consumer.carrier());
+        assertSame(consumer.carrier(), cooperated.carrier());
+        assertSame(consumer.domain(), cooperated.domain());
         assertNotSame(first.domain(), consumer.domain());
         assertSame(first.domain(), resumed.domain());
         assertSame(first.domain(), cleanup.domain());
@@ -82,9 +85,11 @@ final class AsyncGeneratorCarrierGuestTest {
         assertSame(first.carrier(), cleanup.carrier());
         assertTrue(first.dispatch() > 0);
         assertTrue(consumer.dispatch() > 0);
+        assertTrue(cooperated.dispatch() > 0);
         assertTrue(resumed.dispatch() > 0);
         assertTrue(cleanup.dispatch() > 0);
         assertNotEquals(first.dispatch(), resumed.dispatch());
+        assertNotEquals(consumer.dispatch(), cooperated.dispatch());
         assertNotEquals(resumed.dispatch(), cleanup.dispatch());
     }
 

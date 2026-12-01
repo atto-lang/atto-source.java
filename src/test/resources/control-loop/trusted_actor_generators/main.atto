@@ -1,4 +1,4 @@
-import module parts from "./parts";
+import module parts from "./parts.atto";
 define actor SharedWorker as
   receive(ActorMail<int> mail): void {
     val AsyncIterator<int> stream = parts.values(mail.value);

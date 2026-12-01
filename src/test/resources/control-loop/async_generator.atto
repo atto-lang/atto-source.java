@@ -17,6 +17,8 @@ pub async routine main(): void {
   val AsyncIterator<int> stream = values();
   val IteratorResult<int> first = await stream.next();
   stdio.println("consumer-progress");
+  rt cooperate;
+  stdio.println("consumer-cooperated");
   await process.sleep_async(10);
   val IteratorResult<int> second = await stream.next();
   await stream.close();
