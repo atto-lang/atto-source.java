@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -2178,14 +2179,17 @@ public final class OresEvalRootNode extends RootNode {
             private void suspend(
                     OresFuture<?> future,
                     SourceValueCont continuation) {
-                Objects.requireNonNull(future, "future");
+                suspend(OresScheduler.await(future), continuation);
+            }
+
+            private void suspend(OresScheduler.Step<Object> step, SourceValueCont continuation) {
                 Objects.requireNonNull(continuation, "continuation");
                 if (nextStep != null) {
                     throw new IllegalStateException(
                             "source continuation attempted two terminal steps in one turn");
                 }
                 awaitingContinuation = continuation;
-                nextStep = OresScheduler.await(future);
+                nextStep = step;
             }
 
             private void cooperate(SourceValueCont continuation) {
@@ -2906,6 +2910,7 @@ public final class OresEvalRootNode extends RootNode {
         private boolean statementContainsPotentialSuspension(
                 Ast.Stmt stmt,
                 Set<Object> seen) {
+            if (stmt instanceof Ast.CriticalStmt) return true;
             if (stmt instanceof Ast.SelectStmt select) {
                 return select.mode() != Ast.WaitMode.IMMEDIATE
                         || select.arms().stream()
@@ -3547,12 +3552,107 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
+        private void runCriticalStatement(
+                SourceTask task, Ast.CriticalStmt critical, Env env,
+                SourceFlowCont continuation) {
+            final CompletableFuture<? extends OresMutex.Guard<?>> admission;
+            try {
+                dev.oreslang.types.CriticalBodyPreflight.verify(critical);
+                if (env.hasLiveMutexGuards()
+                        || ActorRuntime.currentActorKind() == ActorRuntime.ActorKind.UNTRUSTED) {
+                    throw new IllegalStateException("critical admission requires a trusted, guard-free turn");
+                }
+                if (!(env.lookup(critical.gateName()) instanceof OresMutex.Shared<?> gate)) {
+                    throw new IllegalStateException("queued critical requires a named SharedMutex<T>");
+                }
+                admission = gate.lockAsync();
+            } catch (RuntimeException | Error failure) {
+                continuation.accept(task, SourceFlow.throwing(failure));
+                return;
+            }
+            if (admission.isDone()) {
+                OresMutex.Guard<?> guard;
+                try {
+                    guard = admission.join();
+                } catch (RuntimeException | Error admissionFailure) {
+                    continuation.accept(task, SourceFlow.throwing(OresFuture.unwrap(admissionFailure)));
+                    return;
+                }
+                continuation.accept(task, executeCriticalBody(critical, env, guard));
+                return;
+            }
+
+            // A borrowed Future only wakes the continuation. The cleanup
+            // frame owns cancellation of the actual lock request, including
+            // a grant published while this task was still waiting to resume.
+            SourceCleanupFrame cleanup = null;
+            try {
+                cleanup = task.registerSourceCleanup((owner, finished) -> {
+                    revokeCriticalAdmission(admission);
+                    finished.accept(owner, SourceFlow.normal());
+                });
+                SourceCleanupFrame pending = cleanup;
+                var step = new OresScheduler.Await<Object>(
+                        OresFuture.from(admission), OresScheduler.SuspensionReason.LOCK_WAIT);
+                task.suspend(step, (owner, value, failure) -> {
+                    owner.disarmSourceCleanup(pending);
+                    SourceFlow flow = failure == null
+                            ? executeCriticalBody(critical, env, (OresMutex.Guard<?>) value)
+                            : SourceFlow.throwing(failure);
+                    continuation.accept(owner, flow);
+                });
+            } catch (RuntimeException | Error registrationFailure) {
+                if (cleanup != null) task.disarmSourceCleanup(cleanup);
+                try {
+                    revokeCriticalAdmission(admission);
+                } catch (RuntimeException | Error releaseFailure) {
+                    suppressCleanupFailure(registrationFailure, releaseFailure);
+                }
+                continuation.accept(task, SourceFlow.throwing(registrationFailure));
+            }
+        }
+
+        private void revokeCriticalAdmission(
+                CompletableFuture<? extends OresMutex.Guard<?>> admission) {
+            if (!admission.cancel(false) && !admission.isCompletedExceptionally()) {
+                // No guest body has used this permit. Reclaim it without
+                // poisoning the protected state.
+                admission.join().release();
+            }
+        }
+
+        private SourceFlow executeCriticalBody(
+                Ast.CriticalStmt critical, Env env, OresMutex.Guard<?> guard) {
+            SourceFlow flow;
+            try {
+                executeBlock(critical.body(), env, true);
+                flow = SourceFlow.normal();
+            } catch (ReturnSignal returned) {
+                flow = SourceFlow.returning(returned.value);
+            } catch (RuntimeException | Error bodyFailure) {
+                flow = SourceFlow.throwing(bodyFailure);
+            }
+            try {
+                if (flow.failure() == null) guard.release();
+                else guard.fail();
+            } catch (RuntimeException | Error releaseFailure) {
+                flow = mergeCleanupFailure(flow, releaseFailure);
+            }
+            return flow;
+        }
+
         private void runSuspendableStatement(
                 SourceTask task,
                 Ast.Stmt stmt,
                 Env env,
                 ArrayDeque<RegisteredDefer> defers,
                 SourceFlowCont continuation) {
+            if (stmt instanceof Ast.CriticalStmt critical) {
+                // The delivery callback can throw after consuming its flow.
+                // Keep it out of the statement's ordinary failure handler.
+                runCriticalStatement(task, critical, env, continuation);
+                return;
+            }
             try {
                 if (stmt instanceof Ast.UsingBorrowStmt) {
                     throw new IllegalStateException(
@@ -8235,6 +8335,9 @@ public final class OresEvalRootNode extends RootNode {
             // Defense in depth: source can reach this evaluator through host
             // adapters that do not run the normal TypeChecker on every call.
             // Never silently ignore an unlowered scoped resource statement.
+            if (stmt instanceof Ast.CriticalStmt) {
+                throw new IllegalStateException("critical admission requires a source continuation");
+            }
             if (stmt instanceof Ast.UsingBorrowStmt) {
                 throw new IllegalStateException(
                         "using request.borrow() as view is not executable without checked loan cleanup");

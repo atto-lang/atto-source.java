@@ -164,7 +164,7 @@ public final class OresScheduler implements AutoCloseable {
          */
         default SuspensionReason potentialSuspensionReason() {
             if (this instanceof Done<?>) return SuspensionReason.NONE;
-            if (this instanceof Await<?>) return SuspensionReason.FUTURE_WAIT;
+            if (this instanceof Await<?> await) return await.reason();
             if (this instanceof Sleep<?>) return SuspensionReason.TIMER_WAIT;
             if (this instanceof StdioAdmission<?>) return SuspensionReason.BACKPRESSURE;
             if (this instanceof Cooperate<?>) return SuspensionReason.COOPERATIVE_YIELD;
@@ -192,9 +192,16 @@ public final class OresScheduler implements AutoCloseable {
      * The async task is suspended on a Future. The scheduler, not the Future,
      * owns the continuation placement.
      */
-    public record Await<T>(OresFuture<?> future) implements Step<T> {
+    public record Await<T>(OresFuture<?> future, SuspensionReason reason) implements Step<T> {
+        public Await(OresFuture<?> future) {
+            this(future, SuspensionReason.FUTURE_WAIT);
+        }
+
         public Await {
             Objects.requireNonNull(future, "future");
+            if (reason != SuspensionReason.FUTURE_WAIT && reason != SuspensionReason.LOCK_WAIT) {
+                throw new IllegalArgumentException("unsupported Future wait reason");
+            }
         }
     }
 
@@ -1255,7 +1262,7 @@ public final class OresScheduler implements AutoCloseable {
                 }
 
                 if (step instanceof Await<?> await) {
-                    armAwait(await.future(), SuspensionReason.FUTURE_WAIT);
+                    armAwait(await.future(), await.reason());
                     return;
                 }
 

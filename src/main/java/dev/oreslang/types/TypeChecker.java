@@ -161,6 +161,7 @@ public final class TypeChecker {
     /** Expected return type of the innermost enclosing callable body (for postfix `?`). */
     private Type currentReturnScope;
     private boolean currentMaySuspend;
+    private boolean checkingCriticalBody;
     private boolean canonicalStdoutCheckOnly;
     private boolean canonicalStdoutWildcardImport;
     private final Set<Ast.CallExpr> canonicalStdoutSites = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -3459,6 +3460,30 @@ public final class TypeChecker {
     }
 
     private void checkStatement(Ast.Stmt stmt, Env env, Set<String> generics, Type expectedReturn, Type self) {
+        if (stmt instanceof Ast.CriticalStmt critical) {
+            if (!currentMaySuspend) {
+                throw new IllegalArgumentException(
+                        "E_CRITICAL_REQUIRES_SUSPENDS: contended critical admission may suspend");
+            }
+            if (currentActorKind == Ast.ActorKind.UNTRUSTED) {
+                throw new IllegalArgumentException(
+                        "E_CRITICAL_UNLOWERED: untrusted critical waits require quota admission");
+            }
+            Env.Binding gate = env.lookup(critical.gateName());
+            if (gate == null || !(gate.type instanceof Named mutex)
+                    || !mutex.name().equals("SharedMutex") || mutex.arguments().size() != 1) {
+                throw new IllegalArgumentException(
+                        "E_CRITICAL_GATE_TYPE: queued critical requires a named SharedMutex<T>");
+            }
+            CriticalBodyPreflight.verify(critical);
+            checkingCriticalBody = true;
+            try {
+                checkBlock(critical.body(), env, generics, expectedReturn, self);
+            } finally {
+                checkingCriticalBody = false;
+            }
+            return;
+        }
         if (stmt instanceof Ast.LocalTypeDeclStmt declaration) {
             throw new IllegalArgumentException(
                     "local type '" + declaration.name() + "' is parsed but requires checked "
@@ -4192,6 +4217,17 @@ public final class TypeChecker {
     }
 
     private Type typeOf(Ast.Expr expr, Env env, Set<String> generics, Type self) {
+        Type type = typeOfExpression(expr, env, generics, self);
+        if (checkingCriticalBody && type != Primitive.INT && type != Primitive.BOOL
+                && type != Primitive.FLOAT && type != Primitive.VOID
+                && !(type instanceof Types.BoolLiteral)) {
+            throw new IllegalArgumentException(
+                    "E_CRITICAL_BODY_EFFECT: protected expressions require a bounded scalar type");
+        }
+        return type;
+    }
+
+    private Type typeOfExpression(Ast.Expr expr, Env env, Set<String> generics, Type self) {
         if (expr instanceof Ast.ClosedRecurExpr) {
             if (currentFunction == null || !currentFunction.name().equals("main")
                     || currentClassOwner != null || currentActorKind != Ast.ActorKind.NONE
@@ -8642,6 +8678,7 @@ public final class TypeChecker {
         for (Ast.Stmt stmt : body) {
             if (stmt instanceof Ast.ReturnStmt ret && ret.value() != null) return true;
             if (stmt instanceof Ast.BlockStmt block && taskHasValueReturn(block.body())) return true;
+            if (stmt instanceof Ast.CriticalStmt critical && taskHasValueReturn(critical.body())) return true;
             if (stmt instanceof Ast.TaskScopeStmt scope && taskHasValueReturn(scope.body())) return true;
             if (stmt instanceof Ast.UsingTelemetrySpanStmt scope
                     && taskHasValueReturn(scope.body())) return true;
@@ -14199,6 +14236,8 @@ public final class TypeChecker {
                 rejectStaticClassGenericReferences(expression.expression(), classGenerics, klass, method);
             } else if (statement instanceof Ast.DeferStmt defer) {
                 rejectStaticClassGenericReferences(defer.expression(), classGenerics, klass, method);
+            } else if (statement instanceof Ast.CriticalStmt critical) {
+                rejectStaticClassGenericReferences(critical.body(), classGenerics, klass, method);
             } else if (statement instanceof Ast.BlockStmt block) {
                 rejectStaticClassGenericReferences(block.body(), classGenerics, klass, method);
             } else if (statement instanceof Ast.TaskScopeStmt taskScope) {
@@ -16153,6 +16192,7 @@ public final class TypeChecker {
                     && effect.expression() instanceof Ast.RuntimeCallExpr runtime
                     && isExceptionalEffect(runtime)) return true;
             if (stmt instanceof Ast.BlockStmt block && definitelyReturns(block.body())) return true;
+            if (stmt instanceof Ast.CriticalStmt critical && definitelyReturns(critical.body())) return true;
             if (stmt instanceof Ast.TaskScopeStmt scope && definitelyReturns(scope.body())) return true;
             if (stmt instanceof Ast.UsingTelemetrySpanStmt scope
                     && definitelyReturns(scope.body())) return true;

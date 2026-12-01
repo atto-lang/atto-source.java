@@ -164,6 +164,8 @@ public final class ReturnCleanupChecker {
                     throw new IllegalArgumentException(
                             kind + " cannot escape finally; finally is cleanup-only");
                 }
+            } else if (stmt instanceof Ast.CriticalStmt critical) {
+                statements(critical.body(), scope, inFinally, inDefer, trackReturns, state);
             } else if (stmt instanceof Ast.BlockStmt block) {
                 statements(block.body(), scope, inFinally, inDefer, trackReturns, state);
             } else if (stmt instanceof Ast.TaskScopeStmt taskScope) {
