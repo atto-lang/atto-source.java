@@ -117,8 +117,23 @@ public final class AttoIndexCfgV1 {
                 join.params.add("{\"id\":"+v.id()+",\"type\":"+q(v.type())+"}");
                 current=join; return v;
             }
-            // Do not label arithmetic checked until Java's checked-i64
-            // semantics are independently qualified on the same revision.
+            // Strict canonical .atto type/ownership admission is required
+            // above. Only integer +,-,* enter this report-only profile.
+            // Division has a different result-type contract and remains
+            // excluded; never infer integer division from its spelling.
+            if(e instanceof Ast.BinaryExpr b) {
+                String opcode=switch(b.operator()) {
+                    case "+" -> "CheckedAdd";
+                    case "-" -> "CheckedSubtract";
+                    case "*" -> "CheckedMultiply";
+                    default -> throw bad("unsupported binary expression");
+                };
+                Value left=lower(b.left(),depth+1);
+                Value right=lower(b.right(),depth+1);
+                if(!left.type().equals("int") || !right.type().equals("int"))
+                    throw bad("checked arithmetic requires int operands");
+                return op("int",opcode,",\"left\":"+left.id()+",\"right\":"+right.id(),2);
+            }
             throw bad("unsupported expression");
         }
     }
