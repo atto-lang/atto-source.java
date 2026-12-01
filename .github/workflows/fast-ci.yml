@@ -4,13 +4,15 @@ on:
   push:
     branches: [main, "feat/**"]
   pull_request:
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
 
 concurrency:
   group: fast-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
   test:
@@ -20,6 +22,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Verify merge-group source revision
+        if: github.event_name == 'merge_group'
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
+          printf 'FAST_CI_MERGE_GROUP_HEAD=%s\n' "$EXPECTED_HEAD"
+          printf 'FAST_CI_MERGE_GROUP_TREE=%s\n' "$(git rev-parse 'HEAD^{tree}')"
       - name: Verify read-only Actions triage unit tests
         run: python3 -m unittest discover -s tests -p 'test_ci_run_triage.py' -v
       - name: Set up GraalVM
