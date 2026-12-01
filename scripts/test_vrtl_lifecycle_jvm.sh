@@ -43,3 +43,11 @@ printf 'return 42; }\n' >> "$work/matrix.atto"
 test "$count" = 36
 run_guest matrix
 echo "VRTL_JVM_LIFECYCLE fixture_checks=13 matrix_cases=$count failures=0"
+
+# Execute the exact same scalar fixture used by Rust, LLVM and JS.
+admission="$2"
+test "$(git hash-object "$admission")" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+cat "$admission" > "$work/admission.atto"
+printf '\n%s\n' 'pub fnc main(): int { return vrtl_fixture(); }' >> "$work/admission.atto"
+run_guest admission
+echo "VRTL_SHARED_ADMISSION fixture_checks=8 failures=0"
