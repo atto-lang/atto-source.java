@@ -29,3 +29,7 @@ The formal/IndexCfgConditionalPhi.smt2 bounded bitvector model was executed
 with libz3: UNSAT, SAT, UNSAT, SAT (two invariants, two mutation controls).
 Neither the model nor the component harness proves native compilation,
 source-to-artifact equivalence, actor ownership, zero GC or G8.
+
+## Experimental checked arithmetic extension
+
+The strict canonical `.atto` checked AST projection now admits only integer +, - and * with ordered operand identities. Division remains excluded (canonical `/` has floating result semantics). Four exact source hashes from AttoIndex four-backend run 46556778833 are required in the same-revision Java test, with actual Graal guest execution and the intermediate overflow classification ORES_I64_OVERFLOW. This extension remains unqualified until dedicated CI actually executes. JVM execution is not Native Image/AOT evidence. No proof-driven check elision or general catchability claim.
