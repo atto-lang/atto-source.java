@@ -147,14 +147,15 @@ final class ActorTimerTcpControlLoopGuestTest {
         assertEquals(Integer.toString(port), capture.next());
         try (var first = workers == 2 ? new OccupiedCarrier(root) : null) {
             if (first != null) first.thread();
-            checkGuest(capture, root, port, payload, first);
+            checkGuest(capture, vm, port, payload, first);
         }
         capture.retired.get(8, TimeUnit.SECONDS);
         assertTrue(capture.lines.isEmpty(), "unexpected output after guest retirement");
     }
 
-    private static void checkGuest(Capture capture, OresScheduler root, int port, int payload,
+    private static void checkGuest(Capture capture, OresVM vm, int port, int payload,
             OccupiedCarrier first) throws Exception {
+        OresScheduler root = vm.rootScheduler();
         try (Socket client = new Socket()) {
             client.connect(new InetSocketAddress("127.0.0.1", port), 5000);
             client.setSoTimeout(5000);
@@ -175,6 +176,9 @@ final class ActorTimerTcpControlLoopGuestTest {
             assertNotSame(armed.task(), timer.task());
             assertTrue(root.hasReleasedPendingAwaitForTest(armed.task()),
                     "guest TCP await must release its actual carrier");
+            assertEquals(1, vm.nioReadiness().pendingCount(), "the TCP read is on the VM selector");
+            assertEquals(0, vm.nioReactorCount(), "the VM creates no dedicated selector thread");
+            assertFalse(vm.nioCompletionGroupLive(), "the guest TCP path uses no NIO2 group");
             assertEquals(ActorRuntime.ActorKind.SHARED, shared.actorKind());
             assertEquals(ActorRuntime.ActorKind.PRIVATE, isolated.actorKind());
             assertNotSame(shared.carrier(), isolated.carrier());

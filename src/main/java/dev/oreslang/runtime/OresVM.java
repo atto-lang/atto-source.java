@@ -160,8 +160,13 @@ public final class OresVM implements AutoCloseable {
                 .unstarted(LogicalStackQuota.carrierBody(
                         LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
 
-        this.controlExecutor = new LocalityCarrierPool(
-                controlParallelism, DEFAULT_QUEUE_CAPACITY, factory);
+        boolean sharedSelector = !"false".equalsIgnoreCase(
+                System.getProperty("ores.runtime.nio.shared-selector"));
+        this.nioReadiness = sharedSelector
+                ? new NioReadinessGroup(this::signalNioWork) : new NioReadinessGroup();
+        this.controlExecutor = new LocalityCarrierPool(controlParallelism,
+                DEFAULT_QUEUE_CAPACITY, factory,
+                sharedSelector && rootAdmission != null ? nioReadiness : null);
 
         // Limits are fixed at VM startup; no mutable global/test properties
         // may affect physical STOP capacity after admission.
@@ -190,7 +195,9 @@ public final class OresVM implements AutoCloseable {
                 .unstarted(LogicalStackQuota.carrierBody(
                         LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
         this.rootExecutor = rootAdmission == null
-                ? new LocalityCarrierPool(rootParallelism, DEFAULT_QUEUE_CAPACITY, rootFactory) : null;
+                ? new LocalityCarrierPool(rootParallelism, DEFAULT_QUEUE_CAPACITY, rootFactory,
+                        sharedSelector ? nioReadiness : null)
+                : null;
         OresScheduler initializedRoot = null;
         OresScheduler initializedControl;
         try {
@@ -212,9 +219,6 @@ public final class OresVM implements AutoCloseable {
         }
         this.rootScheduler = initializedRoot;
         this.controlScheduler = initializedControl;
-        // Construction owns no selector or reactor thread. The first accepted
-        // readiness watch starts the VM-owned reactor lazily.
-        this.nioReadiness = new NioReadinessGroup();
         try {
             startup();
         } catch (RuntimeException | Error failure) {
@@ -380,6 +384,10 @@ public final class OresVM implements AutoCloseable {
 
     int rootCarrierCount() {
         return rootExecutor == null ? 0 : rootExecutor.liveCarriers();
+    }
+
+    private void signalNioWork() {
+        (rootExecutor == null ? controlExecutor : rootExecutor).signalExternalWork();
     }
 
     /** Trusted runtime-only shared readiness domain; guest access is permission-gated above it. */
@@ -556,7 +564,7 @@ public final class OresVM implements AutoCloseable {
     }
 
     /**
-     * Fence readiness admission and prove the selector has physically exited
+     * Fence readiness admission and prove the selector has physically retired
      * before actor/root CONTROL teardown. Return the failure so the remaining
      * VM-owned executors are still retired even when NIO quiescence fails.
      */
