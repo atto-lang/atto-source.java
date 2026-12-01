@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.graalvm.polyglot.Context;
@@ -21,11 +22,12 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** Records physical carrier identity at guest output boundaries. */
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
 final class ActorTimerTcpControlLoopGuestTest {
+    private static final String ROOT_WORKERS = "ores.runtime.root.parallelism";
     private record Turn(Thread carrier, OresScheduler scheduler, Object task,
             long dispatch, ActorRuntime.ActorKind actorKind, boolean nioWorker) {}
 
@@ -61,9 +63,9 @@ final class ActorTimerTcpControlLoopGuestTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {73, 127})
+    @CsvSource({"1,73", "2,127"})
     @Timeout(35)
-    void guestMakesProgressWhileTcpReadIsPending(int payload) throws Exception {
+    void guestMakesProgressWhileTcpReadIsPending(int workers, int payload) throws Exception {
         int port;
         try (var probe = new ServerSocket()) {
             probe.bind(new InetSocketAddress("127.0.0.1", 0));
@@ -73,13 +75,41 @@ final class ActorTimerTcpControlLoopGuestTest {
             assertNotNull(file);
             String program = new String(file.readAllBytes(), StandardCharsets.UTF_8)
                     .replace("__TEST_PORT__", Integer.toString(port));
-            run(program, port, payload);
+            run(program, port, payload, workers);
         }
     }
 
-    private static void run(String program, int port, int payload) throws Exception {
+    private static final class OccupiedCarrier implements AutoCloseable {
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final CompletableFuture<Thread> carrier = new CompletableFuture<>();
+        private final OresFuture<Boolean> retired;
+
+        private OccupiedCarrier(OresScheduler scheduler) {
+            retired = scheduler.startSync(() -> {
+                carrier.complete(Thread.currentThread());
+                return release.await(20, TimeUnit.SECONDS);
+            });
+        }
+
+        private Thread thread() throws Exception {
+            return carrier.get(5, TimeUnit.SECONDS);
+        }
+
+        private void release() {
+            release.countDown();
+        }
+
+        @Override public void close() throws Exception {
+            release();
+            assertTrue(retired.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void run(String program, int port, int payload, int workers) throws Exception {
         Capture capture = new Capture();
         var ready = new CompletableFuture<OresVM>();
+        String previousWorkers = System.getProperty(ROOT_WORKERS);
+        System.setProperty(ROOT_WORKERS, Integer.toString(workers));
         Thread.ofPlatform().daemon().name("atto-event-loop-guest-driver").start(() -> {
             try {
                 try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
@@ -104,10 +134,27 @@ final class ActorTimerTcpControlLoopGuestTest {
             }
         });
 
-        OresVM vm = ready.get(8, TimeUnit.SECONDS);
+        OresVM vm;
+        try {
+            vm = ready.get(8, TimeUnit.SECONDS);
+        } finally {
+            if (previousWorkers == null) System.clearProperty(ROOT_WORKERS);
+            else System.setProperty(ROOT_WORKERS, previousWorkers);
+        }
         OresScheduler root = vm.rootScheduler();
-        assertEquals(1, root.parallelism());
+        assertEquals(workers, root.parallelism());
+        assertEquals(workers, vm.rootCarrierCount());
         assertEquals(Integer.toString(port), capture.next());
+        try (var first = workers == 2 ? new OccupiedCarrier(root) : null) {
+            if (first != null) first.thread();
+            checkGuest(capture, root, port, payload, first);
+        }
+        capture.retired.get(8, TimeUnit.SECONDS);
+        assertTrue(capture.lines.isEmpty(), "unexpected output after guest retirement");
+    }
+
+    private static void checkGuest(Capture capture, OresScheduler root, int port, int payload,
+            OccupiedCarrier first) throws Exception {
         try (Socket client = new Socket()) {
             client.connect(new InetSocketAddress("127.0.0.1", port), 5000);
             client.setSoTimeout(5000);
@@ -139,23 +186,34 @@ final class ActorTimerTcpControlLoopGuestTest {
             assertFalse(shared.nioWorker());
             assertFalse(isolated.nioWorker());
 
-            // Only now can the socket Future settle and allow the echo.
-            client.getOutputStream().write(payload);
-            assertEquals(payload, client.getInputStream().read());
-            assertEquals(-1, client.getInputStream().read());
-            assertEquals("reader-resumed", capture.next());
-            assertEquals("done:1", capture.next());
-            Turn resumed = capture.turns.get("reader-resumed");
-            assertSame(root, resumed.scheduler());
-            assertSame(armed.task(), resumed.task());
-            assertTrue(armed.dispatch() > 0);
-            assertTrue(resumed.dispatch() > 0);
-            assertNotEquals(armed.dispatch(), resumed.dispatch());
-            assertSame(armed.carrier(), resumed.carrier());
-            assertFalse(resumed.nioWorker());
+            // Move the open slot to the first worker to prove that the exact
+            // parked guest continuation can resume on a different pthread.
+            try (var second = first == null ? null : new OccupiedCarrier(root)) {
+                if (second != null) {
+                    assertSame(armed.carrier(), second.thread());
+                    assertNotSame(first.thread(), second.thread());
+                    first.release();
+                }
+                checkEcho(capture, client, root, payload, armed, first);
+            }
         }
-        capture.retired.get(8, TimeUnit.SECONDS);
-        assertTrue(capture.lines.isEmpty(), "unexpected output after guest retirement");
     }
 
+    private static void checkEcho(Capture capture, Socket client, OresScheduler root,
+            int payload, Turn armed, OccupiedCarrier first) throws Exception {
+        // Only now can the socket Future settle and allow the echo.
+        client.getOutputStream().write(payload);
+        assertEquals(payload, client.getInputStream().read());
+        assertEquals(-1, client.getInputStream().read());
+        assertEquals("reader-resumed", capture.next());
+        assertEquals("done:1", capture.next());
+        Turn resumed = capture.turns.get("reader-resumed");
+        assertSame(root, resumed.scheduler());
+        assertSame(armed.task(), resumed.task());
+        assertTrue(armed.dispatch() > 0);
+        assertTrue(resumed.dispatch() > 0);
+        assertNotEquals(armed.dispatch(), resumed.dispatch());
+        assertSame(first == null ? armed.carrier() : first.thread(), resumed.carrier());
+        assertFalse(resumed.nioWorker());
+    }
 }

@@ -454,10 +454,9 @@ public final class OresContext implements AutoCloseable {
     }
 
     /**
-     * Run the VM root task only through the prestarted CONTROL scheduler.
-     * Completion of an async main Future is awaited through the same resumable
-     * scheduler ABI, so the CONTROL carrier itself is never parked waiting for
-     * the terminal Future.
+     * Run the VM main task through the ROOT scheduler. Completion of an async
+     * main Future is awaited through the same resumable scheduler ABI, so the
+     * ROOT carrier is released while waiting for the terminal Future.
      */
     public Object runRootMain(Callable<?> main) {
         return runRootMain(null, main);
@@ -641,6 +640,8 @@ public final class OresContext implements AutoCloseable {
                 "scheduler_started", vm.started(),
                 "control_carriers_started", vm.controlCarrierCount(),
                 "scheduler_safepoints", schedulerSafepoints.get()));
+        descriptor.put("root_parallelism", vm.rootScheduler().parallelism());
+        descriptor.put("root_carriers_started", vm.rootCarrierCount());
         descriptor.put("source_loop_cooperates", sourceLoopCooperates.get());
         return Map.copyOf(descriptor);
     }

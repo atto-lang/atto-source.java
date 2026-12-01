@@ -18,7 +18,7 @@ import org.junit.jupiter.api.parallel.Resources;
 
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
 final class AsyncGeneratorCarrierGuestTest {
-    private static final String WORKERS = "ores.runtime.control.parallelism";
+    private static final String WORKERS = "ores.runtime.root.parallelism";
 
     private record Turn(String marker, Thread carrier, OresScheduler scheduler,
             Object domain, long dispatch) {}

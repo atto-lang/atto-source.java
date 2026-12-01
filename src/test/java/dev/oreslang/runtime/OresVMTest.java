@@ -427,7 +427,7 @@ final class OresVMTest {
             vm.startup();
             vm.startup();
             assertEquals(vm.controlParallelism(), vm.controlCarrierCount());
-            assertEquals(1, vm.rootScheduler().parallelism());
+            assertEquals(vm.rootCarrierCount(), vm.rootScheduler().parallelism());
         } finally {
             vm.close();
         }

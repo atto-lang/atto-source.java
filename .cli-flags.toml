@@ -28,6 +28,12 @@ type = "int"
 default = "2"
 help = "CONTROL workers prestarted at boot (1-64). 2 is the default boot thread budget; 1 is minimal mode."
 
+[flags.root-workers]
+env = "ORES_ROOT_WORKERS"
+aliases = ["root-workers"]
+type = "int"
+help = "ROOT workers for trusted contexts (1-10). Defaults to 2, or 1 on a single CPU. Strict isolates retain their caller-owned ROOT thread."
+
 [flags.actor-carriers-max]
 env = "ORES_ACTOR_CARRIERS_MAX"
 aliases = ["actor-carriers-max"]

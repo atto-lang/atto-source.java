@@ -19,9 +19,12 @@ import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 final class SourceCriticalAdmissionGuestTest {
     private static final OresScheduler.SuspensionReason LOCK_WAIT =
             OresScheduler.SuspensionReason.LOCK_WAIT;
@@ -81,6 +84,8 @@ final class SourceCriticalAdmissionGuestTest {
                 .replace("16397", Integer.toString(testPort));
 
         var finished = new CompletableFuture<Void>();
+        String setting = "ores.runtime.root.parallelism";
+        String previous = System.setProperty(setting, "1");
         Thread.ofPlatform().daemon().name("atto-critical-guest-driver").start(() -> {
             try {
                 evaluate(guest, "critical_contention.atto", output);
@@ -120,6 +125,8 @@ final class SourceCriticalAdmissionGuestTest {
             finished.get(8, TimeUnit.SECONDS);
         } finally {
             letHolderRelease.countDown();
+            if (previous == null) System.clearProperty(setting);
+            else System.setProperty(setting, previous);
         }
     }
 
