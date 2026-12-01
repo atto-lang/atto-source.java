@@ -113,4 +113,66 @@ final class SchedulerSuspensionReasonTest {
     @Test void atomicReleasePublicationAuthority() throws Exception {
         SuspensionReleaseAuthorityHarness.verify();
     }
+
+    @Test void cancellationBeforeReleaseSuppressesReadyContinuation() {
+        var queue = new java.util.ArrayDeque<Runnable>();
+        var pending = new OresFuture<Integer>();
+        var resultRef = new java.util.concurrent.atomic.AtomicReference<OresFuture<Integer>>();
+        var turns = new java.util.concurrent.atomic.AtomicInteger();
+        var resumed = new java.util.concurrent.atomic.AtomicInteger();
+        var published = new java.util.concurrent.atomic.AtomicBoolean();
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        var scheduler = OresScheduler.runtimeOwned("cancel-before-release", 1, queue::add, turn -> {
+            turn.run();
+            if (turns.incrementAndGet() == 1) {
+                published.set(pending.completeFromRuntime(42));
+                cancelled.set(resultRef.get().cancel(false));
+            }
+        });
+        try {
+            var result = scheduler.<Integer>start(resume -> {
+                if (resume.initial()) return OresScheduler.await(pending);
+                resumed.incrementAndGet();
+                return OresScheduler.done((Integer) resume.value());
+            });
+            resultRef.set(result);
+            queue.remove().run();
+            assertTrue(published.get());
+            assertTrue(cancelled.get());
+            assertTrue(result.isCancelled());
+            assertTrue(queue.isEmpty(), "revoked task cannot schedule a new guest turn");
+            assertEquals(0, resumed.get());
+            assertEquals(1, turns.get());
+        } finally {
+            pending.cancel(false);
+            while (!queue.isEmpty()) queue.remove().run();
+            scheduler.close();
+        }
+    }
+
+    @Test void cancellationAfterReleaseRejectsAlreadyQueuedResume() {
+        var queue = new java.util.ArrayDeque<Runnable>();
+        var pending = new OresFuture<Integer>();
+        var resumed = new java.util.concurrent.atomic.AtomicInteger();
+        var scheduler = OresScheduler.runtimeOwned("cancel-after-release", 1, queue::add, Runnable::run);
+        try {
+            var result = scheduler.<Integer>start(resume -> {
+                if (resume.initial()) return OresScheduler.await(pending);
+                resumed.incrementAndGet();
+                return OresScheduler.done((Integer) resume.value());
+            });
+            queue.remove().run();
+            assertTrue(queue.isEmpty());
+            assertTrue(pending.completeFromRuntime(42));
+            assertEquals(1, queue.size());
+            assertTrue(result.cancel(false));
+            while (!queue.isEmpty()) queue.remove().run();
+            assertTrue(result.isCancelled());
+            assertEquals(0, resumed.get(), "stale queued dispatch must not resume a cancelled task");
+        } finally {
+            pending.cancel(false);
+            while (!queue.isEmpty()) queue.remove().run();
+            scheduler.close();
+        }
+    }
 }
