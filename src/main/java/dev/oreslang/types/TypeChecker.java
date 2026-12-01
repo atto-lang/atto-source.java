@@ -13004,6 +13004,22 @@ public final class TypeChecker {
         return null;
     }
 
+    // The parser represents a negative literal as unary minus of a positive
+    // magnitude, except already-folded minimum-width literals. Contextual
+    // specialization applies to this syntax, not arbitrary constant expressions
+    // or a typed variable. Never negate Long.MIN_VALUE or fold multiple signs.
+    private static Long contextualIntegerLiteral(Ast.Expr value) {
+        if (value instanceof Ast.LiteralExpr literal && literal.value() instanceof Long n) {
+            return n;
+        }
+        if (value instanceof Ast.UnaryExpr unary && unary.operator().equals("-")
+                && unary.operand() instanceof Ast.LiteralExpr magnitude
+                && magnitude.value() instanceof Long n && n >= 0) {
+            return -n;
+        }
+        return null;
+    }
+
     /**
      * Narrow strict-mode scalar flow gate. Literal specialization is checked
      * against the declared width, never treated as a widening conversion of
@@ -13014,10 +13030,11 @@ public final class TypeChecker {
         if (!strictAttoEquality) return;
         String expected = strictNumericName(expectedType);
         if (expected == null) return;
-        if (value instanceof Ast.LiteralExpr literal
-                && literal.value() instanceof Long n
+        Long integerLiteral = contextualIntegerLiteral(value);
+        if (integerLiteral != null
                 && Set.of("i8", "i16", "i32", "i64", "u8", "u16",
                         "u32", "u64", "int", "uint", "bigint").contains(expected)) {
+            long n = integerLiteral;
             boolean inRange = switch (expected) {
                 case "i8" -> n >= Byte.MIN_VALUE && n <= Byte.MAX_VALUE;
                 case "i16" -> n >= Short.MIN_VALUE && n <= Short.MAX_VALUE;
