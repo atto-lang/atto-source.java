@@ -1,6 +1,12 @@
 package dev.oreslang;
 
 import com.oracle.truffle.api.CallTarget;
+import com.oracle.truffle.api.Option;
+import org.graalvm.options.OptionCategory;
+import org.graalvm.options.OptionDescriptors;
+import org.graalvm.options.OptionKey;
+import org.graalvm.options.OptionStability;
+import dev.oreslang.runtime.SourceCooperationQuantum;
 import com.oracle.truffle.api.RootCallTarget;
 import com.oracle.truffle.api.TruffleLanguage;
 import dev.oreslang.ast.Ast;
@@ -129,9 +135,27 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         return lease.program;
     }
 
+    @Option(name = "SourceQuantumBackedges", help = "Soft source-task backedge threshold (128..65536; default 512).",
+            category = OptionCategory.EXPERT, stability = OptionStability.EXPERIMENTAL,
+            sandbox = SandboxPolicy.TRUSTED)
+    static final OptionKey<Integer> SourceQuantumBackedges =
+            new OptionKey<>(SourceCooperationQuantum.MAX_BACKEDGES_PER_DISPATCH);
+
+    @Option(name = "SourceQuantumNanos", help = "Positive soft source-task dispatch duration in nanoseconds (default 2000000).",
+            category = OptionCategory.EXPERT, stability = OptionStability.EXPERIMENTAL,
+            sandbox = SandboxPolicy.TRUSTED)
+    static final OptionKey<Long> SourceQuantumNanos =
+            new OptionKey<>(SourceCooperationQuantum.SOFT_DISPATCH_QUANTUM_NANOS);
+
+    @Override
+    protected OptionDescriptors getOptionDescriptors() {
+        return new OresLanguageOptionDescriptors();
+    }
+
     @Override
     protected OresContext createContext(Env env) {
-        return new OresContext(this, env);
+        return new OresContext(this, env, env.getOptions().get(SourceQuantumBackedges),
+                env.getOptions().get(SourceQuantumNanos));
     }
 
     /**
