@@ -13,6 +13,9 @@ final class PhaseLockedIntervalSchedule {
         long next = Math.addExact(lastIndex, 1);
         // If late, admit only the newest already-due release; no catch-up burst.
         long index = Math.max(next, elapsed / period);
+        // Match the shared skip oracle: publishing a release requires a
+        // representable successor cursor. Reject exhaustion before admission.
+        Math.addExact(index, 1);
         long release = Math.multiplyExact(index, period);
         long delay = release > elapsed ? release - elapsed : 0;
         return new Release(index, delay, index - next);
