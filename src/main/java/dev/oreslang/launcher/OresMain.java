@@ -104,6 +104,17 @@ public final class OresMain {
             System.out.flush();
             return System.out.checkError() ? 1 : 0;
         }
+        if (args.length > 0 && args[0].equals("--index-cfg-v1")) {
+            if (args.length != 3 || args[1].startsWith("-") || !args[1].endsWith(".atto"))
+                throw new UsageException("usage: --index-cfg-v1 source.atto logical/unit/path.atto");
+            Path input = Path.of(args[1]);
+            if (!Files.isRegularFile(input, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new UsageException("index CFG requires a regular .atto source");
+            String cfg = dev.oreslang.compiler.AttoIndexCfgV1.emit(readBoundedOresSource(input), args[2]);
+            System.out.writeBytes((cfg + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : 0;
+        }
         if (args.length > 0 && args[0].equals("--index-facts-v1")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
                 throw new UsageException("usage: --index-facts-v1 source.atto logical/unit/path.atto");
