@@ -5470,8 +5470,79 @@ public final class Parser {
         }
     }
 
+    // First closed scalar slice of atto-spec #330. Explicit selectors supply
+    // the checked scalar type; implicit nonliteral/ADT operands need a typed
+    // conditional-return node and are deliberately not admitted here.
+    private boolean conditionalReturnHere() {
+        return (check(CARET) || check(RETURN))
+                && current + 1 < tokens.size()
+                && (checkNext(QUESTION) || checkNext(FALLIBLE_BIND))
+                && adjacent(peek(), tokens.get(current + 1));
+    }
+
+    private Object conditionalReturnSelector() {
+        if (match(TRUE)) return Boolean.TRUE;
+        if (match(FALSE)) return Boolean.FALSE;
+        boolean negative = match(MINUS);
+        Token number = consume(INT, "conditional return selector requires a scalar literal");
+        if (negative && number.lexeme().equals("9223372036854775808")) return Long.MIN_VALUE;
+        long value = parseSignedI64(number);
+        if (!negative) return value;
+        if (value == Long.MIN_VALUE) throw error(number, "conditional return selector overflows i64");
+        return -value;
+    }
+
+    private Ast.Stmt parseConditionalReturn() {
+        int site = current;
+        advance();
+        boolean explicit = advance().type() == FALLIBLE_BIND;
+        List<Object> selectors = new ArrayList<>();
+        if (explicit) {
+            boolean list = match(LBRACKET);
+            do {
+                Object selector = conditionalReturnSelector();
+                if (selectors.contains(selector)) throw error(previous(), "duplicate conditional return selector");
+                if (!selectors.isEmpty() && selectors.getFirst().getClass() != selector.getClass())
+                    throw error(previous(), "conditional return mixed selectors need typed union lowering");
+                if (selectors.size() >= 64) throw error(previous(), "conditional return selector limit is 64");
+                selectors.add(selector);
+            } while (list && match(COMMA));
+            if (list) consume(RBRACKET, "conditional return selector list requires ']'");
+        }
+        Ast.Expr operand = parseExpression();
+        consumeExpressionStatementTerminator(operand, "conditional return requires ';'");
+        String type;
+        if (explicit) {
+            type = selectors.getFirst() instanceof Boolean ? "bool" : "int";
+        } else if (operand instanceof Ast.LiteralExpr literal && literal.value() instanceof Boolean) {
+            type = "bool";
+            selectors.add(Boolean.TRUE);
+        } else if (colonSwitchInteger(operand) != null) {
+            type = "int";
+        } else {
+            throw error(previous(), "E_CONDITIONAL_RETURN_TYPED_UNSUPPORTED: implicit nonliteral and tagged operands require typed approval lowering");
+        }
+        // Source-inaccessible, immutable slot: ordinary checker enforces the
+        // initializer and return types. Existing lexical block/if cleanup
+        // handles the success return and the rejected continuation.
+        String slot = "$conditional_return_" + site;
+        Ast.Expr condition = null;
+        for (Object selector : selectors) {
+            Ast.Expr equal = new Ast.BinaryExpr("eq", new Ast.NameExpr(slot), new Ast.LiteralExpr(selector));
+            condition = condition == null ? equal : new Ast.BinaryExpr("||", condition, equal);
+        }
+        if (condition == null) {
+            condition = new Ast.BinaryExpr("neq", new Ast.NameExpr(slot), new Ast.LiteralExpr(0L));
+        }
+        return new Ast.BlockStmt(List.of(
+                new Ast.BindingStmt(Ast.BindingKind.VAL, Ast.TypeRef.simple(type), slot, operand, false),
+                new Ast.IfStmt(List.of(new Ast.IfBranch(condition,
+                        List.of(new Ast.ReturnStmt(new Ast.NameExpr(slot))))), List.of())));
+    }
+
     private Ast.Stmt parseStatement() {
         rejectUnsupportedAcceleratorSyntax();
+        if (conditionalReturnHere()) return parseConditionalReturn();
         if (insideStateContainer() && isContextualIdentifier("handle_state") && checkNext(LPAREN)) {
             Object lowered = parseHandleState(true);
             match(SEMICOLON);
