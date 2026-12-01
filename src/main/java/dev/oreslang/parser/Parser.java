@@ -3882,6 +3882,14 @@ public final class Parser {
         return consumeCallableName("expected method name (methods omit 'fnc')");
     }
 
+    private boolean symbolMethodNameAhead() {
+        return check(LBRACKET) && current + 4 < tokens.size()
+                && checkNext(IDENT) && tokens.get(current + 1).lexeme().equals("Symbol")
+                && tokens.get(current + 2).type() == DOT
+                && tokens.get(current + 3).type() == IDENT
+                && tokens.get(current + 4).type() == RBRACKET;
+    }
+
 
     /**
      * '_' is a wildcard/inference hole, not a bindable user type identity.
@@ -4336,7 +4344,7 @@ public final class Parser {
                 // A package-scoped member cannot be represented by today's
                 // two-valued PRIVATE/PUBLIC AST. Never erase [pkg] and widen
                 // access across tenant or package boundaries.
-                if (check(LBRACKET)) {
+                if (check(LBRACKET) && !symbolMethodNameAhead()) {
                     throw error(peek(), "E_PKG_VISIBILITY_UNSUPPORTED: pub[pkg] requires "
                             + "an authenticated package scope and non-widening compiler lowering");
                 }
