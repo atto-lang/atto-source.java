@@ -307,4 +307,92 @@ final class SchedulerSuspensionReasonTest {
             scheduler.close();
         }
     }
+
+    @Test void claimedOldFailureCannotPublishIntoShieldedCleanupWait() throws Exception {
+        var queue = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+        var old = new OresFuture<Integer>();
+        var cleanup = new OresFuture<Integer>();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var producerError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var turns = new java.util.concurrent.atomic.AtomicInteger();
+        var cancelResume = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var cleanupResume = new java.util.concurrent.atomic.AtomicReference<OresScheduler.Resume>();
+        var scheduler = OresScheduler.runtimeOwned("stale-failure-cleanup", 1, queue::add, Runnable::run);
+        OresScheduler.CleanupAwareTask<Integer> task = resume -> {
+            return switch (turns.incrementAndGet()) {
+                case 1 -> OresScheduler.await(old);
+                case 2 -> {
+                    cancelResume.set(resume.failure());
+                    yield OresScheduler.await(cleanup);
+                }
+                default -> {
+                    cleanupResume.set(resume);
+                    yield OresScheduler.done(42);
+                }
+            };
+        };
+        // A producer callback has already claimed its registration, but has
+        // not yet reached the scheduler's generation/publication gate.
+        var blockedFailure = new java.util.concurrent.CompletionException(new IllegalStateException("old")) {
+            @Override public Throwable getCause() {
+                entered.countDown();
+                try {
+                    if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        producerError.set(new AssertionError("old failure release timed out"));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    producerError.set(e);
+                }
+                return super.getCause();
+            }
+        };
+        Thread producer = new Thread(() -> {
+            try {
+                if (!old.failFromRuntime(blockedFailure))
+                    producerError.set(new AssertionError("old failure publication rejected"));
+            } catch (Throwable t) {
+                producerError.set(t);
+            }
+        });
+        producer.setDaemon(true);
+        try {
+            var result = scheduler.start(task);
+            queue.remove().run();
+            assertTrue(OresScheduler.hasAwaitDependency(result));
+            producer.start();
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(result.cancel(false));
+            assertFalse(result.isDone(), "cleanup must run before terminal cancellation");
+            queue.remove().run();
+            assertTrue(cancelResume.get() instanceof java.util.concurrent.CancellationException);
+            assertEquals(2, turns.get());
+            assertTrue(OresScheduler.hasAwaitDependency(result));
+            assertTrue(queue.isEmpty());
+
+            release.countDown();
+            producer.join(5000);
+            assertFalse(producer.isAlive());
+            assertNull(producerError.get());
+            assertTrue(queue.isEmpty(), "old callback must not enqueue cleanup");
+            assertTrue(OresScheduler.hasAwaitDependency(result), "old callback must not remove newer dependency");
+            assertFalse(result.isDone());
+
+            assertTrue(cleanup.completeFromRuntime(42));
+            queue.remove().run();
+            assertEquals(3, turns.get());
+            assertEquals(42, cleanupResume.get().value());
+            assertNull(cleanupResume.get().failure());
+            assertTrue(result.isCancelled());
+            assertFalse(OresScheduler.hasAwaitDependency(result));
+            assertTrue(queue.isEmpty());
+        } finally {
+            release.countDown();
+            producer.join(5000);
+            old.cancel(false);
+            cleanup.cancel(false);
+            while (!queue.isEmpty()) queue.remove().run();
+            scheduler.close();
+        }
+    }
 }
