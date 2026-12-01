@@ -975,6 +975,9 @@ public final class OresScheduler implements AutoCloseable {
         // use this monitor; no producer hooks, dispatch, or guest code under it.
         private long lastWaitEpoch, activeWaitEpoch;
         private SuspensionReason activeWaitReason;
+        // Guarded by pendingResume. A WAITING cancellation reserves an
+        // accepted-dispatch retirement debt until its producer revocation ends.
+        private boolean cleanupResumePreparing;
         private final AtomicReference<TerminalOutcome<T>> terminalOutcome =
                 new AtomicReference<>();
         private final AtomicReference<OresFuture.RuntimeWaiterRegistration<?>>
@@ -1591,7 +1594,7 @@ public final class OresScheduler implements AutoCloseable {
             final boolean admitted;
             synchronized (pendingResume) {
                 if ((epoch != 0 && epoch != activeWaitEpoch)
-                        || executing.get() || pendingResume.get() == null
+                        || cleanupResumePreparing || executing.get() || pendingResume.get() == null
                         || phase.get() != WAITING) return;
                 // Preserve the existing reservation-before-claim retirement fence.
                 acceptedDispatches.incrementAndGet();
@@ -1855,22 +1858,75 @@ public final class OresScheduler implements AutoCloseable {
         private void requestCleanupCancellation() {
             java.util.concurrent.CancellationException cause =
                     completion.deferredCancellationCause();
-            if (cause == null || cleanupCancellationInjected.get()) return;
-            detachActiveAwaitRegistration();
-            int phaseNow = phase.get();
-            if (phaseNow == TERMINAL) return;
-            if (phaseNow == NEW
-                    || (phaseNow == QUEUED
-                            && pendingResume.get() != null
-                            && pendingResume.get().initial())) {
-                // A cancellation before initial execution has no guest scope.
+            if (cause == null) return;
+            final OresFuture.RuntimeWaiterRegistration<?> registration;
+            final OresFuture<Void> producer;
+            boolean reserved = false;
+            boolean prepare = false;
+            synchronized (pendingResume) {
+                if (cleanupCancellationInjected.get() || cleanupResumePreparing) return;
+                // A queued turn already owns a reservation and will revoke its
+                // old registration before selecting the authenticated cleanup
+                // payload. A RUNNING turn must finish; afterCarrierTurn retries.
+                // Do not detach from either: it may already be starting a
+                // shielded cleanup await on a newer epoch.
+                int current = phase.get();
+                if (current != WAITING) {
+                    if (current != NEW) return;
+                    registration = null;
+                    producer = null;
+                } else {
+                    // Reserve BEFORE the second phase observation, like normal
+                    // dispatch admission. A competing terminal transition must
+                    // not retire the actor while an external revoker runs.
+                    acceptedDispatches.incrementAndGet();
+                    reserved = true;
+                    if (phase.get() == WAITING) {
+                        cleanupResumePreparing = true;
+                        prepare = true;
+                        activeWaitEpoch = 0;
+                        activeWaitReason = null;
+                        removeAwaitDependency(this);
+                        registration = activeAwaitRegistration.getAndSet(null);
+                        producer = activeOwnedProducer.getAndSet(null);
+                        pendingResume.set(null);
+                    } else {
+                        registration = null;
+                        producer = null;
+                    }
+                }
+            }
+            if (!reserved) {
+                // No guest frames exist before initial admission.
                 failTerminal(cause);
                 return;
             }
-            if (phaseNow == RUNNING) return; // physical turn must unwind first
-            pendingResume.set(Resume.completed(null, cause));
-            if (phaseNow == WAITING) scheduleReadyResume();
-            // QUEUED already owns its execution slot. No duplicate enqueue.
+            if (!prepare) {
+                releaseAcceptedDispatch();
+                return;
+            }
+            boolean publish = false;
+            try {
+                // Revoke only the captured generation's resources. Neither
+                // user hooks nor producer cancellation may run under the gate.
+                if (registration != null) registration.detach();
+                if (producer != null) producer.cancel(false);
+                synchronized (pendingResume) {
+                    if (phase.get() == WAITING && !cleanupCancellationInjected.get()) {
+                        pendingResume.set(Resume.completed(null, cause));
+                        publish = true;
+                    }
+                }
+            } catch (RuntimeException | Error failure) {
+                failTerminal(failure);
+                throw failure;
+            } finally {
+                synchronized (pendingResume) {
+                    cleanupResumePreparing = false;
+                }
+                releaseAcceptedDispatch();
+            }
+            if (publish) scheduleReadyResume();
         }
 
         private void cancelFromFuture() {
