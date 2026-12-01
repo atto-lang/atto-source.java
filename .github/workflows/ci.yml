@@ -43,6 +43,23 @@ jobs:
         run: |
           java --version
           native-image --version
+      - name: Execute exact-head checked numeric JVM guest regressions
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dores.runtime.carriers=native \
+            -Dtest=NumericIntegerDivisionV1Test,NumericTrapResultV1Test,NumericCheckedI64CurrentMainTest,NumericErrorAbiTest,NumericExactIndependentOracleTest \
+            -DfailIfNoTests=true test
+          for report in \
+            target/surefire-reports/TEST-dev.oreslang.NumericIntegerDivisionV1Test.xml \
+            target/surefire-reports/TEST-dev.oreslang.NumericTrapResultV1Test.xml \
+            target/surefire-reports/TEST-dev.oreslang.NumericCheckedI64CurrentMainTest.xml \
+            target/surefire-reports/TEST-dev.oreslang.NumericErrorAbiTest.xml \
+            target/surefire-reports/TEST-dev.oreslang.NumericExactIndependentOracleTest.xml; do
+            test -s "$report"
+            grep -Eq 'failures="0".*errors="0"|errors="0".*failures="0"' "$report"
+            grep -F 'skipped="0"' "$report"
+          done
+          echo "JAVA_NUMERIC_GUEST_REGRESSIONS=EXECUTED; NATIVE_IMAGE_GUEST=NOT_CLAIMED"
       - name: Verify JIT/JVM profile
         run: mvn -B -ntp -Dores.runtime.carriers=native verify
       - name: Run showcase
