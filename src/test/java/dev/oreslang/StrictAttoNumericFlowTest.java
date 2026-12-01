@@ -117,4 +117,49 @@ final class StrictAttoNumericFlowTest {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
         rejects(source.replace("==", "eq"), "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
     }
+
+    @Test
+    void signedLiteralSpecializationWorksInLocalsReturnsAndCalls() {
+        for (String[] pair : new String[][] {
+                {"i8", "-128"}, {"i16", "-32768"},
+                {"i32", "-2147483648"}, {"i64", "-1"},
+                {"i32", "-1"}, {"u8", "-0"}}) {
+            String type = pair[0], value = pair[1];
+            String source = "pub fnc identity(" + type + " x): " + type
+                    + " { return x; } pub fnc local(): " + type
+                    + " { const " + type + " x = " + value
+                    + "; return x; } pub fnc direct(): " + type
+                    + " { return " + value + "; } pub fnc call(): " + type
+                    + " { return identity(" + value + "); }";
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(source), source);
+        }
+    }
+
+    @Test
+    void negativeLiteralRangeErrorsAreConsistentAtAllThreeFlowBoundaries() {
+        for (String[] pair : new String[][] {
+                {"i8", "-129"}, {"i16", "-32769"}, {"i32", "-2147483649"},
+                {"u8", "-1"}, {"u16", "-1"}, {"u32", "-1"},
+                {"u64", "-1"}, {"uint", "-1"}}) {
+            String type = pair[0], value = pair[1];
+            for (String source : new String[] {
+                    "pub fnc bad(): " + type + " { const " + type + " x = " + value + "; return x; }",
+                    "pub fnc bad(): " + type + " { return " + value + "; }",
+                    "pub fnc identity(" + type + " x): " + type + " { return x; } pub fnc bad(): " + type
+                            + " { return identity(" + value + "); }"}) {
+                rejects(source, "ATTO_STRICT_NUMERIC_LITERAL_OUT_OF_RANGE");
+            }
+        }
+    }
+
+    @Test
+    void signedLiteralRuleDoesNotCoerceTypedExpressionsOrMixedEquality() {
+        rejects("pub fnc bad(int value): i32 { return -value; }",
+                "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
+        rejects("pub fnc bad(): i32 { return -(1 + 2); }",
+                "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
+        rejects("pub fnc bad(i32 value): bool { return value eq -1; }",
+                "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
+    }
+
 }
