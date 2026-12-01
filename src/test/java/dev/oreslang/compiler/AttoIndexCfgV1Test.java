@@ -2,6 +2,12 @@ package dev.oreslang.compiler;
 
 import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import org.graalvm.polyglot.PolyglotException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 class AttoIndexCfgV1Test {
     private static final String CHAIN =
@@ -29,10 +35,44 @@ class AttoIndexCfgV1Test {
         assertTrue(text.contains("\"op\":\"return\",\"value\":3"),text);
     }
 
+    @Test void sameSourceCheckedArithmeticAndActualGraalGuest() throws Exception {
+        String[][] cases={
+            {"add","a + b","40, 2","CheckedAdd","7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570"},
+            {"subtract","a - b","44, 2","CheckedSubtract","2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f"},
+            {"multiply","a * b","6, 7","CheckedMultiply","daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0"},
+            {"intermediate","(a + b) - b","9223372036854775807, 1","CheckedAdd","7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9"}
+        };
+        for(String[] f:cases) {
+            String source="fnc calculate(int a, int b): int { return "+f[1]+"; }\n"+
+                "pub fnc main(): int { return calculate("+f[2]+"); }\n";
+            String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(f[4],sha);
+            String unit="src/"+f[0]+".atto";
+            String cfg=AttoIndexCfgV1.emit(source,unit);
+            assertTrue(cfg.contains("\"source_sha256\":\""+sha+"\""),cfg);
+            assertTrue(cfg.contains("\"id\":2,\"type\":\"int\",\"op\":\""+f[3]+"\",\"left\":0,\"right\":1"),cfg);
+            assertEquals(cfg,AttoIndexCfgV1.emit(source,unit));
+            boolean overflow=f[0].equals("intermediate");
+            if(overflow) assertTrue(cfg.contains("\"id\":3,\"type\":\"int\",\"op\":\"CheckedSubtract\",\"left\":2,\"right\":1"),cfg);
+            try(Context context=Context.newBuilder("ores").allowAllAccess(false).build()) {
+                Source input=Source.newBuilder("ores",source,unit).build();
+                if(overflow) {
+                    PolyglotException failure=assertThrows(PolyglotException.class,()->context.eval(input));
+                    assertTrue(failure.getMessage().contains("ORES_I64_OVERFLOW"),failure.getMessage());
+                } else {
+                    assertEquals(42L,context.eval(input).asLong());
+                }
+            }
+            System.out.println("GRADUAL_JAVA_CFG_GUEST fixture="+f[0]+" source_sha256="+sha+" result="+(overflow?"overflow":"42"));
+        }
+        System.out.println("GRADUAL_JAVA_CFG_GUEST_PASS fixtures=4 guest_executions=4");
+    }
+
     @Test void unsupportedOrMalformedInputsReject() {
         for(String source: new String[]{
             "fnc main(): int { return missing; }",
-            "fnc main(): int { return 1 + 2; }",
+            "fnc main(): int { return 1 / 2; }",
+            "fnc main(): int { return true + false; }",
             "fnc main(): int { return true; }",
             "fnc main(): int { val x = 42; return x; }"})
             assertThrows(RuntimeException.class,()->AttoIndexCfgV1.emit(source,"main.atto"),source);
