@@ -49,6 +49,38 @@ final class LocalityCarrierPoolTest {
     }
 
     @Test
+    void explicitFifoOrdersAdmittedTurnsAndIgnoresPlacementHints() throws Exception {
+        var pool = new LocalityCarrierPool(1, 8, DAEMONS, null, ReadyQueuePolicies.Algorithm.FIFO);
+        var release = new CountDownLatch(1);
+        try {
+            pool.prestartAll();
+            var entered = new CountDownLatch(1);
+            pool.execute(() -> {
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var seen = new java.util.concurrent.LinkedBlockingQueue<Integer>();
+            pool.executeNear(() -> seen.add(1), 0);
+            pool.execute(() -> seen.add(2));
+            pool.executeNear(() -> seen.add(3), 0);
+            release.countDown();
+            assertEquals(1, seen.poll(5, TimeUnit.SECONDS));
+            assertEquals(2, seen.poll(5, TimeUnit.SECONDS));
+            assertEquals(3, seen.poll(5, TimeUnit.SECONDS));
+            assertEquals(0, pool.stats().preferredPlacements());
+            assertEquals(4, pool.stats().sharedRuns());
+        } finally {
+            release.countDown();
+            close(pool);
+        }
+    }
+
+    @Test
     void anIdlePreferredCarrierRunsTheContinuation() throws Exception {
         LocalityCarrierPool pool = pool(4, 64, TimeUnit.MILLISECONDS.toNanos(5));
         try {

@@ -639,6 +639,7 @@ public final class OresContext implements AutoCloseable {
                 "scheduler_started", vm.started(),
                 "control_carriers_started", vm.controlCarrierCount(),
                 "scheduler_safepoints", schedulerSafepoints.get()));
+        descriptor.putAll(vm.readyQueueDiagnostics());
         descriptor.put("root_parallelism", vm.rootScheduler().parallelism());
         descriptor.put("root_carriers_started", vm.rootCarrierCount());
         descriptor.put("source_loop_cooperates", sourceLoopCooperates.get());

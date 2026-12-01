@@ -63,9 +63,9 @@ final class ActorTimerTcpControlLoopGuestTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"1,73", "2,127"})
+    @CsvSource({"locality,1,73", "locality,2,127", "fifo,1,73", "fifo,2,127"})
     @Timeout(35)
-    void guestMakesProgressWhileTcpReadIsPending(int workers, int payload) throws Exception {
+    void guestMakesProgressWhileTcpReadIsPending(String policy, int workers, int payload) throws Exception {
         int port;
         try (var probe = new ServerSocket()) {
             probe.bind(new InetSocketAddress("127.0.0.1", 0));
@@ -75,7 +75,7 @@ final class ActorTimerTcpControlLoopGuestTest {
             assertNotNull(file);
             String program = new String(file.readAllBytes(), StandardCharsets.UTF_8)
                     .replace("__TEST_PORT__", Integer.toString(port));
-            run(program, port, payload, workers);
+            run(program, port, payload, workers, policy);
         }
     }
 
@@ -105,11 +105,13 @@ final class ActorTimerTcpControlLoopGuestTest {
         }
     }
 
-    private static void run(String program, int port, int payload, int workers) throws Exception {
+    private static void run(String program, int port, int payload, int workers, String policy)
+            throws Exception {
         Capture capture = new Capture();
         var ready = new CompletableFuture<OresVM>();
         String previousWorkers = System.getProperty(ROOT_WORKERS);
         System.setProperty(ROOT_WORKERS, Integer.toString(workers));
+        String previousPolicy = System.setProperty(ReadyQueuePolicies.PROPERTY, policy);
         Thread.ofPlatform().daemon().name("atto-event-loop-guest-driver").start(() -> {
             try {
                 try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
@@ -140,7 +142,10 @@ final class ActorTimerTcpControlLoopGuestTest {
         } finally {
             if (previousWorkers == null) System.clearProperty(ROOT_WORKERS);
             else System.setProperty(ROOT_WORKERS, previousWorkers);
+            if (previousPolicy == null) System.clearProperty(ReadyQueuePolicies.PROPERTY);
+            else System.setProperty(ReadyQueuePolicies.PROPERTY, previousPolicy);
         }
+        assertEquals(policy, vm.readyQueueDiagnostics().get("root_ready_queue"));
         OresScheduler root = vm.rootScheduler();
         assertEquals(workers, root.parallelism());
         assertEquals(workers, vm.rootCarrierCount());

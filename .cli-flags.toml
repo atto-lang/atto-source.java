@@ -40,3 +40,10 @@ aliases = ["actor-carriers-max"]
 type = "string"
 default = "auto"
 help = "CPU budget actor pools are sized from (1-1024, or auto = effective CPUs). Carriers still start lazily."
+
+
+[flags.ready-queue-policy]
+env = "ORES_READY_QUEUE_POLICY"
+aliases = ["ready-queue-policy"]
+type = "string"
+help = "Ready-queue algorithm (fifo or locality), or per-pool overrides such as root=fifo,shared=locality."

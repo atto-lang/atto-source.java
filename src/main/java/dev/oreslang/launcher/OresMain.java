@@ -17,6 +17,7 @@ import dev.oreslang.runtime.CoreLog;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.LinkedProgramRunner;
 import dev.oreslang.runtime.OresVM;
+import dev.oreslang.runtime.ReadyQueuePolicies;
 import dev.oreslang.runtime.PermissionCheckMode;
 import dev.oreslang.runtime.RuntimePermissions;
 import java.io.IOException;
@@ -172,6 +173,7 @@ public final class OresMain {
         boolean coreDebug = "true".equalsIgnoreCase(debugEnv) || "1".equals(debugEnv);
         String controlWorkers = System.getenv("ORES_CONTROL_WORKERS");
         String rootWorkers = System.getenv("ORES_ROOT_WORKERS");
+        String readyQueuePolicy = System.getenv("ORES_READY_QUEUE_POLICY");
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
         boolean strict = false;
         boolean checkOnly = false;
@@ -208,6 +210,8 @@ public final class OresMain {
                     controlWorkers = arg.substring("--control-workers=".length());
                 else if (arg.startsWith("--root-workers="))
                     rootWorkers = arg.substring("--root-workers=".length());
+                else if (arg.startsWith("--ready-queue-policy="))
+                    readyQueuePolicy = arg.substring("--ready-queue-policy=".length());
                 else if (arg.startsWith("--actor-carriers-max="))
                     actorCarriersMax = arg.substring("--actor-carriers-max=".length());
                 else if (arg.equals("--build-analysis")) buildAnalysis = true;
@@ -310,6 +314,7 @@ public final class OresMain {
         CoreLog.configure(admittedLogLevel);
         CorePerf.configure(corePerf);
         CoreDebug.configure(coreDebug);
+        applyReadyQueuePolicy(readyQueuePolicy);
         applyThreadBudget(controlWorkers, rootWorkers, actorCarriersMax);
         try {
             NativeBuildMode.requireCompatible(ExecutionProfile.parse(mode, platform));
@@ -564,6 +569,18 @@ public final class OresMain {
         }
     }
 
+    private static void applyReadyQueuePolicy(String requested) {
+        String value = requested == null
+                ? System.getProperty(ReadyQueuePolicies.PROPERTY) : requested;
+        if (value == null) return;
+        try {
+            ReadyQueuePolicies.configured(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new UsageException("--ready-queue-policy: " + invalid.getMessage());
+        }
+        if (requested != null) System.setProperty(ReadyQueuePolicies.PROPERTY, requested);
+    }
+
     private static int boundedCount(String flag, String raw, int max) {
         try {
             int value = Integer.parseInt(raw.trim());
@@ -578,6 +595,7 @@ public final class OresMain {
         System.err.println(
                 "usage: oreslang-compiler [--check|--analyze|--build-analysis] "
                         + "[--control-workers=N] [--root-workers=N] [--actor-carriers-max=N|auto] "
+                        + "[--ready-queue-policy=fifo|locality|POOL=POLICY,...] "
                         + "[--permission-check=runtime|compile] [--allow-all] "
                         + "[--allow-read[=PATH,...]] [--deny-read[=PATH,...]] "
                         + "[--allow-write[=PATH,...]] [--deny-write[=PATH,...]] "

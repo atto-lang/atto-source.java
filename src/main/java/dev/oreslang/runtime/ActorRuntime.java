@@ -1276,6 +1276,15 @@ public final class ActorRuntime implements AutoCloseable {
             ControlDispatcher controlDispatcher,
             PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting) {
+        this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
+                dispatcherFactoryForTesting,
+                ReadyQueuePolicies.configured(System.getProperty(ReadyQueuePolicies.PROPERTY)));
+    }
+
+    ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
+            TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
+            PhysicalStopDispatcher physicalStopDispatcher,
+            DispatcherFactoryForTesting dispatcherFactoryForTesting, ReadyQueuePolicies readyQueues) {
         if (dispatcherFactoryForTesting != null && policyCeiling.adversarial()) {
             throw new SecurityException("controlled dispatcher unavailable to adversarial runtime");
         }
@@ -1308,19 +1317,22 @@ public final class ActorRuntime implements AutoCloseable {
         try {
             privatePool = dispatcherFactoryForTesting == null
                     ? newActorDispatcher(dispatcherConfig.privateParallelism(),
-                            dispatcherConfig.maxActors(), "ores-private-actor-dispatcher-")
+                            dispatcherConfig.maxActors(), "ores-private-actor-dispatcher-",
+                            readyQueues, ReadyQueuePolicies.Pool.ISOLATED)
                     : Objects.requireNonNull(dispatcherFactoryForTesting.create(
                             ActorKind.PRIVATE, dispatcherConfig.privateParallelism(),
                             dispatcherConfig.maxActors()), "test PRIVATE dispatcher");
             sharedPool = dispatcherFactoryForTesting == null
                     ? newActorDispatcher(dispatcherConfig.sharedParallelism(),
-                            dispatcherConfig.maxActors(), "ores-shared-actor-dispatcher-")
+                            dispatcherConfig.maxActors(), "ores-shared-actor-dispatcher-",
+                            readyQueues, ReadyQueuePolicies.Pool.SHARED)
                     : Objects.requireNonNull(dispatcherFactoryForTesting.create(
                             ActorKind.SHARED, dispatcherConfig.sharedParallelism(),
                             dispatcherConfig.maxActors()), "test SHARED dispatcher");
             // Never inject a test executor into the untrusted carrier lane.
             untrustedPool = newActorDispatcher(Math.max(1, dispatcherConfig.privateParallelism()),
-                    dispatcherConfig.maxActors(), "ores-untrusted-actor-dispatcher-");
+                    dispatcherConfig.maxActors(), "ores-untrusted-actor-dispatcher-",
+                    readyQueues, ReadyQueuePolicies.Pool.UNTRUSTED);
         } catch (RuntimeException | Error failure) {
             CoreLog.record(CoreLog.Level.ERROR, CoreLog.ACTOR_DISPATCHER_FAILED, 1L);
             if (privatePool != null) privatePool.shutdownNow();
@@ -10511,23 +10523,15 @@ public final class ActorRuntime implements AutoCloseable {
                 || executor instanceof ActorAffinityDispatcher lanes && lanes.nativeCarriers();
     }
 
-    private static ExecutorService newActorDispatcher(int parallelism, int capacity, String prefix) {
-        String mode = System.getProperty("ores.actor.affinity", "lane").trim();
-        if (mode.equals("none")) return newDispatcher(parallelism, capacity, prefix);
-        if (!mode.equals("lane") && !mode.equals("cpu")) {
-            throw new IllegalArgumentException("ores.actor.affinity must be lane, cpu, or none");
-        }
-        int[] cpus = new int[0];
-        if (mode.equals("cpu")) {
-            String configured = System.getProperty("ores.actor.cpus", "").trim();
-            if (configured.isEmpty()) throw new IllegalArgumentException("CPU affinity requires ores.actor.cpus");
-            cpus = java.util.Arrays.stream(configured.split(",", -1))
-                    .map(String::trim).mapToInt(Integer::parseInt).toArray();
+    private static ExecutorService newActorDispatcher(int parallelism, int capacity, String prefix,
+            ReadyQueuePolicies policies, ReadyQueuePolicies.Pool pool) {
+        if (policies.actor(pool) == ReadyQueuePolicies.Algorithm.FIFO) {
+            return newDispatcher(parallelism, capacity, prefix, policies.overrides(pool));
         }
         // Lane carriers start lazily: the first admitted actor starts one,
         // and further lanes start only for runnable work (see dispatcher doc).
-        return new ActorAffinityDispatcher(parallelism, capacity, cpus,
-                lane -> newDispatcher(1, capacity, prefix + "lane-" + lane + "-"),
+        return new ActorAffinityDispatcher(parallelism, capacity, policies.pinnedCpus(),
+                lane -> newDispatcher(1, capacity, prefix + "lane-" + lane + "-", false),
                 true);
     }
 
@@ -10543,6 +10547,8 @@ public final class ActorRuntime implements AutoCloseable {
             lanes.ensureLaneStarted(lane);
         } else if (dispatcher instanceof NativeCarrierExecutor carriers) {
             carriers.ensureStarted();
+        } else if (dispatcher instanceof LocalityCarrierPool fifo) {
+            fifo.prestartAll();
         } else if (dispatcher instanceof ThreadPoolExecutor pool) {
             startUnlanedJvmCarrier(pool);
         }
@@ -10589,6 +10595,7 @@ public final class ActorRuntime implements AutoCloseable {
         if (dispatcher instanceof NativeCarrierExecutor carriers) {
             return carriers.isStarted() ? carriers.getMaximumPoolSize() : 0;
         }
+        if (dispatcher instanceof LocalityCarrierPool fifo) return fifo.liveCarriers();
         if (dispatcher instanceof ThreadPoolExecutor pool) return pool.getPoolSize();
         return 0;
     }
@@ -10596,7 +10603,7 @@ public final class ActorRuntime implements AutoCloseable {
     private static ExecutorService newDispatcher(
             int parallelism,
             int readyQueueCapacity,
-            String threadPrefix) {
+            String threadPrefix, boolean explicitFifo) {
         String requested = System.getProperty(CARRIER_BACKEND_PROPERTY, "auto")
                 .trim()
                 .toLowerCase(java.util.Locale.ROOT);
@@ -10628,6 +10635,13 @@ public final class ActorRuntime implements AutoCloseable {
                 // Development portability fallback only. CI and production can
                 // set -Dores.runtime.carriers=native to make this fail closed.
             }
+        }
+
+        if (explicitFifo) {
+            // Start lazily at first actor admission and enqueue every turn.
+            // ThreadPoolExecutor can otherwise assign an initial task directly.
+            return new LocalityCarrierPool(parallelism, readyQueueCapacity, namedFactory(threadPrefix),
+                    null, ReadyQueuePolicies.Algorithm.FIFO);
         }
 
         ThreadPoolExecutor executor = new ThreadPoolExecutor(

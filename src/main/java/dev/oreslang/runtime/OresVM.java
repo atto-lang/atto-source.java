@@ -2,6 +2,7 @@ package dev.oreslang.runtime;
 
 import java.util.Objects;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -112,6 +113,7 @@ public final class OresVM implements AutoCloseable {
     private final OresScheduler rootScheduler;
     private final NioReadinessGroup nioReadiness;
     private final OresTimers guestTimers;
+    private final ReadyQueuePolicies readyQueues;
     /**
      * VM-owned NIO2 completion carriers for AsyncNioTcp. Created on first use,
      * bounded, named and marked as NIO workers: completion handlers only
@@ -135,6 +137,7 @@ public final class OresVM implements AutoCloseable {
     private OresVM(int controlParallelism, int rootParallelism,
             OresScheduler.TurnExecutor turnExecutor, Executor rootAdmission) {
         this(controlParallelism, rootParallelism, turnExecutor, rootAdmission,
+                ReadyQueuePolicies.configured(System.getProperty(ReadyQueuePolicies.PROPERTY)),
                 Integer.getInteger("ores.runtime.physical-stop.parallelism",
                         DEFAULT_PHYSICAL_STOP_PARALLELISM),
                 Integer.getInteger("ores.runtime.physical-stop.queue-capacity",
@@ -143,7 +146,8 @@ public final class OresVM implements AutoCloseable {
 
     private OresVM(int controlParallelism, int rootParallelism,
             OresScheduler.TurnExecutor turnExecutor, Executor rootAdmission,
-            int physicalParallelism, int physicalQueue) {
+            ReadyQueuePolicies readyQueues, int physicalParallelism, int physicalQueue) {
+        this.readyQueues = readyQueues;
         ActorHeapAdmission.requireSupportedJvmMode(
                 System.getProperty("ores.runtime.gc.mode", "hybrid"));
         ActorHeapAdmission.requireSupportedTenantIsolationMode(
@@ -168,7 +172,8 @@ public final class OresVM implements AutoCloseable {
         this.guestTimers = new OresTimers(nioReadiness.timerClock());
         this.controlExecutor = new LocalityCarrierPool(controlParallelism,
                 DEFAULT_QUEUE_CAPACITY, factory,
-                sharedSelector && rootAdmission != null ? nioReadiness : null);
+                sharedSelector && rootAdmission != null ? nioReadiness : null,
+                readyQueues.control());
 
         // Limits are fixed at VM startup; no mutable global/test properties
         // may affect physical STOP capacity after admission.
@@ -198,7 +203,7 @@ public final class OresVM implements AutoCloseable {
                         LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
         this.rootExecutor = rootAdmission == null
                 ? new LocalityCarrierPool(rootParallelism, DEFAULT_QUEUE_CAPACITY, rootFactory,
-                        sharedSelector ? nioReadiness : null)
+                        sharedSelector ? nioReadiness : null, readyQueues.root())
                 : null;
         OresScheduler initializedRoot = null;
         OresScheduler initializedControl;
@@ -301,7 +306,8 @@ public final class OresVM implements AutoCloseable {
                 configuredControlParallelism(
                         System.getProperty("ores.runtime.control.parallelism")),
                 1, Runnable::run,
-                null, parallelism, queueCapacity);
+                null, ReadyQueuePolicies.configured(System.getProperty(ReadyQueuePolicies.PROPERTY)),
+                parallelism, queueCapacity);
     }
 
     /**
@@ -317,7 +323,7 @@ public final class OresVM implements AutoCloseable {
                 Objects.requireNonNull(policy, "policy"),
                 Objects.requireNonNull(config, "config"),
                 Objects.requireNonNull(turn, "turn"),
-                this::executeControl, this::executePhysicalStop);
+                this::executeControl, this::executePhysicalStop, null, readyQueues);
         ownedActors = runtime;
         return runtime;
     }
@@ -396,6 +402,15 @@ public final class OresVM implements AutoCloseable {
     NioReadinessGroup nioReadiness() {
         if (!started()) throw new IllegalStateException("Oreslang VM is not running");
         return nioReadiness;
+    }
+
+    Map<String, String> readyQueueDiagnostics() {
+        return Map.of(
+                "root_ready_queue", rootExecutor == null ? "caller" : rootExecutor.algorithmLabel(),
+                "control_ready_queue", rootExecutor == null ? "caller" : controlExecutor.algorithmLabel(),
+                "shared_ready_queue", readyQueues.actor(ReadyQueuePolicies.Pool.SHARED).label(),
+                "isolated_ready_queue", readyQueues.actor(ReadyQueuePolicies.Pool.ISOLATED).label(),
+                "untrusted_ready_queue", readyQueues.actor(ReadyQueuePolicies.Pool.UNTRUSTED).label());
     }
 
     OresTimers guestTimers() {

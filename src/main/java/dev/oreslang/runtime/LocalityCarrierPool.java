@@ -29,8 +29,8 @@ import java.util.function.BooleanSupplier;
  * <p>The preference is bounded in time. An idle carrier may steal another
  * carrier's local entry once that entry has waited {@code graceNanos}, so an
  * awaiting task never reserves a busy carrier while another carrier sits
- * idle for longer than the grace. With a grace of zero, entries are stealable
- * immediately and the pool behaves as a plain work-stealing pool.</p>
+ * idle for longer than the grace. With a grace of zero, entries go directly
+ * to the shared FIFO and carrier placement hints are ignored.</p>
  *
  * <p>Producer and completion threads only enqueue. A task never runs inline
  * on the submitting thread. Queued work is bounded by {@code queueCapacity};
@@ -98,8 +98,10 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     }
 
     LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory,
-                        NioReadinessGroup reactor) {
-        this(carriers, queueCapacity, factory, DEFAULT_GRACE_NANOS, DEFAULT_LOCAL_SLACK, reactor);
+                        NioReadinessGroup reactor, ReadyQueuePolicies.Algorithm algorithm) {
+        this(carriers, queueCapacity, factory,
+                algorithm == ReadyQueuePolicies.Algorithm.FIFO ? 0 : DEFAULT_GRACE_NANOS,
+                DEFAULT_LOCAL_SLACK, reactor);
     }
 
     LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory,
@@ -181,6 +183,11 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         return graceNanos;
     }
 
+    String algorithmLabel() {
+        return (graceNanos == 0 ? ReadyQueuePolicies.Algorithm.FIFO
+                : ReadyQueuePolicies.Algorithm.LOCALITY).label();
+    }
+
     Stats stats() {
         return new Stats(preferredPlacements.sum(), sharedPlacements.sum(),
                 localRuns.sum(), sharedRuns.sum(), steals.sum());
@@ -213,7 +220,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             } else {
                 home = null;
             }
-            Entry entry = new Entry(task, System.nanoTime(), ++submissions);
+            Entry entry = new Entry(task, home == null ? 0 : System.nanoTime(), ++submissions);
             if (home == null) {
                 shared.offer(entry);
                 sharedPlacements.increment();
@@ -393,8 +400,9 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         }
 
         private Runnable next() {
-            if (++tick == SHARED_CHECK_INTERVAL) {
-                tick = 0;
+            if (++tick == SHARED_CHECK_INTERVAL) tick = 0;
+            if (graceNanos == 0) return pollShared();
+            if (tick == 0) {
                 Runnable fromShared = pollShared();
                 if (fromShared != null) return fromShared;
             }
@@ -454,6 +462,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
          */
         private long readyIn() {
             if (!local.isEmpty() || !shared.isEmpty()) return -1;
+            if (graceNanos == 0) return 0;
             long now = System.nanoTime();
             long soonest = 0;
             for (Worker other : workers) {
@@ -469,6 +478,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
 
         private boolean hasAnyQueued() {
             if (!shared.isEmpty()) return true;
+            if (graceNanos == 0) return false;
             for (Worker worker : workers) if (!worker.local.isEmpty()) return true;
             return false;
         }
