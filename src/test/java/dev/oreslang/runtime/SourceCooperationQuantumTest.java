@@ -381,4 +381,52 @@ final class SourceCooperationQuantumTest {
         assertFalse(q.shouldCooperateAtCheck(true), "new ticket is also single-use");
         assertEquals(3, clock.reads.get());
     }
+
+    @Test
+    void configuredBudgetPreservesPollPhaseAndDebt() {
+        for (int budget : new int[] {128, 129, 256, 511, 512, 1024, 65536}) {
+            for (int phase = 0; phase < 128; phase++) {
+                Clock clock = new Clock();
+                SourceCooperationQuantum q = new SourceCooperationQuantum(clock::read, budget, 1000);
+                for (int i = 0; i < phase; i++) q.completedBackedgeNeedsCheck();
+                q.beginDispatch();
+                int first = 0;
+                for (int i = 1; i <= budget + 127; i++) {
+                    if (q.completedBackedgeNeedsCheck() && q.shouldCooperateAtCheck()) {
+                        first = i;
+                        break;
+                    }
+                }
+                assertTrue(first >= budget && first <= budget + 127);
+                assertEquals(0, (phase + first) % 128);
+                assertTrue(q.pendingHandoffOnNoYieldExit());
+                q.beginDispatch();
+                assertTrue(q.pendingHandoffOnNoYieldExit());
+                q.recordedCooperate();
+                assertFalse(q.pendingHandoffOnNoYieldExit());
+            }
+        }
+    }
+
+    @Test
+    void configuredClockAndInvalidBounds() {
+        Clock clock = new Clock();
+        assertThrows(IllegalArgumentException.class,
+                () -> new SourceCooperationQuantum(clock::read, 127, 1000));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SourceCooperationQuantum(clock::read, 65537, 1000));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SourceCooperationQuantum(clock::read, 128, 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SourceCooperationQuantum(clock::read, 128, -1));
+        assertEquals(0, clock.reads.get(), "invalid config must not sample time");
+        SourceCooperationQuantum q = new SourceCooperationQuantum(clock::read, 1024, 1000);
+        q.beginDispatch();
+        clock.nanos.set(999);
+        for (int i = 0; i < 128; i++) q.completedBackedgeNeedsCheck();
+        assertFalse(q.shouldCooperateAtCheck());
+        clock.nanos.set(1000);
+        for (int i = 0; i < 128; i++) q.completedBackedgeNeedsCheck();
+        assertTrue(q.shouldCooperateAtCheck());
+    }
 }
