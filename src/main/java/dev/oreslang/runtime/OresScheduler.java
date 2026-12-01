@@ -156,7 +156,34 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     /** Result of one resumable task turn. */
-    public sealed interface Step<T> permits Done, Await, Cooperate, Sleep, StdioAdmission { }
+    public sealed interface Step<T> permits Done, Await, Cooperate, Sleep, StdioAdmission {
+        /**
+         * Potential scheduler boundary, not evidence that a task actually parked.
+         * A settled Future or immediately admitted stdio operation can complete
+         * without an observed wait interval.
+         */
+        default SuspensionReason potentialSuspensionReason() {
+            if (this instanceof Done<?>) return SuspensionReason.NONE;
+            if (this instanceof Await<?>) return SuspensionReason.FUTURE_WAIT;
+            if (this instanceof Sleep<?>) return SuspensionReason.TIMER_WAIT;
+            if (this instanceof StdioAdmission<?>) return SuspensionReason.BACKPRESSURE;
+            if (this instanceof Cooperate<?>) return SuspensionReason.COOPERATIVE_YIELD;
+            throw new IllegalStateException("unclassified scheduler step");
+        }
+    }
+
+    /** Candidate semantic IDs from atto-spec#429, not profiler wire tags.
+     * Explicit IDs rather than enum ordinals preserve schema stability. */
+    public enum SuspensionReason {
+        NONE(0), FUTURE_WAIT(1), CHANNEL_WAIT(2), IO_WAIT(3), TIMER_WAIT(4),
+        ACTOR_WAIT(5), LOCK_WAIT(6), RESOURCE_WAIT(7), BACKPRESSURE(8),
+        COOPERATIVE_YIELD(9), DEBUGGER_PAUSE(10), TASK_JOIN(11),
+        SELECT_WAIT(12), UNKNOWN_WAIT(13);
+
+        private final int id;
+        SuspensionReason(int id) { this.id = id; }
+        public int id() { return id; }
+    }
 
     /** The async task has produced its final value. */
     public record Done<T>(T value) implements Step<T> { }
