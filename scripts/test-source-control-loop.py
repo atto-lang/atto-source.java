@@ -141,7 +141,9 @@ for policy in ("locality", "fifo"):
         check(budget + [str(fixtures / "task_deadlines.atto")],
               ["child-cleanup", "child-retired:1|true|#cancelled", "scope-started:42",
                "scope-cleanup", "scope-retired"])
-        print(f"{policy}, {label(workers)}: generator demand, cooperation, critical entry, and task deadlines")
+        check(budget + [str(fixtures / "channel_backpressure.atto")],
+              ["submitted", "result:1|2|40", "select-future:42", "await-select:43"])
+        print(f"{policy}, {label(workers)}: generators, cooperation, critical, deadlines, channel backpressure, and select")
 
 policy_fixture = str(fixtures / "scheduler_policy.atto")
 env_policy = os.environ | {"ORES_READY_QUEUE_POLICY": "fifo"}

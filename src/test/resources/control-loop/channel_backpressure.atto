@@ -1,0 +1,38 @@
+fnc start_read(Channel<int> channel): Future<int> {
+  return nb readch channel;
+}
+
+fnc start_write(Channel<int> channel, int value): Future<void> {
+  return nb writech channel, value;
+}
+
+pub suspends fnc main(): void {
+  val Channel<int> empty = Channel.new<int>(1);
+  val Channel<int> full = Channel.new<int>(1);
+  val Channel<int> candidates = Channel.new<int>(0);
+  full << 1;
+
+  val Future<int> pendingRead = start_read(empty);
+  val Future<void> pendingWrite = start_write(full, 40);
+  val Future<int> pendingSelect = select { when readch candidates: int value -> value + 1 };
+  stdio.println("submitted");
+
+  empty << 2;
+  full >> val original;
+  await pendingWrite;
+  val int received = await pendingRead;
+  val int queued = readch full;
+  stdio.println("result:", original, "|", received, "|", queued);
+
+  candidates << 41;
+  stdio.println("select-future:", await pendingSelect);
+  val Future<void> writer = task {
+    await sleep(10ms);
+    candidates << 43;
+    return;
+  };
+  val int selected = await select { when readch candidates: int value -> value };
+  await writer;
+  stdio.println("await-select:", selected);
+  return;
+}
