@@ -449,7 +449,7 @@ public final class OresTimers implements AutoCloseable {
                 nextIndex = release.index();
                 delay = release.delayNanos();
             } else {
-                nextIndex = Math.addExact(previousIndex, 1);
+                nextIndex = previousIndex + 1; // preserve legacy asynchronous overflow outcome
                 delay = periodNanos;
             }
             final OresFuture<Void> wake;
@@ -479,17 +479,18 @@ public final class OresTimers implements AutoCloseable {
                         result.cancel(false);
                     } else if (failure != null) {
                         result.failFromRuntime(OresFuture.unwrap(failure));
+                    } else if (nextIndex <= 0) {
+                        result.failFromRuntime(new ArithmeticException(
+                                "interval tick counter overflow"));
                     } else {
-                        {
-                            // A Future may invoke runtime observers inline during
-                            // settlement. Publish the monotonic sequence before
-                            // those observers can re-enter next()/delivered().
-                            // An external cancellation can beat the terminal CAS,
-                            // in which case roll back before releasing this lock.
-                            delivered = nextIndex;
-                            if (!result.completeFromRuntime(nextIndex)) {
-                                delivered = previousIndex;
-                            }
+                        // A Future may invoke runtime observers inline during
+                        // settlement. Publish the monotonic sequence before
+                        // those observers can re-enter next()/delivered().
+                        // An external cancellation can beat the terminal CAS,
+                        // in which case roll back before releasing this lock.
+                        delivered = nextIndex;
+                        if (!result.completeFromRuntime(nextIndex)) {
+                            delivered = previousIndex;
                         }
                     }
                 }
