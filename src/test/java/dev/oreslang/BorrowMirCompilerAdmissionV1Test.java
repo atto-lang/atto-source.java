@@ -3,6 +3,8 @@ package dev.oreslang;
 import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.BorrowMirAuditV1;
+import dev.oreslang.types.BorrowMirShadowReplayV1;
+import dev.oreslang.types.BorrowMirShadowReplayV1Smoke;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -24,6 +26,8 @@ final class BorrowMirCompilerAdmissionV1Test {
         assertEquals(1, report.functions().size());
         assertEquals(BorrowMirAuditV1.MODEL_ONLY, report.functions().getFirst().status());
         assertEquals(3, report.functions().getFirst().instructions().size());
+        assertEquals(new BorrowMirShadowReplayV1.Result(1, 0, 3), BorrowMirShadowReplayV1.replay(report));
+        assertEquals(report, OresCompiler.analyzeBorrowMirV1(source));
     }
 
     @Test
@@ -33,6 +37,12 @@ final class BorrowMirCompilerAdmissionV1Test {
         var report = OresCompiler.analyzeBorrowMirV1(source);
         assertEquals(BorrowMirAuditV1.UNSUPPORTED, report.functions().getFirst().status());
         assertTrue(report.functions().getFirst().instructions().isEmpty());
+        assertEquals(new BorrowMirShadowReplayV1.Result(0, 1, 0), BorrowMirShadowReplayV1.replay(report));
+    }
+
+    @Test
+    void independentReplayExhaustsCopyParameterInventory() {
+        BorrowMirShadowReplayV1Smoke.main(new String[0]);
     }
 
     @Test

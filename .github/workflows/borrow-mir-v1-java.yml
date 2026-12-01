@@ -4,6 +4,8 @@ on:
     paths:
       - "src/main/java/dev/oreslang/types/OwnershipChecker.java"
       - "src/main/java/dev/oreslang/types/BorrowMirAuditV1.java"
+      - "src/main/java/dev/oreslang/types/BorrowMirShadowReplayV1.java"
+      - "src/test/java/dev/oreslang/types/BorrowMirShadowReplayV1Smoke.java"
       - "src/main/java/dev/oreslang/compiler/OresCompiler.java"
       - "src/test/java/dev/oreslang/BorrowMirAuditV1Test.java"
       - "src/test/java/dev/oreslang/BorrowMirCompilerAdmissionV1Test.java"
@@ -42,6 +44,8 @@ jobs:
           for path in \
             src/main/java/dev/oreslang/types/OwnershipChecker.java \
             src/main/java/dev/oreslang/types/BorrowMirAuditV1.java \
+            src/main/java/dev/oreslang/types/BorrowMirShadowReplayV1.java \
+            src/test/java/dev/oreslang/types/BorrowMirShadowReplayV1Smoke.java \
             src/main/java/dev/oreslang/compiler/OresCompiler.java \
             src/test/java/dev/oreslang/BorrowMirAuditV1Test.java \
             src/test/java/dev/oreslang/BorrowMirCompilerAdmissionV1Test.java \
