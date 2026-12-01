@@ -48,5 +48,12 @@ pub async routine main(): void {
   }
   await server.shutdown(1000);
   stdio.println("http-stopped:", server.active);
+
+  val expiring = http.listen("127.0.0.1", 0, 1, 1024, 500);
+  stdio.println(expiring.port);
+  val unanswered = await expiring.accept();
+  val completion = unanswered.completion;
+  stdio.println("expired:", await completion);
+  await expiring.shutdown(0);
   return;
 }

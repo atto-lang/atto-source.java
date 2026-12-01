@@ -111,6 +111,14 @@ def verify_http(budget):
         request("POST", "/stop", 200, b"stopping")
         assert output_line() == "http-stopped:0"
 
+        port = int(output_line())
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/deadline", headers={"Connection": "close"})
+            with client.getresponse() as response:
+                assert response.status == 504, response.status
+                assert response.read() == b""
+        assert output_line() == "expired:504"
+
 
 def label(workers):
     return "Default ROOT budget" if workers is None else f"{workers} ROOT worker(s)"
@@ -123,7 +131,7 @@ for policy in ("locality", "fifo"):
             budget.append(f"--root-workers={workers}")
         verify_tcp(budget)
         verify_http(budget)
-        print(f"{policy}, {label(workers)}: TCP progress and HTTP health during incomplete upload")
+        print(f"{policy}, {label(workers)}: TCP progress, HTTP health during incomplete upload, and HTTP deadline")
         check(budget + [str(fixtures / "async_generator.atto")],
               ["first-yield", "consumer-progress", "consumer-cooperated", "producer-resumed",
                "producer-cleanup", "result:19|23|true"])

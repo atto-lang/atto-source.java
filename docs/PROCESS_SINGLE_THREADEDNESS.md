@@ -8,7 +8,9 @@ deadline together. A new earlier timer or newly queued work wakes the
 worker. Timer-only waits can park without opening a Selector. Busy
 workers check due timers before each dispatch. Strict isolates use an
 existing physical CONTROL worker for host polling and still dispatch
-guest code through caller admission. Set
+guest code through caller admission. Inbound HTTP deadlines share the
+VM's wheel and publish timeout work to the existing HTTP I/O executor.
+Request completion and shutdown revoke unused deadlines. Set
 `-Dores.runtime.nio.shared-selector=false` to use the dedicated Selector,
 JDK NIO2 TCP transport, and standalone timer driver.
 
@@ -38,4 +40,6 @@ python3 scripts/test-source-control-loop.py target/ores-aot
 The TCP peer waits for the guest timer, channel transfers and actor replies before
 sending its byte. The script checks the echo and clean shutdown with one and two
 ROOT workers. The JVM test also verifies that the same TCP continuation can
-resume on a different ROOT thread.
+resume on a different ROOT thread. The HTTP client verifies an independent
+response while an upload is pending, then checks that an unanswered request
+expires with a 504 on the wire and in the guest completion Future.

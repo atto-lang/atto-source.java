@@ -2,15 +2,23 @@ package dev.oreslang.runtime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import dev.oreslang.OresLanguage;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.channels.Pipe;
 import java.nio.channels.SelectionKey;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -108,6 +116,101 @@ final class OresVMCarrierTimerTest {
             }
             assertEquals(2, busy.get(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void realHttpDeadlineWaitsForAVmCarrierAndRetiresTheExchange() throws Exception {
+        try (Context context = networkContext(); var client = HttpClient.newHttpClient()) {
+            OresContext owner = initialize(context);
+            OresVM vm = owner.vm();
+            var clock = vm.nioReadiness().timerClock();
+            try (var server = owner.http().listen("127.0.0.1", 0, 1, 1024, 100)) {
+                var root = vm.rootScheduler();
+                var occupied = new CountDownLatch(root.parallelism());
+                var release = new CountDownLatch(1);
+                var turns = new ArrayList<OresFuture<Boolean>>();
+                for (int i = 0; i < root.parallelism(); i++) {
+                    turns.add(root.startSync(() -> {
+                        occupied.countDown();
+                        return release.await(10, TimeUnit.SECONDS);
+                    }));
+                }
+                var accepted = server.accept();
+                CompletableFuture<HttpResponse<Void>> response;
+                OresFuture<Object> completion;
+                try {
+                    assertTrue(occupied.await(5, TimeUnit.SECONDS));
+                    response = get(client, server.port());
+                    var exchange = assertInstanceOf(NativeHttp.Exchange.class, accepted.get(5, TimeUnit.SECONDS));
+                    completion = exchange.completion();
+                    assertEquals(1, clock.outstanding());
+                    long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (clock.nanosUntilAlarm() > 0 && System.nanoTime() - limit < 0) Thread.sleep(1);
+                    assertEquals(0, clock.nanosUntilAlarm());
+                    assertFalse(completion.isDone());
+                    assertFalse(response.isDone());
+                } finally {
+                    release.countDown();
+                }
+                for (var turn : turns) assertTrue(turn.get(5, TimeUnit.SECONDS));
+                assertEquals(504, response.get(5, TimeUnit.SECONDS).statusCode());
+                assertEquals(504L, completion.get(5, TimeUnit.SECONDS));
+                assertEquals(0, server.active());
+                assertEquals(0, clock.outstanding());
+            }
+        }
+    }
+
+    @Test
+    void normalHttpResponseAndShutdownRevokeLongVmDeadlines() throws Exception {
+        try (Context context = networkContext(); var client = HttpClient.newHttpClient()) {
+            OresContext owner = initialize(context);
+            var clock = owner.vm().nioReadiness().timerClock();
+            try (var server = owner.http().listen("127.0.0.1", 0, 1, 1024, 300_000)) {
+                var accepted = server.accept();
+                var response = get(client, server.port());
+                var exchange = assertInstanceOf(NativeHttp.Exchange.class, accepted.get(5, TimeUnit.SECONDS));
+                var done = exchange.completion();
+                assertEquals(1, clock.outstanding());
+                exchange.respond(200, "text/plain", "ok").get(5, TimeUnit.SECONDS);
+                assertEquals(200, response.get(5, TimeUnit.SECONDS).statusCode());
+                assertEquals(200L, done.get(5, TimeUnit.SECONDS));
+                assertEquals(0, clock.outstanding());
+
+                var next = server.accept();
+                var interrupted = get(client, server.port());
+                try {
+                    assertInstanceOf(NativeHttp.Exchange.class, next.get(5, TimeUnit.SECONDS));
+                    assertEquals(1, clock.outstanding());
+                    server.shutdown(0).get(5, TimeUnit.SECONDS);
+                    assertEquals(0, server.active());
+                    assertEquals(0, clock.outstanding());
+                } finally {
+                    interrupted.cancel(true);
+                }
+            }
+        }
+    }
+
+    private static Context networkContext() {
+        return IsolatePolicy.developer().withCapabilities(IsolatePolicy.Capability.NETWORK)
+                .restrictedContextBuilder(ExecutionProfile.serverJit(), Set.of()).build();
+    }
+
+    private static OresContext initialize(Context context) {
+        context.initialize(OresLanguage.ID);
+        context.enter();
+        try {
+            return OresContext.get(null);
+        } finally {
+            context.leave();
+        }
+    }
+
+    private static CompletableFuture<HttpResponse<Void>> get(HttpClient client, int port) {
+        return client.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/"))
+                        .timeout(Duration.ofSeconds(12)).GET().build(),
+                HttpResponse.BodyHandlers.discarding());
     }
 
     private static Thread rootWorker(OresVM vm) throws Exception {
