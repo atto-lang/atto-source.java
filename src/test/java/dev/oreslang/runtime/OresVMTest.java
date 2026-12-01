@@ -1,13 +1,46 @@
 package dev.oreslang.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 final class OresVMTest {
+
+    @Test
+    void vmCloseRetiresQueuedRootDispatchWithoutExecutingGuest() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger queuedExecutions = new AtomicInteger();
+        AtomicInteger retirements = new AtomicInteger();
+        try (OresVM vm = OresVM.createWithPhysicalStopLimits(1, 1)) {
+            OresScheduler root = vm.rootScheduler();
+            try {
+                root.start(resume -> {
+                    running.countDown();
+                    release.await();
+                    return OresScheduler.done(0);
+                });
+                assertTrue(running.await(3, TimeUnit.SECONDS));
+                OresFuture<Integer> queued = root.start(
+                        resume -> OresScheduler.done(queuedExecutions.incrementAndGet()),
+                        retirements::incrementAndGet);
+
+                vm.close();
+                assertTrue(queued.isCancelled());
+                assertEquals(0, queuedExecutions.get());
+                assertEquals(1, retirements.get());
+                assertFalse(root.hasIncompleteCleanup());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
 
     @Test
     void shutdownNowReportsQueuedPhysicalStopNeverStartedExactlyOnce()

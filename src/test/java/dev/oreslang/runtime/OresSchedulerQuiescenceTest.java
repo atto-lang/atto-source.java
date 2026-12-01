@@ -150,12 +150,13 @@ final class OresSchedulerQuiescenceTest {
                     retired.countDown();
                 });
                 assertTrue(second.cancel(false));
-                assertTrue(retired.await(3, TimeUnit.SECONDS));
-                assertEquals(1, retireCount.get());
+                assertEquals(0, retireCount.get(),
+                        "the queued wrapper still owns a dispatch reservation");
             } finally {
                 firstReleased.countDown();
             }
             assertEquals(7, first.get(3, TimeUnit.SECONDS));
+            assertTrue(retired.await(3, TimeUnit.SECONDS));
             assertFalse(secondGuestEntered.get(),
                     "cancelled queued turn must not run guest code later");
             assertEquals(1, retireCount.get());
@@ -189,6 +190,11 @@ final class OresSchedulerQuiescenceTest {
                 tasksField.setAccessible(true);
                 java.util.Set<?> tasks = (java.util.Set<?>) tasksField.get(scheduler);
                 Object taskRunner = tasks.iterator().next();
+                java.lang.reflect.Field dispatches =
+                        taskRunner.getClass().getDeclaredField("acceptedDispatches");
+                dispatches.setAccessible(true);
+                // enqueueTurn consumes a reservation created by its caller.
+                ((AtomicInteger) dispatches.get(taskRunner)).incrementAndGet();
                 java.lang.reflect.Method enqueue =
                         taskRunner.getClass().getDeclaredMethod("enqueueTurn");
                 enqueue.setAccessible(true);
@@ -212,6 +218,7 @@ final class OresSchedulerQuiescenceTest {
             // Waiting for the publisher is necessary; isDone() immediately
             // after the retirement latch is a race, not a VM invariant.
             assertEquals(42, winner.get(3, TimeUnit.SECONDS));
+            awaitPhysicalRetirement(scheduler);
         }
     }
 
@@ -269,6 +276,8 @@ final class OresSchedulerQuiescenceTest {
                         Thread.currentThread().interrupt();
                         throw new java.util.concurrent.RejectedExecutionException(interrupted);
                     }
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            "executor retired while the enqueue was blocked");
                 });
         Thread starter = Thread.ofPlatform().start(() -> {
             try {
@@ -294,8 +303,8 @@ final class OresSchedulerQuiescenceTest {
             assertTrue(closeStarted.await(3, TimeUnit.SECONDS));
             assertTrue(closeFinished.await(2, TimeUnit.SECONDS),
                     "close must not wait for an arbitrary blocked executor enqueue");
-            assertEquals(1, retireCount.get(),
-                    "close retires a registered task before blocked enqueue returns");
+            assertEquals(0, retireCount.get(),
+                    "the blocked enqueue still owns its dispatch reservation");
         } finally {
             finishAdmission.countDown();
             starter.join(3_000);
@@ -314,6 +323,45 @@ final class OresSchedulerQuiescenceTest {
                 OresScheduler.class.getDeclaredField("tasks");
         tasksField.setAccessible(true);
         assertTrue(((java.util.Set<?>) tasksField.get(scheduler)).isEmpty());
+    }
+
+    @Test
+    void closeRetiresAResumptionReturnedByTheCarrierQueue() throws Exception {
+        CountDownLatch awaitingRead = new CountDownLatch(1);
+        CountDownLatch blockerStarted = new CountDownLatch(1);
+        CountDownLatch releaseBlocker = new CountDownLatch(1);
+        AtomicInteger resumed = new AtomicInteger();
+        AtomicInteger retired = new AtomicInteger();
+        try (var channel = new ChannelRuntime.Channel<Integer>(0);
+                OresScheduler scheduler = new OresScheduler(1)) {
+            OresFuture<Integer> channelRead = channel.readAsync();
+            OresFuture<Integer> reader = scheduler.start(resume -> {
+                if (resume.initial()) {
+                    awaitingRead.countDown();
+                    return OresScheduler.await(channelRead);
+                }
+                return OresScheduler.done(resumed.incrementAndGet());
+            }, retired::incrementAndGet);
+            try {
+                assertTrue(awaitingRead.await(3, TimeUnit.SECONDS));
+                scheduler.start(resume -> {
+                    blockerStarted.countDown();
+                    releaseBlocker.await();
+                    return OresScheduler.done(0);
+                });
+                assertTrue(blockerStarted.await(3, TimeUnit.SECONDS));
+                assertEquals(1, channelRead.pendingRuntimeWaiterCount());
+                assertTrue(channel.tryWrite(42));
+
+                scheduler.close();
+                assertTrue(reader.isCancelled());
+                assertEquals(0, resumed.get());
+                assertEquals(1, retired.get(), "discarded resume must release its reservation");
+                assertFalse(scheduler.hasIncompleteCleanup());
+            } finally {
+                releaseBlocker.countDown();
+            }
+        }
     }
 
 

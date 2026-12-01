@@ -13,7 +13,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -769,18 +768,28 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     private void executeTurn(Runnable turn, Runnable afterTurn,
-            java.util.function.Consumer<Throwable> admissionFailure, int preferredCarrier) {
+            java.util.function.Consumer<Throwable> admissionFailure,
+            Runnable onDiscard, int preferredCarrier) {
         Objects.requireNonNull(turn, "turn");
         Objects.requireNonNull(afterTurn, "afterTurn");
         ensureOpen();
-        Runnable carrierTurn = () -> {
+        var carrierTurn = new CarrierTurn(this, turn, afterTurn, admissionFailure, onDiscard);
+        if (localityPool != null) localityPool.executeNear(carrierTurn, preferredCarrier);
+        else executor.execute(carrierTurn);
+    }
+
+    private record CarrierTurn(OresScheduler scheduler, Runnable turn,
+            Runnable afterTurn, java.util.function.Consumer<Throwable> admissionFailure,
+            Runnable onDiscard) implements Runnable {
+        @Override
+        public void run() {
             ThreadState state = state();
             boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
             OresScheduler previousCarrierScheduler = state.carrierScheduler;
             state.schedulerCarrier = Boolean.TRUE;
-            state.carrierScheduler = this;
+            state.carrierScheduler = scheduler;
             try {
-                turnExecutor.execute(() -> runBound(turn));
+                scheduler.turnExecutor.execute(() -> scheduler.runBound(turn));
             } catch (RuntimeException | Error failure) {
                 // Context admission can fail before runTurn starts. Settle the
                 // owning task instead of leaving the host waiting forever.
@@ -796,9 +805,26 @@ public final class OresScheduler implements AutoCloseable {
                     state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
                 }
             }
-        };
-        if (localityPool != null) localityPool.executeNear(carrierTurn, preferredCarrier);
-        else executor.execute(carrierTurn);
+        }
+    }
+
+    /** The schedulers must revoke guest authority before stopping their carrier pool. */
+    static void stopCarrierPool(ExecutorService pool) {
+        Throwable discardFailure = null;
+        for (Runnable pending : pool.shutdownNow()) {
+            if (pending instanceof CarrierTurn dispatch) {
+                // The executor returned the wrapper as never started. No
+                // carrier can retire its dispatch reservation now.
+                try {
+                    dispatch.onDiscard().run();
+                } catch (RuntimeException | Error failure) {
+                    if (discardFailure == null) discardFailure = failure;
+                    else if (discardFailure != failure) discardFailure.addSuppressed(failure);
+                }
+            }
+        }
+        if (discardFailure instanceof Error error) throw error;
+        if (discardFailure instanceof RuntimeException error) throw error;
     }
 
     private void ensureTaskAdmissionOpen() {
@@ -845,7 +871,7 @@ public final class OresScheduler implements AutoCloseable {
         // scheduler-confirmed quiescence, including during shutdown.
 
         if (ownedExecutor != null) {
-            ownedExecutor.shutdownNow();
+            stopCarrierPool(ownedExecutor);
             // A terminal Future listener runs after CURRENT has been cleared
             // but may still be executing on this executor's physical carrier.
             // Waiting for our own thread to terminate would deadlock/time out.
@@ -1072,7 +1098,7 @@ public final class OresScheduler implements AutoCloseable {
                         // Retire only after the executor has exited Truffle.
                         release.run();
                     }
-                }, this::failTerminal, nextCarrierHint());
+                }, this::failTerminal, release, nextCarrierHint());
             } catch (RuntimeException | Error rejected) {
                 release.run();
                 failTerminal(rejected);

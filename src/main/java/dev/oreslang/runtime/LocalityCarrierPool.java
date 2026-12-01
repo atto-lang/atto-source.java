@@ -70,8 +70,8 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final Worker[] workers;
     private final ThreadFactory factory;
     private final ConcurrentLinkedQueue<Entry> shared = new ConcurrentLinkedQueue<>();
-    /** Global submission order across the shared queue and every local deque. */
-    private final java.util.concurrent.atomic.AtomicLong submissions = new java.util.concurrent.atomic.AtomicLong();
+    /** Global submission order across all queues, guarded by admissionLock. */
+    private long submissions;
     private final Semaphore queueSlots;
     private final long graceNanos;
     private final int localSlack;
@@ -80,7 +80,8 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final AtomicInteger wakeCursor = new AtomicInteger();
     private final AtomicInteger liveWorkers = new AtomicInteger();
     private final CountDownLatch terminated;
-    private final Object startLock = new Object();
+    /** Serializes startup, shutdown and publication of bounded queue entries. */
+    private final Object admissionLock = new Object();
     private boolean startClosed;
     private int startedWorkers;
 
@@ -114,7 +115,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
      * carrier fails to start, the pool is stopped and the failure rethrown.
      */
     int prestartAll() {
-        synchronized (startLock) {
+        synchronized (admissionLock) {
             if (startClosed) {
                 if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
                 return 0;
@@ -184,39 +185,34 @@ final class LocalityCarrierPool extends AbstractExecutorService {
      */
     void executeNear(Runnable task, int preferred) {
         Objects.requireNonNull(task, "task");
-        if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
-        if (!queueSlots.tryAcquire()) throw new RejectedExecutionException("carrier pool queue is full");
-        Worker home = preferred >= 0 && preferred < workers.length ? workers[preferred] : null;
-        if (home != null && graceNanos > 0 && home.thread != null && !home.exited) {
-            if (home.localSize.incrementAndGet() <= localSlack) {
-                Entry entry = new Entry(task, System.nanoTime(), submissions.incrementAndGet());
+        Worker home;
+        synchronized (admissionLock) {
+            if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
+            if (!startClosed) throw new RejectedExecutionException("carrier pool is not started");
+            if (!queueSlots.tryAcquire()) throw new RejectedExecutionException("carrier pool queue is full");
+
+            home = preferred >= 0 && preferred < workers.length ? workers[preferred] : null;
+            if (home != null && graceNanos > 0 && !home.exited) {
+                if (home.localSize.incrementAndGet() > localSlack) {
+                    home.localSize.decrementAndGet();
+                    home = null;
+                }
+            } else {
+                home = null;
+            }
+            Entry entry = new Entry(task, System.nanoTime(), ++submissions);
+            if (home == null) {
+                shared.offer(entry);
+                sharedPlacements.increment();
+            } else {
                 home.local.offerLast(entry);
                 preferredPlacements.increment();
-                if (runState.get() == STOP && home.local.removeFirstOccurrence(entry)) {
-                    home.localSize.decrementAndGet();
-                    queueSlots.release();
-                    throw new RejectedExecutionException("carrier pool is shut down");
-                }
-                if (home.parked) {
-                    LockSupport.unpark(home.thread);
-                }
-                // Also give another idle carrier the opportunity to wait out
-                // the grace. The preferred carrier can be OS-descheduled or
-                // take older shared work even if it was observed parked.
-                // The stealing path still enforces the bounded preference.
-                wakeIdle(home);
-                return;
             }
-            home.localSize.decrementAndGet();
         }
-        Entry queued = new Entry(task, System.nanoTime(), submissions.incrementAndGet());
-        shared.offer(queued);
-        sharedPlacements.increment();
-        if (runState.get() == STOP && shared.remove(queued)) {
-            queueSlots.release();
-            throw new RejectedExecutionException("carrier pool is shut down");
-        }
-        wakeIdle(null);
+        if (home != null && home.parked) LockSupport.unpark(home.thread);
+        // Another carrier can steal after the grace if the preferred one
+        // takes older work or is descheduled.
+        wakeIdle(home);
     }
 
     private void wakeIdle(Worker skip) {
@@ -244,15 +240,19 @@ final class LocalityCarrierPool extends AbstractExecutorService {
 
     @Override
     public void shutdown() {
-        runState.compareAndSet(RUNNING, SHUTDOWN);
-        closeStartWithoutCarriers();
+        synchronized (admissionLock) {
+            runState.compareAndSet(RUNNING, SHUTDOWN);
+            closeStartWithoutCarriers();
+        }
         wakeAll(false);
     }
 
     @Override
     public List<Runnable> shutdownNow() {
-        runState.set(STOP);
-        closeStartWithoutCarriers();
+        synchronized (admissionLock) {
+            runState.set(STOP);
+            closeStartWithoutCarriers();
+        }
         List<Runnable> drained = new ArrayList<>();
         for (Entry entry; (entry = shared.poll()) != null; ) {
             queueSlots.release();
@@ -269,12 +269,11 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         return drained;
     }
 
+    /** Called under admissionLock. */
     private void closeStartWithoutCarriers() {
-        synchronized (startLock) {
-            if (startClosed) return;
-            startClosed = true;
-            for (int i = 0; i < workers.length; i++) terminated.countDown();
-        }
+        if (startClosed) return;
+        startClosed = true;
+        for (int i = 0; i < workers.length; i++) terminated.countDown();
     }
 
     @Override
@@ -344,15 +343,8 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 }
             } finally {
                 exited = true;
-                // A carrier that stops while others drain hands its queue on.
-                for (Entry entry; (entry = local.pollFirst()) != null; ) {
-                    localSize.decrementAndGet();
-                    if (runState.get() == STOP) {
-                        queueSlots.release();
-                    } else {
-                        shared.offer(entry); // keeps its submission order
-                    }
-                }
+                // Graceful shutdown drains all queues before workers exit.
+                // On STOP the shutdown caller owns and returns unclaimed work.
                 CURRENT.remove();
                 liveWorkers.decrementAndGet();
                 terminated.countDown();

@@ -662,8 +662,11 @@ public final class OresVM implements AutoCloseable {
                 } finally {
                     // Even a broken discard observer cannot prevent CONTROL
                     // carrier teardown or poison later shutdown attempts.
-                    controlExecutor.shutdownNow();
-                    if (rootExecutor != null) rootExecutor.shutdownNow();
+                    try {
+                        OresScheduler.stopCarrierPool(controlExecutor);
+                    } finally {
+                        if (rootExecutor != null) OresScheduler.stopCarrierPool(rootExecutor);
+                    }
                 }
                 try {
                     boolean physicalDone =
