@@ -5,6 +5,8 @@ import dev.oreslang.parser.Parser;
 import dev.oreslang.types.BorrowMirAuditV1;
 import dev.oreslang.types.BorrowMirShadowReplayV1;
 import dev.oreslang.types.BorrowMirShadowReplayV1Smoke;
+import dev.oreslang.types.BorrowMirAffineReturnReplayV2;
+import dev.oreslang.types.BorrowMirAffineReturnReplayV2Smoke;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +45,35 @@ final class BorrowMirCompilerAdmissionV1Test {
     @Test
     void independentReplayExhaustsCopyParameterInventory() {
         BorrowMirShadowReplayV1Smoke.main(new String[0]);
+    }
+
+    @Test
+    void affineReturnProfileReplaysCopyAndMoveWithoutPromotingV1() {
+        String copy = "fnc echo(int x): int { return x; }";
+        var copyReport = OresCompiler.analyzeAffineReturnMirV2(copy);
+        assertEquals(new BorrowMirAffineReturnReplayV2.Result(1, 0, 1, 0),
+                BorrowMirAffineReturnReplayV2.replay(copyReport));
+        String affine = """
+                define class Resource as
+                  pub val int id = 7;
+                end
+                fnc echo(Resource x): Resource { return x; }
+                """;
+        var affineReport = OresCompiler.analyzeAffineReturnMirV2(affine);
+        assertEquals(new BorrowMirAffineReturnReplayV2.Result(1, 0, 0, 1),
+                BorrowMirAffineReturnReplayV2.replay(affineReport));
+        assertEquals(affineReport, OresCompiler.analyzeAffineReturnMirV2(affine));
+        assertEquals(BorrowMirAuditV1.UNSUPPORTED,
+                OresCompiler.analyzeBorrowMirV1(affine).functions().getFirst().status());
+        assertThrows(IllegalArgumentException.class, () -> BorrowMirShadowReplayV1.replay(affineReport));
+        var unavailable = OresCompiler.analyzeAffineReturnMirV2("fnc echo(int x): int { return x + 1; }");
+        assertEquals(new BorrowMirAffineReturnReplayV2.Result(0, 1, 0, 0),
+                BorrowMirAffineReturnReplayV2.replay(unavailable));
+    }
+
+    @Test
+    void affineReturnModelExhaustsMixedParameterKinds() {
+        BorrowMirAffineReturnReplayV2Smoke.main(new String[0]);
     }
 
     @Test
