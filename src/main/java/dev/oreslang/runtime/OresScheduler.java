@@ -955,8 +955,9 @@ public final class OresScheduler implements AutoCloseable {
         private final AtomicBoolean executing = new AtomicBoolean();
         /**
          * Accepted dispatches include queued carrier wrappers that have not
-         * entered the guest context yet. Cancellation cannot publish physical
-         * quiescence while one of those wrappers could still enter it.
+         * entered the guest context yet, plus the bounded cancellation
+         * preparation reservation. Cancellation cannot publish physical
+         * quiescence while a wrapper or captured producer revoker is live.
          */
         private final AtomicInteger acceptedDispatches = new AtomicInteger();
         /**
@@ -977,7 +978,7 @@ public final class OresScheduler implements AutoCloseable {
         private SuspensionReason activeWaitReason;
         // Guarded by pendingResume. A WAITING cancellation reserves an
         // accepted-dispatch retirement debt until its producer revocation ends.
-        private boolean cleanupResumePreparing;
+        private boolean cleanupResumePreparing, cleanupResumePrepared;
         private final AtomicReference<TerminalOutcome<T>> terminalOutcome =
                 new AtomicReference<>();
         private final AtomicReference<OresFuture.RuntimeWaiterRegistration<?>>
@@ -1864,7 +1865,7 @@ public final class OresScheduler implements AutoCloseable {
             boolean reserved = false;
             boolean prepare = false;
             synchronized (pendingResume) {
-                if (cleanupCancellationInjected.get() || cleanupResumePreparing) return;
+                if (cleanupCancellationInjected.get() || cleanupResumePreparing || cleanupResumePrepared) return;
                 // A queued turn already owns a reservation and will revoke its
                 // old registration before selecting the authenticated cleanup
                 // payload. A RUNNING turn must finish; afterCarrierTurn retries.
@@ -1914,6 +1915,7 @@ public final class OresScheduler implements AutoCloseable {
                 synchronized (pendingResume) {
                     if (phase.get() == WAITING && !cleanupCancellationInjected.get()) {
                         pendingResume.set(Resume.completed(null, cause));
+                        cleanupResumePrepared = true;
                         publish = true;
                     }
                 }
