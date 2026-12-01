@@ -6,8 +6,14 @@ test "$(git hash-object "$fixture")" = b2e900250142f1d2b0a05d503427c1da5e1d5aec
 test "$(grep -ow int "$fixture" | wc -l)" -eq 4
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
-sed 's/\<int\>/i32/g' "$fixture" > "$work/guest.atto"
-printf '\npub fnc main(): i32 {\n  if lifecycle_fixture() neq 42 then return 100; fi\n' >> "$work/guest.atto"
+# Strict frontend distinguishes imperative returns from value-if arms.
+# Rewrite exactly the fixture's nineteen statement introducers, not its
+# predicates, transition table, assertion order or return values.
+test "$(grep -Ec '^[[:space:]]*if ' "$fixture")" -eq 19
+sed -E 's/\<int\>/i32/g; s/^([[:space:]]*)if /\1do if /' "$fixture" > "$work/guest.atto"
+test "$(grep -Ec '^[[:space:]]*do if ' "$work/guest.atto")" -eq 19
+test "$(grep -Ec '^[[:space:]]*if ' "$work/guest.atto" || true)" -eq 0
+printf '\npub fnc main(): i32 {\n  do if lifecycle_fixture() neq 42 then return 100; fi\n' >> "$work/guest.atto"
 count=0
 for state in -1 0 1 2 3 4; do
   for event in -1 0 1 2 3 4; do
@@ -17,7 +23,7 @@ for state in -1 0 1 2 3 4; do
       1:3|2:2|2:3) expected=3;;
     esac
     count=$((count+1))
-    printf '  if lifecycle_transition(%s, %s) neq %s then return %s; fi\n' "$state" "$event" "$expected" "$count" >> "$work/guest.atto"
+    printf '  do if lifecycle_transition(%s, %s) neq %s then return %s; fi\n' "$state" "$event" "$expected" "$count" >> "$work/guest.atto"
   done
 done
 printf '  return 42;\n}\n' >> "$work/guest.atto"
