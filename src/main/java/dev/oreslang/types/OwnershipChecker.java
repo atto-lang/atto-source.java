@@ -209,6 +209,16 @@ public final class OwnershipChecker {
         return checker.borrowMirAudit.finishReport();
     }
 
+    /** Opt-in direct affine parameter return observer; V1 stays Copy-only. */
+    public static BorrowMirAuditV1.Report checkWithAffineReturnAuditV2(
+            Ast.Program program, Map<Ast.BindingStmt, String> validatedShortAliases) {
+        OwnershipChecker checker = new OwnershipChecker(program, validatedShortAliases);
+        checker.borrowMirAudit = new BorrowMirAuditV1.Collector(true);
+        checker.validate(program);
+        checker.publishTaskAdmissions();
+        return checker.borrowMirAudit.finishReport();
+    }
+
     /** Reuse only public, explicitly linked class layouts for cross-file loans. */
     public static Ast.Program checkWithImportedClasses(
             Ast.Program program, Map<String, Ast.ClassDecl> linkedClasses) {
@@ -429,6 +439,11 @@ public final class OwnershipChecker {
             scope.define(param.name(), value);
             if (borrowMirAudit != null) {
                 borrowMirAudit.parameter(value, value.kind == ValueKind.COPY);
+                if (borrowMirAudit.affineReturns()
+                        && (value.kind != ValueKind.COPY && value.kind != ValueKind.MOVE_ONLY
+                            || value.type.isBorrow())) {
+                    borrowMirAudit.unsupported("borrowed or unsupported parameter kind");
+                }
             }
         }
         defineImplicitArguments(scope, fn.parameters());
@@ -2027,6 +2042,13 @@ public final class OwnershipChecker {
             if (borrowMirAudit != null && consuming) {
                 if (state.kind == ValueKind.COPY) {
                     borrowMirAudit.readCopyParameter(ownershipRoot(state));
+                } else if (borrowMirAudit.affineReturns() && state.kind == ValueKind.MOVE_ONLY
+                        && ownershipRoot(state) == state && state.moved
+                        && state.aggregateSources.isEmpty() && !state.type.isBorrow()
+                        && state.borrowSource == null && !state.borrowLease) {
+                    // The ordinary move() above already checked and consumed this exact root.
+                    // All non-direct-return statements remain unavailable in this profile.
+                    borrowMirAudit.moveReturnedParameter(state);
                 } else {
                     borrowMirAudit.unsupported("affine consumption or borrowed return not modeled");
                 }
