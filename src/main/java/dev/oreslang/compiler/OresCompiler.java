@@ -7,6 +7,7 @@ import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
 import dev.oreslang.types.BorrowMirAuditV1;
+import dev.oreslang.types.BorrowMirLoanReplayV3;
 
 /** Trusted compiler front-end API for build systems and isolate admission. */
 public final class OresCompiler {
@@ -161,6 +162,14 @@ public final class OresCompiler {
         TypeChecker.TypeCheckResult checked =
                 TypeChecker.checkTypesWithDiagnostics(Parser.parse(source));
         return OwnershipChecker.checkWithAffineReturnAuditV2(
+                checked.program(), checked.shortInferredAliases());
+    }
+
+    /** Restricted lexical parameter-loan diagnostic observation. */
+    public static BorrowMirLoanReplayV3.Report analyzeParameterLoanMirV3(String source) {
+        TypeChecker.TypeCheckResult checked =
+                TypeChecker.checkTypesWithDiagnostics(Parser.parse(source));
+        return OwnershipChecker.checkWithParameterLoanAuditV3(
                 checked.program(), checked.shortInferredAliases());
     }
 
