@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Runtime-owned, group-scoped event bus for tightly coupled actor workloads.
@@ -813,52 +814,102 @@ public final class ActorEventBus implements AutoCloseable {
     }
 
     // Package-private for deterministic host-level settlement regression tests.
-    static OresFuture<List<Void>> combineReliableWrites(
-            List<OresFuture<Void>> writes) {
-        /*
-         * These write Futures are private children owned by this publication,
-         * not borrowed inputs. Cancellation OR a child failure revokes every
-         * still-pending admission. Already-committed writes cannot be recalled.
-         * OresFutures.all() observes borrowed inputs and must remain unchanged.
-         */
-        List<OresFuture<Void>> children = List.copyOf(writes);
-        OresFuture<List<Void>> observed = OresFutures.<Void>all(children);
-        OresFuture<List<Void>> owned = new OresFuture<>(
-                () -> cancelPendingReliableWrites(children, null));
-        observed.whenCompleteRuntime((values, failure) -> {
-            if (owned.isDone()) return;
-            if (failure == null) {
-                owned.completeFromRuntime(values);
-            } else if (observed.isCancelled()) {
-                owned.cancel(false);
-            } else {
-                Throwable primary = OresFuture.unwrap(failure);
-                // failFromRuntime does not invoke the cancellation hook.
-                // Revoke siblings before exposing this exceptional receipt.
-                cancelPendingReliableWrites(children, primary);
-                owned.failFromRuntime(primary);
-            }
-        });
-        return owned;
+    static OresFuture<List<Void>> combineReliableWrites(List<OresFuture<Void>> writes) {
+        return new ReliableWriteSettlement(List.copyOf(writes)).start();
     }
 
-    private static void cancelPendingReliableWrites(
-            List<OresFuture<Void>> children, Throwable primary) {
-        Throwable cleanupFailure = primary;
-        for (OresFuture<Void> child : children) {
-            try {
-                if (!child.isDone()) child.cancel(false);
-            } catch (RuntimeException | Error cleanup) {
-                if (cleanupFailure == null) cleanupFailure = cleanup;
-                else if (cleanup != cleanupFailure) cleanupFailure.addSuppressed(cleanup);
+    /**
+     * The publication owns these children, unlike generic Futures.all.
+     * A child's terminal CAS is not a physical revocation receipt. Wait for
+     * its original runtime notification drain (including delivery/accounting
+     * callbacks) before exposing the owned publication's terminal result.
+     * No scheduler thread waits on a latch or calls a blocking Future bridge.
+     */
+    private static final class ReliableWriteSettlement {
+        private final List<OresFuture<Void>> children;
+        private final AtomicInteger drainsRemaining;
+        private final AtomicBoolean abortStarted = new AtomicBoolean();
+        private final AtomicBoolean outcomeReady = new AtomicBoolean();
+        private final AtomicBoolean publishing = new AtomicBoolean();
+        private final AtomicReference<Throwable> cancellationRequestFailure = new AtomicReference<>();
+        private final OresFuture<List<Void>> owned;
+        private List<Void> values;
+        private Throwable primary;
+
+        ReliableWriteSettlement(List<OresFuture<Void>> children) {
+            this.children = children;
+            drainsRemaining = new AtomicInteger(children.size());
+            // Use the existing cleanup-aware cancellation authority only for
+            // this owning aggregate. Borrowed Futures and ordinary child
+            // Future cancellation semantics remain unchanged.
+            owned = new OresFuture<>(() -> true, this::abort, () -> {}, true);
+        }
+
+        OresFuture<List<Void>> start() {
+            OresFuture<List<Void>> observed = OresFutures.<Void>all(children);
+            observed.whenCompleteRuntime((result, failure) -> {
+                values = result;
+                primary = failure == null ? null : OresFuture.unwrap(failure);
+                if (observed.isCancelled()) {
+                    owned.cancel(false);
+                } else if (failure != null) {
+                    abort();
+                }
+                outcomeReady.set(true);
+                publishIfDrained();
+            });
+            for (OresFuture<Void> child : children) {
+                child.whenNotificationsDrainedRuntime(() -> {
+                    if (drainsRemaining.decrementAndGet() == 0) publishIfDrained();
+                });
+            }
+            publishIfDrained();
+            return owned;
+        }
+
+        private void abort() {
+            if (!abortStarted.compareAndSet(false, true)) return;
+            for (OresFuture<Void> child : children) {
+                try {
+                    // A racing terminal cancellation may still be revoking.
+                    // Skip another cancel request, NOT its drain obligation.
+                    if (!child.isDone()) child.cancel(false);
+                } catch (RuntimeException | Error failure) {
+                    // Keep attempting the other children. A still-pending
+                    // child is not a clean receipt; its drain remains required.
+                    cancellationRequestFailure.compareAndSet(null, failure);
+                }
             }
         }
-        // On explicit caller cancellation, OresFuture records a throwing
-        // cancellation hook as a physical revocation failure. On child
-        // failure, preserve the original error and attach cleanup failures.
-        if (primary == null && cleanupFailure != null) {
-            if (cleanupFailure instanceof RuntimeException runtime) throw runtime;
-            throw (Error) cleanupFailure;
+
+        private void publishIfDrained() {
+            if (!outcomeReady.get() || drainsRemaining.get() != 0
+                    || !publishing.compareAndSet(false, true)) return;
+            Throwable cleanup = cancellationRequestFailure.get();
+            for (OresFuture<Void> child : children) {
+                Throwable failed = child.cancellationHookFailureFromRuntime();
+                if (failed != null) {
+                    if (cleanup == null) cleanup = failed;
+                    else if (cleanup != failed) cleanup.addSuppressed(failed);
+                }
+            }
+            Throwable terminal = primary;
+            IllegalStateException quarantine = null;
+            if (cleanup != null) {
+                quarantine = new IllegalStateException(
+                        "reliable publication cleanup failed; not a clean settlement", cleanup);
+                if (primary != null && primary != cleanup) quarantine.addSuppressed(primary);
+                terminal = quarantine;
+            }
+            // Ordinary settlement races the existing deferred-cancellation
+            // admission lock. If cancellation already won, only the cleanup
+            // authority may publish; don't overwrite it with ordinary failure.
+            boolean settled = terminal == null
+                    ? owned.completeFromRuntime(values) : owned.failFromRuntime(terminal);
+            if (!settled && owned.deferredCancellationCause() != null) {
+                if (quarantine == null) owned.completeDeferredCancellationFromRuntime();
+                else owned.failDeferredCleanupFromRuntime(quarantine);
+            }
         }
     }
 
