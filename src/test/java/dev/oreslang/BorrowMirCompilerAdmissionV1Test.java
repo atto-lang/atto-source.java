@@ -10,6 +10,7 @@ import dev.oreslang.types.BorrowMirAffineReturnReplayV2Smoke;
 import dev.oreslang.types.BorrowMirLoanReplayV3;
 import dev.oreslang.types.BorrowMirLoanReplayV3Smoke;
 import dev.oreslang.types.BorrowMirLoanReadV3Smoke;
+import dev.oreslang.types.BorrowMirLoanWriteV3Smoke;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -85,7 +86,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 define class Resource as
                   pub val int id = 7;
                 end
-                fnc observe(Resource x, int result): int {
+                fnc observe(take! Resource x, int result): int {
                   val a = rt borrow x;
                   val b = rt borrow x;
                   return result;
@@ -94,6 +95,11 @@ final class BorrowMirCompilerAdmissionV1Test {
         var report = OresCompiler.analyzeParameterLoanMirV3(source);
         assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 2), BorrowMirLoanReplayV3.replay(report));
         assertEquals(report, OresCompiler.analyzeParameterLoanMirV3(source));
+        // An ordinary non-Copy formal can be inferred borrowed, not owned.
+        // Do not manufacture ownership authority for such a parameter.
+        String implicit = source.replace("take! Resource x", "Resource x");
+        assertEquals(new BorrowMirLoanReplayV3.Result(0, 1, 0),
+                BorrowMirLoanReplayV3.replay(OresCompiler.analyzeParameterLoanMirV3(implicit)));
         var unsupported = OresCompiler.analyzeParameterLoanMirV3("fnc echo(int x): int { return x; }");
         assertEquals(new BorrowMirLoanReplayV3.Result(0, 1, 0), BorrowMirLoanReplayV3.replay(unsupported));
     }
@@ -138,7 +144,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 end
                 """;
         for (String selected : java.util.List.of("x", "a")) {
-            String source = types + "fnc observe(Resource x): int { val borrow Resource a = rt borrow x; return "
+            String source = types + "fnc observe(take! Resource x): int { val borrow Resource a = rt borrow x; return "
                     + selected + ".id; }";
             var report = OresCompiler.analyzeParameterLoanMirV3(source);
             assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 1), BorrowMirLoanReplayV3.replay(report));
@@ -159,6 +165,37 @@ final class BorrowMirCompilerAdmissionV1Test {
         var plain = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(conflict));
         var observed = assertThrows(IllegalArgumentException.class, () -> OresCompiler.analyzeParameterLoanMirV3(conflict));
         assertEquals(plain.getMessage(), observed.getMessage());
+    }
+
+    @Test
+    void directLiteralWriteUsesExactExclusiveLoanIdentity() {
+        String source = """
+                define class Resource as
+                  pub let int id = 7;
+                end
+                fnc observe(Resource mut x): int {
+                  val borrow mut Resource a = rt mut borrow x;
+                  a.id = 9;
+                  return a.id;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        var report = OresCompiler.analyzeParameterLoanMirV3(source);
+        assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 1), BorrowMirLoanReplayV3.replay(report));
+        assertEquals(java.util.List.of("INIT", "BORROW_MUT", "WRITE_LOAN", "READ_LOAN_RETURN", "END_BORROW", "RETURN"),
+                report.traces().getFirst().events().stream().map(BorrowMirLoanReplayV3.Event::op).toList());
+        assertEquals(report, OresCompiler.analyzeParameterLoanMirV3(source));
+        for (String invalid : java.util.List.of(source.replace("borrow mut Resource a = rt mut borrow", "borrow Resource a = rt borrow"),
+                source.replace("a.id = 9", "x.id = 9"))) {
+            var plain = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(invalid));
+            var observed = assertThrows(IllegalArgumentException.class, () -> OresCompiler.analyzeParameterLoanMirV3(invalid));
+            assertEquals(plain.getMessage(), observed.getMessage());
+        }
+    }
+
+    @Test
+    void loanWriteModelExhaustsExclusiveAuthorization() {
+        BorrowMirLoanWriteV3Smoke.main(new String[0]);
     }
 
     @Test
