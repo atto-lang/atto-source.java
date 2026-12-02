@@ -11271,6 +11271,9 @@ public final class Parser {
                     throw error(previous(), "duplicate named field in Record.of: '" + name + "'");
                 }
                 Ast.Expr value = canonicalAttoSource ? parseRecordFieldValue() : parseExpression();
+                if (literalPair && check(COLON_ASSIGN)) {
+                    throw error(peek(), "E_PAIR_STORAGE_UNSUPPORTED: standalone Pair values require nominal typed lowering");
+                }
                 if (pair && !literalPair) consume(RPAREN, "Pair.of requires exactly two arguments");
                 fields.add(Ast.ObjectField.named(name, value));
             }
