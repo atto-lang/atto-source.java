@@ -54,8 +54,8 @@ final class PolyglotClientContractAdmissionTest {
                 end
 
                 define module Route conforms RouteContract as
-                  pub fnc get(String request) -> String { return request; }
-                  pub fnc post(String request) -> String { return request; }
+                  pub fnc get(String request) : String { return request; }
+                  pub fnc post(String request) : String { return request; }
                 end
                 """;
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
@@ -75,7 +75,7 @@ final class PolyglotClientContractAdmissionTest {
                   fnc get(String request) => String;
                 end
                 define module Route conforms to RouteContract as
-                  pub fnc get(String request) -> String { return request; }
+                  pub fnc get(String request) : String { return request; }
                 end
                 """;
         assertThrows(IllegalArgumentException.class, () -> Parser.parse(badConformsTo));

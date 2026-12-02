@@ -1,0 +1,35 @@
+name: Monotonic timer wakeup reference
+on:
+  pull_request:
+    paths:
+      - 'formal/MonotonicTimerWakeupReference.mjs'
+      - 'src/main/java/dev/oreslang/runtime/MonotonicTimerDriver.java'
+      - '.github/workflows/monotonic-wakeup-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact reviewed wakeup model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/MonotonicTimerDriver.java)" = e38cbcd89ae92c0841d39b5a7ac1129e30dc2dda
+          test "$(git hash-object formal/MonotonicTimerWakeupReference.mjs)" = 30ddd9e37beca909579b451cb57ded9baa5be669
+          node --version
+          timeout 60s node formal/MonotonicTimerWakeupReference.mjs | tee "$RUNNER_TEMP/wakeup.txt"
+          grep -Fx 'PASS configurations=18 states=964 transitions=1854 terminal_states=50 missed_earlier_deadline=0' "$RUNNER_TEMP/wakeup.txt"
+          for mode in split-publication drop-permit no-unpark; do
+            grep -E "^MUTATION $mode: missed=[1-9][0-9]* witness=" "$RUNNER_TEMP/wakeup.txt"
+          done
+          git diff --exit-code

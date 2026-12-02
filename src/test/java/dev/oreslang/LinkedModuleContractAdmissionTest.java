@@ -25,8 +25,8 @@ final class LinkedModuleContractAdmissionTest {
                 end
                 """);
         units.put("src/routes/rest/route.ores", """
-                import contract RouteContract from "../../contracts/RouteContract";
-                import module handlers from "./handlers";
+                import contract RouteContract from "../../contracts/RouteContract.ores";
+                import module handlers from "./handlers.ores";
                 define module Route conforms RouteContract as
                   pub fnc get(String request): String { return handlers.get(request); }
                   pub fnc post(String request): String { return handlers.post(request); }
@@ -75,10 +75,12 @@ final class LinkedModuleContractAdmissionTest {
         revised.put("src/contracts/RouteContract.ores",
                 revised.get("src/contracts/RouteContract.ores")
                         .replace("end", "  fnc remove(String request) => String;\nend"));
-        assertThrows(IllegalArgumentException.class,
+        var failure = assertThrows(IllegalArgumentException.class,
                 () -> compiler.compile(revised));
+        assertTrue(failure.getMessage().contains("does not conform"), failure::getMessage);
         // A failed update must not certify a cache entry for the invalid ABI.
         var restored = compiler.compile(sources());
         assertEquals(3, restored.reusedUnits().size());
+        assertTrue(restored.rebuiltUnits().isEmpty());
     }
 }

@@ -1,0 +1,26 @@
+exclusive blocks owner read
+unsat
+shared blocks owner write
+unsat
+exclusive blocks owner write
+unsat
+shared cannot authorize loan write
+unsat
+unknown loan cannot authorize read
+unsat
+destroyed owner cannot authorize any access
+unsat
+exclusive write excludes any shared loan
+unsat
+shared owner read reachable
+sat
+unborrowed owner write reachable
+sat
+shared loan read reachable
+sat
+exclusive loan write reachable
+sat
+mutant owner read ignores exclusivity
+sat
+mutant shared loan write
+sat
