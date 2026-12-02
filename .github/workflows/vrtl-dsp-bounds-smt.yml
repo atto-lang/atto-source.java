@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/VrtlDspBounds*'
+      - 'formal/VrtlDspAdmission*'
       - 'formal/VrtlDspStages*'
       - 'formal/VrtlDspRefinement*'
       - 'formal/VrtlDspSignedQuotient*'
@@ -88,3 +89,12 @@ jobs:
           cat "$RUNNER_TEMP/dsp-signed-quotient.txt"
           diff -u formal/VrtlDspSignedQuotient.expected.txt "$RUNNER_TEMP/dsp-signed-quotient.txt"
           echo 'DSP_SIGNED_QUOTIENT_SMT_EXECUTED invariants=6 controls=3'
+      - name: Require DSP admission and sentinel invariants
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspAdmission.smt2)" = f91c0c235ce96b9c0afad5c307d47d94eb2f7c57
+          test "$(git hash-object formal/VrtlDspAdmission.expected.txt)" = 5c5dcb4400c66e9c297a4e26994adc5bfa1c90ad
+          timeout 30s z3 -smt2 formal/VrtlDspAdmission.smt2 > "$RUNNER_TEMP/dsp-admission.txt"
+          cat "$RUNNER_TEMP/dsp-admission.txt"
+          diff -u formal/VrtlDspAdmission.expected.txt "$RUNNER_TEMP/dsp-admission.txt"
+          echo 'DSP_ADMISSION_SMT_EXECUTED invariants=7 controls=3'
