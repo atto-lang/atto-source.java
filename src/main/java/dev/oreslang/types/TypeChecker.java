@@ -3689,6 +3689,19 @@ public final class TypeChecker {
                     }
                 }
             }
+            // Capture provenance in the initializer's lexical environment before
+            // the new binding can shadow an outer name. A Channel factory or
+            // a known numeric Channel alias preserves its exact payload tag.
+            Ast.TypeRef inferredChannelSource = null;
+            if (strictAttoEquality && binding.declaredType() == null
+                    && !generics.contains("Channel")
+                    && declared instanceof Named channel && channel.name().equals("Channel")
+                    && channel.arguments().size() == 1) {
+                Ast.TypeRef payload = strictChannelPayloadRef(binding.initializer(), env);
+                if (payload != null && !generics.contains(payload.name())) {
+                    inferredChannelSource = new Ast.TypeRef("Channel", List.of(payload), false);
+                }
+            }
             if (recursiveLambda && declaredAhead instanceof Function) env.replace(binding.name(), declared, binding.kind());
             else env.define(binding.name(), declared, binding.kind(), missingExplicitFields);
             if (exactAggregate) env.lookup(binding.name()).setExactAggregate(true);
@@ -3696,6 +3709,7 @@ public final class TypeChecker {
             env.lookup(binding.name()).strictTupleWidths = Map.copyOf(tupleWidths);
             if (strictAttoEquality) {
                 Ast.TypeRef sourceType = binding.declaredType();
+                if (sourceType == null) sourceType = inferredChannelSource;
                 if (sourceType == null) {
                     String inferred = strictNumericSource(binding.initializer(), env);
                     if (inferred != null) sourceType = Ast.TypeRef.simple(inferred);
@@ -8161,11 +8175,23 @@ public final class TypeChecker {
 
     // Preserve only explicit source-level numeric payload spellings. The
     // resolved Named<Primitive.INT> representation is not width evidence.
-    // Restrict this first slice to directly declared Channel references;
-    // inferred/aliased types and arbitrary factory expressions are not witnesses.
+    // A named lexical witness or the checked builtin constructor supplies
+    // provenance; an arbitrary factory, cast, or erased type does not.
     private Ast.TypeRef strictChannelPayloadRef(Ast.Expr channel, Env env) {
-        if (!strictAttoEquality || !(channel instanceof Ast.NameExpr name)) return null;
-        return strictNumericChannelArgument(env.lookupStrictSourceType(name.name()));
+        if (!strictAttoEquality) return null;
+        if (channel instanceof Ast.NameExpr name) {
+            return strictNumericChannelArgument(env.lookupStrictSourceType(name.name()));
+        }
+        if (channel instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr member
+                && member.receiver() instanceof Ast.NameExpr factory
+                && factory.name().equals("Channel") && env.lookup("Channel") == null
+                && member.member().equals("new") && call.typeArgumentsPresent()
+                && call.typeArguments().size() == 1 && call.arguments().size() == 1) {
+            Ast.TypeRef payload = call.typeArguments().getFirst();
+            return strictNumericName(payload) == null ? null : payload;
+        }
+        return null;
     }
 
     private Ast.TypeRef strictNumericChannelArgument(Ast.TypeRef ref) {
@@ -8183,13 +8209,6 @@ public final class TypeChecker {
         Ast.TypeRef expected = strictNumericChannelArgument(expectedType);
         if (expected == null) return;
         Ast.TypeRef actual = strictChannelPayloadRef(value, env);
-        if (actual == null && value instanceof Ast.CallExpr call
-                && call.callee() instanceof Ast.MemberExpr member
-                && member.receiver() instanceof Ast.NameExpr factory
-                && factory.name().equals("Channel") && env.lookup("Channel") == null
-                && member.member().equals("new") && call.typeArguments().size() == 1) {
-            actual = call.typeArguments().getFirst();
-        }
         String width = strictNumericName(actual);
         if (width != null && !width.equals(strictNumericName(expected))) {
             throw new IllegalArgumentException(
