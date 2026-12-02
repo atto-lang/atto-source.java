@@ -5523,6 +5523,16 @@ public final class Parser {
     // actual expression. Ambiguous names, calls and overloads remain gated
     // until semantic (rather than parser) operand classification is available.
     private String conditionalScalarCandidate(Ast.Expr operand) {
+        return conditionalScalarCandidate(operand, 0);
+    }
+
+    private String conditionalScalarCandidate(Ast.Expr operand, int depth) {
+        if (depth > 128) return null;
+        if (operand instanceof Ast.ConditionalExpr conditional) {
+            String yes = conditionalScalarCandidate(conditional.whenTrue(), depth + 1);
+            String no = conditionalScalarCandidate(conditional.whenFalse(), depth + 1);
+            return yes != null && yes.equals(no) ? yes : null;
+        }
         if (operand instanceof Ast.LiteralExpr literal && literal.value() instanceof Boolean)
             return "bool";
         if (colonSwitchInteger(operand) != null) return "int";
