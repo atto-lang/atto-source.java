@@ -81,6 +81,67 @@ public final class VerifyEffectClosure {
         require(escaped.infer().get("caller").equals(Set.of(
             EffectContracts.Effect.PANIC, EffectContracts.Effect.UNKNOWN_CALL)),
             "trapping must not hide panic or missing FFI targets");
+        // Exhaust all subsets of two uncertainty bits plus ordinary failure
+        // effects. The expected admission predicate is independent of inference.
+        var alphabet = new EffectContracts.Effect[] {
+            EffectContracts.Effect.UNKNOWN_CALL, EffectContracts.Effect.FFI_UNKNOWN,
+            EffectContracts.Effect.THROW, EffectContracts.Effect.RAISE,
+            EffectContracts.Effect.PANIC, EffectContracts.Effect.CANCELLATION
+        };
+        int admissionChecks = 0;
+        for (int mask = 0; mask < (1 << alphabet.length); mask++) {
+            var allowance = EnumSet.noneOf(EffectContracts.Effect.class);
+            for (int bit = 0; bit < alphabet.length; bit++) {
+                if ((mask & (1 << bit)) != 0) allowance.add(alphabet[bit]);
+            }
+            for (int actualMask = 0; actualMask < (1 << alphabet.length); actualMask++) {
+                var direct = EnumSet.noneOf(EffectContracts.Effect.class);
+                for (int bit = 0; bit < alphabet.length; bit++) {
+                    if ((actualMask & (1 << bit)) != 0) direct.add(alphabet[bit]);
+                }
+                boolean expected = (mask & 3) == 0 && (actualMask & ~mask) == 0;
+                var admission = new EffectContracts.Graph();
+                admission.add(new EffectContracts.Callable("entry", direct, List.of(), allowance));
+                require(admission.infer().get("entry").equals(direct),
+                        "open-world report lost effects");
+                boolean wholeAccepted;
+                try {
+                    admission.validate();
+                    wholeAccepted = true;
+                } catch (IllegalArgumentException denied) {
+                    wholeAccepted = false;
+                }
+                require(wholeAccepted == expected, "whole graph admitted invalid allowance");
+                boolean invocationAccepted;
+                try {
+                    admission.validateInvocation("entry", Map.of());
+                    invocationAccepted = true;
+                } catch (IllegalArgumentException denied) {
+                    invocationAccepted = false;
+                }
+                require(invocationAccepted == expected, "invocation admitted invalid allowance");
+                admissionChecks += 2;
+            }
+        }
+        // A callback label that collides with a known target is still unknown
+        // unless explicitly specialized, and cannot be made safe by allowance.
+        var callbacks = new EffectContracts.Graph();
+        callbacks.add(EffectContracts.Callable.inferred("slot", Set.of(), List.of()));
+        callbacks.add(new EffectContracts.Callable("entry", Set.of(),
+                List.of(EffectContracts.Call.callback("slot")),
+                Set.of(EffectContracts.Effect.UNKNOWN_CALL)));
+        require(callbacks.infer().get("entry").equals(Set.of(EffectContracts.Effect.UNKNOWN_CALL)),
+                "callback slot was resolved by label");
+        for (Map<String, String> binding : List.of(Map.<String, String>of(), Map.of("slot", "slot"))) {
+            boolean denied = false;
+            try {
+                callbacks.validateInvocation("entry", binding);
+            } catch (IllegalArgumentException expected) {
+                denied = expected.getMessage().contains("unverifiable effect allowance");
+            }
+            require(denied, "callback invocation accepted unverifiable allowance");
+        }
+        System.out.println("PASS " + admissionChecks + " bounded effect admission decisions");
         System.out.println("PASS " + checked
             + " effect-closure roots + trap/FFI negative control (bounded model only)");
     }
