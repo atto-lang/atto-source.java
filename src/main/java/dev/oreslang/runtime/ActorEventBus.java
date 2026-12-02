@@ -812,24 +812,19 @@ public final class ActorEventBus implements AutoCloseable {
         }
     }
 
-    private OresFuture<List<Void>> combineReliableWrites(
+    // Package-private for deterministic host-level settlement regression tests.
+    static OresFuture<List<Void>> combineReliableWrites(
             List<OresFuture<Void>> writes) {
         /*
          * These write Futures are private children owned by this publication,
-         * not borrowed inputs. Cancelling the publication therefore revokes
-         * every still-pending channel admission. Already-committed writes are
-         * not retracted: cancellation is an admission fence, not a recall of
-         * events a subscriber can already observe.
-         *
-         * Do not use OresFutures.all() as the returned Future directly:
-         * general combinators intentionally do NOT cancel borrowed children.
+         * not borrowed inputs. Cancellation OR a child failure revokes every
+         * still-pending admission. Already-committed writes cannot be recalled.
+         * OresFutures.all() observes borrowed inputs and must remain unchanged.
          */
-        OresFuture<List<Void>> observed = OresFutures.<Void>all(writes);
-        OresFuture<List<Void>> owned = new OresFuture<>(() -> {
-            for (OresFuture<Void> write : writes) {
-                if (!write.isDone()) write.cancel(false);
-            }
-        });
+        List<OresFuture<Void>> children = List.copyOf(writes);
+        OresFuture<List<Void>> observed = OresFutures.<Void>all(children);
+        OresFuture<List<Void>> owned = new OresFuture<>(
+                () -> cancelPendingReliableWrites(children, null));
         observed.whenCompleteRuntime((values, failure) -> {
             if (owned.isDone()) return;
             if (failure == null) {
@@ -837,10 +832,34 @@ public final class ActorEventBus implements AutoCloseable {
             } else if (observed.isCancelled()) {
                 owned.cancel(false);
             } else {
-                owned.failFromRuntime(OresFuture.unwrap(failure));
+                Throwable primary = OresFuture.unwrap(failure);
+                // failFromRuntime does not invoke the cancellation hook.
+                // Revoke siblings before exposing this exceptional receipt.
+                cancelPendingReliableWrites(children, primary);
+                owned.failFromRuntime(primary);
             }
         });
         return owned;
+    }
+
+    private static void cancelPendingReliableWrites(
+            List<OresFuture<Void>> children, Throwable primary) {
+        Throwable cleanupFailure = primary;
+        for (OresFuture<Void> child : children) {
+            try {
+                if (!child.isDone()) child.cancel(false);
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanupFailure == null) cleanupFailure = cleanup;
+                else if (cleanup != cleanupFailure) cleanupFailure.addSuppressed(cleanup);
+            }
+        }
+        // On explicit caller cancellation, OresFuture records a throwing
+        // cancellation hook as a physical revocation failure. On child
+        // failure, preserve the original error and attach cleanup failures.
+        if (primary == null && cleanupFailure != null) {
+            if (cleanupFailure instanceof RuntimeException runtime) throw runtime;
+            throw (Error) cleanupFailure;
+        }
     }
 
     private TopicState requireTopic(String name) {
