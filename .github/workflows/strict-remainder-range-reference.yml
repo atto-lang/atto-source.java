@@ -1,0 +1,44 @@
+name: Strict remainder range reference
+on:
+  pull_request:
+    paths:
+      - 'formal/StrictRemainderRange.smt2'
+      - 'formal/StrictRemainderSignedRange.smt2'
+      - '.github/workflows/strict-remainder-range-reference.yml'
+      - 'src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact signed-range references and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java)" = 78dd287d195d789ada397701b1de48e4a310bdf9
+          test "$(git hash-object formal/StrictRemainderRange.smt2)" = c14f5bc264ed479857a64cac218b0eb22c2015e3
+          test "$(git hash-object formal/StrictRemainderSignedRange.smt2)" = fd1c37adbfc0f9df1427b448ad2f80c885c3f90f
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          positive="$(timeout 30s z3 -smt2 formal/StrictRemainderRange.smt2)"
+          test "$positive" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
+          printf '%s\n' "$positive"
+          signed="$(timeout 30s z3 -smt2 formal/StrictRemainderSignedRange.smt2)"
+          test "$signed" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat)"
+          printf '%s\n' "$signed"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'REMAINDER_RANGE_REFERENCE_ONLY_PASS'
