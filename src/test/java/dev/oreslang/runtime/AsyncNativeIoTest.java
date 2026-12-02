@@ -555,6 +555,38 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void exhaustedLoanIdentityRejectsBeforeAccountingAndDoesNotPinRetirement()
+            throws Exception {
+        var closed = new java.util.concurrent.atomic.AtomicInteger();
+        AutoCloseable resource = closed::incrementAndGet;
+        try (var io = new AsyncNativeIo(1)) {
+            io.register(resource);
+            var field = AsyncNativeIo.class.getDeclaredField("nextLoanGeneration");
+            field.setAccessible(true);
+            var counter = (java.util.concurrent.atomic.AtomicLong) field.get(io);
+            counter.set(Long.MAX_VALUE - 1);
+            try (var last = io.borrow(resource)) {
+                assertEquals(Long.MAX_VALUE, last.identity().loanGeneration());
+                var exhausted = assertThrows(RejectedExecutionException.class, () -> {
+                    // Release any unexpectedly admitted loan even on a mutant.
+                    try (var unexpected = io.borrow(resource)) {
+                        assertNotNull(unexpected);
+                    }
+                });
+                assertTrue(exhausted.getMessage().contains("generation exhausted"));
+                assertEquals(Long.MAX_VALUE, counter.get());
+                assertThrows(RejectedExecutionException.class, () -> {
+                    try (var unexpected = io.borrow(resource)) {
+                        assertNotNull(unexpected);
+                    }
+                });
+                assertEquals(0, closed.get());
+            }
+        }
+        assertEquals(1, closed.get(),
+                "rejected admissions must not strand an unreceipted physical loan");
+    }
+
     @Test void retiredResourceHandleCannotBeReusedUnderStaleGeneration()
             throws Exception {
         var io = new AsyncNativeIo(1);
@@ -958,17 +990,64 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void terminalFutureDoesNotReleaseAdmissionUntilSubscribersDrain() throws Exception {
+        var entered = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var callbackEntered = new CountDownLatch(1);
+        var releaseCallback = new CountDownLatch(1);
+        var retired = new CountDownLatch(1);
+        var retirementCount = new java.util.concurrent.atomic.AtomicInteger();
+        var io = new AsyncNativeIo(1);
+        try {
+            var result = io.submitWithRetirementHook("first", () -> {
+                entered.countDown();
+                finish.await();
+                return 41;
+            }, () -> {
+                retirementCount.incrementAndGet();
+                retired.countDown();
+            });
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            result.whenCompleteRuntime((value, failure) -> {
+                callbackEntered.countDown();
+                try {
+                    releaseCallback.await();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            finish.countDown();
+            assertTrue(callbackEntered.await(2, TimeUnit.SECONDS));
+            assertEquals(41, result.get(2, TimeUnit.SECONDS));
+            assertEquals(1L, retired.getCount());
+            var rejected = io.submit("during-drain", () -> fail("must not execute"));
+            assertInstanceOf(RejectedExecutionException.class,
+                    assertThrows(ExecutionException.class,
+                            () -> rejected.get(2, TimeUnit.SECONDS)).getCause());
+            releaseCallback.countDown();
+            assertTrue(retired.await(2, TimeUnit.SECONDS));
+            assertEquals(1, retirementCount.get());
+            assertEquals(42, io.submit("after-drain", () -> 42).get(2, TimeUnit.SECONDS));
+        } finally {
+            finish.countDown();
+            releaseCallback.countDown();
+            io.close();
+        }
+    }
+
     @Test void coreNumericLoggingDoesNotChangeIoFailuresOrLeakGuestExceptionText() throws Exception {
         CoreLog.configure(CoreLog.Level.OFF);
         CoreLog.configure(CoreLog.Level.WARN);
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var io = new AsyncNativeIo(1)) {
-            var blocked = io.submit("slow", () -> {
+            var blockedRetired = new CountDownLatch(1);
+            var failedRetired = new CountDownLatch(1);
+            var blocked = io.submitWithRetirementHook("slow", () -> {
                 started.countDown();
                 release.await();
                 return 19;
-            });
+            }, blockedRetired::countDown);
             assertTrue(started.await(2, TimeUnit.SECONDS));
             var rejected = io.submit("private-operation-name", () -> fail("must not run"));
             assertInstanceOf(RejectedExecutionException.class,
@@ -976,13 +1055,17 @@ class AsyncNativeIoTest {
                             () -> rejected.get(2, TimeUnit.SECONDS)).getCause());
             release.countDown();
             assertEquals(19, blocked.get(2, TimeUnit.SECONDS));
+            assertTrue(blockedRetired.await(2, TimeUnit.SECONDS),
+                    "logical completion is not a physical admission receipt");
 
-            var failed = io.submit("another-secret-operation", () -> {
+            var failed = io.submitWithRetirementHook("another-secret-operation", () -> {
                 throw new IllegalStateException("PRIVATE-GUEST-EXCEPTION-TEXT");
-            });
+            }, failedRetired::countDown);
             assertInstanceOf(IllegalStateException.class,
                     assertThrows(ExecutionException.class,
                             () -> failed.get(2, TimeUnit.SECONDS)).getCause());
+            assertTrue(failedRetired.await(2, TimeUnit.SECONDS),
+                    "failed work also needs a physical admission receipt");
             assertEquals(7, io.submit("normal", () -> 7).get(2, TimeUnit.SECONDS),
                     "diagnostic publication must not change later admissions");
 
