@@ -167,13 +167,21 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
         }
     }
 
+    // Caller holds monitor. Slot identity is an issuance fence, not just a key lookup.
+    private Slot requireRegistered(LogicalRef logical) {
+        Slot slot = logical.slot;
+        if (slot.owner != this)
+            throw new IllegalArgumentException("foreign virtual actor logical reference");
+        if (slots.get(slot.identity) != slot)
+            throw new IllegalStateException("discarded virtual actor logical reference");
+        return slot;
+    }
+
     /** Side-effect-free inspection of a reference issued by this registry. */
     public Inspection inspect(LogicalRef logical) {
         Objects.requireNonNull(logical, "logical");
         synchronized (monitor) {
-            if (logical.slot.owner != this)
-                throw new IllegalArgumentException("foreign virtual actor logical reference");
-            return snapshot(logical.slot);
+            return snapshot(requireRegistered(logical));
         }
     }
 
@@ -189,8 +197,8 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
             Slot slot = logical.slot;
             if (slot.owner != this)
                 throw new IllegalArgumentException("foreign virtual actor logical reference");
-            if (slot.active || slot.published || slot.outstanding != 0)
-                throw new IllegalStateException("cannot discard an activated virtual actor identity");
+            if (slot.active || slot.published || slot.outstanding != 0 || slot.incarnation != 0)
+                throw new IllegalStateException("cannot discard a previously activated virtual actor identity");
             if (slots.get(slot.identity) == slot) {
                 advanceRevision();
                 slots.remove(slot.identity, slot);
@@ -263,9 +271,7 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
         Objects.requireNonNull(logical, "logical");
         synchronized (monitor) {
             if (closed) throw new IllegalStateException("virtual actor registry closed");
-            Slot slot = logical.slot;
-            if (slot.owner != this)
-                throw new IllegalArgumentException("foreign virtual actor logical reference");
+            Slot slot = requireRegistered(logical);
             boolean initializer = !slot.active;
             if (initializer && generationSupplier == null && nextIncarnation == Long.MAX_VALUE)
                 throw new IllegalStateException("virtual actor incarnation budget exhausted");
@@ -420,17 +426,19 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
 
     LocalObservation inspectForHost(LogicalRef logical) {
         Objects.requireNonNull(logical, "logical");
-        if (logical.slot.owner != this)
-            throw new IllegalArgumentException("foreign virtual actor logical reference");
-        return inspectExistingForHost(logical.slot.identity);
+        synchronized (monitor) {
+            Slot slot = requireRegistered(logical);
+            LocalPhase phase = closed ? LocalPhase.CLOSED
+                    : !slot.active ? LocalPhase.INACTIVE
+                    : slot.published ? LocalPhase.ACTIVE : LocalPhase.INITIALIZING;
+            return new LocalObservation(slot.identity, slot.incarnation, phase, slot.outstanding);
+        }
     }
 
     public int outstanding(LogicalRef logical) {
         Objects.requireNonNull(logical, "logical");
         synchronized (monitor) {
-            if (logical.slot.owner != this)
-                throw new IllegalArgumentException("foreign virtual actor logical reference");
-            return logical.slot.outstanding;
+            return requireRegistered(logical).outstanding;
         }
     }
 
