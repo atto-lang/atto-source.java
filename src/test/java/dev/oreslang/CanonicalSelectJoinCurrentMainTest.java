@@ -78,6 +78,46 @@ final class CanonicalSelectJoinCurrentMainTest {
                 }
                 """;
         assertEquals("77", run(source, false));
+        assertEquals("77", run(source, true));
+        String explicitlyTyped = source.replace("val number", "val int number");
+        assertEquals("77", run(explicitlyTyped, false));
+        assertEquals("77", run(explicitlyTyped, true));
+    }
+
+    @Test
+    void readBindingCannotLaunderNarrowIntegerAsInt() {
+        String source = """
+                fnc compute(): int {
+                    val Channel<i32> incoming = Channel.new<i32>(1);
+                    writech incoming, 7;
+                    do select {
+                        case readch incoming: val number { return number; }
+                        default: {}
+                    }
+                    return 9;
+                }
+                """;
+        var mismatch = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+        assertTrue(mismatch.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"));
+        var annotation = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                        source.replace("val number", "val int number")));
+        assertTrue(annotation.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"));
+    }
+
+    @Test
+    void exactChannelWriteCannotLaunderNarrowInteger() {
+        String source = """
+                fnc compute(): void {
+                    val Channel<int> incoming = Channel.new<int>(1);
+                    val i32 number = 7;
+                    writech incoming, number;
+                }
+                """;
+        var mismatch = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+        assertTrue(mismatch.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"));
     }
 
     @Test
