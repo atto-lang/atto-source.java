@@ -1,0 +1,46 @@
+name: Strict procedural dispatch migration exact-head
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - 'src/test/java/dev/oreslang/CanonicalMatchJoinCurrentMainTest.java'
+      - 'src/test/java/dev/oreslang/CanonicalSelectJoinCurrentMainTest.java'
+      - '.github/workflows/strict-dispatch-callable-exits.yml'
+permissions:
+  contents: read
+concurrency:
+  group: strict-dispatch-exits-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  exact-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse 'HEAD^{tree}'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Strict compiler and actual JVM guests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=CanonicalMatchJoinCurrentMainTest,CanonicalSelectJoinCurrentMainTest,ScalarValueSwitchReturnTest,StaticSelectReturnModeAdmissionTest test
+          for cls in CanonicalMatchJoinCurrentMainTest CanonicalSelectJoinCurrentMainTest ScalarValueSwitchReturnTest StaticSelectReturnModeAdmissionTest; do
+            report="target/surefire-reports/TEST-dev.oreslang.${cls}.xml"
+            test -s "$report"
+            grep -F 'skipped="0"' "$report"
+            grep -F 'failures="0"' "$report"
+            grep -F 'errors="0"' "$report"
+          done
