@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'formal/VrtlDspBounds*'
+      - 'formal/VrtlDspLoopProgress.smt2'
+      - 'tests/vrtl-dsp-v2/complete_main.atto'
       - 'formal/VrtlDspAdmission*'
       - 'formal/VrtlDspStages*'
       - 'formal/VrtlDspRefinement*'
@@ -98,3 +100,12 @@ jobs:
           cat "$RUNNER_TEMP/dsp-admission.txt"
           diff -u formal/VrtlDspAdmission.expected.txt "$RUNNER_TEMP/dsp-admission.txt"
           echo 'DSP_ADMISSION_SMT_EXECUTED invariants=7 controls=3'
+      - name: Replay shared normal-loop ranking and signed-width proof
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/vrtl-dsp-v2/complete_main.atto)" = 112a45fd94235f5bb98481e3259ed1320d777981
+          test "$(git hash-object formal/VrtlDspLoopProgress.smt2)" = 86159df21bdf5d814271f7659b20a2d4a97b7fbe
+          actual="$(timeout 60s z3 -smt2 formal/VrtlDspLoopProgress.smt2)"
+          printf '%s\n' "$actual"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          echo 'DSP_LOOP_PROGRESS_PASS unsat=7 sat=3 scope=abstract-normal-iteration'
