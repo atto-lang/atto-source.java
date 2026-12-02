@@ -4,6 +4,7 @@ on:
     paths:
       - 'formal/VrtlDspBounds*'
       - 'formal/VrtlDspStages*'
+      - 'formal/VrtlDspRefinement*'
       - 'tests/vrtl-dsp-v2/moving_average_const_set.atto'
       - '.github/workflows/vrtl-dsp-bounds-smt.yml'
 permissions:
@@ -47,3 +48,11 @@ jobs:
           cat "$RUNNER_TEMP/dsp-stages.txt"
           diff -u formal/VrtlDspStages.expected.txt "$RUNNER_TEMP/dsp-stages.txt"
           echo 'DSP_STAGE_SMT_EXECUTED invariants=16 controls=2'
+      - name: Require quotient representation bridge and negative control
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspRefinement.smt2)" = 403a23c2fddc1279d957bbeeebf1ced9bb306ae8
+          timeout 60s z3 -smt2 formal/VrtlDspRefinement.smt2 > "$RUNNER_TEMP/dsp-refinement.txt"
+          cat "$RUNNER_TEMP/dsp-refinement.txt"
+          diff -u formal/VrtlDspRefinement.expected.txt "$RUNNER_TEMP/dsp-refinement.txt"
+          echo 'DSP_REFINEMENT_SMT_EXECUTED invariants=3 controls=1'
