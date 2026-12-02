@@ -104,6 +104,31 @@ final class MatchArmCompletion534GuestTest {
         assertEquals("BA21JOKF42|KF3", run(source, true));
     }
 
+    @Test
+    void checkedArmWidthDoesNotWidenShadowedOrMutableLocals() {
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool flag): int {
+                    val int local = 9;
+                    val int result = match flag over
+                        on true -> { val i8 local = 7; return local; }
+                        on false -> { return 42; }
+                    end;
+                    return result;
+                }
+                """));
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool flag): int {
+                    val int result = match flag over
+                        on true -> { let int local = 7; return local; }
+                        on false -> { return 42; }
+                    end;
+                    return result;
+                }
+                """));
+    }
+
     private static String run(String source, boolean optimize) throws Exception {
         dev.oreslang.ast.Ast.Program program;
         if (optimize) {

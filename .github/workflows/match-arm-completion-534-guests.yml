@@ -33,7 +33,7 @@ jobs:
           test "$(git write-tree)" = "$tree"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/test/java/dev/oreslang/MatchArmCompletion534GuestTest.java)" = 5614f4ffd4b4df1cbc285e481aea0b74d0d5865c
+          test "$(git hash-object src/test/java/dev/oreslang/MatchArmCompletion534GuestTest.java)" = e33a218e282105e184a84b589a08b8ff75d21c45
           mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=MatchArmCompletion534GuestTest,CanonicalMatchJoinCurrentMainTest test
           for cls in MatchArmCompletion534GuestTest CanonicalMatchJoinCurrentMainTest; do
             report="target/surefire-reports/TEST-dev.oreslang.${cls}.xml"
@@ -43,10 +43,11 @@ jobs:
             grep -F 'errors="0"' "$report"
           done
           report=target/surefire-reports/TEST-dev.oreslang.MatchArmCompletion534GuestTest.xml
-          grep -F 'tests="3"' "$report"
+          grep -F 'tests="4"' "$report"
           grep -F 'name="nestedArmReturnJoinsInnermostScopeAndRunsCleanup"' "$report"
           grep -F 'name="missingArmOrIncompatibleNestedWidthRejects"' "$report"
           grep -F 'name="nestedCooperationPreservesArmPayloadAndCleanupOrder"' "$report"
+          grep -F 'name="checkedArmWidthDoesNotWidenShadowedOrMutableLocals"' "$report"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git write-tree)" = "$tree"
           git diff --exit-code HEAD --
