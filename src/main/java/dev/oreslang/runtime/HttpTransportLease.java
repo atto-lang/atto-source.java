@@ -85,6 +85,7 @@ public final class HttpTransportLease implements AutoCloseable {
     void transferToActor(ActorRuntime.ActorId target) {
         requireSupervisorContext("transfer HTTP transport ownership");
         Objects.requireNonNull(target, "target");
+        rejectReadLockUpgrade();
         gate.writeLock().lock();
         try {
             if (owner.kind() != OwnerKind.SUPERVISOR) {
@@ -167,6 +168,7 @@ public final class HttpTransportLease implements AutoCloseable {
      */
     void revokeFromActor(ActorRuntime.ActorId actorId) {
         Objects.requireNonNull(actorId, "actorId");
+        rejectReadLockUpgrade();
         gate.writeLock().lock();
         try {
             if (owner.kind() == OwnerKind.RELEASED) return;
@@ -183,6 +185,7 @@ public final class HttpTransportLease implements AutoCloseable {
     @Override
     public void close() {
         requireSupervisorContext("close an HTTP transport lease");
+        rejectReadLockUpgrade();
         gate.writeLock().lock();
         try {
             if (owner.kind() == OwnerKind.ACTOR) {
@@ -192,6 +195,14 @@ public final class HttpTransportLease implements AutoCloseable {
             owner = Owner.released();
         } finally {
             gate.writeLock().unlock();
+        }
+    }
+
+    // ReentrantReadWriteLock does not permit a read-to-write upgrade.
+    // Fail before waiting on our own active I/O, without changing ownership.
+    private void rejectReadLockUpgrade() {
+        if (gate.getReadHoldCount() != 0 && !gate.isWriteLockedByCurrentThread()) {
+            throw new IllegalStateException("HTTP transport retirement cannot upgrade an active I/O lease");
         }
     }
 
