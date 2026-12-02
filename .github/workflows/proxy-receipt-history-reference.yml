@@ -4,12 +4,14 @@ on:
     paths:
       - 'formal/proxy-receipt-history-reference.mjs'
       - 'formal/proxy-receipt-realtime-reference.mjs'
+      - 'formal/IndependentCompletionProduct.mjs'
       - '.github/workflows/proxy-receipt-history-reference.yml'
   push:
     branches: [main]
     paths:
       - 'formal/proxy-receipt-history-reference.mjs'
       - 'formal/proxy-receipt-realtime-reference.mjs'
+      - 'formal/IndependentCompletionProduct.mjs'
       - '.github/workflows/proxy-receipt-history-reference.yml'
 permissions:
   contents: read
@@ -42,3 +44,9 @@ jobs:
           printf '%s\n' "$actual"
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/IndependentCompletionProduct.mjs)" = 22f8a6227478f288acc85562438449ba9689a9a5
+          actual="$(timeout 30s node formal/IndependentCompletionProduct.mjs)"
+          test "$actual" = '{"states":216,"transitions":3240,"commutingPairs":32400,"terminalNoops":1620,"completed":432,"projectionChecks":3240}'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
