@@ -1,0 +1,36 @@
+name: Shallow snapshot publication reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/ShallowSnapshotPublication.smt2'
+      - 'src/main/java/dev/oreslang/types/GuestClassSlots.java'
+      - '.github/workflows/shallow-publication-close-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact model and replay every obligation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object src/main/java/dev/oreslang/types/GuestClassSlots.java)" = 8c6d9f25d5f5a54cfd2e02de1a458435261a69ca
+          test "$(git hash-object formal/ShallowSnapshotPublication.smt2)" = e5cfcb3209868745a2b8a383c80fa50c2f50ee2c
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 60s z3 -smt2 formal/ShallowSnapshotPublication.smt2)"
+          printf '%s\n' "$actual"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'SHALLOW_PUBLICATION_REFERENCE_PASS unsat=8 sat=4'
