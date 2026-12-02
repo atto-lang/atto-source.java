@@ -76,6 +76,23 @@ final class InferredChannelWidthTest {
         pair(source.formatted("i8", "i8"), source.formatted("int", "int"));
     }
 
+    @Test void concreteMethodBoundaryThroughInferredAlias() {
+        var source = """
+            define class Gateway as
+                pub static fnc accept(Channel<int> target): void { return; }
+                pub send(Channel<int> target): void { return; }
+            end
+            fnc compute(): void {
+                val original = Channel.new<%1$s>(1);
+                val alias = original;
+                %2$s;
+            }
+            """;
+        for (String call : new String[] {"Gateway.accept(alias)", "new Gateway().send(alias)"}) {
+            pair(source.formatted("int", call), source.formatted("i8", call));
+        }
+    }
+
     @Test void twoHopAliasSelectWrite() {
         var source = """
             fnc compute(): int {
