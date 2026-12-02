@@ -39,7 +39,9 @@ if LC_ALL=C grep -Fq 'VIDEO-REPLAY-' "$tmpdir/check.out" ||
   echo 'AOT_GUEST_CHECK_EXECUTED_MAIN' >&2
   exit 1
 fi
-./target/ores-aot --mode=aot --platform=linux \
+# This executable intentionally uses the interpreter-only Native Image host.
+# Suppress that expected Truffle warning while retaining every other diagnostic.
+./target/ores-aot -Dpolyglot.engine.WarnInterpreterOnly=false --mode=aot --platform=linux \
   examples/replay-video-disconnect-smoke.atto \
   > "$tmpdir/guest.out" 2> "$tmpdir/guest.err" || {
   cat "$tmpdir/guest.out" "$tmpdir/guest.err" >&2
