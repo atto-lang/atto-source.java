@@ -110,6 +110,7 @@ public final class OwnershipChecker {
     private final List<String> copyWarnings = new ArrayList<>();
     /** Opt-in in-pass trace; never permits guest code emission. */
     private BorrowMirAuditV1.Collector borrowMirAudit;
+    private BorrowMirLoanReplayV3.Collector loanV3;
     private final RuntimeParkingLoanGraph runtimeParking = new RuntimeParkingLoanGraph();
     private Object currentParkingCallable;
     // Conservative stand-in only for unproved call targets in the staged typed lane.
@@ -217,6 +218,16 @@ public final class OwnershipChecker {
         checker.validate(program);
         checker.publishTaskAdmissions();
         return checker.borrowMirAudit.finishReport();
+    }
+
+    /** Opt-in lexical parameter-loan observation, never a canonical proof. */
+    public static BorrowMirLoanReplayV3.Report checkWithParameterLoanAuditV3(
+            Ast.Program program, Map<Ast.BindingStmt, String> validatedShortAliases) {
+        OwnershipChecker checker = new OwnershipChecker(program, validatedShortAliases);
+        checker.loanV3 = new BorrowMirLoanReplayV3.Collector();
+        checker.validate(program);
+        checker.publishTaskAdmissions();
+        return checker.loanV3.report();
     }
 
     /** Reuse only public, explicitly linked class layouts for cross-file loans. */
@@ -424,8 +435,45 @@ public final class OwnershipChecker {
         if (violation != null) throw error(E_LOAN_SUSPEND, violation);
     }
 
+    private static Ast.NameExpr directLoanOperandV3(Ast.BindingStmt binding) {
+        Ast.Expr operand = null;
+        if (binding.initializer() instanceof Ast.RuntimeCallExpr rt
+                && rt.operation().equals("borrow") && rt.arguments().size() == 1) {
+            operand = rt.arguments().getFirst();
+        } else if (binding.initializer() instanceof Ast.UnaryExpr unary
+                && (unary.operator().equals("&") || unary.operator().equals("&mut"))) {
+            operand = unary.operand();
+        }
+        return operand instanceof Ast.NameExpr name ? name : null;
+    }
+
+    private static boolean parameterLoanShapeV3(Ast.FunctionDecl fn) {
+        if (fn.kind() != Ast.CallableKind.FNC || fn.actorKind() != Ast.ActorKind.NONE
+                || fn.async() || fn.suspends() || fn.generator() || fn.structural()
+                || fn.nonLexical() || fn.trapped() || !fn.effects().isEmpty()
+                || fn.body().size() < 2 || fn.body().size() > 480) return false;
+        boolean writing = false;
+        for (int i = 0; i < fn.body().size() - 1; i++) {
+            Ast.Stmt stmt = fn.body().get(i);
+            if (stmt instanceof Ast.BindingStmt binding && directLoanOperandV3(binding) != null && !writing) continue;
+            if (stmt instanceof Ast.ExprStmt expression && expression.expression() instanceof Ast.AssignExpr assignment
+                    && assignment.target() instanceof Ast.MemberExpr member
+                    && member.receiver() instanceof Ast.NameExpr
+                    && assignment.value() instanceof Ast.LiteralExpr) {
+                writing = true;
+                continue;
+            }
+            return false;
+        }
+        if (!(fn.body().getFirst() instanceof Ast.BindingStmt)) return false;
+        return fn.body().getLast() instanceof Ast.ReturnStmt ret
+                && (ret.value() instanceof Ast.NameExpr
+                    || ret.value() instanceof Ast.MemberExpr member && member.receiver() instanceof Ast.NameExpr);
+    }
+
     private void checkFunction(Ast.FunctionDecl fn) {
         Scope scope = new Scope(null, fn.nonLexical());
+        if (loanV3 != null) loanV3.begin(fn.name(), parameterLoanShapeV3(fn));
         if (borrowMirAudit != null) {
             borrowMirAudit.beginFunction(fn.name(),
                     fn.kind() == Ast.CallableKind.FNC
@@ -437,6 +485,11 @@ public final class OwnershipChecker {
         for (Ast.Param param : fn.parameters()) {
             VarState value = stateForParam(effectiveParam(param));
             scope.define(param.name(), value);
+            if (loanV3 != null && loanV3.active()) {
+                if (value.type.isBorrow() || value.kind != ValueKind.COPY && value.kind != ValueKind.MOVE_ONLY
+                        || value.aliasSource != null || !value.aggregateSources.isEmpty()) loanV3.unsupported();
+                else loanV3.parameter(value, value.kind == ValueKind.COPY);
+            }
             if (borrowMirAudit != null) {
                 borrowMirAudit.parameter(value, value.kind == ValueKind.COPY);
                 if (borrowMirAudit.affineReturns()
@@ -457,6 +510,7 @@ public final class OwnershipChecker {
             currentAsyncGenerator = previousAsyncGenerator;
             currentParkingCallable = previousParkingCallable;
             scope.close();
+            if (loanV3 != null) loanV3.finish();
             if (borrowMirAudit != null) {
                 borrowMirAudit.finishFunction();
             }
@@ -1001,7 +1055,7 @@ public final class OwnershipChecker {
                 candidateState = null;
             }
         }
-        scope.close();
+        scope.close(loanV3 != null && loanV3.active() ? loanV3 : null);
     }
 
     /**
@@ -1058,6 +1112,7 @@ public final class OwnershipChecker {
         loan.borrowLease = false;
         loan.moved = true;
         shadowEvent("END_BORROW", owner);
+        if (loanV3 != null && loanV3.active()) loanV3.unsupported();
         if (borrowMirAudit != null) borrowMirAudit.unsupported("inferred loan expiry");
     }
 
@@ -1293,6 +1348,37 @@ public final class OwnershipChecker {
                     throw error(E_LIFETIME, "cannot return a nested borrowed reference without an explicit container lifetime");
                 }
                 validateReturnedBorrow(ret.value(), returned);
+                if (loanV3 != null && loanV3.active()) {
+                    if (ret.value() instanceof Ast.MemberExpr member && member.receiver() instanceof Ast.NameExpr named) {
+                        VarState receiver = scope.lookup(named.name());
+                        VarState root = receiver == null ? null : receiver.borrowSource == null ? receiver : receiver.borrowSource;
+                        Ast.ClassDecl klass = root == null || root.type == null ? null : findClass(root.type.name());
+                        // Admit only a direct, resolved nominal int/bool field returning detached Copy data.
+                        if (root == null || root.origin != Origin.PARAM || root.kind != ValueKind.MOVE_ONLY
+                                || root.aliasSource != null || receiver.aliasSource != null || root.moved || receiver.moved
+                                || klass == null || root.type.isBorrow() || !root.type.arguments().isEmpty()
+                                || findFieldTarget(klass, root.type, member.member(), new LinkedHashSet<>()) == null
+                                || returned.kind != ValueKind.COPY || returned.borrowSource != null
+                                || returned.type == null || returned.type.isBorrow()
+                                || !returned.type.arguments().isEmpty()
+                                || !(returned.type.name().equals("int") || returned.type.name().equals("bool"))
+                                || hasLocalTypeAliasNamed(returned.type.name()) || findClass(returned.type.name()) != null) {
+                            loanV3.unsupported();
+                        } else if (receiver == root) {
+                            if (root.mutableBorrowed) loanV3.unsupported();
+                            else loanV3.selectedField(root, null);
+                        } else if (!receiver.borrowLease
+                                || receiver.kind != ValueKind.IMM_BORROW && receiver.kind != ValueKind.MUT_BORROW
+                                || (receiver.kind == ValueKind.MUT_BORROW ? !root.mutableBorrowed : root.immutableBorrows <= 0 || root.mutableBorrowed)) {
+                            loanV3.unsupported();
+                        } else loanV3.selectedField(root, receiver);
+                    } else {
+                        VarState root = ret.value() instanceof Ast.NameExpr named ? scope.lookup(named.name()) : null;
+                        if (root == null || root.origin != Origin.PARAM || root.kind != ValueKind.COPY
+                                || root.aliasSource != null || returned.kind != ValueKind.COPY) loanV3.unsupported();
+                        else loanV3.selected(root);
+                    }
+                }
             }
             if (borrowMirAudit != null) {
                 borrowMirAudit.returned();
@@ -1896,6 +1982,17 @@ public final class OwnershipChecker {
                     : computedIndexConstant(binding.initializer(), scope);
         }
         scope.define(binding.name(), state);
+        if (loanV3 != null && loanV3.active()) {
+            Ast.NameExpr operand = directLoanOperandV3(binding);
+            VarState root = operand == null ? null : scope.lookup(operand.name());
+            if (root == null || root.origin != Origin.PARAM || root.kind != ValueKind.MOVE_ONLY
+                    || root.aliasSource != null || state.borrowSource != root || !state.borrowLease
+                    || state.rebindable || state.aliasSource != null
+                    || state.kind != ValueKind.IMM_BORROW && state.kind != ValueKind.MUT_BORROW
+                    || (state.kind == ValueKind.MUT_BORROW ? !root.mutableBorrowed : root.immutableBorrows <= 0)) {
+                loanV3.unsupported();
+            } else loanV3.borrow(root, state, state.kind == ValueKind.MUT_BORROW);
+        }
     }
 
     /**
@@ -2358,6 +2455,31 @@ public final class OwnershipChecker {
             }
             if (assignment.target() instanceof Ast.NameExpr name) {
                 ownershipRoot(requireState(scope, name.name())).moved = false;
+            }
+            if (loanV3 != null && loanV3.active()) {
+                // Observe only after the existing RHS and target checks have succeeded.
+                // This shadow profile proves authority, not the field value or emitted store.
+                if (!(assignment.target() instanceof Ast.MemberExpr member)
+                        || !(member.receiver() instanceof Ast.NameExpr named)
+                        || !(assignment.value() instanceof Ast.LiteralExpr)) {
+                    loanV3.unsupported();
+                } else {
+                    VarState receiver = scope.lookup(named.name());
+                    VarState root = receiver == null ? null : receiver.borrowSource;
+                    Ast.ClassDecl klass = root == null || root.type == null ? null : findClass(root.type.name());
+                    if (root == null || root.origin != Origin.PARAM || root.kind != ValueKind.MOVE_ONLY
+                            || receiver.kind != ValueKind.MUT_BORROW || !receiver.borrowLease
+                            || receiver.aliasSource != null || root.aliasSource != null || receiver.moved || root.moved
+                            || !root.mutableBorrowed || root.immutableBorrows != 0
+                            || klass == null || root.type.isBorrow() || !root.type.arguments().isEmpty()
+                            || findFieldTarget(klass, root.type, member.member(), new LinkedHashSet<>()) == null
+                            || assigned.kind != ValueKind.COPY || assigned.borrowSource != null || assigned.type == null
+                            || assigned.type.isBorrow() || !assigned.type.arguments().isEmpty()
+                            || !(assigned.type.name().equals("int") || assigned.type.name().equals("bool"))
+                            || hasLocalTypeAliasNamed(assigned.type.name()) || findClass(assigned.type.name()) != null) {
+                        loanV3.unsupported();
+                    } else loanV3.writeField(root, receiver);
+                }
             }
             return assigned;
         }
@@ -8361,19 +8483,32 @@ public final class OwnershipChecker {
             return false;
         }
 
-        private void close() {
+        private void close() { close(null); }
+
+        private void close(BorrowMirLoanReplayV3.Collector observer) {
             if (closed) return;
             closed = true;
             for (VarState state : locals.values()) {
                 if (state.borrowSource != null && state.borrowLease) {
-                    if (state.kind == ValueKind.MUT_BORROW) state.borrowSource.mutableBorrowed = false;
-                    else if (state.kind == ValueKind.IMM_BORROW) {
-                        state.borrowSource.immutableBorrows--;
-                        if (state.borrowSource.immutableBorrows < 0) {
+                    VarState root = state.borrowSource;
+                    if (state.kind == ValueKind.MUT_BORROW) {
+                        boolean wasExclusive = root.mutableBorrowed;
+                        root.mutableBorrowed = false;
+                        if (observer != null && observer.active()) {
+                            if (!wasExclusive || root.immutableBorrows != 0) observer.unsupported();
+                            else observer.released(root, state);
+                        }
+                    } else if (state.kind == ValueKind.IMM_BORROW) {
+                        root.immutableBorrows--;
+                        if (root.immutableBorrows < 0) {
                             throw new IllegalStateException("Atto ownership invariant violated: negative immutable borrow count");
                         }
-                    }
-                }
+                        if (observer != null && observer.active()) {
+                            if (root.mutableBorrowed) observer.unsupported();
+                            else observer.released(root, state);
+                        }
+                    } else if (observer != null && observer.active()) observer.unsupported();
+                } else if (observer != null && observer.active()) observer.unsupported();
             }
         }
     }
