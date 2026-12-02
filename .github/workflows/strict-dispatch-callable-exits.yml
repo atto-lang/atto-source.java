@@ -1,0 +1,61 @@
+name: Strict procedural dispatch migration exact-head
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/test/java/dev/oreslang/CanonicalMatchJoinCurrentMainTest.java'
+      - 'src/test/java/dev/oreslang/CanonicalSelectJoinCurrentMainTest.java'
+      - 'src/test/java/dev/oreslang/InferredChannelWidthTest.java'
+      - 'formal/ProceduralDispatchUnwind.smt2'
+      - '.github/workflows/strict-dispatch-callable-exits.yml'
+permissions:
+  contents: read
+concurrency:
+  group: strict-dispatch-exits-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  exact-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse 'HEAD^{tree}'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Strict compiler and actual JVM guests
+        run: |
+          set -euo pipefail
+          suites=CanonicalMatchJoinCurrentMainTest,CanonicalSelectJoinCurrentMainTest,ScalarValueSwitchReturnTest,StaticSelectReturnModeAdmissionTest,InferredChannelWidthTest,StrictAttoNumericReturnTest
+          mvn -B -ntp -DfailIfNoTests=true -Dtest="$suites" test
+          IFS=, read -r -a classes <<< "$suites"
+          for cls in "${classes[@]}"; do
+            report="target/surefire-reports/TEST-dev.oreslang.${cls}.xml"
+            test -s "$report"
+            grep -E '^<testsuite .* tests="[1-9][0-9]*"' "$report"
+            grep -E '^<testsuite .* skipped="0"' "$report"
+            grep -E '^<testsuite .* failures="0"' "$report"
+            grep -E '^<testsuite .* errors="0"' "$report"
+          done
+      - name: Check sequential unwind obligations and mutation controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(timeout 30s z3 -smt2 formal/ProceduralDispatchUnwind.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat)"
+          printf '%s\n' "$actual"
