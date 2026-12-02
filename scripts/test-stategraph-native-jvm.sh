@@ -75,13 +75,27 @@ set +e
 timeout --kill-after=3s 80s python3 contracts/v1/java_probe.py "$superstep" --execute > "$guest_out" 2> "$guest_err"
 superstep_status=$?
 set -e
-if [[ "$superstep_status" -ne 42 || -s "$guest_out" || -s "$guest_err" ]]; then
+# The immutable cross-backend fixture uses deprecated conditional "do".
+# Accept only the exact observed source diagnostics for its pinned bytes.
+# No blanket stderr suppression: unexpected, extra, reordered or duplicate
+# diagnostics fail; stdout and guest exit status remain mandatory.
+expected_warnings="$(mktemp)"
+for pos in 20:18 23:31 38:19 39:20 40:27 41:27 42:28 45:20 47:35 48:22; do
+  printf "%s/%s:%s: warning: conditional 'do' is deprecated; use 'then'\n" \
+    "$(pwd -P)" "$superstep" "$pos"
+done > "$expected_warnings"
+if [[ "$superstep_status" -ne 42 || -s "$guest_out" ]] ||
+   { [[ -s "$guest_err" ]] && ! cmp -s "$expected_warnings" "$guest_err"; }; then
   cat "$guest_err" >&2
-  rm -f "$guest_out" "$guest_err"
+  rm -f "$guest_out" "$guest_err" "$expected_warnings"
   echo "SG_JAVA_SHARED_SUPERSTEP_GUEST_NOT_ACCEPTED status=$superstep_status" >&2
   exit 1
 fi
-rm -f "$guest_out" "$guest_err"
+if [[ -s "$guest_err" ]]; then
+  cat "$guest_err" >&2
+  echo 'SG_JAVA_SHARED_SUPERSTEP_PINNED_LEGACY_WARNINGS' >&2
+fi
+rm -f "$guest_out" "$guest_err" "$expected_warnings"
 printf 'SG_JAVA_SHARED_SUPERSTEP_NATIVE_PASS blob=%s guest_exit=42\n' "$expected_superstep_blob"
 
 
