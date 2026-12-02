@@ -7712,7 +7712,7 @@ public final class TypeChecker {
                     }
 
                     if (strictAttoEquality) {
-                        // Only direct explicitly typed immutable arm locals and literal results.
+                        // Only direct explicitly typed fixed scalar arm locals and literal results.
                         // Evaluate the local certificate after checking the entire prefix in armEnv.
                         String width = null;
                         Ast.Expr value = arm.value();
@@ -7721,7 +7721,9 @@ public final class TypeChecker {
                                 if (prefix instanceof Ast.BindingStmt local
                                         && local.name().equals(name.name())
                                         && local.kind() != Ast.BindingKind.LET
-                                        && !local.mutableReferent()
+                                        // A scalar val has a fixed name, even though its referent
+                                        // flag is true. Do not extend this to aggregate referents.
+                                        && (actual == Primitive.INT || actual == Primitive.FLOAT)
                                         && local.declaredType() != null
                                         && armEnv.bindings.containsKey(name.name())) {
                                     width = strictNumericName(local.declaredType());

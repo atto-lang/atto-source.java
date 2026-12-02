@@ -129,6 +129,25 @@ final class MatchArmCompletion534GuestTest {
                 """));
     }
 
+    @Test
+    void fixedScalarValAndConstAgreeAtArmJoin() throws Exception {
+        String source = """
+                fnc choose(bool flag): int {
+                    val int result = match flag over
+                        on true -> { val int local = 7; return local; }
+                        on false -> { const int local = 9; return local; }
+                    end;
+                    return result;
+                }
+                pub routine main(): void {
+                    stdio.stdout.write(choose(true));
+                    stdio.stdout.write(choose(false));
+                }
+                """;
+        assertEquals("79", run(source, false));
+        assertEquals("79", run(source, true));
+    }
+
     private static String run(String source, boolean optimize) throws Exception {
         dev.oreslang.ast.Ast.Program program;
         if (optimize) {
