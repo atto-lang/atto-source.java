@@ -1,0 +1,37 @@
+name: Historical proxy two-call history qualification
+on:
+  pull_request:
+    paths:
+      - 'src/ipc/ProxyReceiptGateV1.java'
+      - 'tests/ipc/ProxyReceiptPairHistoryProbe.java'
+      - '.github/workflows/proxy-receipt-pair-history.yml'
+permissions:
+  contents: read
+jobs:
+  histories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact source and bounded concurrency probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/ipc/ProxyReceiptGateV1.java)" = e80d4be91aea92d29f660e03958ba14acc169ecb
+          test "$(git hash-object tests/ipc/ProxyReceiptPairHistoryProbe.java)" = 094cb78c8114b5ee522c9ce204011fd1d630defd
+          java -version
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/proxy-history" src/ipc/ProxyReceiptGateV1.java tests/ipc/ProxyReceiptPairHistoryProbe.java
+          printf '%s\n' 'PROXY_PAIR_HISTORY states=19 pairs=1900 order_sensitive=94 races=7600 impossible_controls=1890' > "$RUNNER_TEMP/proxy-expected"
+          timeout 120s java -cp "$RUNNER_TEMP/proxy-history" ProxyReceiptPairHistoryProbe | tee "$RUNNER_TEMP/proxy-default"
+          diff -u "$RUNNER_TEMP/proxy-expected" "$RUNNER_TEMP/proxy-default"
+          timeout 120s java -Xint -cp "$RUNNER_TEMP/proxy-history" ProxyReceiptPairHistoryProbe | tee "$RUNNER_TEMP/proxy-xint"
+          diff -u "$RUNNER_TEMP/proxy-expected" "$RUNNER_TEMP/proxy-xint"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
