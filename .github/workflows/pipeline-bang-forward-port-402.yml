@@ -1,0 +1,48 @@
+name: Pipeline bang #402 forward-port exact-head
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/PipelineStopBangAdmissionTest.java'
+      - 'src/test/java/dev/oreslang/ReverseDirectionalPipelineParityTest.java'
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - '.github/workflows/pipeline-bang-forward-port-402.yml'
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind source head and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Execute parser and functional guest parity
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=PipelineStopBangAdmissionTest,ReverseDirectionalPipelineParityTest,AttoGuardLanguageTest clean test
+          for cls in PipelineStopBangAdmissionTest ReverseDirectionalPipelineParityTest AttoGuardLanguageTest; do
+            report="target/surefire-reports/TEST-dev.oreslang.${cls}.xml"
+            test -s "$report"
+            grep -F 'skipped="0"' "$report"
+            grep -F 'failures="0"' "$report"
+            grep -F 'errors="0"' "$report"
+          done
+          report=target/surefire-reports/TEST-dev.oreslang.PipelineStopBangAdmissionTest.xml
+          grep -F 'tests="6"' "$report"
+          grep -F 'name="functionalPipelineCannotHideActorOperator"' "$report"
+          grep -F 'name="stopSelfAndUnderscoreSuffixKeepDistinctAdmissionDiagnostics"' "$report"
+          echo 'ACTOR_PIPELINE_TRANSPORT_NOT_EXECUTED'
