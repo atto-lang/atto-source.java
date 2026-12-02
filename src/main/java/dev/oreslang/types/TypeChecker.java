@@ -8165,11 +8165,38 @@ public final class TypeChecker {
     // inferred/aliased types and arbitrary factory expressions are not witnesses.
     private Ast.TypeRef strictChannelPayloadRef(Ast.Expr channel, Env env) {
         if (!strictAttoEquality || !(channel instanceof Ast.NameExpr name)) return null;
-        Ast.TypeRef ref = env.lookupStrictSourceType(name.name());
+        return strictNumericChannelArgument(env.lookupStrictSourceType(name.name()));
+    }
+
+    private Ast.TypeRef strictNumericChannelArgument(Ast.TypeRef ref) {
         if (ref == null || ref.isBorrow() || ref.inferArguments()
                 || !ref.name().equals("Channel") || ref.arguments().size() != 1) return null;
         Ast.TypeRef payload = ref.arguments().getFirst();
         return strictNumericName(payload) == null ? null : payload;
+    }
+
+    // Do not silently retag a known numeric Channel<T> through erased generic
+    // assignability. Other producer expressions/aliases remain outside this
+    // narrow proof and must be addressed by a separate generic contract audit.
+    private void requireKnownChannelAssignmentWidth(
+            Ast.TypeRef expectedType, Ast.Expr value, Env env, String where) {
+        Ast.TypeRef expected = strictNumericChannelArgument(expectedType);
+        if (expected == null) return;
+        Ast.TypeRef actual = strictChannelPayloadRef(value, env);
+        if (actual == null && value instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr member
+                && member.receiver() instanceof Ast.NameExpr factory
+                && factory.name().equals("Channel") && env.lookup("Channel") == null
+                && member.member().equals("new") && call.typeArguments().size() == 1) {
+            actual = call.typeArguments().getFirst();
+        }
+        String width = strictNumericName(actual);
+        if (width != null && !width.equals(strictNumericName(expected))) {
+            throw new IllegalArgumentException(
+                    "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES: numeric Channel payload "
+                    + width + " cannot flow to " + strictNumericName(expected)
+                    + " in " + where);
+        }
     }
 
     private void requireStrictChannelWriteWidth(Ast.Expr channel, Ast.Expr value, Env env) {
@@ -13078,6 +13105,7 @@ public final class TypeChecker {
     private void requireStrictNumericSourceAssignment(
             Ast.TypeRef expectedType, Ast.Expr value, Env env, String where) {
         if (!strictAttoEquality) return;
+        requireKnownChannelAssignmentWidth(expectedType, value, env, where);
         String expected = strictNumericName(expectedType);
         if (expected == null) return;
         Long integerLiteral = contextualIntegerLiteral(value);
