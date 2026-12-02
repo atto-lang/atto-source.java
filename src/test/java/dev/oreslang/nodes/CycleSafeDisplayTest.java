@@ -1,13 +1,17 @@
 package dev.oreslang.nodes;
 
 import org.junit.jupiter.api.Test;
+
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import static org.junit.jupiter.api.Assertions.*;
 
-/** Guest output and debug formatting must tolerate cyclic owned graphs. */
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Diagnostic formatting must be cycle-safe and must not consume past its work budget. */
 final class CycleSafeDisplayTest {
     @Test
     void unchangedAcyclicContainerDisplay() {
@@ -23,6 +27,7 @@ final class CycleSafeDisplayTest {
         List<Object> self = new ArrayList<>();
         self.add(self);
         assertEquals("[<cycle>]", OresEvalRootNode.CycleSafeDisplay.render(self));
+
         Map<String, Object> left = new LinkedHashMap<>();
         List<Object> right = new ArrayList<>();
         left.put("right", right);
@@ -42,6 +47,24 @@ final class CycleSafeDisplayTest {
         Object nested = "leaf";
         for (int i = 0; i < 150; i++) nested = List.of(nested);
         assertTrue(OresEvalRootNode.CycleSafeDisplay.render(nested).contains("<truncated>"));
-        assertTrue(OresEvalRootNode.CycleSafeDisplay.render("x".repeat(200000)).length() <= 65536);
+        assertTrue(OresEvalRootNode.CycleSafeDisplay.render("x".repeat(200_000)).length() <= 65_536);
+    }
+
+    @Test
+    void hugeLazyCollectionStopsBeforeReadingPastTheNodeBudget() {
+        List<Integer> huge = new AbstractList<>() {
+            @Override public int size() { return Integer.MAX_VALUE; }
+
+            @Override public Integer get(int index) {
+                if (index >= 8191) {
+                    throw new AssertionError("formatter iterated beyond the node budget");
+                }
+                return index;
+            }
+        };
+
+        String rendered = OresEvalRootNode.CycleSafeDisplay.render(huge);
+        assertTrue(rendered.contains("<truncated>"));
+        assertTrue(rendered.length() <= 65_536);
     }
 }
