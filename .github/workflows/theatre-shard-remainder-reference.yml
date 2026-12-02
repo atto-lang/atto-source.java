@@ -1,0 +1,40 @@
+name: Theatre candidate shard remainder reference
+on:
+  pull_request:
+    paths:
+      - 'formal/TheatreShardRemainder.smt2'
+      - '.github/workflows/theatre-shard-remainder-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/TheatreShardRemainder.smt2'
+      - '.github/workflows/theatre-shard-remainder-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact arithmetic reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/TheatreShardRemainder.smt2)" = dd811460d446ce99cd88544bc0871592f1ad8de7
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/TheatreShardRemainder.smt2 > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --
+          echo 'THEATRE_CANDIDATE_REFERENCE_ONLY_PASS unsat=5 sat=3'
