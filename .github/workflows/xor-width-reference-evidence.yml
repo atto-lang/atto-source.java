@@ -28,7 +28,11 @@ jobs:
           test "$(git hash-object ci/compiler/CheckCanonicalXorReports.java)" = 24745f48731023386863228177a0995e08531efa
           test "$(git hash-object ci/compiler/CheckCanonicalXorReportsSelfTest.java)" = 0c47d8585c8a71cfc27206ee31e2d39f9d63f7b0
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends z3
+          sudo apt-get install -y --no-install-recommends z3 openjdk-21-jdk-headless
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test -x "$JAVA_HOME/bin/javac"
+          javac -version
           z3 --version
           timeout 60s z3 -smt2 formal/AttoIntegerXorWidthReference.smt2 > "$RUNNER_TEMP/xor-width.out"
           printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/xor-width.expected"
