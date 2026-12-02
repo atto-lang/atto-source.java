@@ -1,0 +1,100 @@
+name: DSP inductive bounds reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/VrtlDspBounds*'
+      - 'formal/VrtlDspAdmission*'
+      - 'formal/VrtlDspStages*'
+      - 'formal/VrtlDspRefinement*'
+      - 'formal/VrtlDspSignedQuotient*'
+      - 'formal/VrtlDspSourceBound*'
+      - 'tests/vrtl-dsp-v2/moving_average_const_set.atto'
+      - '.github/workflows/vrtl-dsp-bounds-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test "$(git hash-object tests/vrtl-dsp-v2/moving_average_const_set.atto)" = 82383c52ee509a95df805c33d498d3dc2f4b6a7c
+          test "$(git hash-object formal/VrtlDspBounds.smt2)" = cb52c5eff7aac1cf98b4a24f2430c430070ac94d
+          git rev-parse HEAD HEAD^{tree}
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+      - name: Require seven invariant checks and two negative controls
+        run: |
+          set -euo pipefail
+          timeout 30s z3 -smt2 formal/VrtlDspBounds.smt2 > "$RUNNER_TEMP/dsp-smt.txt"
+          cat "$RUNNER_TEMP/dsp-smt.txt"
+          diff -u formal/VrtlDspBounds.expected.txt "$RUNNER_TEMP/dsp-smt.txt"
+          echo 'DSP_REFERENCE_SMT_EXECUTED invariants=7 controls=2'
+      - name: Require concrete sixteen-stage reference proof
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspStages.smt2)" = 665820a1408bbe45a4006f47cbd906dd257025d9
+          timeout 30s z3 -smt2 formal/VrtlDspStages.smt2 > "$RUNNER_TEMP/dsp-stages.txt"
+          cat "$RUNNER_TEMP/dsp-stages.txt"
+          diff -u formal/VrtlDspStages.expected.txt "$RUNNER_TEMP/dsp-stages.txt"
+          echo 'DSP_STAGE_SMT_EXECUTED invariants=16 controls=2'
+      - name: Require quotient representation bridge and negative control
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspRefinement.smt2)" = 403a23c2fddc1279d957bbeeebf1ced9bb306ae8
+          timeout 60s z3 -smt2 formal/VrtlDspRefinement.smt2 > "$RUNNER_TEMP/dsp-refinement.txt"
+          cat "$RUNNER_TEMP/dsp-refinement.txt"
+          diff -u formal/VrtlDspRefinement.expected.txt "$RUNNER_TEMP/dsp-refinement.txt"
+          echo 'DSP_REFINEMENT_SMT_EXECUTED invariants=3 controls=1'
+      - name: Generate and execute exact-source quotient obligations
+        run: |
+          set -euo pipefail
+          node --version
+          test "$(git hash-object formal/VrtlDspSourceBound.mjs)" = ca869fd7848a274b5a14cd041e3a1ee05f347a8d
+          test "$(git hash-object formal/VrtlDspSourceBound.expected.txt)" = facd93959ad497a17143a109d0c8cae2d157770f
+          source=tests/vrtl-dsp-v2/moving_average_const_set.atto
+          node formal/VrtlDspSourceBound.mjs "$source" "$RUNNER_TEMP/source-bound.smt2" "$RUNNER_TEMP/source-bound.expected"
+          node formal/VrtlDspSourceBound.mjs "$source" "$RUNNER_TEMP/source-bound-repeat.smt2" "$RUNNER_TEMP/source-bound-repeat.expected"
+          cmp "$RUNNER_TEMP/source-bound.smt2" "$RUNNER_TEMP/source-bound-repeat.smt2"
+          cmp "$RUNNER_TEMP/source-bound.expected" "$RUNNER_TEMP/source-bound-repeat.expected"
+          cmp formal/VrtlDspSourceBound.expected.txt "$RUNNER_TEMP/source-bound.expected"
+          cp "$source" "$RUNNER_TEMP/source-mutated.atto"
+          printf '\n// mutation\n' >> "$RUNNER_TEMP/source-mutated.atto"
+          if node formal/VrtlDspSourceBound.mjs "$RUNNER_TEMP/source-mutated.atto" "$RUNNER_TEMP/rejected.smt2" "$RUNNER_TEMP/rejected.expected"; then
+            echo 'modified source incorrectly accepted' >&2
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/rejected.smt2"
+          timeout 90s z3 -smt2 "$RUNNER_TEMP/source-bound.smt2" > "$RUNNER_TEMP/source-bound.actual"
+          diff -u formal/VrtlDspSourceBound.expected.txt "$RUNNER_TEMP/source-bound.actual"
+          echo 'DSP_SOURCE_BOUND_EXECUTED invariants=66 controls=2'
+      - name: Require signed quotient reference invariants
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspSignedQuotient.smt2)" = 68b2e6f3267d8f3f393e02412e028e4f9a92ee0a
+          timeout 60s z3 -smt2 formal/VrtlDspSignedQuotient.smt2 > "$RUNNER_TEMP/dsp-signed-quotient.txt"
+          cat "$RUNNER_TEMP/dsp-signed-quotient.txt"
+          diff -u formal/VrtlDspSignedQuotient.expected.txt "$RUNNER_TEMP/dsp-signed-quotient.txt"
+          echo 'DSP_SIGNED_QUOTIENT_SMT_EXECUTED invariants=6 controls=3'
+      - name: Require DSP admission and sentinel invariants
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspAdmission.smt2)" = f91c0c235ce96b9c0afad5c307d47d94eb2f7c57
+          test "$(git hash-object formal/VrtlDspAdmission.expected.txt)" = 5c5dcb4400c66e9c297a4e26994adc5bfa1c90ad
+          timeout 30s z3 -smt2 formal/VrtlDspAdmission.smt2 > "$RUNNER_TEMP/dsp-admission.txt"
+          cat "$RUNNER_TEMP/dsp-admission.txt"
+          diff -u formal/VrtlDspAdmission.expected.txt "$RUNNER_TEMP/dsp-admission.txt"
+          echo 'DSP_ADMISSION_SMT_EXECUTED invariants=7 controls=3'
