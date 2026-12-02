@@ -64,6 +64,24 @@ public record IncrementalDeclarationId(
         for (String value : values) field(out, value);
     }
 
+    /** Same ASCII segment grammar as the canonical v1 contract, without recursion. */
+    private static boolean validNamespace(String value) {
+        boolean atStart = true;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+            if (atStart) {
+                if (!letter) return false;
+                atStart = false;
+            } else if (c == '.') {
+                atStart = true;
+            } else if (!letter && !(c >= '0' && c <= '9')) {
+                return false;
+            }
+        }
+        return !atStart;
+    }
+
     public byte[] canonical() {
         text(packageInstance, 512);
         text(scope, 4096);
@@ -71,7 +89,7 @@ public record IncrementalDeclarationId(
         if (kind == null || !KINDS.contains(kind)) throw new IllegalArgumentException("unsupported declaration kind");
         int tag;
         if ("namespace".equals(scopeKind)) {
-            if (!scope.matches("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*"))
+            if (!validNamespace(scope))
                 throw new IllegalArgumentException("invalid namespace");
             tag = 'N';
         } else if ("file".equals(scopeKind)) {
