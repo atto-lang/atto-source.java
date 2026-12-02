@@ -2,7 +2,7 @@ package dev.oreslang;
 
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.nodes.OresEvalRootNode;
-import dev.oreslang.runtime.ActorFrameTestProbe;
+import dev.oreslang.runtime.ActorFrameArenaTestProbe;
 import dev.oreslang.runtime.ExecutionProfile;
 import dev.oreslang.runtime.IsolatePolicy;
 import org.graalvm.polyglot.Context;
@@ -59,7 +59,7 @@ final class GuestScalarActorInvocationLanguageTest {
                 // the VM root-main scheduler (which requires a host wait).
                 assertEquals(10L, unit.execute(
                         OresEvalRootNode.INVOKE_PUBLIC_COMMAND, "invoke").asLong());
-                peak.set(ActorFrameTestProbe.currentPeakBytes());
+                peak.set(ActorFrameArenaTestProbe.currentActorPeakBytes());
                 turn.self().stop();
             });
             actor.send("execute");

@@ -416,7 +416,7 @@ final class ActorSourceTaskFrameTest {
                         assertThrows(IllegalStateException.class,
                                 () -> taskFrame.bindLexicalScalar(77, "shadow", 12L),
                                 "task-root scalar slots cannot alias an active nested call chain");
-                        assertFalse(owner.isPoisoned(),
+                        assertFalse(arena.get().isPoisoned(),
                                 "rejected root/call-frame alias must not poison the actor");
                         return OresScheduler.await(gate);
                     }
