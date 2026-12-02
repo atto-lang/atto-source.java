@@ -1,0 +1,32 @@
+name: Select scope and completion reference
+on:
+  pull_request:
+    paths:
+      - 'formal/SelectScopeCompletionReference.mjs'
+      - '.github/workflows/select-scope-completion-reference.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact bounded reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/SelectScopeCompletionReference.mjs)" = fff61bfced100dc1dbc7ee9cf664caf0ee3b500d
+          node --version
+          node formal/SelectScopeCompletionReference.mjs | tee "$RUNNER_TEMP/select.out"
+          printf '%s\n' '{"scopes":1093,"scopeMutants":364,"states":14,"transitions":84,"earlyMutants":4}' > "$RUNNER_TEMP/select.expected"
+          diff -u "$RUNNER_TEMP/select.expected" "$RUNNER_TEMP/select.out"
