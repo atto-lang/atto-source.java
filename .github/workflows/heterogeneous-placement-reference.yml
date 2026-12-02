@@ -1,0 +1,39 @@
+name: Heterogeneous placement host reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java'
+      - 'src/test/java/dev/oreslang/compiler/HeterogeneousPlacementPolicyReferenceMain.java'
+      - '.github/workflows/heterogeneous-placement-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java'
+      - 'src/test/java/dev/oreslang/compiler/HeterogeneousPlacementPolicyReferenceMain.java'
+      - '.github/workflows/heterogeneous-placement-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute standalone host differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java)" = 97b33230441865532199fbd4b73dfb5b648e0fce
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/HeterogeneousPlacementPolicyReferenceMain.java)" = 266bddd3e5fe7e49d0d99515065473ca2c6ee74c
+          java -version
+          mkdir -p "$RUNNER_TEMP/placement-classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/placement-classes" src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java src/test/java/dev/oreslang/compiler/HeterogeneousPlacementPolicyReferenceMain.java
+          java -cp "$RUNNER_TEMP/placement-classes" dev.oreslang.compiler.HeterogeneousPlacementPolicyReferenceMain | tee "$RUNNER_TEMP/placement-receipt.txt"
+          grep -Fx 'PLACEMENT_REFERENCE_PASS cases=729856 controls=7' "$RUNNER_TEMP/placement-receipt.txt"
+          git diff --exit-code
