@@ -1,0 +1,36 @@
+name: Replay affine append induction
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayAffineAppendInduction.smt2'
+      - 'formal/ReplayAffineAppendReference.mjs'
+      - 'stdlib/replay_stream.atto'
+      - '.github/workflows/replay-affine-append-induction.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source revision and replay assumptions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node formal/ReplayAffineAppendReference.mjs
+      - name: Check proof, reachability controls, and mutants
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 30 z3 -smt2 formal/ReplayAffineAppendInduction.smt2 | tee "$RUNNER_TEMP/replay-induction.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff -u - "$RUNNER_TEMP/replay-induction.txt"
