@@ -1215,6 +1215,11 @@ public final class OresEvalRootNode extends RootNode {
         private Invocation invokableInvocation(Invokable callable, List<?> args) {
             // Extracted method/static values must enter the same trampoline
             // slots as direct calls, not recursively start nested trampolines.
+            // Keep a source function value's original declaration/owner. An
+            // internal scheduled completion is not necessarily a guest Future.
+            if (callable instanceof DeclaredFunctionValue function) {
+                return function.owner().functionInvocation(function.declaration(), args);
+            }
             if (callable instanceof BoundMethod bound) {
                 return bound.receiver.owner.prepareBoundMethodInvocation(
                         bound.receiver, bound.methodName, objectArguments(args), bound.accessClass);
@@ -10165,7 +10170,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    return new DeclaredFunctionValue(this, fn);
                 }
                 if (name.name().equals("to_string")) return (Invokable) args -> {
                     requireOne(args, "to_string");
@@ -13298,7 +13303,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    yield tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    yield new DeclaredFunctionValue(this, fn);
                 }
                 case CLASS -> {
                     Ast.ClassDecl klass = findClass(name);
@@ -13362,7 +13367,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return new DeclaredFunctionValue(this, fn);
             }
             for (Ast.ModuleDecl candidate : program.modules()) {
                 if (!candidate.name().equals(Parser.ROOT_MODULE)
@@ -13553,7 +13558,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return new DeclaredFunctionValue(this, fn);
             }
 
             for (Ast.Decl decl : module.declarations()) {
@@ -14881,6 +14886,13 @@ public final class OresEvalRootNode extends RootNode {
 
     @FunctionalInterface private interface Invokable { Object call(List<Object> arguments); }
     private interface TailInvokable extends Invokable { }
+
+    private record DeclaredFunctionValue(Evaluator owner, Ast.FunctionDecl declaration)
+            implements TailInvokable {
+        @Override public Object call(List<Object> arguments) {
+            return owner.callFunctionRaw(declaration, arguments);
+        }
+    }
 
     private record TailCallable(Evaluator owner, Invokable delegate) implements TailInvokable {
         @Override public Object call(List<Object> arguments) {
