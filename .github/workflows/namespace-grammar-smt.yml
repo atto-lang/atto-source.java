@@ -1,0 +1,39 @@
+name: Namespace grammar inductive reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/NamespaceGrammar.smt2'
+      - 'src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java'
+      - '.github/workflows/namespace-grammar-smt.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact blobs and execute proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java)" = 9fc3364fd6a0aa48c18186f7d01687c916e02890
+          test "$(git hash-object formal/NamespaceGrammar.smt2)" = 5ba48fef8354557aa28e339d375a72f81aa599fd
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/NamespaceGrammar.smt2 | tee "$RUNNER_TEMP/namespace-proof.txt"
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/namespace-expected.txt"
+          diff -u "$RUNNER_TEMP/namespace-expected.txt" "$RUNNER_TEMP/namespace-proof.txt"
+          git diff --exit-code
+          echo 'NAMESPACE_GRAMMAR_INDUCTION_PASS unsat=4 sat=2'
