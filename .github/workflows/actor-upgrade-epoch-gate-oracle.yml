@@ -27,6 +27,8 @@ jobs:
           git log -1 --format='%H %T'
           test "$(git hash-object formal/ActorUpgradeEpochGateOracle.java)" = 3753b3d932e3f5e3f51039c71aaef6a21455e9f4
           git hash-object src/main/java/dev/oreslang/runtime/ActorUpgradeEpochGate.java
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 is required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
           java -version
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ActorUpgradeEpochGate.java formal/ActorUpgradeEpochGateOracle.java
           java -Xmx256m -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.ActorUpgradeEpochGateOracle | tee "$RUNNER_TEMP/oracle.log"
