@@ -1,0 +1,27 @@
+name: CI grant transition reference
+on:
+  pull_request:
+    paths:
+      - 'formal/PrivateCiGrantTransitionsReference.mjs'
+      - '.github/workflows/ci-grant-transitions-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact bounded reference transcript
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/PrivateCiGrantTransitionsReference.mjs)" = ecd3a7848a9526ee839b7e23645bc18cd60a93ce
+          node formal/PrivateCiGrantTransitionsReference.mjs | tee "$RUNNER_TEMP/grant.out"
+          grep -Fx 'CI_GRANT_TRANSITIONS_PASS {"baseline":{"states":135,"edges":1030,"violations":0,"commits":10,"revocations":121},"detected":{"reuse":166,"noOwner":170,"noRecheck":128,"noRevocation":78,"noEpoch":114}}' "$RUNNER_TEMP/grant.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
