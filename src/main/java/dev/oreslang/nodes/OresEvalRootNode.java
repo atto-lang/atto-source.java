@@ -3118,6 +3118,16 @@ public final class OresEvalRootNode extends RootNode {
                             new IdentityHashMap<>());
                     for (Ast.ClassDecl klass : classes.values()) {
                         if (!visitedClasses.add(klass)) continue;
+                        // A checked call through a function-valued field may
+                        // execute a loop or other resumable source body. The
+                        // receiver's precise class is not available in this
+                        // context-free scan; conservatively match field names.
+                        // Do not guess suspension from the runtime result after
+                        // executing the call on the inline path.
+                        if (klass.fields().stream().anyMatch(
+                                field -> field.name().equals(member.member()))) {
+                            return true;
+                        }
                         for (Ast.MethodDecl method : klass.methods()) {
                             if (method.name().equals(member.member())
                                     && method.arity() == call.arguments().size()) {
@@ -6968,7 +6978,8 @@ public final class OresEvalRootNode extends RootNode {
                                     completeSourceInvocation(
                                             t2,
                                             invocation,
-                                            false,
+                                            invokable instanceof DeclaredFunctionValue
+                                                    && invocationDeclaresAsync(invocation),
                                             env,
                                             continuation,
                                             tail);
