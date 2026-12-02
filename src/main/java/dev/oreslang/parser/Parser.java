@@ -703,7 +703,7 @@ public final class Parser {
                         + token.line() + ":" + token.column() + ": use eq / neq / !eq");
             }
         }
-        Parser parser = new Parser(scanned, null, true, false);
+        Parser parser = new Parser(LocalConstantPair.lower(scanned), null, true, false);
         parser.strictStaticTemplateKeys = true;
         return parser.parseProgram();
     }
@@ -6294,9 +6294,6 @@ public final class Parser {
                             + "or use 'do select' with block arms");
                 }
                 List<Ast.Stmt> body = parseBlock();
-                if (canonicalAttoSource && explicitDo && mode == Ast.WaitMode.BLOCKING) {
-                    body = normalizeTerminalVoidDispatchArm(body, "do select");
-                }
                 arms.add(new Ast.SelectArm(
                         operation,
                         channel,
@@ -6324,9 +6321,6 @@ public final class Parser {
                     throw error(peek(), "select default arm requires a braced body '{ ... }'");
                 }
                 List<Ast.Stmt> body = parseBlock();
-                if (canonicalAttoSource && explicitDo && mode == Ast.WaitMode.BLOCKING) {
-                    body = normalizeTerminalVoidDispatchArm(body, "do select");
-                }
                 arms.add(new Ast.SelectArm(
                         Ast.ChannelOperation.DEFAULT,
                         null,
@@ -6920,6 +6914,8 @@ public final class Parser {
         }
         if (functionShorthand) {
             name = consume(IDENT, "expected function binding name").lexeme();
+        } else if (canonicalAttoSource && check(IDENT) && checkNext(COLON_ASSIGN)) {
+            throw error(tokens.get(current + 1), "E_PAIR_STORAGE_UNSUPPORTED: stored Pair bindings require nominal typed lowering");
         } else if (check(IDENT) && nameIsFollowedByIoDeclarationRead()) {
             name = advance().lexeme(); // `val name << source;`
         } else if (looksLikeNamedCallableBindingSignature()) {
@@ -7796,7 +7792,6 @@ public final class Parser {
                 throw error(peek(), "match arms in 'over ... end' use '->'");
             }
             List<Ast.Stmt> body = parseBlock();
-            if (canonicalAttoSource && procedural) body = normalizeTerminalVoidDispatchArm(body, "do match");
             arms.add(new Ast.MatchArm(pattern, guard, body));
         }
         if (braced) consume(RBRACE, "expected '}' to close braced match");
@@ -8028,26 +8023,6 @@ public final class Parser {
         }
         return new Ast.MatchExpr(subject, valueArms, declaredResult,
                 canonicalFirst || legacyFirst);
-    }
-
-    /**
-     * Lower the verified subset directly to the existing lexical match block.
-     * A terminal void exit is identical to falling through after cleanup.
-     * Earlier/nested exits need a dedicated ownership CFG join and are rejected,
-     * never silently interpreted as enclosing callable returns.
-     */
-    private List<Ast.Stmt> normalizeTerminalVoidDispatchArm(List<Ast.Stmt> body, String construct) {
-        List<Ast.Stmt> prefix = body;
-        if (!body.isEmpty() && body.getLast() instanceof Ast.ReturnStmt returned) {
-            if (returned.value() != null) {
-                throw error(previous(), construct + " arm must return void");
-            }
-            prefix = body.subList(0, body.size() - 1);
-        }
-        if (valueArmPrefixContainsReturn(prefix)) {
-            throw error(previous(), construct + " early or nested arm return requires ownership CFG lowering");
-        }
-        return List.copyOf(prefix);
     }
 
     /**
@@ -8854,6 +8829,9 @@ public final class Parser {
 
     private Ast.Expr parseAssignment() {
         Ast.Expr expr = parsePipeline();
+        if (canonicalAttoSource && check(COLON_ASSIGN)) {
+            throw error(peek(), "E_PAIR_STORAGE_UNSUPPORTED: standalone Pair values require nominal typed lowering");
+        }
         rejectUnsupportedActorPipeline();
         String compound = checkCompoundShift();
         if (compound != null) {
@@ -11095,6 +11073,17 @@ public final class Parser {
                 && tokens.get(current + 3).type() == LPAREN;
     }
 
+    // The atomic token must not be classified as named arguments or Record fields.
+    private boolean inlinePairLiteral() {
+        return canonicalAttoSource && (check(IDENT) || check(STRING)) && checkNext(COLON_ASSIGN);
+    }
+
+    private Token readInlinePairLiteralKey() {
+        Token key = advance();
+        consume(COLON_ASSIGN, "expected ':=' after literal Pair key");
+        return key;
+    }
+
     private String readInlinePairString() {
         Token key = consume(STRING, "Pair.of requires a string literal key in this bounded factory profile");
         return key.lexeme();
@@ -11138,7 +11127,12 @@ public final class Parser {
             Ast.Expr key;
             Ast.Expr value;
             int itemKind = 0; // legacy arrow entry
-            if (inlineProductFactory("Pair") || inlineProductFactory("Entry")) {
+            if (inlinePairLiteral()) {
+                if (entryOnly) throw error(peek(), "Map.of_entries accepts Entry items only, not Pair");
+                itemKind = 1;
+                key = new Ast.LiteralExpr(readInlinePairLiteralKey().lexeme());
+                value = parseExpression();
+            } else if (inlineProductFactory("Pair") || inlineProductFactory("Entry")) {
                 boolean pair = inlineProductFactory("Pair");
                 if (entryOnly && pair)
                     throw error(peek(), "Map.of_entries accepts Entry items only, not Pair");
@@ -11250,6 +11244,9 @@ public final class Parser {
                     throw error(previous(), "duplicate named field in Record.of: '" + name + "'");
                 }
                 Ast.Expr value = canonicalAttoSource ? parseRecordFieldValue() : parseExpression();
+                if (literalPair && check(COLON_ASSIGN)) {
+                    throw error(peek(), "E_PAIR_STORAGE_UNSUPPORTED: standalone Pair values require nominal typed lowering");
+                }
                 if (pair && !literalPair) consume(RPAREN, "Pair.of requires exactly two arguments");
                 fields.add(Ast.ObjectField.named(name, value));
             }
@@ -12125,8 +12122,7 @@ public final class Parser {
     // Candidate recursive-product-v1: token-local Record dispatch. Do not use
     // expression assignment or expected types to classify a field.
     private boolean startsParenthesizedRecordItem() {
-        return ((check(IDENT) || check(STRING)) && checkNext(EQUAL))
-                || (check(IDENT) && checkNext(COLON))
+        return ((check(IDENT) || check(STRING)) && (checkNext(EQUAL) || checkNext(COLON)))
                 || (check(COLON) && checkNext(IDENT));
     }
 
@@ -12141,8 +12137,8 @@ public final class Parser {
             Token.Type t = tokens.get(i).type();
             if (depth == 0 && start) {
                 Token.Type next = i + 1 < tokens.size() ? tokens.get(i + 1).type() : EOF;
-                if ((t == IDENT && (next == EQUAL || next == COLON))
-                        || (t == STRING && next == EQUAL) || (t == COLON && next == IDENT))
+                if (((t == IDENT || t == STRING) && (next == EQUAL || next == COLON))
+                        || (t == COLON && next == IDENT))
                     return true;
                 start = false;
             }
@@ -12240,8 +12236,12 @@ public final class Parser {
             } else {
                 advance();
                 name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
-                if (label.type() == STRING) consume(EQUAL, "expected '=' after quoted Record field name");
-                else if (!match(EQUAL, COLON, COLON_ASSIGN)) throw error(peek(), "expected '=', ':' or ':=' after Record field name");
+                if (label.type() == STRING) {
+                    if (!match(EQUAL, COLON))
+                        throw error(peek(), "expected '=' or ':' after quoted Record field name");
+                } else if (!match(EQUAL, COLON, COLON_ASSIGN)) {
+                    throw error(peek(), "expected '=', ':' or ':=' after Record field name");
+                }
                 value = parseRecordFieldValue();
             }
             if (!names.add(name))
