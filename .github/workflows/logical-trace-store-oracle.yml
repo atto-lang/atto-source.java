@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object formal/LogicalTraceStoreOracle.java)" = a8948469b7cff6264ef34ec2112a8e31d3d0fd9d
+          test "$(git hash-object formal/LogicalTraceStoreOracle.java)" = 5ed75c442a684d70d92adf752235a7f5f20ba374
           test "$(git hash-object src/main/java/dev/oreslang/runtime/LogicalTraceStore.java)" = 326fe23760c5a3cf782494d77448cb4508d15188
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           java -version

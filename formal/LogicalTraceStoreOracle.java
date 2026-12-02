@@ -48,6 +48,7 @@ public final class LogicalTraceStoreOracle {
     private static void check(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);
     }
+    private static void closeStore(LogicalTraceStore<?> store) { store.close(); }
     private static long observations;
     private static void observe(LogicalTraceStore<Integer> store, Model model,
                                 ArrayList<Issued> issued, LogicalTraceStore.Handle foreign) {
@@ -93,7 +94,7 @@ public final class LogicalTraceStoreOracle {
                             check(Objects.equals(store.load(h.handle()), model.load(h)), "load");
                         }
                     }
-                    case 5 -> { store.close(); model.close(); }
+                    case 5 -> { closeStore(store); model.close(); }
                     default -> throw new AssertionError();
                 }
                 observe(store, model, issued, foreign);
@@ -112,7 +113,7 @@ public final class LogicalTraceStoreOracle {
             }
             for (int i = 0; i < 9; i++) insert(store, model, issued, i + 100);
             observe(store, model, issued, foreign);
-            store.close(); model.close();
+            closeStore(store); model.close();
             observe(store, model, issued, foreign);
         }
     }
