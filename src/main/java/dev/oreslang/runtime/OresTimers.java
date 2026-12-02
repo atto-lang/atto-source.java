@@ -54,7 +54,11 @@ public final class OresTimers implements AutoCloseable {
         return GLOBAL_INTERVAL_SLOTS.availablePermits();
     }
     // One driver, one nearest-deadline wakeup; all owner admission limits remain unchanged.
-    private static final MonotonicTimerDriver CLOCK = MonotonicTimerDriver.shared();
+    // Do not resolve the shared driver from a class initializer: a native-image
+    // build must not start a process timer thread or capture its nanoTime origin.
+    private static MonotonicTimerDriver clock() {
+        return MonotonicTimerDriver.shared();
+    }
 
     private final Object admission = new Object();
     private final Set<OresFuture<Void>> active = new HashSet<>();
@@ -74,7 +78,7 @@ public final class OresTimers implements AutoCloseable {
         AtomicLong scheduled = new AtomicLong();
         OresFuture<Void> future = new OresFuture<>(() -> {
             long event = scheduled.getAndSet(0);
-            if (event != 0) CLOCK.cancel(event);
+            if (event != 0) clock().cancel(event);
         });
         synchronized (admission) {
             if (closed) throw new RejectedExecutionException("timer owner closed");
@@ -100,7 +104,7 @@ public final class OresTimers implements AutoCloseable {
                 // A scheduler or platform timer may fire before its nominal
                 // deadline. Recheck the same monotonic origin before settling.
                 // Rescheduling is only an implementation detail of the host
-                // timer; it never executes a guest continuation on CLOCK.
+                // timer; it never executes a guest continuation on the clock driver.
                 Runnable expire = new Runnable() {
                     @Override public void run() {
                         IN_CLOCK_THREAD.set(Boolean.TRUE);
@@ -116,9 +120,9 @@ public final class OresTimers implements AutoCloseable {
                                 synchronized (admission) {
                                     if (future.isDone()) return;
                                     try {
-                                        long retry = CLOCK.armAfter(remainingNs, this);
+                                        long retry = clock().armAfter(remainingNs, this);
                                         scheduled.set(retry);
-                                        if (future.isDone()) CLOCK.cancel(retry);
+                                        if (future.isDone()) clock().cancel(retry);
                                     } catch (RejectedExecutionException unavailable) {
                                         future.failFromRuntime(unavailable);
                                     }
@@ -131,9 +135,9 @@ public final class OresTimers implements AutoCloseable {
                         }
                     }
                 };
-                long first = CLOCK.armAfter(delayNanos, expire);
+                long first = clock().armAfter(delayNanos, expire);
                 scheduled.set(first);
-                if (future.isDone()) CLOCK.cancel(first);
+                if (future.isDone()) clock().cancel(first);
             } catch (RuntimeException | Error failure) {
                 // No Future escapes before this block exits. Settle it to
                 // run the same exact-once cleanup on failed admission.
