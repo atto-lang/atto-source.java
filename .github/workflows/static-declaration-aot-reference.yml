@@ -1,0 +1,27 @@
+name: Historical static declaration AOT policy reference
+on:
+  pull_request:
+    paths:
+      - 'formal/StaticDeclarationAotReference.mjs'
+      - '.github/workflows/static-declaration-aot-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute reference and mutation witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/StaticDeclarationAotReference.mjs)" = eeed1e2409b3a1e3c5e7da60e20dc5873f5b9eb3
+          node formal/StaticDeclarationAotReference.mjs | tee "$RUNNER_TEMP/model"
+          grep -Fx 'STATIC_DECLARATION_REFERENCE_ONLY_PASS checks=144 mutants=3' "$RUNNER_TEMP/model"
+          git diff --exit-code
