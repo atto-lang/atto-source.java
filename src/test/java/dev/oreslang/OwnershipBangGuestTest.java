@@ -30,7 +30,9 @@ final class OwnershipBangGuestTest {
             "legacy", "fa3d3ef8173d046783efdae808bd291be00891be",
             "mut-canonical", "1a2d3ee72e4541e5578cd1166ff03f5698224d70",
             "mut-compact", "cda26b6eb8fac755e0da6fbdd5e80907d82c413f",
-            "mut-rt-tail", "466b7edb6dceeda25fc1f2f0b7de4c192104fcf4");
+            "mut-rt-tail", "466b7edb6dceeda25fc1f2f0b7de4c192104fcf4",
+            "scalar-mut-canonical", "9f51c96fa7b961f09af51de8db6d19d45b8ee3db",
+            "scalar-mut-compatible", "03fd919fa4ed59aa9602a18a4eeb8f5c24302572");
 
     private static String shaOfGitBlob(byte[] bytes) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-1");
@@ -74,51 +76,65 @@ final class OwnershipBangGuestTest {
         // Borrow aliases must preserve exclusive access to the same Item.
         for (String variant : new String[]{"compact", "spaced", "legacy",
                 "mut-canonical", "mut-compact", "mut-rt-tail"}) {
-            Path file = ROOT.resolve(variant + ".atto");
-            assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), variant);
-            // Regular-file checks on the leaf are insufficient if any parent
-            // component is a symlink into a different source tree.
-            for (Path part = file; part != null; part = part.getParent()) {
-                assertFalse(Files.isSymbolicLink(part),
-                        "fixture path escaped via symlink: " + part);
-            }
-            long size = Files.size(file);
-            assertTrue(size <= 4096 && size > 20, "bounded .atto fixture: " + variant);
-            // Files.readAllBytes would allocate beyond the preflight budget if
-            // a file grows after Files.size. Open the leaf without following a
-            // symlink and cap the actual read at budget + 1 for drift detection.
-            byte[] bytes;
-            try (InputStream stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                bytes = stream.readNBytes(4097);
-            }
-            assertTrue(bytes.length <= 4096 && bytes.length > 20,
-                    "fixture exceeded read budget: " + variant);
-            assertEquals(size, bytes.length, "fixture size changed during read: " + variant);
-            assertEquals(PINS.get(variant), shaOfGitBlob(bytes),
-                    "reviewed Git blob drift for " + variant);
-            String text = new String(bytes, StandardCharsets.UTF_8);
-            // Historical compact fixture bytes remain pinned, but the current
-            // bang separator rule requires whitespace before identifier operands.
-            if (variant.equals("compact") || variant.equals("mut-compact")) {
-                var rejection = assertThrows(IllegalArgumentException.class,
-                        () -> OresCompiler.parseAndTypeCheck(text), variant);
-                assertTrue(rejection.getMessage().contains("E_BANG_KEYWORD_WHITESPACE"), variant);
-                continue;
-            }
-            assertNotNull(OresCompiler.parseAndTypeCheck(text),
-                    "compiler AST/ownership admission missing for " + variant);
-
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            Source guest = Source.newBuilder(OresLanguage.ID, text,
-                    "ownership-bang-" + variant + ".atto")
-                    .mimeType(OresLanguage.MIME_TYPE).build();
-            try (Context context = Context.newBuilder(OresLanguage.ID)
-                    .allowAllAccess(false).out(output).build()) {
-                context.eval(guest);
-            }
-            assertEquals("42", output.toString(StandardCharsets.UTF_8)
-                    .replace("\r\n", "\n"),
-                    "actual .atto guest execution " + variant);
+            assertFixture(variant);
         }
+    }
+
+    @Test
+    void scalarMutableBorrowCanonicalCallAndTake() throws Exception {
+        assertFixture("scalar-mut-canonical");
+    }
+
+    @Test
+    void scalarMutableBorrowCompatibilityCallAndTake() throws Exception {
+        assertFixture("scalar-mut-compatible");
+    }
+
+    private static void assertFixture(String variant) throws Exception {
+        Path file = ROOT.resolve(variant + ".atto");
+        assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), variant);
+        // Regular-file checks on the leaf are insufficient if any parent
+        // component is a symlink into a different source tree.
+        for (Path part = file; part != null; part = part.getParent()) {
+            assertFalse(Files.isSymbolicLink(part),
+                    "fixture path escaped via symlink: " + part);
+        }
+        long size = Files.size(file);
+        assertTrue(size <= 4096 && size > 20, "bounded .atto fixture: " + variant);
+        // Files.readAllBytes would allocate beyond the preflight budget if
+        // a file grows after Files.size. Open the leaf without following a
+        // symlink and cap the actual read at budget + 1 for drift detection.
+        byte[] bytes;
+        try (InputStream stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            bytes = stream.readNBytes(4097);
+        }
+        assertTrue(bytes.length <= 4096 && bytes.length > 20,
+                "fixture exceeded read budget: " + variant);
+        assertEquals(size, bytes.length, "fixture size changed during read: " + variant);
+        assertEquals(PINS.get(variant), shaOfGitBlob(bytes),
+                "reviewed Git blob drift for " + variant);
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        // Historical compact fixture bytes remain pinned, but the current
+        // bang separator rule requires whitespace before identifier operands.
+        if (variant.equals("compact") || variant.equals("mut-compact")) {
+            var rejection = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(text), variant);
+            assertTrue(rejection.getMessage().contains("E_BANG_KEYWORD_WHITESPACE"), variant);
+            return;
+        }
+        assertNotNull(OresCompiler.parseAndTypeCheck(text),
+                "compiler AST/ownership admission missing for " + variant);
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Source guest = Source.newBuilder(OresLanguage.ID, text,
+                "ownership-bang-" + variant + ".atto")
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(output).build()) {
+            context.eval(guest);
+        }
+        assertEquals("42", output.toString(StandardCharsets.UTF_8)
+                .replace("\r\n", "\n"),
+                "actual .atto guest execution " + variant);
     }
 }
