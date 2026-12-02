@@ -357,7 +357,7 @@ public final class OresEvalRootNode extends RootNode {
         // Root/non-actor executions retain process-root fairness state here.
         // Actor executions keep their cursor in ActorCell so shared immutable
         // code never implies shared mutable scheduler state.
-        private final IdentityHashMap<Ast.SelectStmt, AtomicLong> rootStaticSelectCursors =
+        private final IdentityHashMap<Ast.SelectStmt, ChannelRuntime.StaticSiteCursor> rootStaticSelectCursors =
                 new IdentityHashMap<>();
         private StartupPhase startupPhase = StartupPhase.CREATED;
         private final ThreadLocal<GeneratorRuntime.Emitter<Object>> activeGeneratorEmitter = new ThreadLocal<>();
@@ -8721,24 +8721,23 @@ public final class OresEvalRootNode extends RootNode {
                     }
                 }
             }
-            return new ChannelRuntime.SelectSet(
+            return ChannelRuntime.SelectSet.forStaticSite(
                     cases,
-                    staticSelectTicket(selected));
+                    staticSelectCursor(selected));
         }
 
-        private long staticSelectTicket(Ast.SelectStmt selected) {
+        private ChannelRuntime.StaticSiteCursor staticSelectCursor(Ast.SelectStmt selected) {
             ActorRuntime actorRuntime = ActorRuntime.currentActorRuntime();
             if (actorRuntime != null) {
                 if (actorRuntime != context.actors()) {
                     throw new SecurityException(
                             "static select attempted to cross ActorRuntime ownership");
                 }
-                return actorRuntime.nextActorLocalSelectTicket(selected);
+                return actorRuntime.actorLocalSelectCursor(selected);
             }
             synchronized (rootStaticSelectCursors) {
                 return rootStaticSelectCursors
-                        .computeIfAbsent(selected, ignored -> new AtomicLong())
-                        .getAndIncrement();
+                        .computeIfAbsent(selected, ignored -> new ChannelRuntime.StaticSiteCursor());
             }
         }
 

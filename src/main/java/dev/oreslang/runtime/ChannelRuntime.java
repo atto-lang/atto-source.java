@@ -704,6 +704,21 @@ public final class ChannelRuntime {
      * Reusable select descriptor. Static and dynamic source select lower to
      * this same primitive.
      */
+    /** Opaque host-side site identity; never a guest value or an exposed AtomicLong.
+     * A source site has a fixed arm layout and one cursor per actor incarnation
+     * (or root evaluator). Fresh descriptors may reference it concurrently.
+     */
+    public static final class StaticSiteCursor {
+        private final AtomicLong position;
+        public StaticSiteCursor() { this(0L); }
+        StaticSiteCursor(long initial) { position = new AtomicLong(initial); }
+        long positionForTesting() { return position.get(); }
+        // Compatibility only for older host callers; the compiler never uses this.
+        long advanceLegacyTicket() {
+            return position.getAndUpdate(value -> Math.addExact(value, 1L));
+        }
+    }
+
     public static final class SelectSet {
         private final List<SelectCase> cases;
         private final AtomicLong fairCursor;
@@ -722,6 +737,14 @@ public final class ChannelRuntime {
                 Collection<? extends SelectCase> cases,
                 long initialFairCursor) {
             this(cases, new AtomicLong(initialFairCursor));
+        }
+
+        /** Host/compiler-only source-site factory. Fresh registrations and evaluated
+         * cases share only the incarnation/site FAIR cursor. Rotation occurs at
+         * the existing coordinator commit, never at descriptor construction. */
+        public static SelectSet forStaticSite(Collection<? extends SelectCase> cases,
+                                              StaticSiteCursor cursor) {
+            return new SelectSet(cases, Objects.requireNonNull(cursor, "cursor").position);
         }
 
         // Dynamic plan generations share a cursor only with their immutable snapshot.
