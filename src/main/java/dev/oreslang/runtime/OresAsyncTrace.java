@@ -118,6 +118,7 @@ public final class OresAsyncTrace {
      * so mutation follows the same single-executor lease as guest execution.
      */
     public static final class Trace {
+        private final Object diagnosticIdentity = new Object();
         private final int maxEvents;
         private final ArrayDeque<Event> history;
         private Frame current;
@@ -186,7 +187,7 @@ public final class OresAsyncTrace {
         private void addBounded(Event event) {
             while (history.size() >= maxEvents) {
                 history.removeFirst();
-                elidedEvents++;
+                if (elidedEvents != Long.MAX_VALUE) elidedEvents++;
             }
             history.addLast(event);
         }
@@ -213,7 +214,7 @@ public final class OresAsyncTrace {
                 } else if (event instanceof BoundaryEvent boundary) {
                     appendBoundary(
                             out,
-                            boundary.kind().name().toLowerCase().replace('_', '-'),
+                            boundary.kind().name().toLowerCase(java.util.Locale.ROOT).replace('_', '-'),
                             boundary.site(),
                             boundary.frame().symbol());
                 }
@@ -247,7 +248,7 @@ public final class OresAsyncTrace {
                     result.add(toStackTraceElement(label, tail.site()));
                 } else if (event instanceof BoundaryEvent boundary) {
                     result.add(toStackTraceElement(
-                            "<" + boundary.kind().name().toLowerCase().replace('_', '-') + ">",
+                            "<" + boundary.kind().name().toLowerCase(java.util.Locale.ROOT).replace('_', '-') + ">",
                             boundary.site()));
                 }
             }
@@ -302,7 +303,7 @@ public final class OresAsyncTrace {
             LogicalAsyncTraceElision elision = null;
             for (Throwable suppressed : failure.getSuppressed()) {
                 if (suppressed instanceof LogicalAsyncStackTrace logical) {
-                    if (logical.trace == trace) return failure;
+                    if (logical.traceIdentity == trace.diagnosticIdentity) return failure;
                     attached++;
                 } else if (suppressed instanceof LogicalAsyncTraceElision marker) {
                     elision = marker;
@@ -331,13 +332,14 @@ public final class OresAsyncTrace {
      * Polyglot, Native Image, logs, and test tooling.
      */
     public static final class LogicalAsyncStackTrace extends RuntimeException {
-        private final Trace trace;
+        // Retain the identity token, not the mutable task-owned history.
+        private final Object traceIdentity;
         private final String logicalTrace;
         private final long elidedEvents;
 
         private LogicalAsyncStackTrace(Trace trace) {
             super("Oreslang logical async stack\n" + trace.render(), null, false, true);
-            this.trace = trace;
+            this.traceIdentity = trace.diagnosticIdentity;
             this.logicalTrace = trace.render();
             this.elidedEvents = trace.elidedEvents();
             setStackTrace(trace.toJavaStackTrace());
