@@ -478,6 +478,41 @@ final class CallableSemanticsTest {
         assertEquals("8", output);
     }
 
+    @Test
+    void scheduledFunctionValuedFieldReturnsDeclaredObjectRatherThanFuture() throws Exception {
+        String output = run("""
+                define class Outcome as
+                  pub val int status;
+                end
+
+                fnc compute(): Outcome {
+                  let int n = 0;
+                  loop do
+                    if n >= 2 then break; fi
+                    n = n + 1;
+                  done
+                  return new Outcome(40 + n);
+                }
+
+                define class CallbackBox as
+                  pub val Fnc<Outcome> body;
+                end
+
+                pub routine main(): void {
+                  val CallbackBox holder = new CallbackBox(compute);
+                  let int i = 0;
+                  loop do
+                    if i >= 2 then break; fi
+                    val Outcome observed = holder.body();
+                    stdio.stdout.write(observed.status);
+                    i = i + 1;
+                  done
+                  return;
+                }
+                """);
+        assertEquals("4242", output);
+    }
+
     private static String run(String program) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(OresLanguage.ID, program, "callables.ores")
