@@ -25,7 +25,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/runtime/OresAsyncTrace.java)" = 3fc15062c854ee0d6cf24b6e1f2957ac4d0d645f
-          git hash-object tests/async-trace/AsyncTraceConcurrentAudit.java
+          test "$(git hash-object tests/async-trace/AsyncTraceConcurrentAudit.java)" = 6758f4fbfe93042560c616d4319289fa12154e36
           java --version
           mkdir -p "$RUNNER_TEMP/trace-concurrent"
           javac -encoding UTF-8 -d "$RUNNER_TEMP/trace-concurrent" src/main/java/dev/oreslang/runtime/OresAsyncTrace.java tests/async-trace/AsyncTraceConcurrentAudit.java
