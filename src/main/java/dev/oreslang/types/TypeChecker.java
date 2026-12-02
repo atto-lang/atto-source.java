@@ -12888,6 +12888,12 @@ public final class TypeChecker {
             if (recordWidth != null) return Ast.TypeRef.simple(recordWidth);
             Ast.TypeRef receiver = strictSourceRef(member.receiver(), env);
             if (receiver == null || receiver.isBorrow()) return null;
+            // A declared structural row retains its original member TypeRefs.
+            // Consult that witness before the nominal-class path; using only
+            // the erased member type would lose i32/i64 and f32/f64 identity.
+            if (receiver.isRecordType()) {
+                return receiver.recordMembers().get(member.member());
+            }
             Ast.ClassDecl klass = findClass(receiver.name());
             if (klass == null || !klass.genericParameters().isEmpty()) return null;
             for (Ast.FieldDecl field : klass.fields()) {

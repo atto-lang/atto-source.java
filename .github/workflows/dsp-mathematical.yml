@@ -37,4 +37,10 @@ jobs:
           check verification/formal/dsp-rolling-bounds-v1.smt2 8a8884b6bc73621d711434463faec9ffc422abd7 'unsat unsat unsat unsat unsat sat sat'
           check verification/formal/dsp-product-comparison-v1.smt2 678a308d5d7e6f9fd8892e09ef9dba3a750b3aad 'unsat unsat unsat unsat sat sat'
           check verification/formal/dsp-signed-bits-v1.smt2 ed654e30386c31f45295578ff618f1cb6917f8a5 'unsat unsat unsat unsat unsat unsat sat sat'
+          model=verification/formal/dsp-rolling-order-strengthened.smt2
+          test "$(git hash-object "$model")" = 679149d1a81f497bfa61aa919924c378f873a5d4
+          actual="$(timeout 30 z3 -smt2 "$model")"
+          printf '%s\n' "$actual"
+          test "$(printf '%s\n' "$actual" | grep -E '^(unsat|sat|unknown)$' | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat sat sat'
+          echo 'DSP_ROLLING_ORDER_FORMAL_PASS unsat=5 sat=2'
           test -z "$(git status --porcelain --untracked-files=all)"
