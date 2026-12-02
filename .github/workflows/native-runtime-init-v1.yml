@@ -25,8 +25,18 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
+          version: '25.3'
           java-version: '25'
           distribution: graalvm
+      - name: Require matching project GraalVM distribution
+        run: |
+          set -euo pipefail
+          expected="$(sed -n 's:.*<graalvm.version>\(.*\)</graalvm.version>.*:\1:p' pom.xml)"
+          test -n "$expected"
+          java -version 2>&1 | tee "$RUNNER_TEMP/java-version.txt"
+          native-image --version | tee "$RUNNER_TEMP/native-version.txt"
+          grep -F "Oracle GraalVM $expected+" "$RUNNER_TEMP/java-version.txt"
+          grep -F "Oracle GraalVM $expected+" "$RUNNER_TEMP/native-version.txt"
       - name: Execute fresh-process timer initialization regression
         run: mvn -B -ntp -Dtest=OresTimersLazyDriverTest -Dores.test.requireFreshTimerDriver=true -DforkCount=1 -DreuseForks=false -Dsurefire.failIfNoSpecifiedTests=true test
       - name: Execute timer and UDP host regressions
