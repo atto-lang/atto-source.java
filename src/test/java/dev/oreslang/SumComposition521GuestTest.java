@@ -85,6 +85,74 @@ final class SumComposition521GuestTest {
                 "Result.and_then callback must return Result");
     }
 
+    @Test
+    void resultIdentityAssociativityAndErrorPreservation() throws Exception {
+        String program = """
+                pub fnc main(): void {
+                  val Result<int, String> m = Ok(2);
+                  val Result<int, String> failure = Err("original");
+                  val Result<int, String> left = m.and_then(|int x| -> { return Ok(x + 3); });
+                  val Result<int, String> right = m.and_then(|int x| -> { return Ok(x); });
+                  val Result<int, String> assoc1 = m.and_then(|int x| -> { return Ok(x + 3); })
+                     .and_then(|int x| -> { return Ok(x * 2); });
+                  val Result<int, String> assoc2 = m.and_then(|int x| -> {
+                     val Result<int, String> intermediate = Ok(x + 3);
+                     return intermediate.and_then(|int y| -> { return Ok(y * 2); });
+                  });
+                  val Result<int, String> unchanged = failure.and_then(|int x| -> {
+                     stdio.stdout.write("BAD:");
+                     return Ok(x);
+                  });
+                  stdio.stdout.write(left.unwrap());
+                  stdio.stdout.write(":");
+                  stdio.stdout.write(right.unwrap());
+                  stdio.stdout.write(":");
+                  stdio.stdout.write(assoc1.unwrap());
+                  stdio.stdout.write(":");
+                  stdio.stdout.write(assoc2.unwrap());
+                  unchanged.map_err(|String e| -> {
+                     stdio.stdout.write(":");
+                     stdio.stdout.write(e);
+                     return e;
+                  });
+                  return;
+                }
+                """;
+        assertEquals("5:2:10:10:original", run(program));
+    }
+
+    @Test
+    void callbackOrderAndFirstStageShortCircuit() throws Exception {
+        String program = """
+                pub fnc main(): void {
+                  val Option<int> some = Some(3);
+                  val Option<int> stopped = some.and_then(|int x| -> {
+                     stdio.stdout.write("first:");
+                     val Option<int> absent = None;
+                     return absent;
+                  }).and_then(|int x| -> {
+                     stdio.stdout.write("BAD-NONE:");
+                     return Some(x);
+                  });
+                  val Result<int, String> good = Ok(4);
+                  val Result<int, String> failed = good.and_then(|int x| -> {
+                     stdio.stdout.write("second:");
+                     val Result<int, String> failure = Err("stop");
+                     return failure;
+                  }).and_then(|int x| -> {
+                     stdio.stdout.write("BAD-ERR:");
+                     return Ok(x);
+                  });
+                  failed.map_err(|String e| -> {
+                     stdio.stdout.write(e);
+                     return e;
+                  });
+                  return;
+                }
+                """;
+        assertEquals("first:second:stop", run(program));
+    }
+
     private static void reject(String program, String expected) {
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck(program));

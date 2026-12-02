@@ -39,10 +39,10 @@ jobs:
           set -euo pipefail
           report=target/surefire-reports/TEST-dev.oreslang.SumComposition521GuestTest.xml
           test -s "$report"
-          for name in optionIdentityAndAssociativity activeCallbacksRunOnceInactiveCallbacksNeverRun tailCallCallbacksResolveValueBeforeWrapping obsoleteExplicitTypeArgumentsAndWrongFamilyReject; do
+          for name in optionIdentityAndAssociativity activeCallbacksRunOnceInactiveCallbacksNeverRun tailCallCallbacksResolveValueBeforeWrapping obsoleteExplicitTypeArgumentsAndWrongFamilyReject resultIdentityAssociativityAndErrorPreservation callbackOrderAndFirstStageShortCircuit; do
             grep -F "name=\"$name\"" "$report"
           done
-          grep -F 'tests="4"' "$report"
+          grep -F 'tests="6"' "$report"
           grep -F 'errors="0"' "$report"
           grep -F 'failures="0"' "$report"
           grep -F 'skipped="0"' "$report"
