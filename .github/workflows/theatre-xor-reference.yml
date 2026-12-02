@@ -1,0 +1,41 @@
+name: Theatre and integer XOR abstract references
+on:
+  pull_request:
+    paths:
+      - 'formal/TheatreShardRemainder.smt2'
+      - 'formal/AttoIntegerXorReference.smt2'
+      - '.github/workflows/theatre-xor-reference.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  reference-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact models and all solver results
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/TheatreShardRemainder.smt2)" = dd811460d446ce99cd88544bc0871592f1ad8de7
+          test "$(git hash-object formal/AttoIntegerXorReference.smt2)" = 9cfcdc76a7ba9e186f53510e1860fbee37a4c4bc
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 -smt2 formal/TheatreShardRemainder.smt2 > "$RUNNER_TEMP/theatre.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/theatre.expected"
+          diff -u "$RUNNER_TEMP/theatre.expected" "$RUNNER_TEMP/theatre.actual"
+          timeout 60s z3 -smt2 formal/AttoIntegerXorReference.smt2 > "$RUNNER_TEMP/xor.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/xor.expected"
+          diff -u "$RUNNER_TEMP/xor.expected" "$RUNNER_TEMP/xor.actual"
+          git diff --exit-code
+          echo 'ATTO_THEATRE_XOR_ABSTRACT_REFERENCE_PASS unsat=12 sat=6'
