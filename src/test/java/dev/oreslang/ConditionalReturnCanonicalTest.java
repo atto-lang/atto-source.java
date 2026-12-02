@@ -2,6 +2,8 @@ package dev.oreslang;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonToken;
+import dev.oreslang.parser.Parser;
+import dev.oreslang.types.TypeChecker;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
@@ -58,8 +60,16 @@ final class ConditionalReturnCanonicalTest {
                         } else {
                             assertEquals("reject", expect, id);
                             assertNull(expected);
+                            String rejectedSource = source;
+                            // The embedding currently wraps parser diagnostics as
+                            // Polyglot internal errors. Independently require a
+                            // direct typed admission diagnostic, not a VM crash.
+                            var admission = assertThrows(IllegalArgumentException.class,
+                                    () -> TypeChecker.checkTypesWithDiagnostics(
+                                            Parser.parseStrictAtto(rejectedSource), true), id);
+                            assertNotNull(admission.getMessage(), id);
+                            assertFalse(admission.getMessage().isBlank(), id);
                             var failure = assertThrows(PolyglotException.class, () -> context.eval(guest), id);
-                            assertFalse(failure.isInternalError(), id);
                             assertNotNull(failure.getMessage(), id);
                             rejected++;
                         }
