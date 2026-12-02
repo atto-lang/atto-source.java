@@ -107,6 +107,65 @@ final class CanonicalSelectJoinCurrentMainTest {
     }
 
     @Test
+    void numericSelectBindingCannotRetagPayloadWidth() {
+        for (String width : new String[] {"i32", "i64"}) {
+            String source = """
+                    fnc compute(): int {
+                        val Channel<int> incoming = Channel.new<int>(1);
+                        writech incoming, 7;
+                        do select {
+                            case readch incoming: val number {
+                                val %s other = number;
+                                return 7;
+                            }
+                            default: { return 9; }
+                        }
+                        return 9;
+                    }
+                    """.formatted(width);
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+            assertTrue(error.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                    error.getMessage());
+        }
+    }
+
+    @Test
+    void declaredNumericChannelCannotRetagKnownFactoryPayload() {
+        var error = assertThrows(IllegalArgumentException.class,
+            () -> OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc compute(): int {
+                    val Channel<int> incoming = Channel.new<i32>(1);
+                    return 9;
+                }
+                """));
+        assertTrue(error.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                error.getMessage());
+    }
+
+    @Test
+    void directNumericChannelRejectsMismatchedWrites() {
+        for (String write : new String[] {
+                "writech incoming, wrong;",
+                "do select { case writech incoming, wrong: { return 7; } default: { return 9; } }"
+        }) {
+            String source = """
+                    fnc compute(): int {
+                        val Channel<int> incoming = Channel.new<int>(1);
+                        val i32 wrong = 7;
+                        %s
+                        return 9;
+                    }
+                    """.formatted(write);
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+            assertTrue(error.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                    error.getMessage());
+        }
+    }
+
+
+    @Test
     void exactChannelWriteCannotLaunderNarrowInteger() {
         String source = """
                 fnc compute(): void {
@@ -192,4 +251,27 @@ final class CanonicalSelectJoinCurrentMainTest {
                 }
                 """));
     }
+
+    @Test
+    void exactChannelStaticAndDynamicSelectWritesPreserveNumericWidth() {
+        for (String write : new String[] {
+                "do select { case writech incoming, number: {} default: {} }",
+                "val choice = SelectCase.write(incoming, number);"
+        }) {
+            String source = """
+                    fnc compute(): void {
+                        val Channel<int> incoming = Channel.new<int>(1);
+                        val i32 number = 7;
+                        %s
+                    }
+                    """.formatted(write);
+            var mismatch = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+            assertTrue(mismatch.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                    mismatch.getMessage());
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
+                    source.replace("val i32 number", "val int number")));
+        }
+    }
+
 }
