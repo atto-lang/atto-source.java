@@ -1644,7 +1644,11 @@ public final class OresEvalRootNode extends RootNode {
                         loan = source.owner.checkedReadonlyShapeLoan(source, readonlyTarget, env);
                     } else if (value instanceof MutableStructValue source && param.structural()) {
                         loan = new ReadonlyShapeLoan(source, readonlyTarget, this);
-                    } else if (value instanceof ReadonlyRecordValue source && param.structural()) {
+                    } else if (value instanceof ReadonlyRecordValue source
+                            && (param.structural() || param.type().isReadonlyRecordType())) {
+                        // A declared readonly Record is already structural.
+                        // Keep the runtime-owned value tag and scoped field,
+                        // generation and lifetime validation below.
                         loan = new ReadonlyShapeLoan(source, readonlyTarget, this);
                     } else {
                         throw new IllegalArgumentException(
