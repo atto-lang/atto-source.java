@@ -5496,9 +5496,9 @@ public final class Parser {
         }
     }
 
-    // First closed scalar slice of atto-spec #330. Explicit selectors supply
-    // the checked scalar type; implicit nonliteral/ADT operands need a typed
-    // conditional-return node and are deliberately not admitted here.
+    // Closed scalar slice of atto-spec #330. Explicit selectors supply
+    // the checked scalar type. Unambiguous operator forms use a checked
+    // candidate type; ambiguous implicit operands still require typed HIR.
     private boolean conditionalReturnHere() {
         return (check(CARET) || check(RETURN))
                 && current + 1 < tokens.size()
@@ -5516,6 +5516,24 @@ public final class Parser {
         if (!negative) return value;
         if (value == Long.MIN_VALUE) throw error(number, "conditional return selector overflows i64");
         return -value;
+    }
+
+    // Syntactic candidate type only, never a substitute for the ordinary
+    // type checker. The immutable typed snapshot below must still check the
+    // actual expression. Ambiguous names, calls and overloads remain gated
+    // until semantic (rather than parser) operand classification is available.
+    private String conditionalScalarCandidate(Ast.Expr operand) {
+        if (operand instanceof Ast.LiteralExpr literal && literal.value() instanceof Boolean)
+            return "bool";
+        if (colonSwitchInteger(operand) != null) return "int";
+        if (operand instanceof Ast.BinaryExpr binary) {
+            return switch (binary.operator()) {
+                case "+", "-", "*" -> "int";
+                case "eq", "neq", "<", "<=", ">", ">=", "&&", "||", "^^" -> "bool";
+                default -> null;
+            };
+        }
+        return null;
     }
 
     private Ast.Stmt parseConditionalReturn() {
@@ -5540,13 +5558,11 @@ public final class Parser {
         String type;
         if (explicit) {
             type = selectors.getFirst() instanceof Boolean ? "bool" : "int";
-        } else if (operand instanceof Ast.LiteralExpr literal && literal.value() instanceof Boolean) {
-            type = "bool";
-            selectors.add(Boolean.TRUE);
-        } else if (colonSwitchInteger(operand) != null) {
-            type = "int";
         } else {
-            throw error(previous(), "E_CONDITIONAL_RETURN_TYPED_UNSUPPORTED: implicit nonliteral and tagged operands require typed approval lowering");
+            type = conditionalScalarCandidate(operand);
+            if (type == null)
+                throw error(previous(), "E_CONDITIONAL_RETURN_TYPED_UNSUPPORTED: ambiguous implicit operand requires typed approval lowering");
+            if (type.equals("bool")) selectors.add(Boolean.TRUE);
         }
         // Source-inaccessible, immutable slot: ordinary checker enforces the
         // initializer and return types. Existing lexical block/if cleanup

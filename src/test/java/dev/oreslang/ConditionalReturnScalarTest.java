@@ -32,6 +32,21 @@ final class ConditionalReturnScalarTest {
         }
     }
 
+    @Test void implicitCheckedOperatorOperands() {
+        for (String marker : new String[]{"^?", "return?"}) {
+            assertEquals(42, run("fnc candidate(int x): int { return x+1; } pub fnc main(): int { "
+                    + marker + " candidate(-1)+0; " + marker + " candidate(41)+0; return 1; }"));
+            assertEquals(42, run("fnc choose(int x): bool { " + marker + " x eq 42; return false; } "
+                    + "pub fnc main(): int { if choose(42) then return 42; fi return 1; }"));
+            assertEquals(42, run("fnc choose(int x): bool { " + marker + " x eq 42; return true; } "
+                    + "pub fnc main(): int { if choose(0) then return 42; fi return 1; }"));
+            assertThrows(RuntimeException.class, () -> run("pub fnc main(): int { "
+                    + marker + " 1.5+2.5; return 42; }"));
+            assertThrows(RuntimeException.class, () -> run("pub fnc main(): int { "
+                    + marker + " 1 eq 1; return 42; }"));
+        }
+    }
+
     @Test void explicitSelectorsAndFallthrough() {
         for (String marker : new String[]{"^?=", "return?="}) {
             assertEquals(0, run("pub fnc main(): int { "+marker+"0 42; "+marker+"0 0; return 1; }"));
