@@ -1,0 +1,33 @@
+name: Historical proxy receipt state exhaustion
+on:
+  pull_request:
+    paths:
+      - 'src/ipc/ProxyReceiptGateV1.java'
+      - 'tests/ipc/ProxyReceiptGateModelProbe.java'
+      - '.github/workflows/proxy-receipt-model.yml'
+permissions:
+  contents: read
+jobs:
+  exhaustive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact inputs and execute exhaustive model comparison
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object src/ipc/ProxyReceiptGateV1.java)" = e80d4be91aea92d29f660e03958ba14acc169ecb
+          test "$(git hash-object tests/ipc/ProxyReceiptGateModelProbe.java)" = 8eb3555075cb321df5e4ceb1d31aaf165920bfa6
+          java -version
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/proxy-model" src/ipc/ProxyReceiptGateV1.java tests/ipc/ProxyReceiptGateModelProbe.java
+          java -cp "$RUNNER_TEMP/proxy-model" ProxyReceiptGateModelProbe | tee "$RUNNER_TEMP/proxy-model.txt"
+          printf 'PROXY_RECEIPT_MODEL states=19 transitions=152 mismatches=1368 invalid=144\n' > "$RUNNER_TEMP/proxy-expected.txt"
+          diff -u "$RUNNER_TEMP/proxy-expected.txt" "$RUNNER_TEMP/proxy-model.txt"
+          git diff --exit-code
