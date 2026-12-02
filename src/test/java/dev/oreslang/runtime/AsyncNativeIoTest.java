@@ -555,6 +555,38 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void exhaustedLoanIdentityRejectsBeforeAccountingAndDoesNotPinRetirement()
+            throws Exception {
+        var closed = new java.util.concurrent.atomic.AtomicInteger();
+        AutoCloseable resource = closed::incrementAndGet;
+        try (var io = new AsyncNativeIo(1)) {
+            io.register(resource);
+            var field = AsyncNativeIo.class.getDeclaredField("nextLoanGeneration");
+            field.setAccessible(true);
+            var counter = (java.util.concurrent.atomic.AtomicLong) field.get(io);
+            counter.set(Long.MAX_VALUE - 1);
+            try (var last = io.borrow(resource)) {
+                assertEquals(Long.MAX_VALUE, last.identity().loanGeneration());
+                var exhausted = assertThrows(RejectedExecutionException.class, () -> {
+                    // Release any unexpectedly admitted loan even on a mutant.
+                    try (var unexpected = io.borrow(resource)) {
+                        assertNotNull(unexpected);
+                    }
+                });
+                assertTrue(exhausted.getMessage().contains("generation exhausted"));
+                assertEquals(Long.MAX_VALUE, counter.get());
+                assertThrows(RejectedExecutionException.class, () -> {
+                    try (var unexpected = io.borrow(resource)) {
+                        assertNotNull(unexpected);
+                    }
+                });
+                assertEquals(0, closed.get());
+            }
+        }
+        assertEquals(1, closed.get(),
+                "rejected admissions must not strand an unreceipted physical loan");
+    }
+
     @Test void retiredResourceHandleCannotBeReusedUnderStaleGeneration()
             throws Exception {
         var io = new AsyncNativeIo(1);
