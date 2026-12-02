@@ -1,0 +1,45 @@
+name: Package scope v3 portable vectors
+on:
+  pull_request:
+    paths:
+      - 'formal/package-scope-v3-vectors.tsv'
+      - 'src/test/java/dev/oreslang/PackageScopeV3VectorTest.java'
+      - 'src/main/java/dev/oreslang/compiler/PackageLayout.java'
+      - '.github/workflows/package-scope-v3-vectors.yml'
+  push:
+    branches: ['proof/package-scope-v3-2153-20261202']
+permissions:
+  contents: read
+jobs:
+  vectors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify exact head and execute actual package layout matrix
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          git hash-object formal/package-scope-v3-vectors.tsv src/main/java/dev/oreslang/compiler/PackageLayout.java
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PackageManifestKindsAndScopesV3Test,PackageScopeV3VectorTest -DfailIfNoTests=true test
+          for entry in PackageManifestKindsAndScopesV3Test:11 PackageScopeV3VectorTest:2; do
+            report="target/surefire-reports/TEST-dev.oreslang.${entry%:*}.xml"
+            test -s "$report"
+            grep -F "tests=\"${entry#*:}\"" "$report"
+            grep -F 'skipped="0"' "$report"
+            grep -F 'errors="0"' "$report"
+            grep -F 'failures="0"' "$report"
+          done
+          echo 'PACKAGE_SCOPE_V3_JAVA_LAYOUT_AND_COMPILER_TESTS=EXECUTED'
