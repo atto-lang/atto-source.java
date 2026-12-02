@@ -1,0 +1,35 @@
+name: Retirement maintenance budget reference (not runtime certification)
+on:
+  pull_request:
+    paths:
+      - 'formal/RetiredDomainBudget.smt2'
+      - '.github/workflows/retired-domain-budget-smt.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact abstract budget proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/RetiredDomainBudget.smt2)" = 39f2be81090346f09afd71c71f4e30dc8725a8c9
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(timeout 30s z3 -smt2 formal/RetiredDomainBudget.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat)"
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'RETIREMENT_BUDGET_REFERENCE_PASS; implementation_refinement=false'
