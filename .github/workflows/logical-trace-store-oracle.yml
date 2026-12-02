@@ -1,0 +1,33 @@
+name: Logical trace store bounded differential oracle
+on:
+  pull_request:
+    paths:
+      - 'formal/LogicalTraceStoreOracle.java'
+      - 'src/main/java/dev/oreslang/runtime/LogicalTraceStore.java'
+      - '.github/workflows/logical-trace-store-oracle.yml'
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact current host implementation against finite oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/LogicalTraceStoreOracle.java)" = 5ed75c442a684d70d92adf752235a7f5f20ba374
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/LogicalTraceStore.java)" = 326fe23760c5a3cf782494d77448cb4508d15188
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/trace-classes" src/main/java/dev/oreslang/runtime/LogicalTraceStore.java formal/LogicalTraceStoreOracle.java
+          timeout 60s java -cp "$RUNNER_TEMP/trace-classes" dev.oreslang.runtime.LogicalTraceStoreOracle | tee "$RUNNER_TEMP/trace.log"
+          grep -Ex 'ATTO_LOGICAL_TRACE_STORE_ORACLE_PASS traces=23328 transitions=116640 observations=[0-9]+' "$RUNNER_TEMP/trace.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
