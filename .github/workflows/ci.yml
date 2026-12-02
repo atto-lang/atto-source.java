@@ -72,7 +72,9 @@ jobs:
       - name: Adversarial receipt-gate selftest (source-free, not a guest pass)
         run: bash scripts/test-replay-video-smoke-runner.sh
       - name: Native AOT receipt-gate selftest (source-free, not a guest pass)
-        run: bash scripts/test-replay-video-aot-runner.sh
+        run: |
+          bash scripts/test-replay-video-aot-runner.sh
+          bash scripts/test-replay-video-aot-diagnostics.sh
       - name: Execute 7-receipt replay guest (actual Java/Graal AttoLang compiler)
         run: bash scripts/run-replay-video-smoke.sh
       - name: Load native stdlib through the modular JVM launcher
