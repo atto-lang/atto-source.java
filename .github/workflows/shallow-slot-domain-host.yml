@@ -1,0 +1,35 @@
+name: Shallow slot domain host contract
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/types/ShallowSlotDomain.java'
+      - 'tests/graph-topology-host/SlotHarness.java'
+      - '.github/workflows/shallow-slot-domain-host.yml'
+permissions:
+  contents: read
+jobs:
+  host-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Execute bounded host ownership contract
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test -z "$(git status --porcelain)"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/slot-domain" src/main/java/dev/oreslang/types/ShallowSlotDomain.java tests/graph-topology-host/SlotHarness.java
+          java -Xss256k -cp "$RUNNER_TEMP/slot-domain" SlotHarness | tee "$RUNNER_TEMP/slot-domain.log"
+          grep -E '^PASS [0-9]+ assertions; 1000 synchronized copy/write races$' "$RUNNER_TEMP/slot-domain.log"
+          git diff --exit-code HEAD --
+          echo 'HOST_COMPONENT_ONLY; GUEST_AND_NATIVE_AOT_NOT_CERTIFIED'
