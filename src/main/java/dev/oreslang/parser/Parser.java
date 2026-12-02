@@ -12149,8 +12149,7 @@ public final class Parser {
     // Candidate recursive-product-v1: token-local Record dispatch. Do not use
     // expression assignment or expected types to classify a field.
     private boolean startsParenthesizedRecordItem() {
-        return ((check(IDENT) || check(STRING)) && checkNext(EQUAL))
-                || (check(IDENT) && checkNext(COLON))
+        return ((check(IDENT) || check(STRING)) && (checkNext(EQUAL) || checkNext(COLON)))
                 || (check(COLON) && checkNext(IDENT));
     }
 
@@ -12165,8 +12164,8 @@ public final class Parser {
             Token.Type t = tokens.get(i).type();
             if (depth == 0 && start) {
                 Token.Type next = i + 1 < tokens.size() ? tokens.get(i + 1).type() : EOF;
-                if ((t == IDENT && (next == EQUAL || next == COLON))
-                        || (t == STRING && next == EQUAL) || (t == COLON && next == IDENT))
+                if (((t == IDENT || t == STRING) && (next == EQUAL || next == COLON))
+                        || (t == COLON && next == IDENT))
                     return true;
                 start = false;
             }
@@ -12264,8 +12263,12 @@ public final class Parser {
             } else {
                 advance();
                 name = label.type() == STRING ? checkedQuotedRecordLabel(label) : label.lexeme();
-                if (label.type() == STRING) consume(EQUAL, "expected '=' after quoted Record field name");
-                else if (!match(EQUAL, COLON, COLON_ASSIGN)) throw error(peek(), "expected '=', ':' or ':=' after Record field name");
+                if (label.type() == STRING) {
+                    if (!match(EQUAL, COLON))
+                        throw error(peek(), "expected '=' or ':' after quoted Record field name");
+                } else if (!match(EQUAL, COLON, COLON_ASSIGN)) {
+                    throw error(peek(), "expected '=', ':' or ':=' after Record field name");
+                }
                 value = parseRecordFieldValue();
             }
             if (!names.add(name))
