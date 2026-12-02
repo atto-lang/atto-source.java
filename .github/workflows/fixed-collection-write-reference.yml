@@ -1,0 +1,52 @@
+name: Fixed collection indexed write reference and compiler regression
+on:
+  pull_request:
+    paths:
+      - 'formal/FixedCollectionWriteReference.smt2'
+      - '.github/workflows/fixed-collection-write-reference.yml'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/test/java/dev/oreslang/FixedCollectionWriteSafetyTest.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact model and fixed collection JUnit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/FixedCollectionWriteReference.smt2)" = f14322aa5d703921bafdaedeb9435279ecdb4ae8
+          test "$(git hash-object src/test/java/dev/oreslang/FixedCollectionWriteSafetyTest.java)" = 0944dfe3627eef158eda4af7ee8a6c3f5c0e1b4d
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/FixedCollectionWriteReference.smt2 | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          mvn -B -ntp -P!native-thread-unix -Dtest=FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root=ET.parse('target/surefire-reports/TEST-dev.oreslang.FixedCollectionWriteSafetyTest.xml').getroot()
+          assert root.get('tests')=='2'
+          assert all(root.get(k)=='0' for k in ('errors','failures','skipped'))
+          print('FIXED_COLLECTION_WRITE_JUNIT_PASS tests=2 failures=0 skips=0')
+          PY
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'FIXED_COLLECTION_REFERENCE_PASS unsat=5 sat=4 bound=4'
