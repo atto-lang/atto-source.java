@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/VrtlDspBounds*'
+      - 'formal/VrtlDspStages*'
       - 'tests/vrtl-dsp-v2/moving_average_const_set.atto'
       - '.github/workflows/vrtl-dsp-bounds-smt.yml'
 permissions:
@@ -38,3 +39,11 @@ jobs:
           cat "$RUNNER_TEMP/dsp-smt.txt"
           diff -u formal/VrtlDspBounds.expected.txt "$RUNNER_TEMP/dsp-smt.txt"
           echo 'DSP_REFERENCE_SMT_EXECUTED invariants=7 controls=2'
+      - name: Require concrete sixteen-stage reference proof
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspStages.smt2)" = 665820a1408bbe45a4006f47cbd906dd257025d9
+          timeout 30s z3 -smt2 formal/VrtlDspStages.smt2 > "$RUNNER_TEMP/dsp-stages.txt"
+          cat "$RUNNER_TEMP/dsp-stages.txt"
+          diff -u formal/VrtlDspStages.expected.txt "$RUNNER_TEMP/dsp-stages.txt"
+          echo 'DSP_STAGE_SMT_EXECUTED invariants=16 controls=2'
