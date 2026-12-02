@@ -1545,12 +1545,12 @@ public final class OwnershipChecker {
                 // never as proof that the source value is copyable.
                 elementTypes.add(element);
                 if (arm.operation() == Ast.ChannelOperation.WRITE) {
-                    // Blocking/immediate select can conditionally move only the winning
-                    // send. Nonblocking select returns before settlement, so its
-                    // registration must own every candidate write payload immediately.
-                    ValueInfo payload = checkExpr(
-                            arm.value(),
-                            scope,
+                    // Legacy candidate evaluation is not a selected-only
+                    // ownership reservation. Until the runtime supports that
+                    // distinction, do not move a live outer owner while arming
+                    // a write, even through an explicit take or nested call.
+                    ValueInfo payload = checkSelectWriteWithoutOuterMove(
+                            arm.value(), scope,
                             selected.mode() == Ast.WaitMode.NONBLOCKING);
                     if (containsMutexGuardType(payload.type)) {
                         throw error(E_ACTOR_LOAN_ESCAPE, "writech cannot transport MutexGuard");
@@ -1581,10 +1581,11 @@ public final class OwnershipChecker {
                     hasDefault = true;
                 } else if (arm.operation() == Ast.ChannelOperation.WRITE
                         && selected.mode() != Ast.WaitMode.NONBLOCKING) {
-                    // Only the winning blocking/immediate arm commits the send.
-                    // Join possible exits so outer values become maybe-moved
-                    // (represented conservatively as moved) after selection.
-                    ValueInfo outgoing = checkExpr(arm.value(), armScope, true);
+                    // A second static check models the winning branch.
+                    // Reject legacy implicit ownership transfer until a
+                    // selected-only preparation/commit witness is available.
+                    ValueInfo outgoing = checkSelectWriteWithoutOuterMove(
+                            arm.value(), armScope, true);
                     if (containsMutexGuardType(outgoing.type)) {
                         throw error(E_ACTOR_LOAN_ESCAPE, "writech cannot transport MutexGuard");
                     }
@@ -1895,6 +1896,35 @@ public final class OwnershipChecker {
                     : computedIndexConstant(binding.initializer(), scope);
         }
         scope.define(binding.name(), state);
+    }
+
+    /**
+     * Conservative migration gate for static select write payloads.
+     * The existing move observer sees moves even in branch-local CFG paths
+     * whose state is restored during analysis. Do not use the final moved
+     * bit alone as evidence that arming a candidate was non-consuming.
+     * This does not prove effect purity, dynamic select or runtime settlement.
+     */
+    private ValueInfo checkSelectWriteWithoutOuterMove(
+            Ast.Expr expression, Scope scope, boolean consuming) {
+        Map<VarState, StateSnapshot> entry = stateSnapshot(scope);
+        Set<VarState> observed = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        tryMoveObservers.add(observed);
+        ValueInfo result;
+        try {
+            result = checkExpr(expression, scope, consuming);
+        } finally {
+            tryMoveObservers.removeLast();
+        }
+        if (observed.stream().anyMatch(entry::containsKey)) {
+            throw error(E_MOVE_UNPROVEN,
+                    "select write requires a selected-only ownership reservation; "
+                            + "outer owner moves are not supported in this profile");
+        }
+        if (isBorrowValue(result) || containsBorrowType(result.type)) {
+            throw error(E_ACTOR_LOAN_ESCAPE, "select write cannot transport a borrowed payload");
+        }
+        return result;
     }
 
     private ValueInfo checkExpr(Ast.Expr expr, Scope scope, boolean consuming) {
@@ -2780,6 +2810,23 @@ public final class OwnershipChecker {
                 // Blocking/async channel writes transfer the payload to the
                 // operation; their completion, failure and cancellation have
                 // separate lifecycle contracts.
+                // Standalone channel writes are not an implicit take of a
+                // named unique owner. Keep the existing explicit ownership
+                // expression checker (take/copy/share) and legacy temporary
+                // rules; the general checked-send IR and select reservations
+                // require a separate integration.
+                Ast.Expr payloadPlace = channelOp.value();
+                while (payloadPlace instanceof Ast.CastExpr cast) {
+                    payloadPlace = cast.value();
+                }
+                if (payloadPlace instanceof Ast.NameExpr name) {
+                    VarState source = scope.lookup(name.name());
+                    if (source != null && source.kind == ValueKind.MOVE_ONLY) {
+                        requireUsable(source, name.name(), false);
+                        throw error(E_MOVE_UNPROVEN,
+                                "named move-only channel payload requires an explicit ownership action (take!, copy!, copy!!, or share!)");
+                    }
+                }
                 ValueInfo payload = checkExpr(channelOp.value(), scope, true);
                 if (containsMutexGuardType(payload.type)) {
                     throw error(E_ACTOR_LOAN_ESCAPE, "writech cannot transport MutexGuard");
