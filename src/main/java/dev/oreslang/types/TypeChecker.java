@@ -13000,6 +13000,15 @@ public final class TypeChecker {
         if (expr instanceof Ast.CallExpr memberCall && checkedFreshMethodWidths.containsKey(memberCall)) {
             return checkedFreshMethodWidths.get(memberCall);
         }
+        if (expr instanceof Ast.CallExpr call && !call.typeArgumentsPresent()
+                && call.arguments().size() == 2) {
+            String intrinsic = integerIntrinsicName(call, env);
+            if (("rem".equals(intrinsic) || "mod".equals(intrinsic))
+                    && "int".equals(strictNumericSource(call.arguments().get(0), env))
+                    && "int".equals(strictNumericSource(call.arguments().get(1), env))) {
+                return "int";
+            }
+        }
         if (expr instanceof Ast.CallExpr call && call.callee() instanceof Ast.NameExpr fn) {
             // An in-scope callable binding shadows any same-named module function.
             // Never assign its erased result the global function's scalar width.
