@@ -51,3 +51,13 @@ printf 'return 42; }\n' >> "$work/matrix.atto"
 test "$count" = 108
 run_guest matrix
 echo "VRTL_JVM_DSP profile=$profile independent_cases=$count"
+
+if [[ "$profile" = canonical ]]; then
+  # Complete shared DSP inventory; guest success requires exact loop counts.
+  test "$(git hash-object tests/vrtl-dsp-v2/complete_main.atto)" = "112a45fd94235f5bb98481e3259ed1320d777981"
+  cat tests/vrtl-dsp-v2/moving_average_const_set.atto > "$work/complete-counts.atto"
+  printf '\n' >> "$work/complete-counts.atto"
+  cat tests/vrtl-dsp-v2/complete_main.atto >> "$work/complete-counts.atto"
+  run_guest complete-counts
+  echo 'DSP_COMPLETE_COUNT_BOUNDARIES|classes=32769|counts=65536|cases=524288'
+fi
