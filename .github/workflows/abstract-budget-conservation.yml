@@ -1,0 +1,37 @@
+name: Abstract budget conservation reference
+on:
+  pull_request:
+    paths:
+      - 'formal/untrusted-task-budget-model.mjs'
+      - 'formal/AbstractBudgetConservation.smt2'
+      - '.github/workflows/abstract-budget-conservation.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object formal/untrusted-task-budget-model.mjs)" = 51d4de18b7cd6d2e632436baa1e097286a276678
+          test "$(git hash-object formal/AbstractBudgetConservation.smt2)" = a4deca477ec7de26095f4ffbe17052842ac4b173
+          timeout 30s node formal/untrusted-task-budget-model.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(timeout 30s z3 -smt2 formal/AbstractBudgetConservation.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat)"
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
