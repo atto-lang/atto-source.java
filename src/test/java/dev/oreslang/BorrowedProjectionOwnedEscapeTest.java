@@ -96,4 +96,16 @@ final class BorrowedProjectionOwnedEscapeTest {
         reject("define class Numbers as pub val Array<int> values; end "
                 + "fnc bad(borrow Numbers input): Array<int> { return input.values; }");
     }
+    @Test void borrowedListProjectionCannotBecomeOwnedBinding() {
+        reject("define class TestItems as pub val List<Leaf> items; end "
+                + "fnc invalid(borrow TestItems input): int { "
+                + "val List<Leaf> alias = input.items; return 0; }");
+    }
+    @Test void borrowedListCanBeObservedWithoutCreatingOwnedAlias() {
+        assertDoesNotThrow(() -> OwnershipChecker.check(Parser.parse(TYPES
+                + "define class TestItems as pub val List<Leaf> items; end "
+                + "fnc valid(borrow TestItems input): int { "
+                + "let int sum = 0; for const item of input.items do "
+                + "sum = sum + item.number; done return sum; }")));
+    }
 }
