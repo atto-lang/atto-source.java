@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/ReplayWindowMachineBounds.smt2'
+      - 'formal/ReplayOffsetI32.smt2'
       - '.github/workflows/replay-machine-bounds-smt.yml'
       - 'stdlib/replay_stream.atto'
 permissions:
@@ -32,4 +33,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends z3
           timeout 55s z3 -smt2 formal/ReplayWindowMachineBounds.smt2 | tee "$RUNNER_TEMP/replay-machine.actual"
           diff -u <(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat) "$RUNNER_TEMP/replay-machine.actual"
+          test "$(git hash-object formal/ReplayOffsetI32.smt2)" = 53abe4c2e98972b2c1dec9535213222a1ea39da8
+          timeout 130s z3 -smt2 formal/ReplayOffsetI32.smt2 | tee "$RUNNER_TEMP/replay-offset.actual"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat) "$RUNNER_TEMP/replay-offset.actual"
           git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
