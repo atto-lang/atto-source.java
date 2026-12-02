@@ -31,7 +31,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object stdlib/replay_stream.atto)" = 'd223d1ac27c0684214173a8d87429f5aae5484ec'
-          test "$(git hash-object examples/native-replay-stream-contract.atto)" = '79af2d6344f004a496656c769782fa76b032c1a3'
+          test "$(git hash-object examples/native-replay-stream-contract.atto)" = '6dad3f021a681379ebab8735a705cff28273a9da'
           test "$(git hash-object scripts/run-replay-contract-smoke.sh)" = 'a83d89aab4e6177b188f6dbfb13c5cf51292367c'
           test "$(git hash-object formal/ReplayAckOrder.smt2)" = '65e65999bb4509a694942c3fa8371f02d0caec2f'
           sudo apt-get update -qq
