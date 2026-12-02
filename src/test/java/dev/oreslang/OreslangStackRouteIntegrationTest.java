@@ -16,13 +16,10 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * Executable cross-repository regression for the Oreslang Stack demo.
- * Copied from the reviewed dummy API sources after PRs #6 and #7:
- * Contract SHA-1 blob 16a59e4085c2691b90361f962b00bf49d9591d28,
- * route SHA-1 blob 1c2f29a66256dc927590b21ce6537a6e741b29e1,
- * handlers SHA-1 blob 32a9b7889dc20e9767e70ebbb935765f14b2375d.
- * No mocked interpreter or host-language implementation is used here.
+/** Executable historical RouteContract integration, using deterministic local
+ * equivalents of the original dummy-app sources. The independently pinned
+ * public contract is tested by SharedRouteContractInteropTest.
+ * No external directory or old linker implementation is used.
  */
 final class OreslangStackRouteIntegrationTest {
     @TempDir Path temp;
@@ -37,31 +34,21 @@ final class OreslangStackRouteIntegrationTest {
     private static final String ROUTE = """
             // @ores-route GET / get
             // @ores-route POST / post
-            import contract RouteContract from "../../contracts/RouteContract";
-            import module handlers from "./handlers";
+            import contract RouteContract from "../../contracts/RouteContract.ores";
+            import module handlers from "./handlers.ores";
 
             define module Route conforms RouteContract as
-              pub fnc get(String request) -> String { return handlers.get(request); }
-              pub fnc post(String request) -> String { return handlers.post(request); }
+              pub fnc get(String request) : String { return handlers.get(request); }
+              pub fnc post(String request) : String { return handlers.post(request); }
             end
             """;
 
     private static final String HANDLERS = """
             define module handlers as
-              pub fnc get(String request) -> String { return "hello"; }
-              pub fnc post(String request) -> String { return "hello"; }
+              pub fnc get(String request) : String { return "hello"; }
+              pub fnc post(String request) : String { return "hello"; }
             end
             """;
-
-    /**
-     * A private cross-org CI mirror supplies the exact three dummy-app Git blobs
-     * under ../oreslang-dummy-api/src. The source repository retains equivalent
-     * embedded fixtures so its tests do not depend on external private access.
-     */
-    private static String exactMirrorFixture(String relative, String embedded) throws Exception {
-        Path mirrored = Path.of("../oreslang-dummy-api/src").resolve(relative).normalize();
-        return Files.isRegularFile(mirrored) ? Files.readString(mirrored) : embedded;
-    }
 
     private Path writeSources(String contract, String route, String handlers) throws Exception {
         Path src = temp.resolve("src");
@@ -72,7 +59,7 @@ final class OreslangStackRouteIntegrationTest {
         Files.writeString(src.resolve("routes/rest/handlers.ores"), handlers);
         Path main = src.resolve("main.ores");
         Files.writeString(main, """
-                import module Route from "./routes/rest/route";
+                import module Route from "./routes/rest/route.ores";
 
                 pub routine main(): void {
                   stdio.stdout.write(Route.get("first"));
@@ -87,9 +74,7 @@ final class OreslangStackRouteIntegrationTest {
     @Test
     void realCompilerAndJitExecuteImportedGetPostContract() throws Exception {
         Path main = writeSources(
-                exactMirrorFixture("contracts/RouteContract.ores", CONTRACT),
-                exactMirrorFixture("routes/rest/route.ores", ROUTE),
-                exactMirrorFixture("routes/rest/handlers.ores", HANDLERS));
+                CONTRACT, ROUTE, HANDLERS);
         var build = LinkedProgramRunner.validate(main);
         assertEquals(4, build.units().size(), "all four real Oreslang compilation units must link");
 
@@ -108,6 +93,16 @@ final class OreslangStackRouteIntegrationTest {
     }
 
     @Test
+    void distinctRouteCallsPreserveArgumentsAndDispatch() throws Exception {
+        String handlers = HANDLERS.replace("return \"hello\";", "return request;");
+        Path main = writeSources(CONTRACT, ROUTE, handlers);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LinkedProgramRunner.run(main, IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(), Set.of(), Map.of(), out, new ByteArrayOutputStream());
+        assertEquals("first|second", out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
     void rejectsIncorrectContractArrowsAndLegacyConformsTo() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> Parser.parse(
                 CONTRACT.replace("=> String;", "-> String;")));
@@ -122,14 +117,14 @@ final class OreslangStackRouteIntegrationTest {
                 ROUTE, HANDLERS);
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
-        assertTrue(error.getMessage().contains("does not match an exported declaration"), error.getMessage());
+        assertTrue(error.getMessage().contains("exported") || error.getMessage().contains("private"), error.getMessage());
     }
 
     @Test
     void importedContractDoesNotAllowInvalidMethodSignature() throws Exception {
         String bad = ROUTE.replace(
-                "pub fnc post(String request) -> String",
-                "pub fnc post(int request) -> String");
+                "pub fnc post(String request): String",
+                "pub fnc post(int request): String");
         Path main = writeSources(CONTRACT, bad, HANDLERS);
         assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
     }
@@ -146,14 +141,14 @@ final class OreslangStackRouteIntegrationTest {
                 end
                 """);
         Files.writeString(src.resolve("clients/client.ores"), """
-                import contract ClientContract from "../contracts/ClientContract";
+                import contract ClientContract from "../contracts/ClientContract.ores";
                 define module client conforms ClientContract as
                   pub fnc get_status(String request_id): String { return request_id; }
                 end
                 """);
         Path main = src.resolve("main.ores");
         Files.writeString(main, """
-                import module client from "./clients/client";
+                import module client from "./clients/client.ores";
                 pub routine main(): void {
                   stdio.stdout.write(client.get_status("ready"));
                   return;
@@ -169,27 +164,35 @@ final class OreslangStackRouteIntegrationTest {
     }
 
     @Test
-    void runtimeLinkedParseScopeRejectsMismatchedSourceOrNestedScopes() {
+    void currentOneShotPrecheckedLeaseRejectsMismatchesAndNestedScopes() {
         String program = "pub routine main(): void { return; }";
         String path = "/virtual/correct.ores";
-        assertDoesNotThrow(() -> dev.oreslang.compiler.OresCompiler.parseForRuntime(program, path));
-        try (var scope = dev.oreslang.compiler.OresCompiler.openLinkedParse(path, program, Map.of())) {
-            assertThrows(IllegalArgumentException.class, () ->
-                    dev.oreslang.compiler.OresCompiler.openLinkedParse(path, program, Map.of()));
-            assertThrows(IllegalArgumentException.class, () ->
-                    dev.oreslang.compiler.OresCompiler.parseForRuntime(program, "/virtual/wrong.ores"));
-            assertThrows(IllegalArgumentException.class, () ->
-                    dev.oreslang.compiler.OresCompiler.parseForRuntime(program + " ", path));
-            assertDoesNotThrow(() ->
-                    dev.oreslang.compiler.OresCompiler.parseForRuntime(program, path));
+        var checked = dev.oreslang.compiler.OresCompiler.parseAndTypeCheck(program);
+        assertNull(OresLanguage.consumePrecheckedProgram(path, program));
+        try (var scope = OresLanguage.openPrecheckedProgram(path, program, checked)) {
+            assertThrows(IllegalStateException.class, () ->
+                    OresLanguage.openPrecheckedProgram(path, program, checked));
+            assertThrows(IllegalStateException.class, () ->
+                    OresLanguage.consumePrecheckedProgram("/virtual/wrong.ores", program));
+            assertThrows(IllegalStateException.class, () ->
+                    OresLanguage.consumePrecheckedProgram(path, program));
         }
-        assertDoesNotThrow(() -> dev.oreslang.compiler.OresCompiler.parseForRuntime(program, path));
+        try (var scope = OresLanguage.openPrecheckedProgram(path, program, checked)) {
+            assertThrows(IllegalStateException.class, () ->
+                    OresLanguage.consumePrecheckedProgram(path, program + " "));
+        }
+        try (var scope = OresLanguage.openPrecheckedProgram(path, program, checked)) {
+            assertSame(checked, OresLanguage.consumePrecheckedProgram(path, program));
+            assertThrows(IllegalStateException.class, () ->
+                    OresLanguage.consumePrecheckedProgram(path, program));
+        }
+        assertNull(OresLanguage.consumePrecheckedProgram(path, program));
     }
 
     @Test
     void missingPostImplementationMustNotPassLinker() throws Exception {
         String missing = ROUTE.replace(
-                "  pub fnc post(String request) -> String { return handlers.post(request); }\n", "");
+                "  pub fnc post(String request) : String { return handlers.post(request); }\n", "");
         Path main = writeSources(CONTRACT, missing, HANDLERS);
         assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
     }

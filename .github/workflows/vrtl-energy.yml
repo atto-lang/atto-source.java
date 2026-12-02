@@ -1,0 +1,37 @@
+name: Exact Atto energy and subtraction JVM guest
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-energy/**'
+      - 'scripts/test_vrtl_energy_jvm.sh'
+      - '.github/workflows/vrtl-energy.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/vrtl-energy/energy.atto)" = "79cf36b7d21e6268851ecf2ae81e60ab0db50e42"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Build real guest launcher
+        run: |
+          mvn -B -ntp -DskipTests package
+          mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=target/conformance-classpath.txt
+      - name: Execute real energy and subtraction guests
+        run: bash scripts/test_vrtl_energy_jvm.sh

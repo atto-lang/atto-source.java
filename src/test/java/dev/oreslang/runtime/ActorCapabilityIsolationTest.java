@@ -15,6 +15,126 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ActorCapabilityIsolationTest {
 
     @Test
+    void processExitAuthorityIsDeniedForEveryActorKindEvenWhenParentIsPrivileged() {
+        for (String declaration : new String[] {
+                "define actor Worker as",
+                "define isoactor Worker as",
+                "define untrusted actor Worker as"
+        }) {
+            Ast.Program program = Parser.parse(declaration + """
+                      receive(ActorMail<String> mail): void {
+                        std.process.exit(0);
+                        self.end();
+                        return;
+                      }
+                    end
+                    """);
+            SecurityException denied = assertThrows(SecurityException.class,
+                    () -> CapabilityChecker.check(program, IsolatePolicy.developer()),
+                    declaration + " must never inherit root process-exit authority");
+            assertTrue(denied.getMessage().contains("PROCESS_EXIT"), denied.getMessage());
+        }
+    }
+
+    @Test
+    void sharedActorCannotLaunderProcessExitThroughAnOrdinaryHelper() {
+        Ast.Program program = Parser.parse("""
+                fnc attemptExit(): void {
+                    std.process.exit(0);
+                    return;
+                }
+                define actor Worker as
+                    receive(ActorMail<String> mail): void {
+                        attemptExit();
+                        self.end();
+                        return;
+                    }
+                end
+                """);
+        SecurityException denied = assertThrows(SecurityException.class,
+                () -> CapabilityChecker.check(program, IsolatePolicy.developer()));
+        assertTrue(denied.getMessage().contains("PROCESS_EXIT"), denied.getMessage());
+    }
+
+    @Test
+    void namedCallOperandsRetainCapabilityChecks() {
+        Ast.Program allowed = Parser.parse("""
+                fnc identity(int n): int { return n; }
+                pub fnc main(): int { return identity(n: 42); }
+                """);
+        assertDoesNotThrow(() -> CapabilityChecker.check(allowed, IsolatePolicy.developer()));
+        Ast.Program denied = Parser.parse("""
+                fnc sink(int n): void { return; }
+                define actor Worker as
+                  receive(ActorMail<String> mail): void {
+                    sink(n: std.process.exit(0));
+                    return;
+                  }
+                end
+                """);
+        SecurityException failure = assertThrows(SecurityException.class,
+                () -> CapabilityChecker.check(denied, IsolatePolicy.developer()));
+        assertTrue(failure.getMessage().contains("PROCESS_EXIT"), failure.getMessage());
+    }
+
+    @Test
+    void trapChecksOperandUnderUnchangedCapabilityPolicy() {
+        for (String spelling : new String[] {"trap", "trap!"}) {
+            Ast.Program permitted = Parser.parse("""
+                    fnc identity(int n): int { return n; }
+                    pub fnc main(): int {
+                        val result = %s identity(42);
+                        return 42;
+                    }
+                    """.formatted(spelling));
+            assertDoesNotThrow(() -> CapabilityChecker.check(permitted, IsolatePolicy.developer()));
+            Ast.Program denied = Parser.parse("""
+                    define actor Worker as
+                      receive(ActorMail<String> mail): void {
+                        val result = %s std.process.exit(0);
+                        return;
+                      }
+                    end
+                    """.formatted(spelling));
+            SecurityException error = assertThrows(SecurityException.class,
+                    () -> CapabilityChecker.check(denied, IsolatePolicy.developer()));
+            assertTrue(error.getMessage().contains("PROCESS_EXIT"), error.getMessage());
+        }
+    }
+
+    @Test
+    void typeTestChecksValueAndTargetUnderUnchangedPolicy() {
+        Ast.Program permitted = Parser.parse("""
+                pub fnc main(): int {
+                    if 42 is type int then return 42; fi
+                    return 0;
+                }
+                """);
+        assertDoesNotThrow(() -> CapabilityChecker.check(permitted, IsolatePolicy.developer()));
+        Ast.Program denied = Parser.parse("""
+                isoactor PrivateWorker {
+                    pub fnc run(int value): void {
+                        if value is type SharedMutex<int> then return; fi
+                        return;
+                    }
+                }
+                """);
+        SecurityException error = assertThrows(SecurityException.class,
+                () -> CapabilityChecker.check(denied, IsolatePolicy.developer()));
+        assertTrue(error.getMessage().contains("SHARED_MEMORY"), error.getMessage());
+    }
+
+    @Test
+    void standaloneRootRetainsExplicitProcessExitCapability() {
+        Ast.Program program = Parser.parse("""
+                pub routine main(): void {
+                    std.process.exit(7);
+                }
+                """);
+        assertDoesNotThrow(() -> CapabilityChecker.check(program, IsolatePolicy.developer()));
+    }
+
+    @Test
     void privateActorStaticallyDeniesReadonlySharingEvenUnderDeveloperPolicy() {
         Ast.Program program = Parser.parse("""
                 isoactor PrivateWorker {
