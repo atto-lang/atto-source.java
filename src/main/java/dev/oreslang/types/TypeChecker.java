@@ -12962,6 +12962,38 @@ public final class TypeChecker {
         return strictNumericName(payload) == null ? null : payload;
     }
 
+    private Ast.TypeRef strictNumericChannelArgument(Ast.TypeRef ref) {
+        if (ref == null || ref.isBorrow() || ref.inferArguments()
+                || !ref.name().equals("Channel") || ref.arguments().size() != 1) return null;
+        Ast.TypeRef payload = ref.arguments().getFirst();
+        return payload.isBorrow() || strictNumericName(payload) == null ? null : payload;
+    }
+
+    // Do not silently retag a known numeric Channel<T> through erased generic
+    // assignability. Other producer expressions/aliases remain outside this
+    // narrow proof and must be addressed by a separate generic contract audit.
+    private void requireKnownChannelAssignmentWidth(
+            Ast.TypeRef expectedType, Ast.Expr value, Env env, String where) {
+        Ast.TypeRef expected = strictNumericChannelArgument(expectedType);
+        if (expected == null) return;
+        Ast.TypeRef actual = value instanceof Ast.NameExpr name
+                ? strictNumericChannelArgument(env.lookupStrictSourceType(name.name())) : null;
+        if (actual == null && value instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr member
+                && member.receiver() instanceof Ast.NameExpr factory
+                && factory.name().equals("Channel") && env.lookup("Channel") == null
+                && member.member().equals("new") && call.typeArguments().size() == 1) {
+            actual = call.typeArguments().getFirst();
+        }
+        String width = actual != null && !actual.isBorrow() ? strictNumericName(actual) : null;
+        if (width != null && !width.equals(strictNumericName(expected))) {
+            throw new IllegalArgumentException(
+                    "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES: numeric Channel payload "
+                    + width + " cannot flow to " + strictNumericName(expected)
+                    + " in " + where);
+        }
+    }
+
     private void recordStrictSelectReadWidth(
             Ast.SelectArm arm, Env outer, Env local, Set<String> generics) {
         if (arm.operation() != Ast.ChannelOperation.READ) return;
@@ -13095,6 +13127,7 @@ public final class TypeChecker {
     private void requireStrictNumericSourceAssignment(
             Ast.TypeRef expectedType, Ast.Expr value, Env env, String where) {
         if (!strictAttoEquality) return;
+        requireKnownChannelAssignmentWidth(expectedType, value, env, where);
         String expected = strictNumericName(expectedType);
         if (expected == null) return;
         Long integerLiteral = contextualIntegerLiteral(value);
