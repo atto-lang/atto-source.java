@@ -1,0 +1,27 @@
+name: Borrowed future publication reference only
+on:
+  pull_request:
+    paths:
+      - 'formal/FutureObserverPublicationReference.mjs'
+      - '.github/workflows/future-observer-publication-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact abstract reference and mutation controls
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object formal/FutureObserverPublicationReference.mjs)" = cee20871c8c92073f5fafc53be706df0bb0c6b85
+          node formal/FutureObserverPublicationReference.mjs | tee "$RUNNER_TEMP/model"
+          grep -Fx 'FUTURE_OBSERVER_REFERENCE_ONLY_PASS mutations=2' "$RUNNER_TEMP/model"
+          git diff --exit-code
