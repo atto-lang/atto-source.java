@@ -3,7 +3,6 @@ package dev.oreslang.runtime;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -15,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Host scheduler and actor-runtime tests for actor-bound SourceTask leases.
  * They do not demonstrate compiler-lowered .atto local/return frames.
  */
+// Host-owned instrumentation captures are intentional; never use this factory path in guest lowering.
 final class ActorSourceTaskFrameTest {
     private static void awaitCondition(BooleanSupplier ready) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
@@ -34,7 +34,7 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<ExecutionContext> after = new AtomicReference<>();
             AtomicReference<OresFuture<Integer>> result = new AtomicReference<>();
             AtomicInteger runs = new AtomicInteger();
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) {
                     turn.self().stop();
                     return;
@@ -85,7 +85,7 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<ExecutionContext> first = new AtomicReference<>();
             AtomicReference<ExecutionContext> second = new AtomicReference<>();
             AtomicInteger calls = new AtomicInteger();
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
                 arena.set(ActorRuntime.currentActorFrameArena());
                 result.set(runtime.startActorTask(resume -> {
@@ -124,7 +124,7 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<OresFuture<Integer>> secondResult = new AtomicReference<>();
             AtomicInteger firstCount = new AtomicInteger();
             AtomicInteger secondCount = new AtomicInteger();
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
                 arena.set(ActorRuntime.currentActorFrameArena());
                 firstResult.set(runtime.startActorTask(resume -> {
@@ -170,7 +170,7 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<ActorFrameArena> arena = new AtomicReference<>();
             AtomicReference<OresFuture<Integer>> running = new AtomicReference<>();
             AtomicInteger entered = new AtomicInteger();
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
                 arena.set(ActorRuntime.currentActorFrameArena());
                 running.set(runtime.startActorTask(resume -> {
@@ -190,6 +190,118 @@ final class ActorSourceTaskFrameTest {
             assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
             assertTrue(actor.failure().isEmpty());
         }
+    }
+
+    @Test
+    void lateCancelledTaskCompletionCannotResumeReplacementInSameArena() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(
+                IsolatePolicy.developer(), new ActorRuntime.DispatcherConfig(1, 1, 8))) {
+            OresFuture<Integer> oldGate = new OresFuture<>();
+            OresFuture<Integer> newGate = new OresFuture<>();
+            AtomicReference<ActorFrameArena> arena = new AtomicReference<>();
+            AtomicReference<OresFuture<Integer>> oldResult = new AtomicReference<>();
+            AtomicReference<OresFuture<Integer>> newResult = new AtomicReference<>();
+            AtomicReference<ExecutionContext> oldContext = new AtomicReference<>();
+            AtomicReference<ExecutionContext> newContext = new AtomicReference<>();
+            AtomicInteger oldTurns = new AtomicInteger();
+            AtomicInteger newTurns = new AtomicInteger();
+            AtomicInteger probes = new AtomicInteger();
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
+                if ("stop".equals(message)) { turn.self().stop(); return; }
+                if ("probe".equals(message)) { probes.incrementAndGet(); return; }
+                ActorFrameArena owner = ActorRuntime.currentActorFrameArena();
+                if ("old".equals(message)) {
+                    arena.set(owner);
+                    oldResult.set(runtime.startActorTask(resume -> {
+                        assertEquals(0, oldTurns.getAndIncrement());
+                        oldContext.set(OresScheduler.currentExecutionContext());
+                        return OresScheduler.await(oldGate);
+                    }));
+                } else if ("new".equals(message)) {
+                    assertSame(arena.get(), owner);
+                    newResult.set(runtime.startActorTask(resume -> {
+                        int phase = newTurns.getAndIncrement();
+                        if (phase == 0) {
+                            newContext.set(OresScheduler.currentExecutionContext());
+                            return OresScheduler.await(newGate);
+                        }
+                        assertEquals(1, phase);
+                        assertTrue(newGate.isDone(), "replacement cannot resume from old completion");
+                        assertSame(newContext.get(), OresScheduler.currentExecutionContext());
+                        return OresScheduler.done(42);
+                    }));
+                }
+            });
+            actor.send("old");
+            awaitCondition(() -> oldResult.get() != null && oldContext.get() != null
+                    && arena.get().liveFrames() == 1);
+            assertTrue(oldResult.get().cancel(false));
+            awaitCondition(() -> arena.get().usedBytes() == 0 && arena.get().liveFrames() == 0);
+            actor.send("new");
+            awaitCondition(() -> newResult.get() != null && newContext.get() != null
+                    && arena.get().liveFrames() == 1);
+            assertNotEquals(oldContext.get().id(), newContext.get().id());
+            assertTrue(oldGate.completeFromRuntime(7));
+            actor.send("probe");
+            awaitCondition(() -> probes.get() == 1);
+            assertEquals(1, oldTurns.get());
+            assertEquals(1, newTurns.get());
+            assertFalse(newResult.get().isDone());
+            assertEquals(ActorSourceTaskFrame.FRAME_CHARGE_BYTES, arena.get().usedBytes());
+            assertTrue(newGate.completeFromRuntime(42));
+            assertEquals(42, newResult.get().get(3, TimeUnit.SECONDS));
+            awaitCondition(() -> arena.get().usedBytes() == 0 && arena.get().liveFrames() == 0);
+            assertEquals(1, oldTurns.get());
+            assertEquals(2, newTurns.get());
+            assertFalse(arena.get().isPoisoned());
+            actor.send("stop");
+            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+            assertTrue(actor.failure().isEmpty());
+        }
+    }
+
+    @Test
+    void arenaReusesSingleFrameQuotaWithoutRearmingRetiredExecution() {
+        ExecutionContext origin = ExecutionContext.actor(20, 1, 30, 7, 1, 0, 0);
+        ActorFrameArena arena = new ActorFrameArena(origin.allocationDomain(), 1, 8);
+        ExecutionContext previous = null;
+        ActorFrameArena.FrameRef old = null;
+        for (int i = 0; i < 4; i++) {
+            ExecutionContext current = arena.newActorTaskExecution(20);
+            ActorFrameArena.FrameRef frame = arena.push(current, 8);
+            assertEquals(1, arena.liveFrames());
+            assertEquals(8, arena.usedBytes());
+            assertArrayEquals(new byte[8], arena.read(current, frame, 0, 8));
+            if (previous != null) {
+                assertNotEquals(previous.id(), current.id());
+                final ActorFrameArena.FrameRef stale = old;
+                assertThrows(SecurityException.class,
+                        () -> arena.read(current, stale, 0, 8));
+                arena.cancel(previous); // duplicate old cancellation is inert
+                assertEquals(1, arena.liveFrames());
+                assertEquals(8, arena.usedBytes());
+            }
+            byte[] value = {(byte)(40 + i)};
+            arena.write(current, frame, 0, value);
+            arena.suspend(current, frame);
+            if (i % 2 == 0) {
+                arena.cancel(current);
+                arena.cancel(current);
+            } else {
+                arena.resume(current, frame);
+                assertArrayEquals(value, arena.read(current, frame, 0, 1));
+                arena.pop(current, frame);
+            }
+            assertEquals(0, arena.liveFrames());
+            assertEquals(0, arena.usedBytes());
+            assertFalse(arena.isPoisoned());
+            previous = current;
+            old = frame;
+        }
+        assertEquals(8, arena.peakBytes());
+        arena.retireQuiesced();
+        assertTrue(arena.isRetired());
+        assertThrows(IllegalStateException.class, () -> arena.newActorTaskExecution(20));
     }
 
     @Test
@@ -265,9 +377,10 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<OresFuture<Integer>> result = new AtomicReference<>();
             AtomicInteger turns = new AtomicInteger();
 
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
-                arena.set(ActorRuntime.currentActorFrameArena());
+                ActorFrameArena owner = ActorRuntime.currentActorFrameArena();
+                arena.set(owner);
                 result.set(runtime.startActorTask(resume -> {
                     ActorSourceTaskFrame taskFrame =
                             OresScheduler.currentActorSourceTaskFrame();
@@ -277,6 +390,19 @@ final class ActorSourceTaskFrameTest {
                         chainRef.set(chain);
                         identityBefore.set(OresScheduler.currentExecutionContext());
                         dispatchBefore.set(OresScheduler.currentDispatchId());
+                        int bytesBefore = owner.usedBytes();
+                        int framesBefore = owner.liveFrames();
+                        assertThrows(IllegalArgumentException.class,
+                                () -> chain.pushFrame(100, 7, Integer.MAX_VALUE, Integer.MAX_VALUE));
+                        assertThrows(IllegalArgumentException.class,
+                                () -> chain.pushFrame(100, 7, Integer.MAX_VALUE, 1));
+                        assertThrows(IllegalArgumentException.class,
+                                () -> chain.pushFrame(100, 7, 4096, 1));
+                        assertEquals(bytesBefore, owner.usedBytes());
+                        assertEquals(framesBefore, owner.liveFrames());
+                        assertEquals(0, chain.depth());
+                        assertFalse(owner.isPoisoned(),
+                                "invalid layout must fail before arena mutation");
                         chain.pushFrame(100, 7, 1, 2);
                         chain.writeLocal(0, 41L);
                         chain.setProgramCounter(11);
@@ -358,7 +484,7 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<Long> firstDispatch = new AtomicReference<>();
             AtomicReference<Long> secondDispatch = new AtomicReference<>();
 
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
                 ActorFrameArena owner = ActorRuntime.currentActorFrameArena();
                 arena.set(owner);
@@ -446,7 +572,7 @@ final class ActorSourceTaskFrameTest {
             AtomicReference<OresFuture<Integer>> result = new AtomicReference<>();
             AtomicInteger turns = new AtomicInteger();
 
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
                 arena.set(ActorRuntime.currentActorFrameArena());
                 result.set(runtime.startActorTask(resume -> {
@@ -523,7 +649,7 @@ final class ActorSourceTaskFrameTest {
                             ActorScalarCallMachine.Instruction.of(ActorScalarCallMachine.Op.TRAP)))
             ));
 
-            var actor = runtime.<String>spawnShared(factory -> (message, turn) -> {
+            var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
                 arena.set(ActorRuntime.currentActorFrameArena());
                 result.set(runtime.startActorTask(resume -> {
@@ -560,6 +686,12 @@ final class ActorSourceTaskFrameTest {
             assertEquals(109, result.get().get(3, TimeUnit.SECONDS));
             assertSame(firstIdentity.get(), secondIdentity.get(),
                     "the dispatcher reuses the SourceTask logical identity");
+            awaitCondition(() -> owner.get().retired()
+                    && arena.get().usedBytes() == 0 && arena.get().liveFrames() == 0);
+            assertTrue(owner.get().retired(),
+                    "normal completion retires the single continuation owner");
+            assertFalse(owner.get().suspended(),
+                    "retired continuation must not retain suspended state");
             assertEquals(0, arena.get().usedBytes());
             assertEquals(0, arena.get().liveFrames());
             assertTrue(actor.isAlive());
