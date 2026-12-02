@@ -27,8 +27,11 @@ jobs:
           java -version
           javac -version
           git hash-object src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdRoundTripTest.java
-          javac -encoding UTF-8 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdRoundTripTest.java src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdSelfTest.java
+          javac -encoding UTF-8 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdRoundTripTest.java src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdSelfTest.java src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdNamespaceTest.java
           java -Xss256k -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.IncrementalDeclarationIdSelfTest
           java -Xss256k -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.IncrementalDeclarationIdRoundTripTest | tee "$RUNNER_TEMP/receipt.txt"
           grep -Fx 'DECL_ID_CORPUS cases=8064 sha256=e737befd36c8ef8cea22aea08ec86b5a6c3818729a3e426c833a2342e021b92f' "$RUNNER_TEMP/receipt.txt"
           grep -Fx 'DECL_ID_BOUNDARIES positive=4 negative=4 snapshot=1' "$RUNNER_TEMP/receipt.txt"
+          java -Xss256k -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.IncrementalDeclarationIdNamespaceTest | tee "$RUNNER_TEMP/namespace.txt"
+          grep -Fx 'DECL_ID_NAMESPACE accepted=9313 rejected=50780 sha256=a677f56d4fc8a7a4022ee6bb2a349e39c46e45b0147f1a21421d32481cf54520' "$RUNNER_TEMP/namespace.txt"
+          git diff --exit-code
