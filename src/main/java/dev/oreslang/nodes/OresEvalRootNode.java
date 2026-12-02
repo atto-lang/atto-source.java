@@ -14887,8 +14887,18 @@ public final class OresEvalRootNode extends RootNode {
     @FunctionalInterface private interface Invokable { Object call(List<Object> arguments); }
     private interface TailInvokable extends Invokable { }
 
-    private record DeclaredFunctionValue(Evaluator owner, Ast.FunctionDecl declaration)
-            implements TailInvokable {
+    private static final class DeclaredFunctionValue implements TailInvokable {
+        private final Evaluator owner;
+        private final Ast.FunctionDecl declaration;
+
+        private DeclaredFunctionValue(Evaluator owner, Ast.FunctionDecl declaration) {
+            this.owner = owner;
+            this.declaration = declaration;
+        }
+
+        Evaluator owner() { return owner; }
+        Ast.FunctionDecl declaration() { return declaration; }
+
         @Override public Object call(List<Object> arguments) {
             return owner.callFunctionRaw(declaration, arguments);
         }
