@@ -58,30 +58,30 @@ final class CanonicalMatchJoinCurrentMainTest {
     }
 
     @Test
-    void terminalVoidDoMatchExitsAreAllocationFreeAtAstLevel() throws Exception {
+    void terminalVoidDoMatchExitsReturnFromVoidCallable() throws Exception {
         for (String exit : new String[] {"return;", "return void;", "^ void;"}) {
             String source = """
-                    fnc choose(bool flag): int {
+                    fnc choose(bool flag): void {
                         do match flag over
                             on true -> { defer stdio.stdout.write("D"); %s }
                             on false -> { stdio.stdout.write("F"); }
                         end
-                        return 9;
+                        stdio.stdout.write("J");
                     }
                     pub routine main(): void {
-                        stdio.stdout.write(choose(true));
-                        stdio.stdout.write(choose(false));
+                        choose(true);
+                        choose(false);
                     }
                     """.formatted(exit);
-            assertEquals("D9F9", run(source, false));
+            assertEquals("DFJ", run(source, false));
+            assertEquals("DFJ", run(source, true));
         }
     }
 
     @Test
-    void valueAndNestedEarlyReturnsCannotEscapeProceduralMatch() {
-        for (String arm : new String[] {"return 9;", "return; stdio.stdout.write(1);",
-                "do if true then return; fi"}) {
-            assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto("""
+    void invalidCallableReturnsAreRejectedByChecker() {
+        for (String arm : new String[] {"return true;", "return;", "^ void;"}) {
+            assertThrows(IllegalArgumentException.class, () -> check("""
                     fnc choose(bool flag): int {
                         do match flag over
                             on true -> { %s }
