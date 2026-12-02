@@ -4549,16 +4549,24 @@ public final class Parser {
     // A pipe after a name-first type may be a union separator or the
     // parameter-list terminator. The latter is followed by the slim arrow.
     // Preserve unrestricted unions in ordinary (...) parameter declarations.
+    private boolean isPipeParameterTerminator(int pipeIndex) {
+        if (pipeIndex + 1 >= tokens.size() || tokens.get(pipeIndex).type() != PIPE) return false;
+        return switch (tokens.get(pipeIndex + 1).type()) {
+            case ARROW, COLON, FAT_ARROW -> true;
+            default -> false;
+        };
+    }
+
     private Ast.TypeRef parsePipeParameterType() {
         Ast.TypeRef first = parsePostfixTypeAtom();
-        if (!check(PIPE) || checkNext(ARROW)) return first;
+        if (!check(PIPE) || isPipeParameterTerminator(current)) return first;
 
         List<Ast.TypeRef> options = new ArrayList<>();
         options.add(first);
         do {
             consume(PIPE, "expected '|' between union parameter types");
             options.add(parsePostfixTypeAtom());
-        } while (check(PIPE) && !checkNext(ARROW));
+        } while (check(PIPE) && !isPipeParameterTerminator(current));
         return Ast.TypeRef.union(options);
     }
 
@@ -11423,7 +11431,7 @@ public final class Parser {
                     String name = consume(IDENT, "expected borrowed lambda parameter name").lexeme();
                     params.add(new Ast.Param(
                             Ast.TypeRef.borrowed(Ast.TypeRef.inferred(), true), name, false, false));
-                } else if (check(IDENT) && (checkNext(COMMA) || checkNext(PIPE))) {
+                } else if (check(IDENT) && (checkNext(COMMA) || isPipeParameterTerminator(current + 1))) {
                     String name = advance().lexeme();
                     if (name.equals("_")) name = "_$" + params.size(); // each `_` discards one argument
                     params.add(new Ast.Param(Ast.TypeRef.inferred(), name, false, false));

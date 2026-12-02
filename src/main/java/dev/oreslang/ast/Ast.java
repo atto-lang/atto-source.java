@@ -2916,10 +2916,6 @@ public final class Ast {
                 throw new IllegalArgumentException(
                         "lambda requires exactly one expression body or block body");
             }
-            if (declaredReturnType != null && blockBody == null) {
-                throw new IllegalArgumentException(
-                        "explicit lambda return types require a braced block body");
-            }
         }
         public LambdaExpr(List<Param> parameters, Expr expressionBody, List<Stmt> blockBody,
                           boolean nonLexical) {
