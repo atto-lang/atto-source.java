@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/VirtualActorActivationRegistry.java'
       - 'src/test/java/dev/oreslang/runtime/VirtualActorRegisteredSlotRegression.java'
+      - 'src/test/java/dev/oreslang/runtime/VirtualActorConcurrentRegression.java'
       - '.github/workflows/theatre-registered-slot-lifecycle.yml'
 permissions:
   contents: read
@@ -28,6 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           javac -version
           mkdir -p "$RUNNER_TEMP/theatre-registry"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/theatre-registry" src/main/java/dev/oreslang/runtime/VirtualActorActivationRegistry.java src/test/java/dev/oreslang/runtime/VirtualActorRegisteredSlotRegression.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/theatre-registry" src/main/java/dev/oreslang/runtime/VirtualActorActivationRegistry.java src/test/java/dev/oreslang/runtime/VirtualActorRegisteredSlotRegression.java src/test/java/dev/oreslang/runtime/VirtualActorConcurrentRegression.java
           java -cp "$RUNNER_TEMP/theatre-registry" dev.oreslang.runtime.VirtualActorRegisteredSlotRegression
+          java -cp "$RUNNER_TEMP/theatre-registry" dev.oreslang.runtime.VirtualActorConcurrentRegression
           echo 'JAVA_HOST_REGISTRY_ONLY; compiled Atto guests NOT_EXECUTED'
