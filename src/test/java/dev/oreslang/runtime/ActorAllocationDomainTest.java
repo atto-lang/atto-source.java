@@ -6,12 +6,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 final class ActorAllocationDomainTest {
+    @Test
+    void allocationDomainMetadataExposesNoAllocationOrTransferAuthority() {
+        Set<String> forbiddenAuthorityVerbs = Set.of(
+                "allocate", "reserve", "copy", "take", "borrow", "share",
+                "send", "transfer", "promote", "release", "close");
+
+        for (var method : ActorRuntime.AllocationDomain.class.getMethods()) {
+            assertFalse(forbiddenAuthorityVerbs.contains(method.getName()),
+                    () -> "allocation-domain metadata grew authority method " + method);
+        }
+
+        assertFalse(AutoCloseable.class.isAssignableFrom(
+                        ActorRuntime.AllocationDomain.class),
+                "provenance metadata must not masquerade as a live reservation");
+        assertFalse(java.io.Serializable.class.isAssignableFrom(
+                        ActorRuntime.AllocationDomain.class),
+                "allocation-domain metadata must not become a transport token");
+    }
+
     @Test
     void rootAndExplicitSharedDomainsAreDistinctAndRuntimeStable() {
         try (ActorRuntime runtime = new ActorRuntime()) {
