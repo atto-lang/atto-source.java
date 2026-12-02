@@ -1,0 +1,34 @@
+name: Actor arena lifetime reference model
+on:
+  pull_request:
+    paths:
+      - 'tests/actor-arena-lifetime-reference.mjs'
+      - '.github/workflows/actor-arena-lifetime-reference.yml'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify immutable reference and execute
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/actor-arena-lifetime-reference.mjs)" = 86e05be8c486bcf4bc9f7e3465724266e5e614fa
+          node --version
+          actual="$(node tests/actor-arena-lifetime-reference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"states":403,"edges":1332,"retryEdges":296,"admissionEdges":104,"invariantViolations":0}'
+          git diff --exit-code
