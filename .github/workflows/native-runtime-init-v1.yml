@@ -1,0 +1,43 @@
+name: Native runtime initialization regression (exact head)
+on:
+  pull_request:
+    paths:
+      - 'pom.xml'
+      - 'src/main/java/dev/oreslang/runtime/OresTimers.java'
+      - 'src/main/java/dev/oreslang/runtime/MonotonicTimerDriver.java'
+      - 'src/main/java/dev/oreslang/runtime/UdpDatagramKernel.java'
+      - 'src/test/java/dev/oreslang/runtime/OresTimersLazyDriverTest.java'
+      - '.github/workflows/native-runtime-init-v1.yml'
+permissions:
+  contents: read
+jobs:
+  fresh-timer-owner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Require matching project GraalVM distribution
+        run: |
+          set -euo pipefail
+          expected="$(sed -n 's:.*<graalvm.version>\(.*\)</graalvm.version>.*:\1:p' pom.xml)"
+          test -n "$expected"
+          java -version 2>&1 | tee "$RUNNER_TEMP/java-version.txt"
+          native-image --version | tee "$RUNNER_TEMP/native-version.txt"
+          grep -F "Oracle GraalVM $expected+" "$RUNNER_TEMP/java-version.txt"
+          grep -F "Oracle GraalVM $expected+" "$RUNNER_TEMP/native-version.txt"
+      - name: Execute fresh-process timer initialization regression
+        run: mvn -B -ntp -Dtest=OresTimersLazyDriverTest -Dores.test.requireFreshTimerDriver=true -DforkCount=1 -DreuseForks=false -Dsurefire.failIfNoSpecifiedTests=true test
+      - name: Execute timer and UDP host regressions
+        run: mvn -B -ntp -Dtest=OresTimersTest,UdpDatagramKernelTest -Dsurefire.failIfNoSpecifiedTests=true test
