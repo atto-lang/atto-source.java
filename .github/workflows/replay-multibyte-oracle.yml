@@ -1,0 +1,32 @@
+name: Replay multi-byte differential reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayMultibyteOracle.mjs'
+      - '.github/workflows/replay-multibyte-oracle.yml'
+      - 'stdlib/replay_stream.atto'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact source and execute bounded differential oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ReplayMultibyteOracle.mjs)" = 1eec524146ec4c93f443c9d39a6aa95bbd0f07b7
+          test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+          node --version
+          timeout 30s node formal/ReplayMultibyteOracle.mjs | tee "$RUNNER_TEMP/replay-multibyte.txt"
+          grep -Fx 'ATTO_REPLAY_MULTIBYTE_ORACLE_PASS states=252 transitions=12920 mutants=9' "$RUNNER_TEMP/replay-multibyte.txt"
+          git diff --exit-code
