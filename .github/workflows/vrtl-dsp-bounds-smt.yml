@@ -5,6 +5,7 @@ on:
       - 'formal/VrtlDspBounds*'
       - 'formal/VrtlDspStages*'
       - 'formal/VrtlDspRefinement*'
+      - 'formal/VrtlDspSignedQuotient*'
       - 'formal/VrtlDspSourceBound*'
       - 'tests/vrtl-dsp-v2/moving_average_const_set.atto'
       - '.github/workflows/vrtl-dsp-bounds-smt.yml'
@@ -79,3 +80,11 @@ jobs:
           timeout 90s z3 -smt2 "$RUNNER_TEMP/source-bound.smt2" > "$RUNNER_TEMP/source-bound.actual"
           diff -u formal/VrtlDspSourceBound.expected.txt "$RUNNER_TEMP/source-bound.actual"
           echo 'DSP_SOURCE_BOUND_EXECUTED invariants=66 controls=2'
+      - name: Require signed quotient reference invariants
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/VrtlDspSignedQuotient.smt2)" = 68b2e6f3267d8f3f393e02412e028e4f9a92ee0a
+          timeout 60s z3 -smt2 formal/VrtlDspSignedQuotient.smt2 > "$RUNNER_TEMP/dsp-signed-quotient.txt"
+          cat "$RUNNER_TEMP/dsp-signed-quotient.txt"
+          diff -u formal/VrtlDspSignedQuotient.expected.txt "$RUNNER_TEMP/dsp-signed-quotient.txt"
+          echo 'DSP_SIGNED_QUOTIENT_SMT_EXECUTED invariants=6 controls=3'
