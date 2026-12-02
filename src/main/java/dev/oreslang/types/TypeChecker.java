@@ -5541,6 +5541,12 @@ public final class TypeChecker {
                                 typeOf(call.arguments().get(1), env, generics, self),
                                 element,
                                 "SelectCase.write value");
+                        Ast.TypeRef exactPayload = strictChannelScalarRef(
+                                call.arguments().get(0), env, generics);
+                        if (exactPayload != null) {
+                            requireStrictNumericSourceAssignment(exactPayload,
+                                    call.arguments().get(1), env, "SelectCase.write value");
+                        }
                         yield new Named("SelectCase", List.of());
                     }
                     case "future" -> {
