@@ -8721,24 +8721,23 @@ public final class OresEvalRootNode extends RootNode {
                     }
                 }
             }
-            return new ChannelRuntime.SelectSet(
+            return ChannelRuntime.SelectSet.forStaticSite(
                     cases,
-                    staticSelectTicket(selected));
+                    staticSelectCursor(selected));
         }
 
-        private long staticSelectTicket(Ast.SelectStmt selected) {
+        private AtomicLong staticSelectCursor(Ast.SelectStmt selected) {
             ActorRuntime actorRuntime = ActorRuntime.currentActorRuntime();
             if (actorRuntime != null) {
                 if (actorRuntime != context.actors()) {
                     throw new SecurityException(
                             "static select attempted to cross ActorRuntime ownership");
                 }
-                return actorRuntime.nextActorLocalSelectTicket(selected);
+                return actorRuntime.actorLocalSelectCursor(selected);
             }
             synchronized (rootStaticSelectCursors) {
                 return rootStaticSelectCursors
-                        .computeIfAbsent(selected, ignored -> new AtomicLong())
-                        .getAndIncrement();
+                        .computeIfAbsent(selected, ignored -> new AtomicLong());
             }
         }
 

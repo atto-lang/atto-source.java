@@ -724,6 +724,14 @@ public final class ChannelRuntime {
             this(cases, new AtomicLong(initialFairCursor));
         }
 
+        /** Host/compiler-only source-site factory. Fresh registrations and evaluated
+         * cases share only the incarnation/site FAIR cursor. Rotation occurs at
+         * the existing coordinator commit, never at descriptor construction. */
+        public static SelectSet forStaticSite(Collection<? extends SelectCase> cases,
+                                              AtomicLong cursor) {
+            return new SelectSet(cases, cursor);
+        }
+
         // Dynamic plan generations share a cursor only with their immutable snapshot.
         // Old completions cannot rotate a newer generation's FAIR state.
         private SelectSet(
