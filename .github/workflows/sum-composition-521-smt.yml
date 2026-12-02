@@ -1,0 +1,42 @@
+name: Sum composition 521 reference
+on:
+  pull_request:
+    paths:
+      - 'formal/SumComposition521.smt2'
+      - '.github/workflows/sum-composition-521-smt.yml'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact abstract reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$(git write-tree)" = "$tree"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/SumComposition521.smt2)" = 58fcb559cc32ad6ec84f5927c76f89f3cbc3c4da
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(timeout 60s z3 -smt2 formal/SumComposition521.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          test "$(git write-tree)" = "$tree"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'ABSTRACT_PURE_TOTAL_CALLBACK_MODEL_ONLY'
