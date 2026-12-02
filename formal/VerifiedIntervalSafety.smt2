@@ -1,0 +1,75 @@
+; Reference obligations for Verified Core signed-i64 interval arithmetic.
+; Bounds and holes are mathematical integers, not a compiler refinement proof.
+(set-logic QF_LIA)
+(define-fun mn () Int (- 9223372036854775808))
+(define-fun mx () Int 9223372036854775807)
+(declare-const a Int)(declare-const b Int)
+(declare-const c Int)(declare-const d Int)
+(declare-const x Int)(declare-const y Int)
+(declare-const az Bool)(declare-const an Bool)
+(declare-const bz Bool)(declare-const bn Bool)
+(define-fun member ((v Int)(l Int)(h Int)(z Bool)(n Bool)) Bool
+ (and (<= l v) (<= v h) (or (not z) (distinct v 0)) (or (not n) (distinct v (- 1)))))
+(assert (and (<= mn a) (<= a b) (<= b mx) (<= mn c) (<= c d) (<= d mx)))
+(assert (member x a b az an))
+(assert (member y c d bz bn))
+(define-fun divsafe () Bool
+ (and (not (member 0 c d bz bn))
+      (not (and (member mn a b az an) (member (- 1) c d bz bn)))))
+; 1: Safe interval addition covers every concrete operand pair.
+(push)
+(assert (and (<= mn (+ a c)) (<= (+ b d) mx)
+ (or (< (+ x y) mn) (> (+ x y) mx))))
+(check-sat)
+(pop)
+; 2: Safe interval subtraction covers every concrete operand pair.
+(push)
+(assert (and (<= mn (- a d)) (<= (- b c) mx)
+ (or (< (- x y) mn) (> (- x y) mx))))
+(check-sat)
+(pop)
+; 3: Negation cannot overflow if the minimum excludes signed MIN.
+(push)
+(assert (and (> a mn) (or (< (- x) mn) (> (- x) mx))))
+(check-sat)
+(pop)
+; 4: Both exceptional division cases are excluded by the guard.
+(push)
+(assert (and divsafe (or (= y 0) (and (= x mn) (= y (- 1))))))
+(check-sat)
+(pop)
+; 5: An interval join may retain a hole only if both sides exclude it.
+(define-fun lo () Int (ite (< a c) a c))
+(define-fun hi () Int (ite (> b d) b d))
+(define-fun jz () Bool (and (not (member 0 a b az an)) (not (member 0 c d bz bn))))
+(define-fun jn () Bool (and (not (member (- 1) a b az an)) (not (member (- 1) c d bz bn))))
+(push)
+(assert (or (not (member x lo hi jz jn)) (not (member y lo hi jz jn))))
+(check-sat)
+(pop)
+; 6: A safe division interval with holes crossing zero is reachable.
+(push)
+(assert (and (= a mn) (= b mx) (= c (- 2)) (= d 2) bz bn divsafe (= y 1)))
+(check-sat)
+(pop)
+; 7: Mutant ignoring the signed MIN/-1 overflow is refuted.
+(push)
+(assert (and (not (member 0 c d bz bn)) (= x mn) (= y (- 1))))
+(check-sat)
+(pop)
+; 8: Mutant ignoring division by zero is refuted.
+(push)
+(assert (and (= y 0) (not (and (member mn a b az an) (member (- 1) c d bz bn)))))
+(check-sat)
+(pop)
+; 9: Mutant using OR to retain join holes loses a concrete value.
+(push)
+(assert (and (= x 0) (not (member 0 c d bz bn))
+ (not (member x lo hi (or (not (member 0 a b az an)) (not (member 0 c d bz bn))) jn))))
+(check-sat)
+(pop)
+; 10: Mutant using upper/lower addition endpoints can accept overflow.
+(push)
+(assert (and (<= mn (+ a d)) (<= (+ b c) mx) (> (+ x y) mx)))
+(check-sat)
+(pop)

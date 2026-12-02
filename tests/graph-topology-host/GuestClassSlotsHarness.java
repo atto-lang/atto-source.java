@@ -48,7 +48,9 @@ public final class GuestClassSlotsHarness {
         check(view.get("count").equals(2));
         for (int i = 0; i < 10000; i++) {
             slots.replace("count", i);
-            check(view.get("count").equals(i));
+            // The captured census is stable; only a fresh census observes the replacement.
+            check(view.get("count").equals(2));
+            check(slots.view().get("count").equals(i));
             check(clone.get("count").equals(2));
         }
         // Actual slot stores: the child is frozen, parent slots stay writable.
