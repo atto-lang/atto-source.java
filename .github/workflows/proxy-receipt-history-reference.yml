@@ -39,6 +39,7 @@ jobs:
           printf '%s\n' "$actual"
           test -z "$(git status --porcelain --untracked-files=all)"
           echo PROXY_RECEIPT_REFERENCE_ONLY_PASS
+          test "$(git hash-object formal/proxy-receipt-realtime-reference.mjs)" = 86f17236cd96aee9267f25faf6fe80b70848aa4f
           actual="$(timeout 120s node formal/proxy-receipt-realtime-reference.mjs)"
           test "$actual" = 'PROXY_REALTIME_REFERENCE_PASS {"realTimeCases":554040,"admissibleSerializations":1551312,"forbiddenSerializations":1772928,"precedenceWitnesses":11977,"impossibleReceiptWitnesses":553992}'
           printf '%s\n' "$actual"
@@ -48,5 +49,7 @@ jobs:
           actual="$(timeout 30s node formal/IndependentCompletionProduct.mjs)"
           test "$actual" = '{"states":216,"transitions":3240,"commutingPairs":32400,"terminalNoops":1620,"completed":432,"projectionChecks":3240}'
           printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

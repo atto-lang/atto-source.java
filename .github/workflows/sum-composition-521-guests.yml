@@ -32,7 +32,12 @@ jobs:
           distribution: graalvm
           java-version: '25'
       - name: Execute finite callback trace reference
-        run: node formal/SumCompositionTraceReference.js
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/SumCompositionTraceReference.js)" = 335aef4dd6a688787d9c80eea3198f638af35292
+          actual="$(timeout 60s node formal/SumCompositionTraceReference.js)"
+          test "$actual" = 'SUM_TRACE_REFERENCE_PASS {"checks":296320,"active":152256,"inactive":144064,"mutants":{"callInactive":217120,"duplicateActive":152256,"dropError":139968,"reverseOrder":79200}}'
+          printf '%s\n' "$actual"
       - name: Actual compiler and guest tests
         run: mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=SumComposition521GuestTest test
       - name: Named receipts and exact identity
