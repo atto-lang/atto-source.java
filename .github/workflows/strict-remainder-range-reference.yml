@@ -1,0 +1,34 @@
+name: Strict remainder range reference
+on:
+  pull_request:
+    paths:
+      - 'formal/StrictRemainderRange.smt2'
+      - '.github/workflows/strict-remainder-range-reference.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact reference and check transcript
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object formal/StrictRemainderRange.smt2)" = c14f5bc264ed479857a64cac218b0eb22c2015e3
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(timeout 30s z3 -smt2 formal/StrictRemainderRange.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -1,0 +1,37 @@
+name: Portable proxy receipt history reference
+on:
+  pull_request:
+    paths:
+      - 'formal/proxy-receipt-history-reference.mjs'
+      - '.github/workflows/proxy-receipt-history-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/proxy-receipt-history-reference.mjs'
+      - '.github/workflows/proxy-receipt-history-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exhaust exact finite reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/proxy-receipt-history-reference.mjs)" = 347f225e44a468ab5b61e3e3efea010d6dfd42a8
+          node --version
+          actual="$(timeout 60s node formal/proxy-receipt-history-reference.mjs)"
+          test "$actual" = '{"states":19,"edges":2052,"accepted":45,"rejected":2007,"identityDenied":1881,"inductiveStates":19,"inductiveEdges":2052,"triples":110808,"serializations":664848,"orderSensitiveTriples":4186,"impossibleControls":110760,"mutantWitnesses":{"foreign":495,"terminal":50,"regress":6,"earlyProcessed":3,"earlyDurable":5,"loseDurability":4}}'
+          printf '%s\n' "$actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo PROXY_RECEIPT_REFERENCE_ONLY_PASS

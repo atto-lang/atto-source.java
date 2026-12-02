@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/SourceQuantumHandoff.smt2'
+      - 'tests/SourceQuantumRefinementProbe.java'
       - '.github/workflows/source-quantum-handoff-smt.yml'
       - 'src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java'
 permissions:
@@ -35,3 +36,21 @@ jobs:
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
           echo 'SOURCE_QUANTUM_HANDOFF_REFERENCE_PASS; implementation_refinement=false'
+      - name: Execute actual Java public API against independent oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/SourceQuantumRefinementProbe.java)" = 4d803c2e7173689fa064b126c6e14802bca923d9
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java)" = 17ddda06161aeb887f38316829829341b569fe52
+          : "${JAVA_HOME_21_X64:?JDK 21 is required on the runner}"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          javac -version
+          mkdir -p "$RUNNER_TEMP/quantum-probe"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/quantum-probe" src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java tests/SourceQuantumRefinementProbe.java
+          actual="$(timeout 60s java -cp "$RUNNER_TEMP/quantum-probe" SourceQuantumRefinementProbe)"
+          test "$actual" = 'SOURCE_QUANTUM_PUBLIC_API_REFINEMENT transitions=2197544 tickets=15387 requests=757 clock_reads=81813'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
