@@ -248,12 +248,25 @@ pub fnc require_success(borrow RunSummary summary): void {
   return;
 }
 
+// Owned cross-module entry points. The imported callable ABI does not
+// currently link borrow lifetimes. Keep the borrowed implementations above
+// for local callers; transfer ownership at the import boundary and create
+// the short-lived loans only inside this source module.
+pub fnc run_suite_owned(TestSuite suite, TestOptions options): RunSummary {
+  return run_suite(rt borrow suite, rt borrow options);
+}
+
+pub fnc require_success_owned(RunSummary summary): void {
+  require_success(rt borrow summary);
+  return;
+}
+
 // Deterministic table/property helper. The caller owns the exact cases,
 // which makes failures reproducible by construction.
 pub fnc check_int_cases(
   String property_name,
   List<int> cases,
-  IntProperty property
+  (int) => TestOutcome property
 ): TestOutcome {
   for const value of cases do
     let TestOutcome outcome = property(value);
@@ -277,13 +290,13 @@ pub fnc check_fuzz_int_cases(
   String property_name,
   int seed,
   int samples,
-  IntProperty property
+  (int) => TestOutcome property
 ): TestOutcome {
   if samples < 1 || samples > 4096; do
     return fail("fuzz samples must be between 1 and 4096");
   fi
 
-  let int state = seed % 2147483646;
+  let int state = Integer.rem(seed, 2147483646);
   if state < 0; do
     state = 0 - state;
   fi
@@ -295,8 +308,8 @@ pub fnc check_fuzz_int_cases(
       break;
     } fi
 
-    state = (state * 48271) % 2147483647;
-    let int generated = (state % 200001) - 100000;
+    state = Integer.rem(state * 48271, 2147483647);
+    let int generated = Integer.rem(state, 200001) - 100000;
     let TestOutcome outcome = property(generated);
 
     if !outcome.passed; do
@@ -304,7 +317,7 @@ pub fnc check_fuzz_int_cases(
       // side-effect-free for this shrink to be a useful reproduction.
       // Bounded, deterministic candidate reduction. Integer / would
       // produce float in Oreslang, so use an integer remainder instead.
-      let int reduced = generated % 10;
+      let int reduced = Integer.rem(generated, 10);
       if reduced != generated; do
         let TestOutcome smaller = property(reduced);
         if !smaller.passed; do
