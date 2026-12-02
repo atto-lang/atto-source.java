@@ -80,8 +80,12 @@ final class ConditionalReturnScalarTest {
                 assertThrows(IllegalArgumentException.class, () -> Parser.parse(
                     "pub fnc main(): int { " + marker + "[" + invalid + "] 63; return 1; }"));
             }
-            assertEquals(42, run("pub fnc main(): int { " + marker + "42 42; return 1 / 0; }"));
-            assertThrows(RuntimeException.class, () -> run("pub fnc main(): int { " + marker + "42 1 / 0; return 42; }"));
+            String checked = "// oreslang:checked-i64-v1\n"
+                    + "fnc fault(): int { return Integer.rem(1,0); } ";
+            assertEquals(42, run(checked + "pub fnc main(): int { " + marker + "42 42; return fault(); }"));
+            var failure = assertThrows(org.graalvm.polyglot.PolyglotException.class,
+                    () -> run(checked + "pub fnc main(): int { " + marker + "42 fault(); return 42; }"));
+            assertTrue(failure.getMessage().contains("ORES_I64_DIVISION_BY_ZERO"), failure.getMessage());
         }
     }
 
