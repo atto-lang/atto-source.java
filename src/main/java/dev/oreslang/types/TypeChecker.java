@@ -8089,7 +8089,16 @@ public final class TypeChecker {
             try {
                 currentMaySuspend = false;
                 if (lambda.expressionBody() != null) {
-                    result = typeOf(lambda.expressionBody(), lambdaEnv, generics, self);
+                    if (declaredLambdaResult != null) {
+                        Type actual = typeOfAgainstExpected(lambda.expressionBody(),
+                                declaredLambdaResult, lambdaEnv, generics, self);
+                        requireReadonlyCapabilityPreserved(actual, declaredLambdaResult,
+                                "lambda expression body");
+                        requireAssignable(actual, declaredLambdaResult, "lambda expression body");
+                        result = declaredLambdaResult;
+                    } else {
+                        result = typeOf(lambda.expressionBody(), lambdaEnv, generics, self);
+                    }
                 } else if (declaredLambdaResult != null) {
                     checkCallableBlock(lambda.blockBody(), lambdaEnv, generics, declaredLambdaResult, self);
                     if (declaredLambdaResult != Primitive.VOID
@@ -14879,6 +14888,95 @@ public final class TypeChecker {
         }
     }
 
+    /** Initial ReturnOf profile: statically checked simple names and direct
+     * callable types. No evaluation, overload choice, or cross-module lookup.
+     * Generic specialization and qualified operands require later admission. */
+    private Type resolveReturnOf(Ast.TypeRef ref, Set<String> generics, Type self) {
+        if (ref.inferArguments() || ref.arguments().size() != 1) {
+            throw new IllegalArgumentException("E_RETURN_OF_ARITY: ReturnOf requires one operand");
+        }
+        if (!resolvingTypeQueries.add(ref)) {
+            throw new IllegalArgumentException("E_RETURN_INFER_CYCLE: cyclic ReturnOf query");
+        }
+        try {
+            Ast.TypeRef operand = ref.arguments().getFirst();
+            Type callable;
+            if (operand.name().equals("Fnc") && !operand.arguments().isEmpty()) {
+                callable = resolve(operand, generics, self);
+            } else {
+                if (operand.inferArguments() || !operand.arguments().isEmpty()
+                        || !operand.name().matches("[A-Za-z_][A-Za-z_0-9]*")
+                        || generics.contains(operand.name())) {
+                    throw new IllegalArgumentException("E_RETURN_OF_UNSUPPORTED: expected a resolved callable name or signature");
+                }
+                String name = operand.name();
+                Env.Binding local = currentTypeScope == null ? null : currentTypeScope.lookup(name);
+                Type localType = currentTypeScope == null ? null : currentTypeScope.lookupInferredType(name);
+                Ast.ModuleDecl module = modules.get(currentLexicalModule);
+                List<Ast.Decl> declarations = module == null ? List.of() : module.declarations();
+                List<Ast.TypeAliasDecl> aliases = declarations.stream()
+                        .filter(d -> d instanceof Ast.TypeAliasDecl alias && alias.name().equals(name))
+                        .map(d -> (Ast.TypeAliasDecl) d).toList();
+                List<Ast.FieldDecl> fields = declarations.stream()
+                        .filter(d -> d instanceof Ast.FieldDecl field && field.name().equals(name))
+                        .map(d -> (Ast.FieldDecl) d).toList();
+                boolean function = declarations.stream().anyMatch(
+                        d -> d instanceof Ast.FunctionDecl fn && fn.name().equals(name));
+                if (local != null || localType != null) {
+                    if (local != null && localType != null) {
+                        throw new IllegalArgumentException("E_RETURN_OF_AMBIGUOUS: " + name);
+                    }
+                    callable = local != null ? local.type() : localType;
+                } else {
+                    // This initial profile is deliberately narrower than the
+                    // ordinary actor/module import and capability machinery.
+                    if (insideActorLexicalBoundary()) {
+                        throw new IllegalArgumentException("E_RETURN_OF_UNSUPPORTED: actor external projection requires checked import visibility");
+                    }
+                    int candidates = aliases.size() + fields.size() + (function ? 1 : 0);
+                    if (candidates != 1) {
+                        throw new IllegalArgumentException("E_RETURN_OF_UNRESOLVED_OR_AMBIGUOUS: " + name);
+                    }
+                    if (function) {
+                        callable = resolveTypeQueryValue(name, generics, self);
+                    } else if (!aliases.isEmpty()) {
+                        if (!aliases.getFirst().genericParameters().isEmpty()) {
+                            throw new IllegalArgumentException("E_RETURN_OF_UNSUPPORTED: generic alias requires specialization");
+                        }
+                        callable = resolve(operand, generics, self);
+                    } else {
+                        Ast.FieldDecl field = fields.getFirst();
+                        // Module binding inference is restricted to statically
+                        // typed declarations or literal lambda initializers.
+                        // Do not read a value or evaluate an initializer.
+                        Env previousScope = currentTypeScope;
+                        currentTypeScope = null;
+                        try {
+                            if (field.type() != null) {
+                                callable = resolve(field.type(), Set.of(), null);
+                            } else if (field.initializer() instanceof Ast.LambdaExpr lambda) {
+                                callable = typeOf(lambda, new Env(null), Set.of(), null);
+                            } else {
+                                throw new IllegalArgumentException("E_RETURN_OF_NONCALLABLE_OR_UNSUPPORTED: " + name);
+                            }
+                        } finally {
+                            currentTypeScope = previousScope;
+                        }
+                    }
+                }
+            }
+            if (!(callable instanceof Function signature)) {
+                throw new IllegalArgumentException("E_RETURN_OF_NONCALLABLE: operand is not a callable");
+            }
+            if (containsUnknown(signature) || containsGenericNamed(signature, generics)) {
+                throw new IllegalArgumentException("E_RETURN_OF_UNRESOLVED: callable signature is not concrete");
+            }
+            return signature.result();
+        } finally {
+            resolvingTypeQueries.remove(ref);
+        }
+    }
+
     private Type resolveTypeQueryValue(String binding, Set<String> generics, Type self) {
         if (currentTypeScope != null) {
             Env.Binding local = currentTypeScope.lookup(binding);
@@ -15290,6 +15388,7 @@ public final class TypeChecker {
 
     private Type resolve(Ast.TypeRef ref, Set<String> generics, Type self, boolean allowNullMarker) {
         if (ref == null) return Unknown.INSTANCE;
+        if (ref.name().equals("ReturnOf")) return resolveReturnOf(ref, generics, self);
         if (ref.name().equals("_")) {
             // '_' has meaning only as an entire generic *call* argument.
             // In ordinary type positions it is neither a type variable nor
