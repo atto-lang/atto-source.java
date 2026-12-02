@@ -215,14 +215,15 @@ public final class OresTimers implements AutoCloseable {
         clock.set(timer);
         if (bounded.isDone()) timer.cancel(false);
 
-        // Timer thread is never permitted to run guest code. Completion only
-        // races the observer's terminal state; producer state is untouched.
-        timer.whenCompleteRuntime((ignored, failure) -> {
+        // A timer can publish its terminal state before releasing its owner
+        // slot. Wait for that cleanup before propagating the timer's outcome.
+        // This only settles the observer; the shared producer is untouched.
+        timer.whenNotificationsDrainedRuntime(() -> timer.whenCompleteRuntime((ignored, failure) -> {
             if (failure == null) bounded.failFromRuntime(
                     new TimeoutException("timer deadline exceeded"));
             else if (timer.isCancelled()) bounded.cancel(false);
             else bounded.failFromRuntime(OresFuture.unwrap(failure));
-        });
+        }));
         return bounded;
     }
 
