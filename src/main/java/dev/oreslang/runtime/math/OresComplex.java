@@ -95,12 +95,22 @@ public record OresComplex(double real, double imaginary) implements ImmutableGue
 
     public OresComplex sqrt() {
         if (real == 0.0 && imaginary == 0.0) return ZERO;
-        double magnitude = abs();
-        double realPart = Math.sqrt((magnitude + real) / 2.0);
-        double imaginaryPart = Math.copySign(
-                Math.sqrt(Math.max(0.0, (magnitude - real) / 2.0)),
-                imaginary);
-        return new OresComplex(realPart, imaginaryPart);
+        if (!Double.isFinite(real) || !Double.isFinite(imaginary)) {
+            // Preserve the existing non-finite behavior; this change is finite-only.
+            double magnitude = abs();
+            double realPart = Math.sqrt((magnitude + real) / 2.0);
+            double imaginaryPart = Math.copySign(
+                    Math.sqrt(Math.max(0.0, (magnitude - real) / 2.0)), imaginary);
+            return new OresComplex(realPart, imaginaryPart);
+        }
+        // Scale before hypot and addition. Derive the smaller component by
+        // division, not subtraction of nearly equal magnitudes.
+        double scale = Math.max(Math.abs(real), Math.abs(imaginary));
+        double x = real / scale;
+        double y = imaginary / scale;
+        double t = Math.sqrt(scale) * Math.sqrt((Math.hypot(x, y) + Math.abs(x)) / 2.0);
+        if (real >= 0.0) return new OresComplex(t, imaginary / (2.0 * t));
+        return new OresComplex(Math.abs(imaginary) / (2.0 * t), Math.copySign(t, imaginary));
     }
 
     public OresComplex sin() {
