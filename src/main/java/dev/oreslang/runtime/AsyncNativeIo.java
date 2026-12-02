@@ -142,11 +142,18 @@ public final class AsyncNativeIo implements AutoCloseable {
             throw new RejectedExecutionException(
                     "native resource is closed, unregistered or shutdown-sealed");
         }
+        // Reserve the nonwrapping receipt identity before mutating any
+        // resource/actor loan counts. Exhaustion is a rejected admission,
+        // not a physical loan that has no completion receipt.
+        if (nextLoanGeneration.get() == Long.MAX_VALUE) {
+            throw new RejectedExecutionException("native I/O loan generation exhausted");
+        }
+        long generation = nextLoanGeneration.incrementAndGet();
         ActorRuntime.ActorId actorId = currentOwnerActor();
         state.active++;
         incrementActorOperationLocked(actorId);
         return new IoLoan(state, new IoLoanIdentity(
-                state.generation, nextLoanGeneration.incrementAndGet(), actorId));
+                state.generation, generation, actorId));
     }
 
     int outstandingActorOperations(ActorRuntime.ActorId id) {
