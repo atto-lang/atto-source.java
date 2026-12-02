@@ -35,10 +35,10 @@ final class CanonicalSelectJoinCurrentMainTest {
     }
 
     @Test
-    void defaultArmVoidExitsRunDeferThenJoin() throws Exception {
+    void defaultArmVoidExitsRunDeferThenExitCallable() throws Exception {
         for (String exit : new String[] {"return;", "return void;", "^ void;", ""}) {
             String source = """
-                    fnc compute(): int {
+                    fnc compute(): void {
                         do select {
                             default: {
                                 defer stdio.stdout.write("D");
@@ -47,19 +47,19 @@ final class CanonicalSelectJoinCurrentMainTest {
                             }
                         }
                         stdio.stdout.write("J");
-                        return 9;
                     }
                     pub routine main(): void {
-                        stdio.stdout.write(compute());
+                        compute();
                     }
                     """.formatted(exit);
-            assertEquals("ADJ9", run(source, false));
-            assertEquals("ADJ9", run(source, true));
+            String expected = exit.isEmpty() ? "ADJ" : "AD";
+            assertEquals(expected, run(source, false));
+            assertEquals(expected, run(source, true));
         }
     }
 
     @Test
-    void readyReadArmUsesItsBindingAndJoins() throws Exception {
+    void readyReadArmReturnsItsBindingToCaller() throws Exception {
         String source = """
                 fnc compute(): int {
                     val Channel<int> incoming = Channel.new<int>(1);
@@ -67,7 +67,7 @@ final class CanonicalSelectJoinCurrentMainTest {
                     do select {
                         case readch incoming: val number {
                             stdio.stdout.write(number);
-                            ^ void;
+                            return number;
                         }
                         default: { stdio.stdout.write("X"); }
                     }
@@ -77,11 +77,11 @@ final class CanonicalSelectJoinCurrentMainTest {
                     stdio.stdout.write(compute());
                 }
                 """;
-        assertEquals("79", run(source, false));
+        assertEquals("77", run(source, false));
     }
 
     @Test
-    void nestedSelectJoinsNearestArmAndDoesNotSkipOuterCleanup() throws Exception {
+    void nestedSelectReturnExitsCallableAndRunsBothCleanups() throws Exception {
         String source = """
                 fnc compute(): int {
                     do select {
@@ -90,11 +90,11 @@ final class CanonicalSelectJoinCurrentMainTest {
                             do select {
                                 default: {
                                     defer stdio.stdout.write("I");
-                                    return void;
+                                    return 7;
                                 }
                             }
                             stdio.stdout.write("A");
-                            ^ void;
+                            return 8;
                         }
                     }
                     return 9;
@@ -103,11 +103,11 @@ final class CanonicalSelectJoinCurrentMainTest {
                     stdio.stdout.write(compute());
                 }
                 """;
-        assertEquals("IAO9", run(source, false));
+        assertEquals("IO7", run(source, false));
     }
 
     @Test
-    void cooperatedArmRunsCleanupOnceAndContinues() throws Exception {
+    void cooperatedArmReturnsAndRunsCleanupOnce() throws Exception {
         String source = """
                 fnc compute(): int {
                     defer stdio.stdout.write("O");
@@ -117,7 +117,7 @@ final class CanonicalSelectJoinCurrentMainTest {
                             stdio.stdout.write("B");
                             rt cooperate;
                             stdio.stdout.write("A");
-                            return;
+                            return 7;
                         }
                     }
                     stdio.stdout.write("J");
@@ -128,20 +128,18 @@ final class CanonicalSelectJoinCurrentMainTest {
                     return;
                 }
                 """;
-        assertEquals("BADJO9", run(source, false));
+        assertEquals("BADO7", run(source, false));
     }
 
     @Test
-    void unsupportedEarlyReturnsAndNonvoidArmResultsAreRejected() {
-        for (String arm : new String[] {"return 9;", "^ 9;",
-                "return; stdio.stdout.write(1);", "do if true then return; fi"}) {
-            var error = assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto("""
+    void wrongCallableReturnTypesAreRejected() {
+        for (String arm : new String[] {"return true;", "^ true;", "return;", "^ void;"}) {
+            assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto("""
                     fnc compute(): int {
                         do select { default: { %s } }
                         return 9;
                     }
                     """.formatted(arm)));
-            assertTrue(error.getMessage().contains("do select"), error::getMessage);
         }
     }
 
