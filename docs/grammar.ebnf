@@ -1,7 +1,10 @@
 (* Oreslang v0.6 concrete grammar. Semantic restrictions are described in LANGUAGE.md. *)
 
 source          = [ namespace_decl ] { import_decl } { top_level_item } EOF ;
-namespace_decl  = [ "use" ] "namespace" IDENT ";" ;
+namespace_decl  = [ "use" ] "namespace" IDENT { "." IDENT } ";"
+                | "use" "default" "namespace" [ "(" INT_LITERAL ")" ] ";" ;
+(* Default namespace depth is an integer from 1 to 32. A namespace
+   header establishes source identity, not a runtime module or an import. *)
 (* Canonical: "use namespace x;" only at the source-file header.
    "use" is contextual and DOES NOT import module members into lexical scope;
    an imported module requires "import module Name from \"./file.atto\";".
