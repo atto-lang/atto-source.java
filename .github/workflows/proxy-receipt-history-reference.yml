@@ -39,14 +39,17 @@ jobs:
           printf '%s\n' "$actual"
           test -z "$(git status --porcelain --untracked-files=all)"
           echo PROXY_RECEIPT_REFERENCE_ONLY_PASS
+          test "$(git hash-object formal/proxy-receipt-realtime-reference.mjs)" = 86f17236cd96aee9267f25faf6fe80b70848aa4f
           actual="$(timeout 120s node formal/proxy-receipt-realtime-reference.mjs)"
           test "$actual" = 'PROXY_REALTIME_REFERENCE_PASS {"realTimeCases":554040,"admissibleSerializations":1551312,"forbiddenSerializations":1772928,"precedenceWitnesses":11977,"impossibleReceiptWitnesses":553992}'
           printf '%s\n' "$actual"
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object formal/IndependentCompletionProduct.mjs)" = 22f8a6227478f288acc85562438449ba9689a9a5
+          test "$(git hash-object formal/IndependentCompletionProduct.mjs)" = fcf6a1a263fc2a63563d2b21c9e3d8ac66f44373
           actual="$(timeout 30s node formal/IndependentCompletionProduct.mjs)"
-          test "$actual" = '{"states":216,"transitions":3240,"commutingPairs":32400,"terminalNoops":1620,"completed":432,"projectionChecks":3240}'
+          test "$actual" = '{"states":216,"transitions":3240,"commutingPairs":32400,"terminalNoops":1620,"completed":432,"projectionChecks":3240,"localHistories":23436,"localEdges":23430,"localSettlements":899,"localTerminalSteps":19090,"sameSlotOrderSensitivePairs":14,"mutantsKilled":150}'
           printf '%s\n' "$actual"
           git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

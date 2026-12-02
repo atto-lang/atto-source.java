@@ -51,6 +51,54 @@ function checkCompletionProduct(){
     for(let a=0;a<5;a++){check(apply(s,i,a)[i]===ref(s[i],a),"projection");projectionChecks++}
   }
   check(completed>0&&terminalNoops>0,"vacuous lifecycle");
-  return {states:seen.size,transitions,commutingPairs,terminalNoops,completed,projectionChecks};
+  // Distinct-slot commutativity does not license reordering same-slot
+  // completion/cancellation. Exhaust each local history up to five actions.
+  function oracle(s,a){
+    switch(a){
+      case 0:return s===0?1:s;
+      case 1:return s===1?2:s;
+      case 2:return s===2?3:s;
+      case 3:return s===2?4:s;
+      case 4:return s===1||s===2?5:s;
+      default:throw Error("unknown abstract operation");
+    }
+  }
+  let localHistories=0,localEdges=0,localSettlements=0,localTerminalSteps=0,sameSlotOrderSensitivePairs=0,mutantsKilled=0;
+  function visit(s,r,depth,settlements){
+    localHistories++;
+    check(s===r,"local history differs from oracle");
+    check(settlements<=1,"duplicate local terminal transition");
+    if(depth===5)return;
+    for(let a=0;a<5;a++){
+      const n=next[s][a],expected=oracle(r,a);
+      localEdges++;
+      if(terminal(s)){localTerminalSteps++;check(n===s,"post-terminal change")}
+      const entered=!terminal(s)&&terminal(n)?1:0;
+      localSettlements+=entered;
+      visit(n,expected,depth+1,settlements+entered);
+    }
+  }
+  function agrees(table){
+    for(let s=0;s<6;s++)for(let a=0;a<5;a++)
+      if(table[s][a]!==oracle(s,a))return false;
+    return true;
+  }
+  check(agrees(next),"local transition oracle");
+  for(let s=0;s<6;s++){
+    visit(s,s,0,0);
+    for(let a=0;a<5;a++)for(let b=0;b<5;b++){
+      const x=next[next[s][a]][b],y=next[next[s][b]][a];
+      check(x===oracle(oracle(s,a),b)&&y===oracle(oracle(s,b),a),"same-slot order");
+      if(x!==y)sameSlotOrderSensitivePairs++;
+    }
+    for(let a=0;a<5;a++)for(let alt=0;alt<6;alt++)if(alt!==next[s][a]){
+      const mutant=next.map(row=>row.slice());
+      mutant[s][a]=alt;
+      check(!agrees(mutant),"single-cell mutant survived");
+      mutantsKilled++;
+    }
+  }
+  check(sameSlotOrderSensitivePairs>0&&mutantsKilled===150,"vacuous order or mutation test");
+  return {states:seen.size,transitions,commutingPairs,terminalNoops,completed,projectionChecks,localHistories,localEdges,localSettlements,localTerminalSteps,sameSlotOrderSensitivePairs,mutantsKilled};
 }
 console.log(JSON.stringify(checkCompletionProduct()));
