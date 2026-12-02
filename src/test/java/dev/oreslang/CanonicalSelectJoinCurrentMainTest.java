@@ -119,6 +119,28 @@ final class CanonicalSelectJoinCurrentMainTest {
     }
 
     @Test
+    void concreteMethodArgumentsPreserveKnownNumericChannelWidth() {
+        String source = """
+                define class Gateway as
+                    pub static fnc accept(Channel<int> target): void { return; }
+                    pub send(Channel<int> target): void { return; }
+                end
+                fnc compute(): void {
+                    val Channel<%1$s> channel = Channel.new<%1$s>(1);
+                    %2$s;
+                }
+                """;
+        for (String call : new String[] {"Gateway.accept(channel)", "new Gateway().send(channel)"}) {
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
+                    source.formatted("int", call)));
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(source.formatted("i8", call)));
+            assertTrue(error.getMessage().contains("numeric Channel payload i8 cannot flow to int"),
+                    error.getMessage());
+        }
+    }
+
+    @Test
     void directNumericChannelRejectsMismatchedWrites() {
         for (String write : new String[] {
                 "writech incoming, wrong;",
