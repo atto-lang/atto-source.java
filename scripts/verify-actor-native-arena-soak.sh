@@ -21,6 +21,9 @@ source_paths=(
   src/main/java/dev/oreslang/runtime/ActorLinearMemory.java
   src/main/java/dev/oreslang/runtime/OresSymbol.java
   src/main/java/dev/oreslang/runtime/NativeCarrierExecutor.java
+  src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java
+  src/main/java/dev/oreslang/runtime/LogicalStackQuota.java
+  src/main/java/dev/oreslang/runtime/LogicalStackOverflowException.java
   src/test/java/dev/oreslang/runtime/ActorNativeArenaSoak.java
 )
 for source in "${source_paths[@]}"; do
@@ -54,6 +57,9 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
   src/main/java/dev/oreslang/runtime/ActorLinearMemory.java \
   src/main/java/dev/oreslang/runtime/OresSymbol.java \
   src/main/java/dev/oreslang/runtime/NativeCarrierExecutor.java \
+  src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java \
+  src/main/java/dev/oreslang/runtime/LogicalStackQuota.java \
+  src/main/java/dev/oreslang/runtime/LogicalStackOverflowException.java \
   src/test/java/dev/oreslang/runtime/ActorNativeArenaSoak.java
 "$JAVA_HOME/bin/java" -Dores.thread.native.path="$work/liboresarena.so" -cp "$work/classes" \
   dev.oreslang.runtime.ActorNativeArenaSoak "$work/liboresarena.so" | tee "$work/soak.txt"

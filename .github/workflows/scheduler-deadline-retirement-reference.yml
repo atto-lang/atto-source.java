@@ -1,0 +1,34 @@
+name: Scheduler deadline retirement reference model
+on:
+  pull_request:
+    paths:
+      - 'tests/scheduler-deadline-retirement-reference.mjs'
+      - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
+      - '.github/workflows/scheduler-deadline-retirement-reference.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  reference-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact bounded reference and negative controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/scheduler-deadline-retirement-reference.mjs)" = 266d034826f3508aa056785b1d80c42f2177920f
+          node --version
+          timeout 30s node tests/scheduler-deadline-retirement-reference.mjs | tee "$RUNNER_TEMP/deadline-model.txt"
+          grep -Fx 'DEADLINE_RETIREMENT_REFERENCE_PASS' "$RUNNER_TEMP/deadline-model.txt"
+          test "$(grep -c '^MUTATION ' "$RUNNER_TEMP/deadline-model.txt")" -eq 3
+          git diff --exit-code

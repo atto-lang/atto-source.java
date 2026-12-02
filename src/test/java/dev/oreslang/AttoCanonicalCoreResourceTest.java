@@ -26,16 +26,12 @@ final class AttoCanonicalCoreResourceTest {
 
     @Test
     void canonicalAttoCoreSourceMatchesPinnedCrossBackendGitBlob() throws Exception {
-        byte[] canonical = readResource("/dev/atto/core/numeric.atto");
-        byte[] legacy = readResource("/dev/oreslang/core/numeric.ores");
-        // Pinned to main's current Core numeric source, which since #2641 also
-        // exports the named Integer.rem/mod migration shims.
-        assertArrayEquals(legacy, canonical, "legacy compatibility bytes drifted");
-        assertEquals(1243, canonical.length);
+        byte[] canonical = readResource("/dev/oreslang/core/numeric.atto");
+        assertNull(AttoCanonicalCoreResourceTest.class.getResource("/dev/oreslang/core/numeric.ores"));
         MessageDigest digest = MessageDigest.getInstance("SHA-1");
         digest.update(("blob " + canonical.length + "\0").getBytes(StandardCharsets.US_ASCII));
         digest.update(canonical);
-        assertEquals("babf9cd1b3ffa1e6878315f2391f1b1ea6cdcc1a",
+        assertEquals("1663791d51166acfcbe7737a3caea4ce73084203",
                 HexFormat.of().formatHex(digest.digest()));
         assertEquals(new String(canonical, StandardCharsets.UTF_8),
                 CoreLibrarySources.oresCoreSource("atto.core/numeric.atto"));

@@ -17,9 +17,24 @@ final class CanonicalCoreLibraryTest {
 
     @Test
     void packagedCoreIdentityAndClosedRegistry() throws Exception {
-        // The active physical Core source is canonical .atto (#2601); the
-        // historical @ores.core/numeric.ores unit ID below stays stable.
-        assertEquals(Set.of("numeric.atto"), CoreLibrarySources.packagedCorePaths());
+        assertEquals(Set.of("numeric.atto", "protocols.atto", "collections.atto",
+                        "math.atto", "hash.atto", "cell.atto", "slice.atto", "error.atto",
+                        "ptr.atto", "atomic.atto", "iter.atto", "borrow_admission.atto"),
+                CoreLibrarySources.packagedCorePaths());
+        assertEquals("@ores.core/collections.atto",
+                CoreLibrarySources.oresCoreUnitId("ores.core/collections"));
+        assertEquals(CoreLibrarySources.oresCoreUnitId("ores.core/collections"),
+                CoreLibrarySources.oresCoreUnitId("ores.core/collections.atto"));
+        assertThrows(IllegalArgumentException.class,
+                () -> CoreLibrarySources.oresCoreSource("ores.core/collections.ores"));
+        String guestCollectionSource =
+                CoreLibrarySources.oresCoreSource("ores.core/collections");
+        for (String collection : Set.of("array", "vector", "list")) {
+            for (String op : Set.of("map", "filter", "reduce")) {
+                assertTrue(guestCollectionSource.contains(
+                        "pub fnc " + op + "_" + collection + "<"));
+            }
+        }
         assertEquals("@ores.core/numeric.ores",
                 CoreLibrarySources.oresCoreUnitId("ores.core/numeric"));
         assertTrue(CoreLibrarySources.oresCoreSource("ores.core/numeric")

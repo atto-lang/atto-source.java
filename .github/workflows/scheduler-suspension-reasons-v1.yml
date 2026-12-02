@@ -1,0 +1,28 @@
+name: Scheduler suspension reason accounting (exact head)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
+      - 'src/test/java/dev/oreslang/runtime/SchedulerSuspensionReasonTest.java'
+      - '.github/workflows/scheduler-suspension-reasons-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reason-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - name: Execute focused scheduler accounting tests (host only)
+        run: mvn -B -ntp -Dtest=SchedulerSuspensionReasonTest,SchedulerQueuedCancellationQuiescenceTest -Dsurefire.failIfNoSpecifiedTests=true test

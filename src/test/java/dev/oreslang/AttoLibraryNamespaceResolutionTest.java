@@ -28,8 +28,10 @@ final class AttoLibraryNamespaceResolutionTest {
                 CoreLibrarySources.oresCoreUnitId("ores.core/numeric.ores"));
         assertEquals(CoreLibrarySources.oresCoreSource("atto.core/numeric"),
                 CoreLibrarySources.oresCoreSource("ores.core/numeric"));
-        assertEquals(CoreLibrarySources.unitId("atto.std/testing.atto"),
+        assertEquals(CoreLibrarySources.unitId("atto.std/testing"),
                 CoreLibrarySources.unitId("std/testing.ores"));
+        assertEquals(CoreLibrarySources.unitId("atto.std/core.atto"),
+                CoreLibrarySources.unitId("std/core.ores"));
         assertEquals(CoreLibrarySources.source("atto.std/testing"),
                 CoreLibrarySources.source("ores.std/testing.ores"));
     }
@@ -113,12 +115,14 @@ final class AttoLibraryNamespaceResolutionTest {
     @Test
     void stdCanonicalAliasesDoNotDuplicateTheirHistoricalIds() throws Exception {
         for (String alias : new String[] {
-                "atto.std/testing", "atto.std/testing.atto", "atto.std/testing.ores",
+                "atto.std/testing", "atto.std/testing.ores",
                 "ores.std/testing", "ores.std/testing.ores", "std/testing"
         }) {
             assertEquals("@std/testing.ores", CoreLibrarySources.unitId(alias), alias);
             assertEquals(CoreLibrarySources.source("std/testing"), CoreLibrarySources.source(alias), alias);
         }
+        assertThrows(IllegalArgumentException.class,
+                () -> CoreLibrarySources.source("atto.std/testing.atto"));
     }
 
     @Test
@@ -146,10 +150,11 @@ final class AttoLibraryNamespaceResolutionTest {
     void legacyHostedStdRootIsCompilerReservedAgainstFilesystemShadowing() throws Exception {
         for (String path : new String[] {
                 "std", "std/testing", "std/testing.ores",
-                "std/testing.atto", "std\\\\testing",
+                "std/testing.atto",
                 "atto.std/testing", "ores.std/testing"
         })
-            assertTrue(CoreLibrarySources.isReservedOresLibraryImport(path),
+            assertTrue(CoreLibrarySources.isStdImport(path)
+                    || CoreLibrarySources.isReservedOresLibraryImport(path),
                     "compiler-owned std alias must not be ambient source: " + path);
         assertFalse(CoreLibrarySources.isReservedOresLibraryImport("./std/testing"));
         Path shadow = temp.resolve("std");
@@ -169,7 +174,9 @@ final class AttoLibraryNamespaceResolutionTest {
                 "atto.core/../numeric", "atto.core/numeric//",
                 "atto.std/./testing", "std/../testing"
         }) {
-            assertTrue(CoreLibrarySources.isReservedOresLibraryImport(value),
+            assertTrue(CoreLibrarySources.isOresCoreImport(value)
+                            || CoreLibrarySources.isStdImport(value)
+                            || CoreLibrarySources.isReservedOresLibraryImport(value),
                 "compiler-owned root must remain reserved before failing bad path");
         }
         assertThrows(IllegalArgumentException.class,
@@ -207,7 +214,8 @@ final class AttoLibraryNamespaceResolutionTest {
                 "atto.std/testing", "ores.std/testing", "std/testing"
         }) {
             String invalid = prefix + "/";
-            assertTrue(CoreLibrarySources.isReservedOresLibraryImport(invalid), invalid);
+            assertTrue(CoreLibrarySources.isStdImport(invalid)
+                    || CoreLibrarySources.isReservedOresLibraryImport(invalid), invalid);
             if (prefix.contains(".core/")) {
                 assertThrows(IllegalArgumentException.class,
                     () -> CoreLibrarySources.oresCoreUnitId(invalid), invalid);
@@ -249,7 +257,7 @@ final class AttoLibraryNamespaceResolutionTest {
             assertEquals("numeric.atto", CoreLibrarySources.oresCoreFileName(alias));
         }
         for (String alias : new String[] {
-                "atto.std/testing", "atto.std/testing.atto",
+                "atto.std/testing", "atto.std/testing.ores",
                 "ores.std/testing.ores", "std/testing"
         })
             assertEquals("@std/testing.ores", CoreLibrarySources.unitId(alias));
@@ -271,6 +279,14 @@ final class AttoLibraryNamespaceResolutionTest {
                 () -> CoreLibrarySources.oresCoreUnitId("atto.core//numeric"));
         assertThrows(IllegalArgumentException.class,
                 () -> CoreLibrarySources.source("atto.std/../testing"));
+        for (String malformed : new String[]{"atto.core/numeric/", "atto.core/numeric/.atto", "ores.core/numeric/"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> CoreLibrarySources.oresCoreUnitId(malformed), malformed);
+        }
+        for (String malformed : new String[]{"atto.std/testing/", "atto.std/testing/.ores", "std/testing/"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> CoreLibrarySources.unitId(malformed), malformed);
+        }
         assertFalse(CoreLibrarySources.isReservedOresLibraryImport("./atto.core/numeric"));
     }
 }

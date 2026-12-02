@@ -2,6 +2,14 @@ package dev.oreslang;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
+import dev.oreslang.runtime.ExecutionProfile;
+import dev.oreslang.runtime.IsolatePolicy;
+import dev.oreslang.runtime.LinkedProgramRunner;
+import org.junit.jupiter.api.io.TempDir;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
@@ -454,6 +462,183 @@ final class SourceLoopSoftPreemptionTest {
     }
 
     @Test
+    void synchronousReceiveHelperLoopPreservesOneLogicalMessageAndCooperates()
+            throws Exception {
+        // A nested plain synchronous function must carry its heap-owned
+        // call/loop continuation through the same actor SourceTask trampoline.
+        // This tests a transitive loop, rather than a loop directly in receive.
+        String output = run("""
+                define actor Worker as
+                  let int count;
+                  count_in_helper(n: int): int {
+                    let result = 0;
+                    for (let i = 0; i < n; i = i + 1) do
+                      result = result + 1;
+                    done
+                    return result;
+                  }
+                  on_start(): void {
+                    self.count = 0;
+                    return;
+                  }
+                  receive(ActorMail<String> mail): void {
+                    if mail.value == "first"; do
+                      self.count = self.count_in_helper(4096);
+                      self.send(self.count);
+                      return;
+                    fi
+                    if mail.value == "second"; do
+                      self.send(self.count + 1);
+                      self.end();
+                    fi
+                    return;
+                  }
+                end
+
+                pub async routine main(): void {
+                  val worker = spawn Worker();
+                  await worker.get_ready();
+                  worker.send("first");
+                  worker.send("second");
+                  val first = (await worker.outputs.next()).value.unwrap();
+                  val second = (await worker.outputs.next()).value.unwrap();
+                  stdio.stdout.write(first.value);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(second.value);
+                  await worker.get_done();
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """);
+        assertTrue(output.startsWith("4096|4097|"),
+                "nested synchronous call replayed or admitted a newer message: " + output);
+        long cooperates = Long.parseLong(output.substring("4096|4097|".length()));
+        assertTrue(cooperates > 0,
+                "a nested synchronous helper loop must release the carrier without explicit await");
+    }
+
+    @Test
+    void synchronousFreeFunctionCpuLoopRemainsScalarAcrossActorCall(@TempDir Path scratch)
+            throws Exception {
+        // A free synchronous helper reached from receive must not run its CPU
+        // backedges inline or implicitly change its scalar return to Future.
+        Files.writeString(scratch.resolve("helper.atto"), """
+                pub fnc count_in_helper(n: int): int {
+                  let value = 0;
+                  while value < n do
+                    value = value + 1;
+                  done
+                  return value;
+                }
+                """);
+        Path entry = scratch.resolve("main.atto");
+        Files.writeString(entry, """
+                import fnc count_in_helper from "./helper.atto";
+
+                define actor Worker as
+                  receive(ActorMail<String> mail): void {
+                    self.send(imports::count_in_helper(4096));
+                    self.end();
+                    return;
+                  }
+                end
+
+                pub async routine main(): void {
+                  val worker = spawn Worker();
+                  await worker.get_ready();
+                  worker.send("count");
+                  val result = (await worker.outputs.next()).value.unwrap();
+                  stdio.stdout.write(result.value);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  await worker.get_done();
+                  return;
+                }
+                """);
+        var out = new ByteArrayOutputStream();
+        var linked = LinkedProgramRunner.run(entry, IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(), Set.of(), Map.of(), out,
+                new ByteArrayOutputStream());
+        assertEquals(2, linked.units().size());
+        String output = out.toString(StandardCharsets.UTF_8);
+        assertTrue(output.startsWith("4096|"),
+                "synchronous source helper did not preserve scalar result: " + output);
+        assertTrue(Long.parseLong(output.substring("4096|".length())) > 0,
+                "free synchronous CPU loop must yield from actor SourceTask");
+    }
+
+    @Test
+    void twoInfiniteNestedHelperActorsCannotStarveSingleCarrierPeer()
+            throws Exception {
+        // Both same-class actor instances run nested synchronous CPU loops.
+        // On one SHARED carrier, neither may monopolize the scheduler;
+        // STOP/get_done must fence both physical logical continuations.
+        final String setting = "ores.runtime.actor.shared.parallelism";
+        final String before = System.getProperty(setting);
+        System.setProperty(setting, "1");
+        try {
+            String output = runAtto("""
+                    define actor Greedy as
+                      spin_forever(): void {
+                        while true do
+                          let n = 1 + 1;
+                        done
+                      }
+
+                      receive(ActorMail<String> mail): void {
+                        self.send("entered");
+                        self.spin_forever();
+                      }
+                    end
+
+                    define actor Peer as
+                      receive(ActorMail<String> mail): void {
+                        self.send("peer");
+                        self.end();
+                        return;
+                      }
+                    end
+
+                    pub async routine main(): void {
+                      val first = spawn Greedy();
+                      val second = spawn Greedy();
+                      val peer = spawn Peer();
+                      await first.get_ready();
+                      await second.get_ready();
+                      await peer.get_ready();
+
+                      first.send("start");
+                      val first_entered = (await first.outputs.next()).value.unwrap();
+                      // The second helper must be admitted even though the
+                      // first has already entered its infinite CPU loop.
+                      second.send("start");
+                      val second_entered = (await second.outputs.next()).value.unwrap();
+                      peer.send("start");
+                      val reply = (await peer.outputs.next()).value.unwrap();
+                      stdio.stdout.write(reply.value);
+                      stdio.stdout.write("|");
+                      stdio.stdout.write(process.descriptor.source_loop_cooperates);
+
+                      first.stop();
+                      second.stop();
+                      await first.get_done();
+                      await second.get_done();
+                      await peer.get_done();
+                      return;
+                    }
+                    """);
+            assertTrue(output.startsWith("peer|"),
+                    "two nested infinite helpers starved peer actor: " + output);
+            assertTrue(Long.parseLong(output.substring("peer|".length())) > 0,
+                    "a nested synchronous loop did not yield its carrier");
+        } finally {
+            if (before == null) System.clearProperty(setting);
+            else System.setProperty(setting, before);
+        }
+    }
+
+    @Test
     void sustainedMailboxTrafficRemainsOrderedWhileInfiniteActorIsCooperating()
             throws Exception {
         String setting = "ores.runtime.actor.shared.parallelism";
@@ -547,6 +732,125 @@ final class SourceLoopSoftPreemptionTest {
         assertTrue(output.startsWith("4000|"), output);
         assertTrue(Long.parseLong(output.substring("4000|".length())) > 0,
                 "while must lower to the same resumable budgeted backedge");
+    }
+
+    @Test
+    void recursiveSynchronousFunctionUsesHeapOwnedSourceTaskBoundary() throws Exception {
+        assertEquals("4096", run("""
+                fnc descend(n: int): int {
+                  if n <= 0; do
+                    return 0;
+                  fi
+                  return descend(n - 1) + 1;
+                }
+
+                pub async routine main(): void {
+                  stdio.stdout.write(descend(4096));
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void mutuallyRecursiveFunctionsUseHeapOwnedSourceTaskBoundaries() throws Exception {
+        assertEquals("true", run("""
+                fnc even(n: int): bool {
+                  if n <= 0; do
+                    return true;
+                  fi
+                  return odd(n - 1);
+                }
+
+                fnc odd(n: int): bool {
+                  if n <= 0; do
+                    return false;
+                  fi
+                  return even(n - 1);
+                }
+
+                pub async routine main(): void {
+                  stdio.stdout.write(even(4096));
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void recursiveInstanceMethodUsesHeapOwnedSourceTaskBoundary() throws Exception {
+        assertEquals("4096", run("""
+                define class Counter as
+                  pub descend(int n): int {
+                    if n <= 0; do
+                      return 0;
+                    fi
+                    return self.descend(n - 1) + 1;
+                  }
+                end
+
+                pub async routine main(): void {
+                  val counter = new Counter();
+                  stdio.stdout.write(counter.descend(4096));
+                  return;
+                }
+                """));
+    }
+
+    private static String runAtto(String sourceText) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Source source = Source.newBuilder(
+                        OresLanguage.ID, sourceText, "two-infinite-actors.atto")
+                .mimeType(OresLanguage.MIME_TYPE)
+                .build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false)
+                .out(output)
+                .build()) {
+            context.eval(source);
+        }
+        return output.toString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void trustedHostQuantumChangesActualSourceTaskCooperation() throws Exception {
+        String source = """
+                async fnc count(): int {
+                  let total = 0;
+                  for (let i = 0; i < 4096; i = i + 1) {
+                    total = total + 1;
+                  }
+                  return total;
+                }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await count());
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """;
+        String frequent = runConfigured(source, 128);
+        String sparse = runConfigured(source, 65536);
+        assertTrue(frequent.startsWith("4096|"), frequent);
+        assertTrue(sparse.startsWith("4096|"), sparse);
+        // The clock threshold is effectively disabled; allow independent watchdog
+        // requests but require the frequent threshold to produce real handoffs.
+        long frequentCount = Long.parseLong(frequent.substring("4096|".length()));
+        long sparseCount = Long.parseLong(sparse.substring("4096|".length()));
+        assertTrue(frequentCount >= 1, frequent);
+        assertTrue(frequentCount > sparseCount, frequent + " vs " + sparse);
+    }
+
+    private static String runConfigured(String sourceText, int backedges) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Source source = Source.newBuilder(OresLanguage.ID, sourceText, "source-loop-quantum.ores")
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).allowExperimentalOptions(true)
+                .option("ores.SourceQuantumBackedges", Integer.toString(backedges))
+                .option("ores.SourceQuantumNanos", Long.toString(Long.MAX_VALUE))
+                .out(output).build()) {
+            context.eval(source);
+        }
+        return output.toString(StandardCharsets.UTF_8);
     }
 
     private static String run(String sourceText) throws Exception {
