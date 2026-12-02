@@ -1,0 +1,39 @@
+name: Auxiliary shutdown stage reference
+on:
+  pull_request:
+    paths:
+      - 'tests/auxiliary-shutdown-stage-*.mjs'
+      - 'src/main/java/dev/oreslang/runtime/OresContext.java'
+      - 'src/test/java/dev/oreslang/runtime/AuxiliaryShutdownStageTest.java'
+      - '.github/workflows/auxiliary-shutdown-stage-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute source-bound reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object tests/auxiliary-shutdown-stage-conservation.mjs)" = a9d36bb30c63ece17412bb145ed4f19fee6a2cf5
+          test "$(git hash-object tests/auxiliary-shutdown-stage-mutants.mjs)" = 661b980ecbe0e1588d9e77471741531ffb1e8246
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresContext.java)" = cb52024d923e2c5bc6b3ed8001bfbfb86f3efcdd
+          test "$(git hash-object src/test/java/dev/oreslang/runtime/AuxiliaryShutdownStageTest.java)" = 2aed9c644b904bb4a060603951d3fa643cad1760
+          node --version
+          original="$(timeout 30s node tests/auxiliary-shutdown-stage-conservation.mjs)"
+          test "$original" = '{"cases":256,"quarantined":255,"clean":1,"aliasCases":135,"mutations":{"omitLast":192,"replacePrimary":210,"selfSuppress":135,"reverseLabels":243}}'
+          mutants="$(timeout 30s node tests/auxiliary-shutdown-stage-mutants.mjs)"
+          test "$mutants" = '{"cases":256,"clean":1,"quarantined":255,"mutationWitnesses":{"omitVM":256,"replacePrimary":210,"selfSuppress":135,"reverseLabels":243}}'
+          printf '%s\n' "$original" "$mutants"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
