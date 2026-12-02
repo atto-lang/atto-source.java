@@ -86,7 +86,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 define class Resource as
                   pub val int id = 7;
                 end
-                fnc observe(Resource x, int result): int {
+                fnc observe(take! Resource x, int result): int {
                   val a = rt borrow x;
                   val b = rt borrow x;
                   return result;
@@ -95,6 +95,11 @@ final class BorrowMirCompilerAdmissionV1Test {
         var report = OresCompiler.analyzeParameterLoanMirV3(source);
         assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 2), BorrowMirLoanReplayV3.replay(report));
         assertEquals(report, OresCompiler.analyzeParameterLoanMirV3(source));
+        // An ordinary non-Copy formal can be inferred borrowed, not owned.
+        // Do not manufacture ownership authority for such a parameter.
+        String implicit = source.replace("take! Resource x", "Resource x");
+        assertEquals(new BorrowMirLoanReplayV3.Result(0, 1, 0),
+                BorrowMirLoanReplayV3.replay(OresCompiler.analyzeParameterLoanMirV3(implicit)));
         var unsupported = OresCompiler.analyzeParameterLoanMirV3("fnc echo(int x): int { return x; }");
         assertEquals(new BorrowMirLoanReplayV3.Result(0, 1, 0), BorrowMirLoanReplayV3.replay(unsupported));
     }
@@ -139,7 +144,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 end
                 """;
         for (String selected : java.util.List.of("x", "a")) {
-            String source = types + "fnc observe(Resource x): int { val borrow Resource a = rt borrow x; return "
+            String source = types + "fnc observe(take! Resource x): int { val borrow Resource a = rt borrow x; return "
                     + selected + ".id; }";
             var report = OresCompiler.analyzeParameterLoanMirV3(source);
             assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 1), BorrowMirLoanReplayV3.replay(report));
