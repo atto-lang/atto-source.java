@@ -1,0 +1,37 @@
+name: Allocation domain identity reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/AllocationDomainIdentity.smt2'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - '.github/workflows/allocation-domain-identity-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and proof then run solver
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          case "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" in
+            4e6a711c44d3da299dde6b93e51081fa5dcacf01|07c6def93ae46268474a30525a302dd65128eae8) ;;
+            *) echo "Runtime changed: review model correspondence"; exit 1 ;;
+          esac
+          test "$(git hash-object formal/AllocationDomainIdentity.smt2)" = 699a1144c584b7c738e42bca0eb1201d7565233d
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/AllocationDomainIdentity.smt2 | tee "$RUNNER_TEMP/domain-proof.txt"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/domain-expected.txt"
+          diff -u "$RUNNER_TEMP/domain-expected.txt" "$RUNNER_TEMP/domain-proof.txt"
+          git diff --exit-code
