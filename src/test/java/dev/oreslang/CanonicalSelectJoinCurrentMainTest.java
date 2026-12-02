@@ -79,7 +79,7 @@ final class CanonicalSelectJoinCurrentMainTest {
                 """;
         assertEquals("77", run(source, false));
         assertEquals("77", run(source, true));
-        String explicitlyTyped = source.replace("val number", "val int number");
+        String explicitlyTyped = source.replace("val number {", "val int number -> {");
         assertEquals("77", run(explicitlyTyped, false));
         assertEquals("77", run(explicitlyTyped, true));
     }
@@ -102,7 +102,7 @@ final class CanonicalSelectJoinCurrentMainTest {
         assertTrue(mismatch.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"));
         var annotation = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheckStrictAtto(
-                        source.replace("val number", "val int number")));
+                        source.replace("val number {", "val int number -> {")));
         assertTrue(annotation.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"));
     }
 
