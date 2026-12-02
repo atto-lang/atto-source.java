@@ -109,13 +109,19 @@ pub routine main(): void {
   check(isolated.append(91, two(1, 2)).is_err(), "overcapacity-append");
   check(isolated.produced_until() == 0, "overcapacity-atomic");
   check(isolated.append(91, two(1, 256)).is_err(), "overcapacity-invalid");
+  // append consumes its array argument, including on rejection. Each
+  // submission owns a fresh payload; do not reuse a moved array.
   let mut Array<int> one = new Array<int>();
   one.add(255);
   check(isolated.append(91, one).expect("single") == 1, "single-byte");
-  check(isolated.append(91, one).is_err(), "single-backpressure");
+  let mut Array<int> blocked = new Array<int>();
+  blocked.add(255);
+  check(isolated.append(91, blocked).is_err(), "single-backpressure");
   check(isolated.mark_sent(91, 1), "single-mark");
   check(isolated.acknowledge(91, 1), "single-ack");
-  check(isolated.append(91, one).expect("single-wrap") == 2, "single-wrap");
+  let mut Array<int> next_one = new Array<int>();
+  next_one.add(255);
+  check(isolated.append(91, next_one).expect("single-wrap") == 2, "single-wrap");
   check(isolated.replay_from(91, 0, 1).is_err(), "single-expired");
   check(isolated.replay_from(91, 1, 1).expect("single-read").get(0) == 255, "single-value");
   stdio.stdout.println("REPLAY-CONTRACT-DONE");
