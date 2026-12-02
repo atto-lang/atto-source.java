@@ -123,10 +123,12 @@ final class OreslangStackRouteIntegrationTest {
     @Test
     void importedContractDoesNotAllowInvalidMethodSignature() throws Exception {
         String bad = ROUTE.replace(
-                "pub fnc post(String request): String",
-                "pub fnc post(int request): String");
+                "pub fnc post(String request) : String { return handlers.post(request); }",
+                "pub fnc post(int request) : String { return \"wrong\"; }");
+        assertNotEquals(ROUTE, bad, "negative fixture must actually change the signature");
         Path main = writeSources(CONTRACT, bad, HANDLERS);
-        assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
+        var failure = assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
+        assertTrue(failure.getMessage().contains("does not conform"), failure::getMessage);
     }
 
     @Test
@@ -193,6 +195,7 @@ final class OreslangStackRouteIntegrationTest {
     void missingPostImplementationMustNotPassLinker() throws Exception {
         String missing = ROUTE.replace(
                 "  pub fnc post(String request) : String { return handlers.post(request); }\n", "");
+        assertNotEquals(ROUTE, missing, "missing method mutation must change the source");
         Path main = writeSources(CONTRACT, missing, HANDLERS);
         assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
     }
