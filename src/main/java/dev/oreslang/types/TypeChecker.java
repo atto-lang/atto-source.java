@@ -5288,6 +5288,9 @@ public final class TypeChecker {
                                     target.genericParameters(), call.typeArguments(), label).inferenceHoles());
                     if (strictAttoEquality) {
                         checkStrictNumericCallArguments(target, call.arguments(), env);
+                        if (generics.isEmpty()) {
+                            checkStrictGenericChannelArguments(target, call, env, label);
+                        }
                     }
                     requireSuspendableCall(target.suspends() && !target.generator(), "function '" + target.name() + "'");
                     recordStaticFunctionCall(target);
@@ -8235,10 +8238,41 @@ public final class TypeChecker {
     }
 
     private Ast.TypeRef strictNumericChannelArgument(Ast.TypeRef ref) {
+        Ast.TypeRef payload = channelSourcePayloadArgument(ref);
+        return strictNumericName(payload) == null ? null : payload;
+    }
+
+    private static Ast.TypeRef channelSourcePayloadArgument(Ast.TypeRef ref) {
         if (ref == null || ref.isBorrow() || ref.inferArguments()
                 || !ref.name().equals("Channel") || ref.arguments().size() != 1) return null;
-        Ast.TypeRef payload = ref.arguments().getFirst();
-        return strictNumericName(payload) == null ? null : payload;
+        return ref.arguments().getFirst();
+    }
+
+    private void checkStrictGenericChannelArguments(
+            Ast.FunctionDecl target, Ast.CallExpr call, Env env, String label) {
+        List<String> slots = target.genericParameters();
+        if (slots.isEmpty() || target.parameters().size() != call.arguments().size()
+                || !CheckedDispatchPlansV1.fixedSourceArity(call)
+                || target.parameters().stream().noneMatch(p -> channelSourcePayloadArgument(p.type()) != null)) {
+            return;
+        }
+        Map<String, Ast.TypeRef> explicit = GenericCallArguments.bind(slots, call.typeArguments(), label).explicitTypes();
+        Map<String, String> inferredWidths = new HashMap<>();
+        for (int i = 0; i < target.parameters().size(); i++) {
+            Ast.TypeRef payload = channelSourcePayloadArgument(target.parameters().get(i).type());
+            if (payload == null || !payload.arguments().isEmpty() || payload.inferArguments()
+                    || !slots.contains(payload.name())) continue;
+
+            String actual = strictNumericName(strictChannelPayloadRef(call.arguments().get(i), env));
+            if (actual == null) continue;
+
+            String slot = payload.name();
+            // The erased generic binding can merge several numeric spellings.
+            // Compare exact source witnesses at each direct Channel<T> input.
+            String expected = explicit.containsKey(slot)
+                    ? strictNumericName(explicit.get(slot)) : inferredWidths.putIfAbsent(slot, actual);
+            requireSameChannelPayloadWidth(expected, actual, "argument " + (i + 1) + " to " + target.name());
+        }
     }
 
     // Do not silently retag a known numeric Channel<T> through erased generic
@@ -8249,12 +8283,14 @@ public final class TypeChecker {
         Ast.TypeRef expected = strictNumericChannelArgument(expectedType);
         if (expected == null) return;
         Ast.TypeRef actual = strictChannelPayloadRef(value, env);
-        String width = strictNumericName(actual);
-        if (width != null && !width.equals(strictNumericName(expected))) {
+        requireSameChannelPayloadWidth(strictNumericName(expected), strictNumericName(actual), where);
+    }
+
+    private static void requireSameChannelPayloadWidth(String expected, String actual, String where) {
+        if (expected != null && actual != null && !actual.equals(expected)) {
             throw new IllegalArgumentException(
                     "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES: numeric Channel payload "
-                    + width + " cannot flow to " + strictNumericName(expected)
-                    + " in " + where);
+                    + actual + " cannot flow to " + expected + " in " + where);
         }
     }
 

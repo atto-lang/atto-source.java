@@ -134,4 +134,41 @@ final class InferredChannelWidthTest {
             """;
         pair(source.formatted("127"), source.formatted("128"));
     }
+
+    @Test void genericChannelInputsMustAgreeWithAnExplicitWidth() {
+        String source = """
+            fnc carry<T>(Channel<T> input): Channel<T> { return input; }
+            fnc compute(): int {
+                val original = Channel.new<i8>(1);
+                val output = carry<%s>(original);
+                return 42;
+            }
+            """;
+        pair(source.formatted("i8"), source.formatted("int"));
+    }
+
+    @Test void genericChannelInputsMustAgreeWithinOneSlot() {
+        String source = """
+            fnc choose<T>(Channel<T> first, Channel<T> second): Channel<T> { return first; }
+            fnc compute(): int {
+                val first = Channel.new<i8>(1);
+                val second = Channel.new<%s>(1);
+                val output = choose(first, second);
+                return 42;
+            }
+            """;
+        pair(source.formatted("i8"), source.formatted("int"));
+    }
+
+    @Test void independentGenericChannelSlotsMayHaveDifferentWidths() {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto("""
+            fnc choose<T, U>(Channel<T> first, Channel<U> second): Channel<T> { return first; }
+            fnc compute(): int {
+                val first = Channel.new<i8>(1);
+                val second = Channel.new<int>(1);
+                val output = choose(first, second);
+                return 42;
+            }
+            """));
+    }
 }
