@@ -184,12 +184,12 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
   let int filtered_count = 0;
   // Keep borrowed member types explicit at this module boundary.
   let String suite_name = suite.name;
-  let List<TestCase> tests = suite.tests;
   let String only = options.only;
   let bool fail_fast = options.fail_fast;
   let bool machine = options.machine;
 
-  for const test_case of tests do
+  // Observe the list in place; do not bind its move-only field as an owner.
+  for const test_case of suite.tests do
     let String full_name = suite_name + "/" + test_case.name;
 
     if !selected(full_name, only); do
