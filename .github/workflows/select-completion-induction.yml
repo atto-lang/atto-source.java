@@ -1,0 +1,30 @@
+name: Select completion induction
+on:
+  pull_request:
+    paths:
+      - 'formal/SelectCompletionInduction.smt2'
+      - '.github/workflows/select-completion-induction.yml'
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run reference and inductive proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node formal/SelectScopeCompletionReference.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 30 z3 -smt2 formal/SelectCompletionInduction.smt2 | tee "$RUNNER_TEMP/select-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff -u - "$RUNNER_TEMP/select-proof.txt"
