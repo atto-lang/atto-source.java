@@ -1,6 +1,13 @@
 package dev.oreslang;
 
 import dev.oreslang.parser.Parser;
+import dev.oreslang.types.TypeChecker;
+import dev.oreslang.types.OwnershipChecker;
+import dev.oreslang.types.ReturnCleanupChecker;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -32,6 +39,49 @@ final class ConditionalReturnScalarTest {
                     +marker+"[1,42] 7; "+marker+"[1,42] candidate(); return 1; }"));
             assertEquals(42, run("fnc choose(): bool { "+marker+"false false; return true; } "
                     +"pub fnc main(): int { if choose() then return 1; fi return 42; }"));
+        }
+    }
+
+    @Test void explicitOperandEvaluatedOnceAndContinuationIsLazy() {
+        for (String marker : new String[]{"^?=", "return?="}) {
+            String source = """
+                    fnc candidate(int n): int {
+                        stdio.stdout.write(n);
+                        stdio.stdout.write(":");
+                        return n;
+                    }
+                    fnc chosen(): int {
+                        %s[1,42] candidate(7);
+                        %s[1,42] candidate(42);
+                        %s[1,42] candidate(99);
+                        return 1;
+                    }
+                    pub fnc main(): void {
+                        stdio.stdout.write(chosen());
+                        return;
+                    }
+                    """.formatted(marker, marker, marker);
+            var typed = TypeChecker.check(Parser.parse(source));
+            OwnershipChecker.check(typed);
+            ReturnCleanupChecker.check(typed);
+            var out = new ByteArrayOutputStream();
+            try (Context context = Context.newBuilder("ores").allowAllAccess(false).out(out).build()) {
+                context.eval("ores", source);
+            }
+            assertEquals("7:42:42", out.toString(StandardCharsets.UTF_8).trim());
+        }
+    }
+
+    @Test void selectorBudgetAndTypedBoundary() {
+        String labels = IntStream.range(0,64).mapToObj(Integer::toString).collect(Collectors.joining(","));
+        for (String marker : new String[]{"^?=", "return?="}) {
+            assertEquals(63, run("pub fnc main(): int { " + marker + "[" + labels + "] 63; return 1; }"));
+            for (String invalid : new String[]{labels + ",64", labels + ",0"}) {
+                assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                    "pub fnc main(): int { " + marker + "[" + invalid + "] 63; return 1; }"));
+            }
+            assertEquals(42, run("pub fnc main(): int { " + marker + "42 42; return 1 / 0; }"));
+            assertThrows(RuntimeException.class, () -> run("pub fnc main(): int { " + marker + "42 1 / 0; return 42; }"));
         }
     }
 
