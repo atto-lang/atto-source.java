@@ -12,6 +12,7 @@ on:
       - 'src/test/java/dev/oreslang/DottedRecordGuestTest.java'
       - 'src/test/java/dev/oreslang/RecursiveRecordParserTest.java'
       - 'tools/ci/DottedRecordReceipt.java'
+      - 'formal/RecordMemberWidthReference.js'
       - '.github/workflows/dotted-record-real-guest-exact-head.yml'
 permissions:
   contents: read
@@ -37,6 +38,8 @@ jobs:
         with:
           distribution: graalvm
           java-version: '25'
+      - name: Execute bounded Record width reference and mutation controls
+        run: node formal/RecordMemberWidthReference.js
       - name: Execute actual guest and production parser regressions
         run: mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=DottedRecordGuestTest,RecursiveRecordParserTest,StrictAttoNumericReturnTest,InlinePairLiteralParserTest,StoredPairStrictGuestTest,ReadonlyShapeGuest84Test,ReadonlyShapeProjectionV1Test clean test
       - name: Require every named guest and parser case with no failures or skips
