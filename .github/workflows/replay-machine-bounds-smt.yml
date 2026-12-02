@@ -1,0 +1,41 @@
+name: Replay 32-bit machine bounds reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayWindowMachineBounds.smt2'
+      - 'formal/ReplayOffsetI32.smt2'
+      - '.github/workflows/replay-machine-bounds-smt.yml'
+      - 'stdlib/replay_stream.atto'
+permissions:
+  contents: read
+jobs:
+  bounds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact bit-vector proof and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ReplayWindowMachineBounds.smt2)" = 65974116e2b1f83de354e2304254d0963cebd853
+          case "$(git hash-object stdlib/replay_stream.atto)" in
+            ec6927a7a76eab469908a033806e863416126fcd|d223d1ac27c0684214173a8d87429f5aae5484ec) ;;
+            *) echo 'Replay source changed; review model assumptions'; exit 1;;
+          esac
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 55s z3 -smt2 formal/ReplayWindowMachineBounds.smt2 | tee "$RUNNER_TEMP/replay-machine.actual"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat) "$RUNNER_TEMP/replay-machine.actual"
+          test "$(git hash-object formal/ReplayOffsetI32.smt2)" = 53abe4c2e98972b2c1dec9535213222a1ea39da8
+          timeout 130s z3 -smt2 formal/ReplayOffsetI32.smt2 | tee "$RUNNER_TEMP/replay-offset.actual"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat) "$RUNNER_TEMP/replay-offset.actual"
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

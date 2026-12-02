@@ -1,0 +1,46 @@
+name: Source quantum Java transition differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java'
+      - 'tests/SourceQuantumTransitionProbe.java'
+      - '.github/workflows/source-quantum-java-differential.yml'
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute pinned implementation and probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java)" = 17ddda06161aeb887f38316829829341b569fe52
+          test "$(git hash-object tests/SourceQuantumTransitionProbe.java)" = a579ffe7cc90dd8e49b34d1c624e607d881465b7
+          : "${JAVA_HOME_21_X64:?JDK 21 is required on the runner}"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          javac -version
+          mkdir -p "$RUNNER_TEMP/quantum"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/quantum" src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java tests/SourceQuantumTransitionProbe.java
+          for mode in default interpreter; do
+            args=()
+            if [[ "$mode" = interpreter ]]; then args=(-Xint); fi
+            actual="$(java "${args[@]}" -cp "$RUNNER_TEMP/quantum" SourceQuantumTransitionProbe)"
+            test "$actual" = 'SOURCE_QUANTUM_DIFFERENTIAL_PASS cases=619200 caps=3 phases=128 clock_cases=5'
+            printf '%s %s\n' "$mode" "$actual"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
