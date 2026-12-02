@@ -366,12 +366,18 @@ public final class AttoM10ProxyIpcGateway implements AutoCloseable {
                 Frame hello = new Frame(HELLO, tenant, generation, messageId, attempt, 0);
                 write_exact(channel, wait, encode(hello, secret, actor), deadline);
                 Frame welcome = read_exact(channel, wait, secret, actor, deadline);
-                if (welcome.kind() == REJECTED) throw new RemoteRejected(welcome.value());
+                if (welcome.kind() == REJECTED) {
+                    require_reply(welcome, hello, REJECTED);
+                    throw new RemoteRejected(welcome.value());
+                }
                 require_reply(welcome, hello, HELLO_OK);
                 Frame send = new Frame(SEND, tenant, generation, messageId, attempt, value);
                 write_exact(channel, wait, encode(send, secret, actor), deadline);
                 Frame admitted = read_exact(channel, wait, secret, actor, deadline);
-                if (admitted.kind() == REJECTED) throw new RemoteRejected(admitted.value());
+                if (admitted.kind() == REJECTED) {
+                    require_reply(admitted, send, REJECTED);
+                    throw new RemoteRejected(admitted.value());
+                }
                 require_reply(admitted, send, ADMITTED);
                 Frame finished = read_exact(channel, wait, secret, actor, deadline);
                 require_reply(finished, send, finished.kind());
