@@ -106,6 +106,19 @@ final class CanonicalSelectJoinCurrentMainTest {
     }
 
     @Test
+    void declaredNumericChannelCannotRetagKnownFactoryPayload() {
+        var error = assertThrows(IllegalArgumentException.class,
+            () -> OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc compute(): int {
+                    val Channel<int> incoming = Channel.new<i32>(1);
+                    return 9;
+                }
+                """));
+        assertTrue(error.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                error.getMessage());
+    }
+
+    @Test
     void directNumericChannelRejectsMismatchedWrites() {
         for (String write : new String[] {
                 "writech incoming, wrong;",
