@@ -7,6 +7,44 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Return and generic equality boundaries must retain strict scalar identity. */
 final class StrictAttoNumericReturnTest {
 
+    @Test
+    void declaredRecordParametersPreserveExactMemberWidth() {
+        for (String type : new String[]{"int", "i32", "i64", "f32", "f64"}) {
+            String source = "pub fnc read(record {x: " + type + "} value): "
+                    + type + " { return value.x; }";
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(source), source);
+        }
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto("""
+                pub fnc sum(record {x: int} a, record {x: int} b): int {
+                    return a.x + b.x;
+                }
+                """));
+    }
+
+    @Test
+    void recordMemberProvenanceCannotLaunderDifferentWidths() {
+        for (String[] pair : new String[][]{
+                {"i32", "i64"}, {"i64", "i32"}, {"f32", "f64"}, {"f64", "f32"}}) {
+            rejects("pub fnc bad(record {x: " + pair[0] + "} value): "
+                    + pair[1] + " { return value.x; }",
+                    "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
+        }
+    }
+
+    @Test
+    void nestedDeclaredRecordsRetainMemberWidth() {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto("""
+                pub fnc read(record {inner: record {x: i32}} value): i32 {
+                    return value.inner.x;
+                }
+                """));
+        rejects("""
+                pub fnc bad(record {inner: record {x: i32}} value): i64 {
+                    return value.inner.x;
+                }
+                """, "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
+    }
+
     private static void rejects(String source, String code) {
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
