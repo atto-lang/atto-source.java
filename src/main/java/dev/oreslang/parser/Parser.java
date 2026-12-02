@@ -4549,16 +4549,24 @@ public final class Parser {
     // A pipe after a name-first type may be a union separator or the
     // parameter-list terminator. The latter is followed by the slim arrow.
     // Preserve unrestricted unions in ordinary (...) parameter declarations.
+    private boolean isPipeParameterTerminator(int pipeIndex) {
+        if (pipeIndex + 1 >= tokens.size() || tokens.get(pipeIndex).type() != PIPE) return false;
+        return switch (tokens.get(pipeIndex + 1).type()) {
+            case ARROW, COLON, FAT_ARROW -> true;
+            default -> false;
+        };
+    }
+
     private Ast.TypeRef parsePipeParameterType() {
         Ast.TypeRef first = parsePostfixTypeAtom();
-        if (!check(PIPE) || checkNext(ARROW)) return first;
+        if (!check(PIPE) || isPipeParameterTerminator(current)) return first;
 
         List<Ast.TypeRef> options = new ArrayList<>();
         options.add(first);
         do {
             consume(PIPE, "expected '|' between union parameter types");
             options.add(parsePostfixTypeAtom());
-        } while (check(PIPE) && !checkNext(ARROW));
+        } while (check(PIPE) && !isPipeParameterTerminator(current));
         return Ast.TypeRef.union(options);
     }
 
@@ -4926,6 +4934,13 @@ public final class Parser {
                     consume(IDENT, "typeof requires a binding name").lexeme());
         }
 
+        // The dotted empty pipe list is a zero-parameter callable type, not a tuple or union.
+        if (checkAdjacentPair(PIPE) && current + 3 < tokens.size()
+                && tokens.get(current + 2).type() == DOT
+                && (tokens.get(current + 3).type() == ARROW || tokens.get(current + 3).type() == FAT_ARROW)) {
+            advance(); advance(); advance(); advance();
+            return Ast.TypeRef.functionType(List.of(), parseTypeRef());
+        }
         if (check(LPAREN) && looksLikeFunctionType()) return parseFunctionTypeSignature();
         if (match(LPAREN)) {
             Ast.TypeRef grouped = parseTypeRef();
@@ -5156,7 +5171,11 @@ public final class Parser {
     private Ast.TypeRef parseFunctionTypeSignature() {
         consume(LPAREN, "expected '(' in function type");
         List<Ast.TypeRef> params = parseFunctionTypeParametersAfterOpen();
-        consume(FAT_ARROW, "function types use the fat arrow '=>'");
+        if (match(DOT)) {
+            if (!match(ARROW, FAT_ARROW)) throw error(peek(), "expected callable type arrow after '.'");
+        } else {
+            consume(FAT_ARROW, "function types use the fat arrow '=>'");
+        }
         Ast.TypeRef result = parseTypeRef();
         return Ast.TypeRef.functionType(params, result);
     }
@@ -5181,7 +5200,9 @@ public final class Parser {
             if (type == LPAREN) depth++;
             else if (type == RPAREN) {
                 depth--;
-                if (depth == 0) return i + 1 < tokens.size() && tokens.get(i + 1).type() == FAT_ARROW;
+                if (depth == 0) return i + 1 < tokens.size() && (tokens.get(i + 1).type() == FAT_ARROW
+                        || (tokens.get(i + 1).type() == DOT && i + 2 < tokens.size()
+                            && (tokens.get(i + 2).type() == ARROW || tokens.get(i + 2).type() == FAT_ARROW)));
             }
         }
         return false;
@@ -5194,7 +5215,12 @@ public final class Parser {
     }
 
     private List<Ast.Stmt> parseBlock() {
+        return parseBlock(false);
+    }
+
+    private List<Ast.Stmt> parseBlock(boolean zeroArityHead) {
         consume(LBRACE, "expected '{'");
+        if (zeroArityHead) consume(ARROW, "expected '->' inside zero-arity lambda");
         localTypeScopes.push(new java.util.HashSet<>());
         boolean outerCommaBody = commaBodyMode;
         commaBodyMode = false; // braces restore ordinary statement terminators
@@ -8922,7 +8948,9 @@ public final class Parser {
             // |> starts the NEXT stage, not part of this lambda body.
             // Parentheses allow a nested pipeline in the lambda expression.
             Ast.Expr stage;
-            if (check(PIPE)) {
+            if (check(ARROW)) {
+                stage = parseZeroArityArrow(true);
+            } else if (check(PIPE)) {
                 stage = parsePipeLambda(false, true);
             } else if (check(NLEX) && checkNext(PIPE)) {
                 advance();
@@ -10674,6 +10702,11 @@ public final class Parser {
     }
 
     private Ast.Expr parsePrimary() {
+        // Expression-start only: infix Entry/arm arrows are not lambda heads.
+        if (check(ARROW)) return parseZeroArityArrow(false);
+        if (check(LBRACE) && checkNext(ARROW)) {
+            return new Ast.LambdaExpr(List.of(), null, parseBlock(true), false);
+        }
         if (canonicalAttoSource && check(DOT) && checkNext(LPAREN)
                 && adjacent(tokens.get(current), tokens.get(current + 1))) {
             advance();
@@ -11279,7 +11312,7 @@ public final class Parser {
     private Ast.LambdaExpr parseLambda(boolean nonLexical) {
         // The shipping legacy parser still accepts anonymous fnc(...) and
         // parenthesized (...) -> lambdas. The explicit Atto v1/v2 grammar
-        // requires |...| on every lambda/function expression; do not silently
+        // requires explicit parameter delimiters on parameterized lambdas; do not silently
         // reinterpret legacy heads when a language version is selected.
         if (attoCallableVersion != null) {
             throw error(peek(), "E_LAMBDA_PIPES: Atto lambda expressions require |...| parameter delimiters");
@@ -11291,11 +11324,87 @@ public final class Parser {
         return parseLambdaBody(params, nonLexical);
     }
 
+    private Ast.LambdaExpr parseZeroArityArrow(boolean inlinePipelineStage) {
+        consume(ARROW, "expected '->'");
+        return parseLambdaBody(List.of(), false, inlinePipelineStage);
+    }
+
+    private boolean startsImperativeLambdaBody() {
+        return check(DO) && current + 1 < tokens.size()
+                && switch (tokens.get(current + 1).type()) {
+                    case MATCH, SWITCH, IF, IFNOT, UNLESS -> true;
+                    default -> false;
+                };
+    }
+
+    // Grouping wins when the following token can continue a value or
+    // terminate the surrounding expression. Only a distinct body start
+    // selects a parenthesized result annotation, without name lookup.
+    private boolean groupedResultBeforeLambdaBody() {
+        if (!check(LPAREN)) return false;
+        int depth = 0;
+        for (int i = current; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.type() == LPAREN) depth++;
+            else if (token.type() == RPAREN && --depth == 0) {
+                if (i + 1 >= tokens.size()) return false;
+                Token next = tokens.get(i + 1);
+                // Do not absorb a new statement after an implicit terminator.
+                if (next.line() != token.line()) return false;
+                if (next.type() == DO) {
+                    return i + 2 < tokens.size()
+                            && switch (tokens.get(i + 2).type()) {
+                                case MATCH, SWITCH, IF, IFNOT, UNLESS -> true;
+                                default -> false;
+                            };
+                }
+                return switch (next.type()) {
+                    case LBRACE, INT, FLOAT, IMAG, STRING, TEMPLATE_LITERAL,
+                            SYMBOL_LITERAL, TRUE, FALSE, NULL, SELF, SUPER,
+                            MATCH, SWITCH, IF, IFNOT, UNLESS, NEW, SPAWN,
+                            AWAIT, TRAP, SELECT, INFER, STRUCT, ARR, OBJ -> true;
+                    case IDENT -> !java.util.Set.of("on", "in", "over", "case",
+                            "when", "ashr", "pipe", "rpipe", "with",
+                            "and", "or", "xor", "eq", "neq").contains(next.lexeme());
+                    default -> false;
+                };
+            }
+        }
+        return false;
+    }
+
+    private Ast.LambdaExpr parseAnnotatedLambdaBody(List<Ast.Param> params,
+            boolean nonLexical, boolean inlinePipelineStage, Ast.TypeRef resultType) {
+        if (check(LBRACE)) {
+            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, resultType);
+        }
+        if (startsImperativeLambdaBody()) {
+            localTypeScopes.push(new java.util.HashSet<>());
+            boolean outerCommaBody = commaBodyMode;
+            commaBodyMode = false;
+            try {
+                return new Ast.LambdaExpr(params, null, List.of(parseStatement()), nonLexical, resultType);
+            } finally {
+                commaBodyMode = outerCommaBody;
+                localTypeScopes.pop();
+            }
+        }
+        return new Ast.LambdaExpr(params,
+                inlinePipelineStage ? parseConditional() : parseExpression(),
+                null, nonLexical, resultType);
+    }
+
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical) {
         return parsePipeLambda(nonLexical, false);
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage) {
+        if (!nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
+                && tokens.get(current + 2).type() == LBRACE) {
+            advance();
+            advance();
+            return new Ast.LambdaExpr(List.of(), null, parseBlock(), false);
+        }
         consume(PIPE, "expected '|'");
         List<Ast.Param> params = new ArrayList<>();
         if (!check(PIPE)) {
@@ -11322,7 +11431,7 @@ public final class Parser {
                     String name = consume(IDENT, "expected borrowed lambda parameter name").lexeme();
                     params.add(new Ast.Param(
                             Ast.TypeRef.borrowed(Ast.TypeRef.inferred(), true), name, false, false));
-                } else if (check(IDENT) && (checkNext(COMMA) || checkNext(PIPE))) {
+                } else if (check(IDENT) && (checkNext(COMMA) || isPipeParameterTerminator(current + 1))) {
                     String name = advance().lexeme();
                     if (name.equals("_")) name = "_$" + params.size(); // each `_` discards one argument
                     params.add(new Ast.Param(Ast.TypeRef.inferred(), name, false, false));
@@ -11353,9 +11462,9 @@ public final class Parser {
                         "$ignored_lambda_" + i, param.structural(), param.mutable()));
             }
         }
-        if (match(COLON)) {
-            // Canonical `|n| : int -> expr` / `|n| : int -> { ... }`: the result
-            // type precedes the arrow. Lower an expression body to `{ return expr; }`.
+        if (match(COLON, FAT_ARROW)) {
+            // Both prefix result annotations have identical semantics.
+            // Preserve the established explicit braceless return path.
             Ast.TypeRef declared = parseTypeRef();
             consume(ARROW, "lambdas use the slim arrow '->'");
             if (check(LBRACE)) {
@@ -11376,6 +11485,20 @@ public final class Parser {
 
     private Ast.LambdaExpr parseLambdaBody(
             List<Ast.Param> params, boolean nonLexical, boolean inlinePipelineStage) {
+        if (match(LT)) {
+            Ast.TypeRef declared = parseTypeRef();
+            consume(GT, "expected '>' after lambda result type");
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
+        }
+        if (groupedResultBeforeLambdaBody()) {
+            consume(LPAREN, "expected '(' before lambda result type");
+            Ast.TypeRef declared = parseTypeRef();
+            consume(RPAREN, "expected ')' after lambda result type");
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
+        }
+        if (startsImperativeLambdaBody()) {
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
+        }
         // Immediate '{' denotes an inferred block. Preserve expression-bodied
         // lambdas, while recognizing an explicitly typed *braced* block:
         //   || -> void { cleanup(); }
