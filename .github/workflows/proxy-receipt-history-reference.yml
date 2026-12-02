@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - 'formal/proxy-receipt-history-reference.mjs'
+      - 'formal/proxy-receipt-realtime-reference.mjs'
       - '.github/workflows/proxy-receipt-history-reference.yml'
   push:
     branches: [main]
     paths:
       - 'formal/proxy-receipt-history-reference.mjs'
+      - 'formal/proxy-receipt-realtime-reference.mjs'
       - '.github/workflows/proxy-receipt-history-reference.yml'
 permissions:
   contents: read
@@ -35,3 +37,11 @@ jobs:
           printf '%s\n' "$actual"
           test -z "$(git status --porcelain --untracked-files=all)"
           echo PROXY_RECEIPT_REFERENCE_ONLY_PASS
+          test "$(git hash-object formal/proxy-receipt-realtime-reference.mjs)" = 86f17236cd96aee9267f25faf6fe80b70848aa4f
+          actual="$(timeout 120s node formal/proxy-receipt-realtime-reference.mjs)"
+          test "$actual" = 'PROXY_REALTIME_REFERENCE_PASS {"realTimeCases":554040,"admissibleSerializations":1551312,"forbiddenSerializations":1772928,"precedenceWitnesses":11977,"impossibleReceiptWitnesses":553992}'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
