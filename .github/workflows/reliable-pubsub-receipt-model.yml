@@ -4,6 +4,7 @@ on:
     paths:
       - 'tests/reliable-pubsub-receipt-model.mjs'
       - 'tests/reliable-pubsub-fanout-model-v2.mjs'
+      - 'tests/reliable-pubsub-fanout-interleavings-v3.mjs'
       - '.github/workflows/reliable-pubsub-receipt-model.yml'
 permissions:
   contents: read
@@ -29,3 +30,6 @@ jobs:
           test "$(git hash-object tests/reliable-pubsub-fanout-model-v2.mjs)" = "$(git rev-parse HEAD:tests/reliable-pubsub-fanout-model-v2.mjs)"
           node tests/reliable-pubsub-fanout-model-v2.mjs | tee "$RUNNER_TEMP/pubsub-fanout-v2.txt"
           grep -Fx ATTO_RELIABLE_FANOUT_MODEL_V2_PASS "$RUNNER_TEMP/pubsub-fanout-v2.txt"
+          test "$(git hash-object tests/reliable-pubsub-fanout-interleavings-v3.mjs)" = "$(git rev-parse HEAD:tests/reliable-pubsub-fanout-interleavings-v3.mjs)"
+          node tests/reliable-pubsub-fanout-interleavings-v3.mjs | tee "$RUNNER_TEMP/pubsub-fanout-v3.txt"
+          grep -Fx ATTO_FANOUT_INTERLEAVINGS_V3_PASS "$RUNNER_TEMP/pubsub-fanout-v3.txt"
