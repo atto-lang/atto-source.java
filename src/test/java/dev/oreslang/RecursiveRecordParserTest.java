@@ -95,6 +95,19 @@ final class RecursiveRecordParserTest {
         for (String s : new String[] {"(foo := 1)", "(foo := 1, bar := 2)", "(foo := (bar = 1), baz := 2)", "{foo : = 1}", "(foo := 1\nbar = 2)"})
             assertThrows(IllegalArgumentException.class, () -> parse(s), s);
     }
+    @Test void parenthesizedQuotedLabelsAcceptBothSeparators() {
+        assertEquals(parse("(\"x\": 42)"), parse("(\"x\" = 42)"));
+        assertEquals(parse("(x := 40, \"y\": 2)"), parse("{x: 40, y: 2}"));
+        assertEquals(parse("foo((\"x\": (\"y\" = 42)))"), parse("foo({x: {y: 42}})"));
+        assertNotEquals(parse("foo(x: 42)"), parse("foo((\"x\": 42))"));
+        reject("(\"x\" = 1, \"\\u0078\": 2)", "E_DUPLICATE");
+        reject("(\"first name\": 42)", "E_RECORD_LABEL");
+        reject("('x': 42)", "E_RECORD_LABEL");
+        reject("(\"x\": y = 42)", "E_RECORD_FIELD");
+        assertThrows(IllegalArgumentException.class, () -> parse("(\"x\" := 42)"));
+        assertThrows(IllegalArgumentException.class, () -> parse("{\"x\": 42}"));
+    }
+
     @Test void groupingAndTupleArityAreDistinct() {
         assertEquals(parse("(1)"), parse("1"));
         assertNotEquals(parse("(1,)"), parse("(1)"));
