@@ -27,7 +27,11 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java)" = 17ddda06161aeb887f38316829829341b569fe52
           test "$(git hash-object tests/SourceQuantumTransitionProbe.java)" = a579ffe7cc90dd8e49b34d1c624e607d881465b7
+          : "${JAVA_HOME_21_X64:?JDK 21 is required on the runner}"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
           java -version
+          javac -version
           mkdir -p "$RUNNER_TEMP/quantum"
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/quantum" src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java tests/SourceQuantumTransitionProbe.java
           for mode in default interpreter; do
