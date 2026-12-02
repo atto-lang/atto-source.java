@@ -24,6 +24,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/ReplayAffineAppendInduction.smt2)" = 038df92af9647854301d4b94e57d6006ff65ee1e
+          test "$(git hash-object formal/ReplayAffineAppendReference.mjs)" = fb6f427e387c25f4fd62e6617e8b46a20bcbc98a
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           node formal/ReplayAffineAppendReference.mjs
       - name: Check proof, reachability controls, and mutants
@@ -34,3 +37,6 @@ jobs:
           z3 -version
           timeout 30 z3 -smt2 formal/ReplayAffineAppendInduction.smt2 | tee "$RUNNER_TEMP/replay-induction.txt"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff -u - "$RUNNER_TEMP/replay-induction.txt"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
