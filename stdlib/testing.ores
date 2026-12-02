@@ -5,8 +5,8 @@ define module testing as
 // Compiler/runtime hosts execute ordinary Oreslang; test definitions,
 // assertions, filtering, reporting, and failure policy live here.
 
-type TestBody = () => TestOutcome;
-type IntProperty = (int) => TestOutcome;
+pub type TestBody = () => TestOutcome;
+pub type IntProperty = (int) => TestOutcome;
 
 pub define class TestOutcome as
   pub val bool passed;

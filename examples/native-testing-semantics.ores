@@ -1,4 +1,5 @@
 import class TestCase, TestSuite, TestOptions, RunSummary, TestOutcome from '../stdlib/testing';
+import type TestBody from '../stdlib/testing';
 import fnc pass, fail, run_suite, require_success from '../stdlib/testing';
 
 fnc passes(): TestOutcome {
