@@ -201,4 +201,38 @@ final class ReliableFanoutSettlementTest {
             if (!callerCancel) assertTrue(List.of(seen.get().getSuppressed()).contains(primary));
         }
     }
+
+    @Test
+    void cancellationAdmissionFailureCannotArriveAfterCleanReceipt() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var cleanup = new IllegalStateException("late admission failure");
+        OresFuture<Void> racing = new OresFuture<>(() -> {
+            entered.countDown();
+            awaitLatch(release);
+            throw cleanup;
+        }, () -> {});
+        OresFuture<Void> other = new OresFuture<>();
+        OresFuture<List<Void>> receipt = ActorEventBus.combineReliableWrites(List.of(racing, other));
+        AtomicReference<Throwable> seen = new AtomicReference<>();
+        receipt.whenCompleteRuntime((v, failure) -> seen.set(failure));
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var cancellation = pool.submit(() -> receipt.cancel(false));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertTrue(other.failFromRuntime(new IllegalStateException("child failed")));
+                assertTrue(racing.completeFromRuntime(null));
+                assertFalse(receipt.isDone(), "all child drains are not enough while abort is active");
+                assertNull(seen.get());
+                release.countDown();
+                assertTrue(cancellation.get(5, TimeUnit.SECONDS));
+                assertTrue(receipt.isCompletedExceptionally());
+                assertFalse(receipt.isCancelled());
+                assertNotNull(seen.get());
+                assertSame(cleanup, seen.get().getCause());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
 }

@@ -830,7 +830,11 @@ public final class ActorEventBus implements AutoCloseable {
         private final AtomicInteger drainsRemaining;
         private final AtomicBoolean abortStarted = new AtomicBoolean();
         private final AtomicBoolean outcomeReady = new AtomicBoolean();
-        private final AtomicBoolean publishing = new AtomicBoolean();
+        // Short arbitration only: never invoke Future callbacks under this monitor.
+        private boolean cancellationIntent;
+        private boolean publishing;
+        private volatile boolean cancellationHookEntered;
+        private volatile boolean abortFinished;
         private final AtomicReference<Throwable> cancellationRequestFailure = new AtomicReference<>();
         private final OresFuture<List<Void>> owned;
         private List<Void> values;
@@ -842,7 +846,7 @@ public final class ActorEventBus implements AutoCloseable {
             // Use the existing cleanup-aware cancellation authority only for
             // this owning aggregate. Borrowed Futures and ordinary child
             // Future cancellation semantics remain unchanged.
-            owned = new OresFuture<>(() -> true, this::abort, () -> {}, true);
+            owned = new OresFuture<>(this::claimCancellation, this::requestCancellation, () -> {}, true);
         }
 
         OresFuture<List<Void>> start() {
@@ -867,24 +871,51 @@ public final class ActorEventBus implements AutoCloseable {
             return owned;
         }
 
+        private synchronized boolean claimCancellation() {
+            if (publishing || cancellationIntent) return false;
+            cancellationIntent = true;
+            return true;
+        }
+
+        private void requestCancellation() {
+            // The Future has installed its deferred cancellation cause before
+            // invoking this hook. A granted admission alone is not authority.
+            cancellationHookEntered = true;
+            abort();
+            publishIfDrained();
+        }
+
         private void abort() {
             if (!abortStarted.compareAndSet(false, true)) return;
-            for (OresFuture<Void> child : children) {
-                try {
-                    // A racing terminal cancellation may still be revoking.
-                    // Skip another cancel request, NOT its drain obligation.
-                    if (!child.isDone()) child.cancel(false);
-                } catch (RuntimeException | Error failure) {
-                    // Keep attempting the other children. A still-pending
-                    // child is not a clean receipt; its drain remains required.
-                    cancellationRequestFailure.compareAndSet(null, failure);
+            try {
+                for (OresFuture<Void> child : children) {
+                    try {
+                        // A racing terminal cancellation may still be revoking.
+                        // Skip another cancel request, NOT its drain obligation.
+                        if (!child.isDone()) child.cancel(false);
+                    } catch (RuntimeException | Error failure) {
+                        // A cancellation predicate can throw after the child
+                        // settled on another thread. Record that failure before
+                        // granting the aggregate's publication claim.
+                        cancellationRequestFailure.compareAndSet(null, failure);
+                    }
                 }
+            } finally {
+                abortFinished = true;
+                publishIfDrained();
             }
         }
 
         private void publishIfDrained() {
-            if (!outcomeReady.get() || drainsRemaining.get() != 0
-                    || !publishing.compareAndSet(false, true)) return;
+            if (!outcomeReady.get() || drainsRemaining.get() != 0) return;
+            final boolean cancelled;
+            synchronized (this) {
+                if (publishing
+                        || (cancellationIntent && (!cancellationHookEntered || !abortFinished))
+                        || (primary != null && !abortFinished)) return;
+                publishing = true;
+                cancelled = cancellationIntent;
+            }
             Throwable cleanup = cancellationRequestFailure.get();
             for (OresFuture<Void> child : children) {
                 Throwable failed = child.cancellationHookFailureFromRuntime();
@@ -901,14 +932,16 @@ public final class ActorEventBus implements AutoCloseable {
                 if (primary != null && primary != cleanup) quarantine.addSuppressed(primary);
                 terminal = quarantine;
             }
-            // Ordinary settlement races the existing deferred-cancellation
-            // admission lock. If cancellation already won, only the cleanup
-            // authority may publish; don't overwrite it with ordinary failure.
-            boolean settled = terminal == null
-                    ? owned.completeFromRuntime(values) : owned.failFromRuntime(terminal);
-            if (!settled && owned.deferredCancellationCause() != null) {
+            // Cancellation admission and this publication claim are mutually
+            // exclusive. A granted cancellation also waits for deferred
+            // authority installation and the entire abort pass.
+            if (cancelled) {
                 if (quarantine == null) owned.completeDeferredCancellationFromRuntime();
                 else owned.failDeferredCleanupFromRuntime(quarantine);
+            } else if (terminal == null) {
+                owned.completeFromRuntime(values);
+            } else {
+                owned.failFromRuntime(terminal);
             }
         }
     }

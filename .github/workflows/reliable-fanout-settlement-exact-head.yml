@@ -57,12 +57,12 @@ jobs:
           var f = DocumentBuilderFactory.newInstance();
           f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
           var root = f.newDocumentBuilder().parse(Path.of("target/surefire-reports/TEST-dev.oreslang.runtime.ReliableFanoutSettlementTest.xml").toFile()).getDocumentElement();
-          var expected = Set.of("failureRevokesEveryPendingSiblingBeforeReceiptAndNeverRecallsCommittedWrites", "callerCancellationRevokesOnlyPendingChildrenForEveryCommitPrefix", "successNeverCancelsChildrenInAnySettlementOrder", "prefailedChildRevokesOtherWritesBeforeCombineReturns", "failureWaitsForIndependentlyClaimedRevocation", "callerCancellationWaitsForIndependentlyClaimedRevocation", "throwingRevokerIsNotReportedAsCleanCancellationOrFailure");
+          var expected = Set.of("failureRevokesEveryPendingSiblingBeforeReceiptAndNeverRecallsCommittedWrites", "callerCancellationRevokesOnlyPendingChildrenForEveryCommitPrefix", "successNeverCancelsChildrenInAnySettlementOrder", "prefailedChildRevokesOtherWritesBeforeCombineReturns", "failureWaitsForIndependentlyClaimedRevocation", "callerCancellationWaitsForIndependentlyClaimedRevocation", "throwingRevokerIsNotReportedAsCleanCancellationOrFailure", "cancellationAdmissionFailureCannotArriveAfterCleanReceipt");
           var seen = new HashSet<String>();
           var cases = root.getElementsByTagName("testcase");
           for(int i=0;i<cases.getLength();i++) { var c=(org.w3c.dom.Element)cases.item(i); if(!c.getAttribute("classname").equals("dev.oreslang.runtime.ReliableFanoutSettlementTest") || !seen.add(c.getAttribute("name"))) throw new IllegalStateException("wrong or duplicate case"); }
-          if(root.getTagName().equals("testsuite") && root.getAttribute("tests").equals("7") && root.getAttribute("failures").equals("0") && root.getAttribute("errors").equals("0") && root.getAttribute("skipped").equals("0") && root.getElementsByTagName("failure").getLength()==0 && root.getElementsByTagName("error").getLength()==0 && root.getElementsByTagName("skipped").getLength()==0 && cases.getLength()==7 && seen.equals(expected)) System.out.println("ATTO_HOST_RELIABLE_FANOUT_JUNIT_7_PASS");
+          if(root.getTagName().equals("testsuite") && root.getAttribute("tests").equals("8") && root.getAttribute("failures").equals("0") && root.getAttribute("errors").equals("0") && root.getAttribute("skipped").equals("0") && root.getElementsByTagName("failure").getLength()==0 && root.getElementsByTagName("error").getLength()==0 && root.getElementsByTagName("skipped").getLength()==0 && cases.getLength()==8 && seen.equals(expected)) System.out.println("ATTO_HOST_RELIABLE_FANOUT_JUNIT_8_PASS");
           /exit
           EOF
-          grep -q 'ATTO_HOST_RELIABLE_FANOUT_JUNIT_7_PASS' /tmp/atto-fanout-receipt.txt
+          grep -q 'ATTO_HOST_RELIABLE_FANOUT_JUNIT_8_PASS' /tmp/atto-fanout-receipt.txt
           echo 'COMPILED_GUEST_AND_NATIVE_AOT_NOT_CERTIFIED'

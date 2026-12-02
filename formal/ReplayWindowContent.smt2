@@ -1,0 +1,102 @@
+; One-step abstract replay content preservation for stdlib/replay_stream.atto.
+; Source Git blob ec6927a7a76eab469908a033806e863416126fcd.
+; Relative ring fold, functional Array store/select abstraction, and sequential
+; append loop. No proof of actual collection, compiler, allocator, or concurrency.
+(set-logic QF_AUFLIA)
+(declare-const cap Int)(declare-const floor Int)(declare-const next Int)
+(declare-const ack Int)(declare-const count Int)(declare-const baseidx Int)
+(declare-const i Int)(declare-const x Int)(declare-const v Int)
+(declare-const bytes (Array Int Int))
+(assert (and (<= 1 cap) (<= cap 2097152) (<= 0 floor) (<= floor ack)
+             (<= ack next) (<= (- next floor) cap)
+             (<= 1 count) (<= count 65536) (<= (+ next count) 2147483647)
+             (<= (+ (- next ack) count) cap)
+             (<= 0 baseidx) (< baseidx cap) (<= 0 i) (< i count)
+             (<= 0 v) (<= v 255)))
+(define-fun end () Int (+ next count))
+(define-fun newfloor () Int (ite (> (- end floor) cap) (- end cap) floor))
+(define-fun y () Int (- (+ next i) floor))
+(define-fun ring ((d Int)) Int (let ((z (+ baseidx d)))
+  (ite (< z cap) z (ite (< z (* 2 cap)) (- z cap) (- z (* 2 cap))))))
+(define-fun after () (Array Int Int) (store bytes (ring y) v))
+(define-fun retained ((d Int)) Bool (and (<= (- newfloor floor) d) (< d (- end floor))))
+(define-fun sizeBefore () Int (ite (< (+ next i) cap) (+ next i) cap))
+(define-fun sizeAfter () Int (ite (< (+ next i 1) cap) (+ next i 1) cap))
+; 1. Every new write is in the final retained interval.
+(push)
+(assert (not (retained y)))
+(check-sat)
+(pop)
+; 2. Writing a byte preserves any other retained offset, including earlier new bytes.
+(push)
+(assert (and (retained x) (distinct x y) (distinct (select after (ring x)) (select bytes (ring x)))))
+(check-sat)
+(pop)
+; 3. The written location reads back the byte.
+(push)
+(assert (distinct (select after (ring y)) v))
+(check-sat)
+(pop)
+; 4. All original unacknowledged offsets remain and are not overwritten.
+(push)
+(assert (and (<= (- ack floor) x) (< x (- next floor))
+  (or (not (retained x)) (distinct (select after (ring x)) (select bytes (ring x))))))
+(check-sat)
+(pop)
+; 5. Index is in range, because admitted relative span never exceeds 2*cap.
+(push)
+(assert (or (< (ring y) 0) (>= (ring y) cap)))
+(check-sat)
+(pop)
+; 6. After wrap, the lazy array must already have every slot allocated.
+(push)
+(assert (and (>= (+ next i) cap) (or (distinct sizeBefore cap) (>= (ring y) sizeBefore))))
+(check-sat)
+(pop)
+; 7. Before wrap the absolute index is next+i, if the base index is floor.
+; floor <= next+i < cap implies floor itself has not wrapped.
+(push)
+(assert (and (< (+ next i) cap) (= baseidx floor) (distinct (ring y) sizeBefore)))
+(check-sat)
+(pop)
+; 8. Exactly one new slot before wrap, no growth after wrap.
+(push)
+(assert (distinct sizeAfter (+ sizeBefore (ite (< (+ next i) cap) 1 0))))
+(check-sat)
+(pop)
+; 9. The allocated slot count never exceeds capacity.
+(push)
+(assert (or (< sizeAfter 1) (> sizeAfter cap)))
+(check-sat)
+(pop)
+; 10. If x is another earlier new byte, later writes preserve it.
+(push)
+(assert (and (<= (- next floor) x) (< x y)
+  (distinct (select after (ring x)) (select bytes (ring x)))))
+(check-sat)
+(pop)
+; Control: legitimate wrap can overwrite acknowledged, expired content.
+(push)
+(assert (and (= cap 2) (= floor 0) (= ack 1) (= next 2) (= count 1)
+  (= i 0) (= baseidx 0) (= x 0) (= (ring x) (ring y)) (not (retained x))
+  (distinct (select bytes (ring x)) v)))
+(check-sat)
+(pop)
+; Mutation: choosing an adjacent retained slot corrupts a different byte.
+(push)
+(assert (and (= cap 3) (= floor 0) (= ack 0) (= next 1) (= count 1)
+  (= i 0) (= baseidx 0) (= x 0) (retained x)
+  (distinct (select (store bytes (ring x) v) (ring x)) (select bytes (ring x)))))
+(check-sat)
+(pop)
+; Mutation: unconditional allocation after wrap exceeds capacity.
+(push)
+(assert (and (>= (+ next i) cap) (> (+ sizeBefore 1) cap)))
+(check-sat)
+(pop)
+; Control: a nonwrapped append grows the lazy array.
+(push)
+(assert (and (< (+ next i) cap) (= baseidx floor) (= (ring y) sizeBefore)
+  (= sizeAfter (+ sizeBefore 1))))
+(check-sat)
+(pop)
