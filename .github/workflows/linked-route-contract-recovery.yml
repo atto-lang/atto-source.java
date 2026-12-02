@@ -1,0 +1,53 @@
+name: Java recovered linked route contracts
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'src/main/java/dev/oreslang/OresLanguage.java'
+      - 'src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java'
+      - 'src/test/java/dev/oreslang/*Contract*Test.java'
+      - 'src/test/java/dev/oreslang/OreslangStackRouteIntegrationTest.java'
+      - '.github/workflows/linked-route-contract-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify immutable checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute actual linked contract and guest tests
+        run: |
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=OreslangStackRouteIntegrationTest,LinkedModuleContractAdmissionTest,PolyglotClientContractAdmissionTest,SharedRouteContractInteropTest,GeneratedClientContractCompilerTest clean test
+      - name: Require exact recovered test receipts
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const expected = {"OreslangStackRouteIntegrationTest":["realCompilerAndJitExecuteImportedGetPostContract","distinctRouteCallsPreserveArgumentsAndDispatch","rejectsIncorrectContractArrowsAndLegacyConformsTo","privateImportedContractIsRejectedByRealLinker","importedContractDoesNotAllowInvalidMethodSignature","generatedPublicClientContractImportsAndRunsAcrossFiles","currentOneShotPrecheckedLeaseRejectsMismatchesAndNestedScopes","missingPostImplementationMustNotPassLinker"],"LinkedModuleContractAdmissionTest":["validatesAcrossRealSourceUnitBoundaries","importOfPrivateContractIsRejectedBeforeTypeChecking","importedContractStillRequiresCompleteImplementation","contractAbiChangesRecheckImporter"],"PolyglotClientContractAdmissionTest":["generatedModuleContractParsesAndTypeChecks","sharedRestRouteContractAndConcreteModuleCompileTogether","incorrectRestRouteMemberArrowAndConformsToAreRejected","refusesImplementationThatViolatesGeneratedContract","refusesInjectedOperationAndMalformedMemberSignature","moduleContractIsNotClassInterface","incrementalCompilerDiagnosticsIdentifyFailingSourceUnit"]};
+          for (const [suite, methods] of Object.entries(expected)) {
+            const xml = fs.readFileSync('target/surefire-reports/TEST-dev.oreslang.'+suite+'.xml','utf8');
+            const header = xml.match(/<testsuite\b[^>]*>/)?.[0];
+            if (!header || !['failures','errors','skipped'].every(k=>header.includes(k+'="0"')) || !header.includes('tests="'+methods.length+'"') || /<(failure|error|skipped)\b/.test(xml)) throw Error('invalid suite '+suite);
+            const cases = [...xml.matchAll(/<testcase\b[^>]*>/g)].map(m=>m[0].match(/\bname="([^"]+)"/)?.[1]);
+            if (cases.length!==methods.length || new Set(cases).size!==methods.length || methods.some(x=>!cases.includes(x))) throw Error('wrong case inventory '+suite);
+            console.log('ATTO_ROUTE_EXECUTED',suite,cases.length);
+          }
+          JS
+          git diff --exit-code HEAD --
