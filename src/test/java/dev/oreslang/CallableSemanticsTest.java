@@ -494,17 +494,17 @@ final class CallableSemanticsTest {
                   return new Outcome(40 + n);
                 }
 
-                define class Callback as
+                define class CallbackBox as
                   pub val Fnc<Outcome> body;
                 end
 
                 pub routine main(): void {
-                  val cb = new Callback(compute);
+                  val CallbackBox holder = new CallbackBox(compute);
                   let int i = 0;
                   loop do
                     if i >= 2 then break; fi
-                    val Outcome result = cb.body();
-                    stdio.stdout.write(result.status);
+                    val Outcome observed = holder.body();
+                    stdio.stdout.write(observed.status);
                     i = i + 1;
                   done
                   return;
