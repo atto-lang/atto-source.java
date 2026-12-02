@@ -1,0 +1,34 @@
+name: Allocation domain authority SMT
+on:
+  pull_request:
+    paths:
+      - 'formal/AllocationDomainAuthority.smt2'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - '.github/workflows/allocation-domain-authority-smt.yml'
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and prove authority separation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" = 07c6def93ae46268474a30525a302dd65128eae8
+          test "$(git hash-object formal/AllocationDomainAuthority.smt2)" = b2e160485d8b0a95158a1462096b7811a9d7ef69
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/AllocationDomainAuthority.smt2 | tee "$RUNNER_TEMP/allocation-authority.txt"
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/allocation-authority-expected.txt"
+          diff -u "$RUNNER_TEMP/allocation-authority-expected.txt" "$RUNNER_TEMP/allocation-authority.txt"
+          git diff --exit-code
