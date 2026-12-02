@@ -6,7 +6,7 @@ define module testing as
 // assertions, filtering, reporting, and failure policy live here.
 
 type TestBody = () => TestOutcome;
-type IntProperty = (int) => TestOutcome;
+pub type IntProperty = (int) => TestOutcome;
 
 pub define class TestOutcome as
   pub val bool passed;
