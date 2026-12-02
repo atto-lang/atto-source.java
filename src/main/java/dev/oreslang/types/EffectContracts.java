@@ -226,6 +226,7 @@ public final class EffectContracts {
             Map<String, Set<Effect>> inferred = specialized.infer();
             Callable root = specialized.definitions.get(symbol);
             if (root.allowed() != null) {
+                requireVerifiableAllowance(root);
                 EnumSet<Effect> forbidden = enumCopy(inferred.get(symbol));
                 forbidden.removeAll(root.allowed());
                 if (!forbidden.isEmpty()) {
@@ -242,6 +243,7 @@ public final class EffectContracts {
             Map<String, Set<Effect>> inferred = infer();
             for (Callable def : definitions.values()) {
                 if (def.allowed() == null) continue;
+                requireVerifiableAllowance(def);
                 EnumSet<Effect> forbidden = enumCopy(inferred.get(def.symbol()));
                 forbidden.removeAll(def.allowed());
                 if (!forbidden.isEmpty()) {
@@ -251,6 +253,17 @@ public final class EffectContracts {
                 }
             }
             return inferred;
+        }
+
+        // An unknown effect is evidence of missing resolution, not authority.
+        // Keep inferred open-world reports available, but never let an explicit
+        // contract (including a specialized callback invocation) authorize it.
+        private static void requireVerifiableAllowance(Callable def) {
+            if (def.allowed().contains(Effect.UNKNOWN_CALL)
+                    || def.allowed().contains(Effect.FFI_UNKNOWN)) {
+                throw new IllegalArgumentException(
+                        "unverifiable effect allowance in " + def.symbol());
+            }
         }
 
         private String explainPath(String from, Effect wanted, Map<String, Set<Effect>> inferred) {
