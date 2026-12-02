@@ -248,6 +248,19 @@ pub fnc require_success(borrow RunSummary summary): void {
   return;
 }
 
+// Owned cross-module entry points. The imported callable ABI does not
+// currently link borrow lifetimes. Keep the borrowed implementations above
+// for local callers; transfer ownership at the import boundary and create
+// the short-lived loans only inside this source module.
+pub fnc run_suite_owned(TestSuite suite, TestOptions options): RunSummary {
+  return run_suite(rt borrow suite, rt borrow options);
+}
+
+pub fnc require_success_owned(RunSummary summary): void {
+  require_success(rt borrow summary);
+  return;
+}
+
 // Deterministic table/property helper. The caller owns the exact cases,
 // which makes failures reproducible by construction.
 pub fnc check_int_cases(
