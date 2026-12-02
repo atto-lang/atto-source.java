@@ -23,7 +23,8 @@ mkdir -p "$work/classes" "$work/generated"
   src/m10/AttoM10ProxyIpcGateway.java \
   "$work/generated/M10GeneratedActor.java" \
   tests/m10/M10MailboxTurnProbe.java \
-  tests/m10/M10RemoteActorProcessProbe.java
+  tests/m10/M10RemoteActorProcessProbe.java \
+  tests/m10/M10RejectedCorrelationProbe.java
 "$JAVA_HOME/bin/javac" --release 21 -cp "$work/classes" -d "$work/classes" \
   tests/m6/M6NioRuntimeProbe.java \
   tests/m6/M6SelectorLifecycleAuditProbe.java \
@@ -32,6 +33,8 @@ timeout 120 "$JAVA_HOME/bin/java" -cp "$work/classes" M6NioRuntimeProbe | tee "$
 grep -Fx 'M6_NIO_SCHEDULER_SUPERVISOR_NATIVE_HOST=PASS' "$work/m6.log" >/dev/null
 timeout 35 "$JAVA_HOME/bin/java" -cp "$work/classes" M10MailboxTurnProbe | tee "$work/mailbox.log"
 timeout 35 "$JAVA_HOME/bin/java" -cp "$work/classes" M10RemoteActorProcessProbe | tee "$work/process.log"
+timeout 35 "$JAVA_HOME/bin/java" -cp "$work/classes" M10RejectedCorrelationProbe | tee "$work/rejection.log"
+grep -Fx 'M10_REJECTED_CORRELATION matched=2 mismatched=8' "$work/rejection.log" >/dev/null
 for marker in \
   M10_ATOMIC_MAILBOX_ACK_PROCESSED_FAILED_ABANDONED=PASS \
   M10_PANIC_CONTROL_AND_REINCARNATION_FENCE=PASS; do
