@@ -115,6 +115,22 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
         return value;
     }
 
+    /** Bound and validate caller-supplied identity records before hash/compare work. */
+    static void validateLookupIdentity(Identity identity) {
+        Objects.requireNonNull(identity, "identity");
+        if (identity.domain() == null || identity.declaration() == null || identity.key() == null)
+            throw new IllegalArgumentException("missing virtual actor lookup component");
+        requireName(identity.domain(), "domain");
+        requireName(identity.declaration(), "declaration");
+        String key = identity.key();
+        if (key.isEmpty() || key.length() > MAX_KEY_BYTES)
+            throw new IllegalArgumentException("invalid virtual actor lookup key");
+        checkUnicode(key, "key");
+        if (!Normalizer.isNormalized(key, Normalizer.Form.NFC)
+                || key.getBytes(StandardCharsets.UTF_8).length > MAX_KEY_BYTES)
+            throw new IllegalArgumentException("non-canonical or oversized virtual actor lookup key");
+    }
+
     public final class LogicalRef {
         private final Slot slot;
         private LogicalRef(Slot slot) { this.slot = slot; }
@@ -159,8 +175,9 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
      */
     public Optional<Inspection> inspectIdentity(Identity identity) {
         Objects.requireNonNull(identity, "identity");
+        if (!domain.equals(identity.domain())) return Optional.empty();
+        validateLookupIdentity(identity);
         synchronized (monitor) {
-            if (!domain.equals(identity.domain())) return Optional.empty();
             Slot slot = slots.get(identity);
             if (slot == null) return Optional.empty();
             return Optional.of(snapshot(slot));
@@ -211,6 +228,7 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
             throw new IllegalArgumentException("virtual actor page size must be 1..256");
         if (expectedRevision < -1 || (after != null && expectedRevision < 0))
             throw new IllegalArgumentException("invalid virtual actor page cursor");
+        if (after != null) validateLookupIdentity(after);
         Comparator<Identity> order = Comparator.comparing(Identity::declaration)
                 .thenComparing(Identity::key);
         synchronized (monitor) {
@@ -404,11 +422,10 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
         Objects.requireNonNull(requested, "requested");
         // Caller-supplied IDs are bounded before HashMap hash/equals work.
         // The VM-local registry's canonical identity is NOT the ActorId v1 wire ABI.
-        if (!domain.equals(requested.domain())
-                || requested.declaration() == null || requested.key() == null
-                || requested.declaration().length() > 128
-                || requested.key().length() > MAX_KEY_BYTES * 4
-                || !Normalizer.isNormalized(requested.key(), Normalizer.Form.NFC)) {
+        if (!domain.equals(requested.domain())) return null;
+        try {
+            validateLookupIdentity(requested);
+        } catch (IllegalArgumentException invalid) {
             return null;
         }
         synchronized (monitor) {
