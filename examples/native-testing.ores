@@ -1,3 +1,4 @@
+import type IntProperty from '../stdlib/testing';
 import class TestCase, TestSuite, TestOptions, RunSummary, TestOutcome from '../stdlib/testing';
 import fnc pass, expect_true, expect_equal_int, expect_near_float, check_int_cases, run_suite, require_success from '../stdlib/testing';
 
