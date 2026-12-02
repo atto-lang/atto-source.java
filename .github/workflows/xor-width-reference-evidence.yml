@@ -1,0 +1,42 @@
+name: XOR width reference and synthetic evidence gate
+on:
+  pull_request:
+    paths:
+      - 'formal/AttoIntegerXorWidthReference.smt2'
+      - 'ci/compiler/CheckCanonicalXorReports*.java'
+      - '.github/workflows/xor-width-reference-evidence.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute reference and synthetic verifier checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/AttoIntegerXorWidthReference.smt2)" = 3922bf5f3175ec930519c41198ab16626a7f5b92
+          test "$(git hash-object ci/compiler/CheckCanonicalXorReports.java)" = 24745f48731023386863228177a0995e08531efa
+          test "$(git hash-object ci/compiler/CheckCanonicalXorReportsSelfTest.java)" = 0c47d8585c8a71cfc27206ee31e2d39f9d63f7b0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/AttoIntegerXorWidthReference.smt2 > "$RUNNER_TEMP/xor-width.out"
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/xor-width.expected"
+          diff -u "$RUNNER_TEMP/xor-width.expected" "$RUNNER_TEMP/xor-width.out"
+          java -version
+          mkdir -p "$RUNNER_TEMP/xor-verifier"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/xor-verifier" ci/compiler/CheckCanonicalXorReports.java ci/compiler/CheckCanonicalXorReportsSelfTest.java
+          timeout 120s java -cp "$RUNNER_TEMP/xor-verifier" CheckCanonicalXorReportsSelfTest | tee "$RUNNER_TEMP/xor-verifier.out"
+          grep -Fx 'SELFTEST_VERIFIER_POLICY_ONLY cases=17 passed=17 guest_executed=0' "$RUNNER_TEMP/xor-verifier.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'XOR_WIDTH_REFERENCE_PASS unsat=4 sat=2 guest_executed=0'
