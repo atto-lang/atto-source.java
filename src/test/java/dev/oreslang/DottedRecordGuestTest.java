@@ -75,12 +75,22 @@ final class DottedRecordGuestTest {
                 return;
             }
             """, "42");
+    // A closed structural annotation proves width only for its exact field.
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "fnc read(record {x: int} r): int { return r.x; }"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "fnc read(record {x: i32} r): int { return r.x; }"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "fnc read(record {x: int} r): int { return r.missing; }"));
     }
 
+    // Keep the exact six-method receipt inventory; additional checks live
+    // with the existing semantic and parser tests instead of relaxing gates.
     @Test void duplicateAndBareCaptureRejectInProductionParser() {
         for (String expr : new String[]{".{:v, v: 1}", "{v: :v}", ".{v => 5}"}) {
             String s = "pub fnc main(): void { const v = 5; const r = " + expr + "; return; }";
             assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(s), s);
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(s), s);
         }
     }
 
