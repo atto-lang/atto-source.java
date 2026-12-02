@@ -127,6 +127,12 @@ final class OreslangStackRouteIntegrationTest {
                 "pub fnc post(int request) : String { return \"wrong\"; }");
         assertNotEquals(ROUTE, bad, "negative fixture must actually change the signature");
         Path main = writeSources(CONTRACT, bad, HANDLERS);
+        // Keep the imported unit reachable, but do not let a mismatched
+        // caller argument mask a missing module-conformance diagnostic.
+        Files.writeString(main, """
+                import module Route from "./routes/rest/route.ores";
+                pub routine main(): void { return; }
+                """);
         var failure = assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
         assertTrue(failure.getMessage().contains("does not conform"), failure::getMessage);
     }
