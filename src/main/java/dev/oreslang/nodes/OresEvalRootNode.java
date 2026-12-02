@@ -3155,6 +3155,16 @@ public final class OresEvalRootNode extends RootNode {
                     // so names alone cannot prove a member call non-suspending.
                     return !namedImports.isEmpty() || !namespaceImports.isEmpty();
                 }
+                // The context-free suspension cache cannot prove a callable
+                // formal's target. A checked Fnc parameter can name a source
+                // function with a backedge, even when the caller is synchronous.
+                if (call.callee() instanceof Ast.NameExpr indirect
+                        && declarationModules.keySet().stream().anyMatch(fn ->
+                                fn.parameters().stream().anyMatch(param ->
+                                        param.name().equals(indirect.name())
+                                                && param.type().name().equals("Fnc")))) {
+                    return true;
+                }
                 if (call.callee() instanceof Ast.NameExpr name
                         && !functionNameBoundLocally(name.name())) {
                     ImportedBinding sourceImport = namedImports.get(name.name());
