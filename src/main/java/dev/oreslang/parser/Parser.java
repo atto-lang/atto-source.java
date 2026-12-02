@@ -6883,7 +6883,7 @@ public final class Parser {
     private Ast.Expr parseDirectIntrinsicTupleInitializer(Ast.TypeRef type) {
         // Direct local typed empty Record only. The checker still authenticates
         // the declared nominal/builtin type; do not consult call overloads.
-        if (canonicalAttoSource && type != null && type.name().equals("Record")
+        if (type != null && type.name().equals("Record")
                 && type.arguments().isEmpty() && !type.inferArguments()
                 && check(LBRACE) && checkNext(RBRACE)
                 && current + 2 < tokens.size() && tokens.get(current + 2).type() == SEMICOLON) {
@@ -10765,12 +10765,16 @@ public final class Parser {
                 && tokens.get(current + 2).type() == VAL) return parseClosedRecur();
         // Canonical expression-position braces are a Record constructor,
         // never a statement block or a dynamic Map fallback.
-        if (canonicalAttoSource && check(DOT) && checkNext(LBRACE)
+        if (check(DOT) && checkNext(LBRACE)
                 && adjacent(tokens.get(current), tokens.get(current + 1))) {
             advance();
             return parseAnonymousRecord(true);
         }
-        if (canonicalAttoSource && check(LBRACE)) return parseAnonymousRecord(false);
+        // Ordinary source execution uses the compatibility parser, not strict
+        // admission. Admit only unmistakable named brace expressions there;
+        // leave unclassified braces and statement blocks on their old path.
+        if (check(LBRACE) && (canonicalAttoSource || startsNamedBraceRecord()))
+            return parseAnonymousRecord(false);
         // Closed single-break value expression, not a general loop CFG.
         // Preserve contextual loop(...) callable references and ordinary
         // statement loops; only expression-position loop followed by {
@@ -12259,6 +12263,14 @@ public final class Parser {
     // consumed as named fields; standalone Pair expression ABI is separate.
     // Braced quoted-colon Map syntax and empty literal classification remain
     // separate, unsupported in this slice, rather than silently misclassified.
+    private boolean startsNamedBraceRecord() {
+        if (!check(LBRACE) || current + 2 >= tokens.size()) return false;
+        Token.Type first = tokens.get(current + 1).type();
+        Token.Type second = tokens.get(current + 2).type();
+        return (first == COLON && second == IDENT)
+                || (first == IDENT && (second == COLON || second == EQUAL));
+    }
+
     private Ast.ObjectExpr parseAnonymousRecord(boolean explicit) {
         consume(LBRACE, "expected '{' before Record");
         List<Ast.ObjectField> fields = new ArrayList<>();
