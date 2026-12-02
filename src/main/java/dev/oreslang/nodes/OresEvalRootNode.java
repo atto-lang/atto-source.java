@@ -6676,7 +6676,7 @@ public final class OresEvalRootNode extends RootNode {
                                 Invocation invocation = prepareExplicitImportInvocation(
                                         imported.member(), args);
                                 completeSourceInvocation(t, invocation,
-                                        invocationDeclaresAsync(invocation), env, continuation);
+                                        invocationDeclaresAsync(invocation), env, continuation, tail);
                             } catch (RuntimeException | Error failure2) {
                                 continuation.accept(t, null, failure2);
                             }
@@ -6705,7 +6705,7 @@ public final class OresEvalRootNode extends RootNode {
                             try {
                                 Invocation invocation = functionInvocation(fn, args);
                                 completeSourceInvocation(t, invocation,
-                                        invocationDeclaresAsync(invocation), env, continuation);
+                                        invocationDeclaresAsync(invocation), env, continuation, tail);
                             } catch (RuntimeException | Error failure2) {
                                 continuation.accept(t, null, failure2);
                             }
