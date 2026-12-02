@@ -278,10 +278,6 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
 
     /**
      * Duplicate activation requests observe the same live incarnation.
-     * Only the caller performing initialization may publish the candidate.
-     */
-    /**
-     * Duplicate activation requests observe the same live incarnation.
      * Only the caller that performs actual actor initialization may publish
      * that incarnation to the runtime; this primitive tracks admission only.
      */
@@ -327,7 +323,6 @@ public final class VirtualActorActivationRegistry implements AutoCloseable {
     }
 
     /** A failed initializer fences all pending handles; its generation is burned. */
-    /** A failed initializer fences all pending handles for that incarnation. */
     public void abort(Activation activation) {
         Objects.requireNonNull(activation, "activation");
         synchronized (monitor) {
