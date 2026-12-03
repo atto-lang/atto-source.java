@@ -98,18 +98,13 @@ final class ProjectManifestImportTest {
                 }
                 """);
 
-        PolyglotException failure = assertThrows(
-                PolyglotException.class,
-                () -> LinkedProgramRunner.run(
-                        main,
-                        IsolatePolicy.developer(),
-                        ExecutionProfile.serverJit(),
-                        Set.of(),
-                        Map.of(),
-                        new ByteArrayOutputStream(),
-                        new ByteArrayOutputStream()));
-
-        assertTrue(failure.getMessage().contains("mailbox-oriented actor composition"));
+        var failure = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(main));
+        assertTrue(failure.detail().contains("actor callable 'external.child'"),
+                failure::getMessage);
+        assertTrue(failure.detail().contains("mailbox-oriented actor composition"),
+                failure::getMessage);
     }
 
     @Test
