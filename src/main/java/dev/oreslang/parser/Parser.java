@@ -901,7 +901,14 @@ public final class Parser {
             }
 
             if (isContextualIdentifier("declare")) {
-                rootForwards.add(parseForwardType(annotations, modifiers));
+                // Canonical file-level declaration-only actors have no body.
+                // Legacy semicolon define-actor syntax remains a compatibility lane.
+                if (checkNext(ACTOR) || ((checkNext(PUB) || checkNext(PRIVATE))
+                        && current + 2 < tokens.size() && tokens.get(current + 2).type() == ACTOR)) {
+                    rootDeclarations.add(parseDeclaredActor(annotations, modifiers));
+                } else {
+                    rootForwards.add(parseForwardType(annotations, modifiers));
+                }
                 continue;
             }
 
@@ -3946,6 +3953,22 @@ public final class Parser {
         return name.lexeme();
     }
 
+    private Ast.StandaloneActorDecl parseDeclaredActor(List<Ast.Annotation> annotations, Modifiers before) {
+        Token start = advance(); // contextual declare
+        if (!annotations.isEmpty() || before.visibilitySeen || before.async || before.suspends
+                || before.generator || before.structural || before.nonLexical || before.trapped
+                || before.isStatic || before.isAbstract || before.shared || before.untrusted) {
+            throw error(start, "actor declarations must start with 'declare'; visibility follows it");
+        }
+        Modifiers after = parseModifiers();
+        validateOnlyVisibilityModifiers(after, "declared actors");
+        consume(ACTOR, "expected actor after declare");
+        String name = consumeTypeDeclarationName("expected declared actor name");
+        List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
+        consume(SEMICOLON, "declared actor must end with ';' and cannot supply a body");
+        return new Ast.StandaloneActorDecl(name, null, after.visibility, Ast.ActorKind.SHARED, interfaces);
+    }
+
     private ForwardType parseForwardType(List<Ast.Annotation> annotations, Modifiers before) {
         Token start = advance(); // contextual 'declare'; do not reserve it globally
         if (!annotations.isEmpty() || before.visibilitySeen || before.async || before.suspends
@@ -4697,11 +4720,11 @@ public final class Parser {
             String name = consume(IDENT, "expected generic parameter name").lexeme();
             // All declaration families must reserve inference-only '_' consistently.
             // Functions already enforce this through parseGenericParameterSpecs.
-            if (name.equals("_") || name.startsWith("$")) {
-                throw error(previous(), "invalid generic parameter name '" + name + "'");
-            }
             if ("_".equals(name)) {
                 throw error(previous(), "'_' is a generic argument inference hole, not a declaration parameter name");
+            }
+            if (name.startsWith("$")) {
+                throw error(previous(), "invalid generic parameter name '" + name + "'");
             }
             if (!seen.add(name)) {
                 throw error(previous(), "duplicate generic parameter name '" + name + "'");
