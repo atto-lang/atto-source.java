@@ -73,4 +73,46 @@ final class SharedActorCombinedBudgetTest {
             assertEquals(0L, runtime.actorMemoryBytes());
         }
     }
+
+    @Test
+    void nativeRegionAndMailboxShareActorQuotaUntilOwnerClosesRegion() throws Exception {
+        String payload = "z".repeat(5 * 1024 * 1024);
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var allocated = new CompletableFuture<Void>();
+            var released = new CompletableFuture<Void>();
+            var delivered = new CompletableFuture<String>();
+            var ref = runtime.<String>spawnSharedTrusted(childPolicy(), factory ->
+                    new ActorRuntime.Behavior<String>() {
+                        private ActorNativeArena.Region region;
+                        @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                            try {
+                                if (message.equals("allocate")) {
+                                    region = context.heap().region(10 * 1024 * 1024);
+                                    allocated.complete(null);
+                                } else if (message.equals("release")) {
+                                    region.close();
+                                    released.complete(null);
+                                } else {
+                                    delivered.complete(message);
+                                }
+                            } catch (Throwable failure) {
+                                allocated.completeExceptionally(failure);
+                                released.completeExceptionally(failure);
+                                delivered.completeExceptionally(failure);
+                            }
+                        }
+                    });
+            ref.send("allocate");
+            allocated.get(10, TimeUnit.SECONDS);
+            assertThrows(IllegalStateException.class, () -> ref.send(payload));
+            ref.send("release");
+            released.get(10, TimeUnit.SECONDS);
+            ref.send(payload);
+            assertEquals(payload, delivered.get(10, TimeUnit.SECONDS));
+            ref.stop();
+            assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+            assertTrue(ref.failure().isEmpty());
+            assertEquals(0L, runtime.actorMemoryBytes());
+        }
+    }
 }
