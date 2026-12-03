@@ -44,12 +44,60 @@ final class StdioLogAndSpreadTest {
     }
 
     @Test
-    void consoleRejectsUnboundedAndEmptyArgumentLists() {
-        for (String arguments : java.util.List.of("", String.join(",", java.util.Collections.nCopies(33, "1")))) {
+    void consoleRejectsUnboundedArgumentLists() {
+        String arguments = String.join(",", java.util.Collections.nCopies(33, "1"));
+        for (String mode : java.util.List.of("print", "println", "log")) {
             var failure = assertThrows(IllegalArgumentException.class,
-                    () -> OresCompiler.parseAndTypeCheck("pub fnc main():void{stdio.println(" + arguments + ");return;}"));
-            assertTrue(failure.getMessage().contains("1 to 32"));
+                    () -> OresCompiler.parseAndTypeCheck("pub fnc main():void{stdio." + mode + "(" + arguments + ");return;}"));
+            assertTrue(failure.getMessage().contains("0 to 32"));
         }
+    }
+
+    @Test
+    void staticDisplayModesAndEmptyCalls() throws Exception {
+        assertEquals("A42trueA42true\nA 42 true\n\n\n", run("""
+                pub routine main():void {
+                  stdio.print("A", 42, true);
+                  stdio.println("A", 42, true);
+                  stdio.log("A", 42, true);
+                  stdio.print();
+                  stdio.println();
+                  stdio.log();
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void staticLogPreservesEmptyPositionsAndEvaluationOrder() throws Exception {
+        assertEquals("aba b c\na  b\n \n", run("""
+                fnc mark(string s):string { stdio.print(s); return s; }
+                pub routine main():void {
+                  stdio.log(mark("a"), mark("b"), "c");
+                  stdio.log("a", "", "b");
+                  stdio.log("", "");
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void staticLogAcceptsThirtyTwoValues() throws Exception {
+        String values = String.join(",", java.util.Collections.nCopies(32, "\"x\""));
+        assertEquals(String.join(" ", java.util.Collections.nCopies(32, "x")) + "\n",
+                run("pub fnc main():void{stdio.log(" + values + ");return;}"));
+    }
+
+    @Test
+    void staticLogIsNotReifiable() {
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        pub routine main():void {
+                          val logger = stdio.log;
+                          return;
+                        }
+                        """)));
+        assertTrue(failure.getMessage().contains("direct-call-only"));
     }
 
     @Test
