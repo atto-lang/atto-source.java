@@ -893,6 +893,13 @@ public final class Parser {
             List<Ast.Annotation> annotations = parseAnnotations();
             Modifiers modifiers = parseModifiers();
 
+            // Namespace identity belongs to the whole source unit, never a mutable scope.
+            if (check(NAMESPACE) || (isContextualIdentifier("use")
+                    && (checkNext(NAMESPACE) || checkNext(DEFAULT)))) {
+                throw error(peek(), "namespace header must occur once at the beginning of a source file; "
+                        + "put another namespace in a separate .atto file");
+            }
+
             if (isContextualIdentifier("declare")) {
                 rootForwards.add(parseForwardType(annotations, modifiers));
                 continue;
@@ -2169,7 +2176,8 @@ public final class Parser {
                 || receiverType.isBorrow()) {
             throw error(previous(), "external receiver must be a non-generic nominal actor");
         }
-        String receiverName = consume(IDENT, "expected external receiver binding name").lexeme();
+        String receiverName = match(SELF) ? "self"
+                : consume(IDENT, "expected external receiver binding name").lexeme();
         consume(RPAREN, "expected ')' after external actor receiver");
         if (receiverFirst) {
             name = consumeCallableName("expected external actor method name after receiver");
@@ -10800,6 +10808,17 @@ public final class Parser {
     private Ast.Expr parsePrimary() {
         Ast.TypeRef leadingResult = tryLeadingLambdaResult();
         if (leadingResult != null) return parsePipeLambda(false, false, leadingResult);
+        if (check(LT) && !checkAdjacentPair(LT)) {
+            // A parenthesized operand is not a leading lambda result clause.
+            // Keep the complete operand in a distinct cast node.
+            advance();
+            Ast.TypeRef target = parseTypeRef();
+            consume(GT, "expected '>' after conversion target");
+            consume(LPAREN, "prefix conversion requires a parenthesized operand");
+            Ast.Expr operand = parseExpression();
+            consume(RPAREN, "expected ')' after conversion operand");
+            return new Ast.CastExpr(operand, target, Ast.CastMode.STATIC_CALLABLE);
+        }
         // Expression-start only: infix Entry/arm arrows are not lambda heads.
         if (check(ARROW)) return parseZeroArityArrow(false);
         if (check(LBRACE) && checkNext(ARROW)) {
