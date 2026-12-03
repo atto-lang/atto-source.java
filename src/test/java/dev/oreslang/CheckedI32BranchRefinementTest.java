@@ -97,4 +97,26 @@ final class CheckedI32BranchRefinementTest {
                         "main",1,BUDGET,output));
         assertFalse(Files.exists(output));
     }
+    @Test
+    void namedSingletonOperandOrientationIsSymmetric() throws Exception {
+        check("reverse-upper","""
+            const i32 max = 2147483647; const i32 one = 1;
+            do if max > x then return x + one; fi
+            return x;
+            """,x->x==Integer.MAX_VALUE?x:Math.addExact(x,1));
+        check("reverse-ne","""
+            const i32 min = -2147483648;
+            do if min neq x then return -x; fi
+            return x;
+            """,x->x==Integer.MIN_VALUE?x:Math.negateExact(x));
+        check("reverse-false","""
+            const i32 max = 2147483647; const i32 one = 1;
+            do if max <= x then return x; else return x + one; fi
+            """,x->x==Integer.MAX_VALUE?x:Math.addExact(x,1));
+        reject("reverse-inclusive","""
+            const i32 max = 2147483647; const i32 one = 1;
+            do if max >= x then return x + one; fi
+            return x;
+            """);
+    }
 }
