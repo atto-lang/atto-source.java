@@ -215,18 +215,26 @@ final class ProjectManifestImportTest {
                 """);
 
         for (Path entry : List.of(namedMain, wildcardMain)) {
-            PolyglotException failure = assertThrows(
-                    PolyglotException.class,
-                    () -> LinkedProgramRunner.run(
-                            entry,
-                            IsolatePolicy.developer(),
-                            ExecutionProfile.serverJit(),
-                            Set.of(),
-                            Map.of(),
-                            new ByteArrayOutputStream(),
-                            new ByteArrayOutputStream()));
-            assertTrue(failure.getMessage().contains("function wrapped returned String"));
-            assertTrue(failure.getMessage().contains("name=int"));
+            // Concrete imported signatures now reject this mismatch before
+            // execution. Require the actual return-type diagnostic, not an
+            // arbitrary import or ownership failure.
+            var failure = assertThrows(
+                    dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                    () -> LinkedProgramRunner.validate(entry));
+            assertTrue(failure.detail().contains("return value has type STRING but expected INT"),
+                    failure::getMessage);
+        }
+
+        // The same two import routes must still admit a valid return.
+        Files.writeString(child, """
+                pub fnc wrong(): int { return 42; }
+                """);
+        for (Path entry : List.of(namedMain, wildcardMain)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            LinkedProgramRunner.run(entry, IsolatePolicy.developer(),
+                    ExecutionProfile.serverJit(), Set.of(), Map.of(), out,
+                    new ByteArrayOutputStream());
+            assertEquals("42", out.toString(StandardCharsets.UTF_8));
         }
     }
 
@@ -280,12 +288,13 @@ final class ProjectManifestImportTest {
                   return value;
                 }
 
-                define module exported
-                pub define class GenericTools as
-                  pub static fnc identity<T>(T value): T {
-                    return value;
-                  }
-                end
+                define module exported as
+                  pub define class GenericTools as
+                    pub static fnc identity<T>(T value): T {
+                      return value;
+                    }
+                    pub static fnc marker(): int { return 42; }
+                  end
                 end
                 """);
 
@@ -308,17 +317,13 @@ final class ProjectManifestImportTest {
                 }
                 """);
 
-        PolyglotException wildcardFailure = assertThrows(
-                PolyglotException.class,
-                () -> LinkedProgramRunner.run(
-                        wildcardMain,
-                        IsolatePolicy.developer(),
-                        ExecutionProfile.serverJit(),
-                        Set.of(),
-                        Map.of(),
-                        new ByteArrayOutputStream(),
-                        new ByteArrayOutputStream()));
-        assertTrue(wildcardFailure.getMessage().contains("polymorphic function values are not supported yet"));
+        var wildcardFailure = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(wildcardMain));
+        assertTrue(wildcardFailure.detail().contains("generic callable 'external.identity' must be specialized by a direct call"),
+                wildcardFailure::getMessage);
+        assertTrue(wildcardFailure.detail().contains("polymorphic function values are not supported yet"),
+                wildcardFailure::getMessage);
 
         Files.writeString(classMain, """
                 import * as external from "./child.ores";
@@ -329,18 +334,44 @@ final class ProjectManifestImportTest {
                 }
                 """);
 
-        PolyglotException classFailure = assertThrows(
-                PolyglotException.class,
-                () -> LinkedProgramRunner.run(
-                        classMain,
-                        IsolatePolicy.developer(),
-                        ExecutionProfile.serverJit(),
-                        Set.of(),
-                        Map.of(),
-                        new ByteArrayOutputStream(),
-                        new ByteArrayOutputStream()));
-        assertTrue(classFailure.getMessage().contains("generic static fnc"));
-        assertTrue(classFailure.getMessage().contains("polymorphic function values are not supported yet"));
+        // A file-root wildcard is not a flattening import of nested module
+        // classes. Keep that boundary distinct from callable reification.
+        var missingClass = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(classMain));
+        assertTrue(missingClass.detail().contains("unknown structural member 'GenericTools'"),
+                missingClass::getMessage);
+
+        Path visibleClassMain = app.resolve("visible-class-main.ores");
+        Files.writeString(visibleClassMain, """
+                import module exported as external from "./child.ores";
+                pub routine main(): void {
+                  stdio.stdout.write(external.GenericTools.marker());
+                  return;
+                }
+                """);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LinkedProgramRunner.run(visibleClassMain, IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(), Set.of(), Map.of(), out, new ByteArrayOutputStream());
+        assertEquals("42", out.toString(StandardCharsets.UTF_8),
+                "resolve the same class before testing generic extraction");
+
+        Files.writeString(classMain, """
+                import module exported as external from "./child.ores";
+                pub routine main(): void {
+                  val callback = external.GenericTools.identity;
+                  return;
+                }
+                """);
+        var classFailure = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(classMain));
+        assertTrue(classFailure.detail().contains("generic static function"),
+                classFailure::getMessage);
+        assertTrue(classFailure.detail().contains("GenericTools.identity"),
+                classFailure::getMessage);
+        assertTrue(classFailure.detail().contains("polymorphic function values are not supported yet"),
+                classFailure::getMessage);
     }
 
     @Test
@@ -398,7 +429,7 @@ final class ProjectManifestImportTest {
 
                 define actor Worker as
                   receive(ActorMail<String> mail): void {
-                    imported_marker();
+                    imports::imported_marker();
                     self.end();
                     return;
                   }
@@ -424,6 +455,33 @@ final class ProjectManifestImportTest {
                 new ByteArrayOutputStream());
 
         assertEquals("imported", out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void actorBareImportedCallableRemainsRejectedWithoutExplicitQualifier() throws Exception {
+        Path app = temp.resolve("actor-bare-import");
+        Files.createDirectories(app);
+        Files.writeString(app.resolve("helper.ores"), """
+                pub fnc imported_marker(): void { return; }
+                """);
+        Path main = app.resolve("main.ores");
+        Files.writeString(main, """
+                import fnc imported_marker from "./helper.ores";
+
+                define actor Worker as
+                  receive(ActorMail<String> mail): void {
+                    imported_marker();
+                    self.end();
+                    return;
+                  }
+                end
+
+                pub routine main(): void { return; }
+                """);
+        var failure = assertThrows(dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(main));
+        assertTrue(failure.getMessage().contains("unknown name 'imported_marker'"),
+                failure::getMessage);
     }
 
     @Test
