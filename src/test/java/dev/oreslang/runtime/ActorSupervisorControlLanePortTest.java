@@ -354,6 +354,52 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
+    void competingAckAndRestartDecisionsHaveExactlyOneWinner() throws Exception {
+        var lane = new ActorSupervisorControlLane(1);
+        var child = ActorRuntime.ActorId.create();
+        var original = notice(child, 1, 1);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 1000; i++) {
+                lane.reserve(child, 1);
+                lane.publish(original);
+                var delivery = lane.pollStrictMapped(d -> d).orElseThrow();
+                var start = new CountDownLatch(1);
+                java.util.concurrent.Callable<Boolean> ack = () -> {
+                    start.await();
+                    try {
+                        lane.submitDecision(delivery, ActorRuntime.RootControlDecision.ACKNOWLEDGE);
+                        return true;
+                    } catch (IllegalStateException rejected) { return false; }
+                };
+                java.util.concurrent.Callable<Boolean> restart = () -> {
+                    start.await();
+                    try {
+                        lane.submitDecision(delivery, ActorRuntime.RootControlDecision.RESTART);
+                        return true;
+                    } catch (IllegalStateException rejected) { return false; }
+                };
+                var first = pool.submit(ack);
+                var second = pool.submit(restart);
+                start.countDown();
+                boolean ackWon = first.get(5, TimeUnit.SECONDS);
+                boolean restartWon = second.get(5, TimeUnit.SECONDS);
+                assertNotEquals(ackWon, restartWon);
+                if (restartWon) {
+                    var invocation = lane.pendingEffect(delivery).orElseThrow();
+                    assertEquals(ActorRuntime.RootControlEffectKind.RESTART, invocation.kind());
+                    assertEquals(1, lane.snapshot().reserved());
+                    assertThrows(IllegalStateException.class, () -> lane.submitDecision(
+                            delivery, ActorRuntime.RootControlDecision.ACKNOWLEDGE));
+                    lane.confirmApplied(delivery, invocation); // simulated trusted outcome
+                }
+                assertEquals(0, lane.snapshot().reserved());
+                assertThrows(IllegalStateException.class, () -> lane.submitDecision(
+                        delivery, ActorRuntime.RootControlDecision.STOP));
+            }
+        }
+    }
+
+    @Test
     void failedReceiptConstructionPreservesPendingNotice() {
         var lane = new ActorSupervisorControlLane(1);
         var child = ActorRuntime.ActorId.create();
