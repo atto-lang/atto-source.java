@@ -1,0 +1,40 @@
+name: Exception route reference 2494
+on:
+  pull_request:
+    paths:
+      - 'tools/formal-standalone/VerifyExceptionRoutes.java'
+      - 'tools/formal-standalone/VerifyExceptionRouteBoundaries.java'
+      - '.github/workflows/exception-route-reference-2494.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head reference and boundary oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 missing from runner}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          javac -version
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          javac --release 21 -Xlint:all -Werror -d "$tmp" tools/formal-standalone/VerifyExceptionRoutes.java tools/formal-standalone/VerifyExceptionRouteBoundaries.java
+          java -Xmx256m -cp "$tmp" VerifyExceptionRoutes | tee "$tmp/route.txt"
+          grep -Fx 'PASS 141750 bounded route selections plus five controls (reference only)' "$tmp/route.txt"
+          java -Xmx256m -cp "$tmp" VerifyExceptionRouteBoundaries | tee "$tmp/boundaries.txt"
+          grep -Fx 'EXCEPTION_ROUTE_BOUNDARY_PASS cases=568701 controls=5' "$tmp/boundaries.txt"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
