@@ -7731,6 +7731,9 @@ public final class TypeChecker {
                                 : typeOfAgainstExpected(
                                         arm.value(), expected, armEnv, generics, self);
                         if (armDeclared != null) {
+                            if (actual == Primitive.VOID || actual == Unknown.INSTANCE) {
+                                throw new IllegalArgumentException("value match arm must produce a known non-void value");
+                            }
                             requireReadonlyCapabilityPreserved(actual, armDeclared, "value match arm result");
                             requireAssignable(actual, armDeclared, "value match arm result");
                         }
@@ -7825,10 +7828,24 @@ public final class TypeChecker {
                         armEnv.define(arm.bindingName(), bound, arm.bindingKind());
                     }
                 }
-                Type actual = typeOf(valueSelect.armValues().get(i), armEnv, generics, self);
-                if (actual == Primitive.VOID) {
+                Ast.TypeRef annotation = valueSelect.armResultTypes().get(i).orElse(null);
+                Type expected = annotation == null ? null : resolve(annotation, generics, self);
+                if (expected == Primitive.VOID || expected == Unknown.INSTANCE || expected instanceof Borrow) {
+                    throw new IllegalArgumentException(
+                            "select arm result must be a known, non-void, non-borrowed payload type");
+                }
+                Ast.Expr armValue = valueSelect.armValues().get(i);
+                Type actual = expected == null
+                        ? typeOf(armValue, armEnv, generics, self)
+                        : typeOfAgainstExpected(armValue, expected, armEnv, generics, self);
+                if (actual == Primitive.VOID || (expected != null && actual == Unknown.INSTANCE)) {
                     throw new IllegalArgumentException(
                             "value select arm must produce a value; use 'do select { ... }' for effects only");
+                }
+                if (expected != null) {
+                    requireReadonlyCapabilityPreserved(actual, expected, "select arm result");
+                    requireAssignable(actual, expected, "select arm result");
+                    actual = expected;
                 }
                 if (result == null) {
                     result = actual;
