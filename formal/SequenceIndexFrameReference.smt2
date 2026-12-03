@@ -62,6 +62,13 @@
 (assert (distinct (status raw) #b01))
 (check-sat)
 (pop)
+; Admission is equivalent to the original signed wide-domain predicate.
+(push)
+(assert (distinct (= (status raw) #b00)
+  (and (bvsge raw #x0000000000000000)
+       (bvslt raw ((_ sign_extend 32) len)))))
+(check-sat)
+(pop)
 ; Nonvacuity: valid writes really change storage.
 (push)
 (assert (= len #x00000002))
@@ -85,5 +92,13 @@
 (assert (distinct value next))
 (assert (distinct (write (write before raw value) raw next)
                   (write (write before raw next) raw value)))
+(check-sat)
+(pop)
+; Mutation witness: writing before reporting a negative index changes storage.
+(push)
+(assert (= len #x00000002))
+(assert (= raw #xffffffffffffffff))
+(assert (= (status raw) #b10))
+(assert (distinct (store before (idx raw) value) (write before raw value)))
 (check-sat)
 (pop)
