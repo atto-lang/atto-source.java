@@ -21,10 +21,22 @@
 (define-fun px1 () Bool (or px xv))
 (define-fun py1 () Bool (or py yv))
 (define-fun dx1 () Bool (or dirty0 sx1))
-; 1: initialization S=A, P=empty, A subset D0.
+; 1: initialization S=A, P=empty, Q=A, dirty=D0, A subset D0.
+(declare-const s0 Bool)
+(declare-const p0 Bool)
+(declare-const q0 Bool)
+(declare-const d0 Bool)
 (push)
+(assert (= s0 seed))
+(assert (not p0))
+(assert (= q0 seed))
+(assert (= d0 dirty0))
 (assert (=> seed dirty0))
-(assert (not (and (=> seed seed) (=> seed dirty0) (=> false seed))))
+(assert (=> seed cx))
+(assert (not (and (=> seed s0) (=> p0 s0)
+                  (= q0 (and s0 (not p0)))
+                  (= d0 (or dirty0 s0))
+                  (=> s0 cx))))
 (check-sat)
 (pop)
 ; 2: processed subset seen after one pop (x=v requires v seen).
@@ -100,7 +112,8 @@
 (assert exy)
 (assert exv)
 (assert (not py))
-(assert (not sx)) ; mutant next seen = sx
+; mutant next seen = sx violates new processed-predecessor closure.
+(assert (not (=> (and py1 exy) sx)))
 (check-sat)
 (pop)
 (push)
