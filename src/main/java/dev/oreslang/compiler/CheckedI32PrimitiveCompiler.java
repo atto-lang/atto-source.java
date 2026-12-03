@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,8 @@ public final class CheckedI32PrimitiveCompiler {
     private final Map<Signature,Ast.FunctionDecl> functions = new LinkedHashMap<>();
     private final Map<Context,Range> summaries = new HashMap<>();
     private final Set<Signature> active = new HashSet<>();
+    private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops=new IdentityHashMap<>();
+    private int analyzedStatements;
 
     private record Range(long lo, long hi) {
         static final Range FULL = new Range(Integer.MIN_VALUE, Integer.MAX_VALUE);
@@ -58,7 +61,7 @@ public final class CheckedI32PrimitiveCompiler {
         }
         // All functions, even unreachable ones, checked at full-domain inputs.
         for (Signature sig:analyzer.functions.keySet()) analyzer.summary(sig);
-        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output);
+        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops);
     }
 
     private Ast.FunctionDecl function(Signature sig) {
@@ -131,6 +134,7 @@ public final class CheckedI32PrimitiveCompiler {
         Range returns=null;
         boolean fallsThrough=true;
         for (Ast.Stmt s : body) {
+            if (++analyzedStatements>65536) throw deny("expanded analysis statement budget exceeded");
             if (!fallsThrough) throw deny("statement after guaranteed return");
             if (s instanceof Ast.ReturnStmt r) {
                 returns=joinReturns(returns,expression(r.value(), locals, depth + 1));
@@ -159,6 +163,30 @@ public final class CheckedI32PrimitiveCompiler {
                     locals.clear();
                     locals.putAll(live);
                 }
+            } else if (s instanceof Ast.ForStmt loop) {
+                CheckedI32UnitLoop.Shape shape=CheckedI32UnitLoop.shape(loop);
+                if (locals.containsKey(shape.name())) throw deny("induction binding shadows local");
+                Range start=expression(shape.start(),locals,depth+1);
+                Range end=expression(shape.end(),locals,depth+1);
+                if (start.lo!=start.hi || end.lo!=end.hi)
+                    throw CheckedI32UnitLoop.deny("non-singleton endpoint");
+                CheckedI32UnitLoop.Plan plan=CheckedI32UnitLoop.plan(shape,start.lo,end.lo);
+                CheckedI32UnitLoop.Plan prior=loops.putIfAbsent(loop,plan);
+                if (prior!=null && !prior.equals(plan))
+                    throw CheckedI32UnitLoop.deny("context-dependent loop expansion");
+                // Check even an empty body instance conservatively; never
+                // admit effects by hiding them behind a zero trip count.
+                for (int k=0;k<Math.max(1,plan.trips());k++) {
+                    long value=(long)plan.start()+k;
+                    Map<String,Range> iteration=new HashMap<>(locals);
+                    iteration.put(plan.name(),Range.checked(value,value));
+                    Flow flow=statements(loop.body(),iteration,depth+1);
+                    if (!flow.fallsThrough())
+                        throw CheckedI32UnitLoop.deny("unconditional body return");
+                    if (k<plan.trips()) returns=joinReturns(returns,flow.returns());
+                }
+                // The restricted body cannot modify an enclosing binding.
+                // No loop-local names or facts escape into the successor.
             } else {
                 throw deny("unverified statement: " + s.getClass().getSimpleName());
             }
