@@ -1,6 +1,9 @@
 package dev.oreslang.runtime;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import static org.junit.jupiter.api.Assertions.*;
@@ -121,6 +124,85 @@ final class ActorRetainedOutputAccountingTest {
             assertEquals(0L, runtime.actorMemoryBytes());
             assertTrue(ref.outputs().tryNext().isEmpty());
             assertEquals(0L, runtime.actorMemoryBytes());
+        }
+    }
+
+    private static Object field(Object owner, String name) throws Exception {
+        var f = owner.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(owner);
+    }
+
+    @Test
+    void terminalOutputAndDoneCallbacksDoNotHoldLifecycleMonitors() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(factory -> (message, turn) ->
+                    turn.runtime().endCurrentActor());
+            ref.ready().get(10, TimeUnit.SECONDS);
+            var cells = (java.util.Map<?, ?>) field(runtime, "actors");
+            Object cell = cells.get(ref.id());
+            assertNotNull(cell);
+            Object actorLock = field(cell, "lifecycleLock");
+            Object runtimeLock = field(runtime, "runtimeLifecycleLock");
+            var output = ref.outputs().next();
+            assertFalse(output.isDone());
+            var outputLocks = new AtomicReference<String>();
+            var doneLocks = new AtomicReference<String>();
+            output.whenCompleteRuntime((value, failure) -> outputLocks.set(
+                    Thread.holdsLock(actorLock) + ":" + Thread.holdsLock(runtimeLock)));
+            ref.done().whenCompleteRuntime((value, failure) -> doneLocks.set(
+                    Thread.holdsLock(actorLock) + ":" + Thread.holdsLock(runtimeLock)));
+            ref.send("stop");
+            assertTrue(output.get(10, TimeUnit.SECONDS).done());
+            ref.done().get(10, TimeUnit.SECONDS);
+            assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+            assertAll(
+                    () -> assertEquals("false:false", outputLocks.get(),
+                            "terminal output observer must run outside both lifecycle monitors"),
+                    () -> assertEquals("false:false", doneLocks.get(),
+                            "done observer must run outside both lifecycle monitors"));
+        }
+    }
+
+    @Test
+    void physicalRetirementWaitsForWinningDoneNotificationToReturn() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(factory -> (message, turn) ->
+                    turn.runtime().endCurrentActor());
+            ref.ready().get(10, TimeUnit.SECONDS);
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var returned = new AtomicBoolean();
+            var callbackFailure = new AtomicReference<Throwable>();
+            ref.done().whenCompleteRuntime((value, failure) -> {
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                        callbackFailure.set(new AssertionError("host did not release callback"));
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    callbackFailure.set(interrupted);
+                } finally {
+                    returned.set(true);
+                }
+            });
+            try {
+                ref.send("stop");
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                assertTrue(ref.done().isDone(), "logical terminal result already committed");
+                assertFalse(returned.get());
+                assertFalse(ref.awaitTermination(0, TimeUnit.NANOSECONDS),
+                        "physical barrier cannot precede notification drain");
+                assertFalse(ref.tryClaimCleanRetirement(ref.address()));
+            } finally {
+                release.countDown();
+            }
+            assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+            assertTrue(returned.get());
+            assertNull(callbackFailure.get());
+            assertTrue(ref.tryClaimCleanRetirement(ref.address()));
+            assertFalse(ref.tryClaimCleanRetirement(ref.address()));
         }
     }
 }
