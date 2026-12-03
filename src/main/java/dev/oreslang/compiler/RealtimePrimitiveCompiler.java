@@ -547,7 +547,7 @@ public final class RealtimePrimitiveCompiler {
                 CheckedI32UnitLoop.Plan plan=loops.get(loop);
                 if (plan==null) throw invalid("missing checked expansion plan");
                 for (int k=0;k<plan.trips();k++) {
-                    long value=(long)plan.start()+k;
+                    long value=plan.value(k);
                     out.append(indent).append("{\n");
                     out.append(indent).append("  int ").append(plan.name())
                             .append(" = ").append(value).append(";\n");
