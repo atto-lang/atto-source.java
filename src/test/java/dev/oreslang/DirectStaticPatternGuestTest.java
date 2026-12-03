@@ -167,4 +167,35 @@ final class DirectStaticPatternGuestTest {
             assertThrows(RuntimeException.class, () -> TypeChecker.check(Parser.parse(src)),src);
         }
     }
+    @Test void namedRangeEnumsExecute() throws Exception {
+        for(String src:new String[]{"define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42; Sign.Zero -> 0; Sign.Positive -> 1; end; } pub fnc main(): void { stdio.println(classify(-9223372036854775808)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42; Sign.Zero -> 0; Sign.Positive -> 1; end; } pub fnc main(): void { stdio.println(classify(-1)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 0; Sign.Zero -> 42; Sign.Positive -> 1; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 0; Sign.Zero -> 1; Sign.Positive -> 42; end; } pub fnc main(): void { stdio.println(classify(1)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 0; Sign.Zero -> 1; Sign.Positive -> 42; end; } pub fnc main(): void { stdio.println(classify(9223372036854775807)); return; }",
+                "define enum P as A -> on 1..10 B -> P.A end fnc classify(int x): int { return match<int> x over P.B -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(10)); return; }",
+                "define enum P as A -> on -9223372036854775808..9223372036854775807 end fnc classify(int x): int { return match<int> x over P.A -> 42; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Positive -> 42; Sign.Negative -> 0; Sign.Zero -> 1; end; } pub fnc main(): void { stdio.println(classify(1)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc poison(): int { stdio.println(99); return 0; } fnc classify(int x): int { return match<int> x over Sign.Negative -> poison(); Sign.Zero -> 42; Sign.Positive -> poison(); end; } pub fnc main(): void { stdio.println(classify(0)); return; }"}) {
+            var typed=TypeChecker.check(Parser.parse(src));
+            OwnershipChecker.check(typed);
+            var out=new ByteArrayOutputStream();
+            try(Context ctx=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
+                ctx.eval(Source.newBuilder(OresLanguage.ID,src,"named-range.ores").mimeType(OresLanguage.MIME_TYPE).build());
+            }
+            assertEquals("42",out.toString(StandardCharsets.UTF_8).trim(),src);
+        }
+    }
+    @Test void namedRangeEnumsReject() {
+        for(String src:new String[]{"define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42; Sign.Positive -> 0; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42; Sign.Zero -> 0; Sign.Positive -> 1; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum P as A -> on <= 0 B -> on >= 0 end fnc classify(int x): int { return match<int> x over P.A -> 42; P.B -> 0; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum P as A -> on 10..1 end fnc classify(int x): int { return match<int> x over P.A -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum P as A -> on > 9223372036854775807 end fnc classify(int x): int { return match<int> x over P.A -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative when false -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(int x): int { return match<int> x over Sign.Negative -> 42; _ -> false; end; } pub fnc main(): void { stdio.println(classify(0)); return; }",
+                "define enum Sign as Negative -> on < 0 Zero -> on 0 Positive -> on > 0 end fnc classify(bool x): int { return match<int> x over Sign.Negative -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(true)); return; }"}) {
+            assertThrows(RuntimeException.class,()->TypeChecker.check(Parser.parse(src)),src);
+        }
+    }
 }
