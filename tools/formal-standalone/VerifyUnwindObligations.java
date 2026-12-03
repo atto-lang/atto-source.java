@@ -74,6 +74,7 @@ public final class VerifyUnwindObligations {
             List<VerifyExceptionRoutes.Handler> handlers,
             List<Step> steps, boolean complete) {
         if (!complete || handlers.size() > LIMIT || steps.size() > LIMIT) return Recovery.UNKNOWN;
+        trace = List.copyOf(trace);
         Unwind unwind = verifyCleanup(initial, plan, trace, complete);
         if (unwind.status() == Status.UNKNOWN) return Recovery.UNKNOWN;
         if (unwind.status() != Status.MODEL_VALID) return Recovery.REJECTED;
