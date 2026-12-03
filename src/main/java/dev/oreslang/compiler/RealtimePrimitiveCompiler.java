@@ -267,6 +267,11 @@ public final class RealtimePrimitiveCompiler {
             return combined(1, expression(binary.left(), locals), expression(binary.right(), locals));
         }
         if (expr instanceof Ast.UnaryExpr unary) {
+            // Java's signed-minimum literal has a special unary-minus spelling.
+            // Do not admit the out-of-range positive magnitude independently.
+            if (unary.operator().equals("-") && unary.operand() instanceof Ast.LiteralExpr lit
+                    && lit.value() instanceof Long magnitude && magnitude == 2147483648L)
+                return new Cost(2, 1);
             if (!Set.of("-", "!", "~").contains(unary.operator())) {
                 throw invalid("unverified unary operator: " + unary.operator());
             }
@@ -559,7 +564,12 @@ public final class RealtimePrimitiveCompiler {
             };
             return "(" + emitExpr(b.left()) + " " + operator + " " + emitExpr(b.right()) + ")";
         }
-        if (expr instanceof Ast.UnaryExpr u) return "(" + u.operator() + emitExpr(u.operand()) + ")";
+        if (expr instanceof Ast.UnaryExpr u) {
+            if (u.operator().equals("-") && u.operand() instanceof Ast.LiteralExpr lit
+                    && lit.value() instanceof Long magnitude && magnitude == 2147483648L)
+                return "(-2147483648)";
+            return "(" + u.operator() + emitExpr(u.operand()) + ")";
+        }
         if (expr instanceof Ast.MatchExpr matched) {
             if (matched.arms().size() > 2) return emitMultiArmMatchExpression(matched);
             return emitExpr(lowerPrimitiveMatch(matched));

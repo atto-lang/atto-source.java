@@ -122,6 +122,12 @@ final class LinkedScalarGuestCTest {
                 ENTRY,"import fnc {twice} from \"./helper.atto\"; "
                 +"pub fnc evaluate(int x): int { const int ignored = twice(x); return 7; } "
                 +"pub fnc main(): int { return evaluate(9223372036854775807); }"),70,"ORES_I64_OVERFLOW\n");
+        // Retain prior qualified direct imported-call and positive runtime controls.
+        nativeOutcome(Map.of(ENTRY,"pub fnc evaluate(int x): int { const int ignored = x+1; return 7; } "
+                +"pub fnc main(): int { return evaluate(42); }"),0,"7\n");
+        nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
+                ENTRY,"import fnc {twice} from \"./helper.atto\"; pub fnc main(): int { "
+                +"const int ignored = twice(9223372036854775807); return 7; }"),70,"ORES_I64_OVERFLOW\n");
     }
     @Test void localsRejectUnsupportedBindings() {
         for(String source:List.of(

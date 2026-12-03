@@ -9,6 +9,7 @@ on:
       - 'tools/formal-standalone/MirHarness.java'
       - 'scripts/verify-linked-scalar-mir-standalone.sh'
       - 'formal/ScalarMirBranchCostReference.mjs'
+      - 'formal/ScalarMirImmutableLocalReference.mjs'
       - 'formal/ScalarMirBudgetCutoffReference.mjs'
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
@@ -43,7 +44,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 7a8f1a1edbce1ec106a8e9012fa547d9b958375a
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 3664e0e1cf81b31505a8518daeb80d52ea69c561
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = c16ada484433a2b945151f0960cffe663d4cc116
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 74f74ae79d54ba987ee312b2579f086b866bd790
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
@@ -106,6 +107,13 @@ jobs:
           grep -Fx '{"cases":2048,"spills":320,"denied":416,"mutants":{"ignoreRight":96,"ignoreJoin":192,"spillDead":240,"loanAcross":160,"offsetEscape":256}}' "$RUNNER_TEMP/storage.log"
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=ActorSlabStoragePlacementTest,ActorSlabHeapTest,ActorNativeArenaCompressed32Test' test | tee "$RUNNER_TEMP/heap.log"
           grep -F 'BUILD SUCCESS' "$RUNNER_TEMP/heap.log"
+      - name: Independent immutable-local reference
+        if: always()
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/ScalarMirImmutableLocalReference.mjs)" = 2d0d72b194d8f974e14fd0b32fae181404db7bc6
+          node formal/ScalarMirImmutableLocalReference.mjs | tee "$RUNNER_TEMP/immutable-local.log"
+          grep -Fx '{"cases":18522,"accepted":9729,"traps":{"x":5418,"y":3375},"mutants":{"lazyUnused":4959,"reorderIndependent":1110,"wrapOverflow":8793}}' "$RUNNER_TEMP/immutable-local.log"
       - name: Verify unchanged source
         if: always()
         env:
