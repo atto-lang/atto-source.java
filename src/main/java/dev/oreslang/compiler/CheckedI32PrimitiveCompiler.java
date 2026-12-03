@@ -59,15 +59,72 @@ public final class CheckedI32PrimitiveCompiler {
                 if (locals.putIfAbsent(b.name(), range) != null)
                     throw deny("shadowing is not supported");
             } else if (s instanceof Ast.IfStmt branch) {
+                Map<String,Range> remaining = new HashMap<>(locals);
                 for (Ast.IfBranch arm : branch.branches()) {
-                    expression(arm.condition(), locals, depth + 1);
-                    statements(arm.body(), new HashMap<>(locals), depth + 1);
+                    expression(arm.condition(), remaining, depth + 1);
+                    statements(arm.body(), refine(arm.condition(), remaining, true), depth + 1);
+                    remaining = refine(arm.condition(), remaining, false);
                 }
-                statements(branch.elseBody(), new HashMap<>(locals), depth + 1);
+                statements(branch.elseBody(), remaining, depth + 1);
             } else {
                 throw deny("unverified statement: " + s.getClass().getSimpleName());
             }
         }
+    }
+
+    /**
+     * Refine one immutable local against an exact singleton operand. Facts are
+     * confined to the selected branch; no fact is exported at a join.
+     * Unrecognized predicates and empty intersections retain the old interval:
+     * even syntactically unreachable bodies are still checked conservatively.
+     */
+    private static Map<String,Range> refine(Ast.Expr predicate, Map<String,Range> input,
+                                             boolean truth) {
+        Map<String,Range> result = new HashMap<>(input);
+        if (!(predicate instanceof Ast.BinaryExpr b)) return result;
+        String op = b.operator();
+        Ast.Expr left = b.left(), right = b.right();
+        if (!(left instanceof Ast.NameExpr) && right instanceof Ast.NameExpr) {
+            Ast.Expr tmp = left; left = right; right = tmp;
+            op = switch (op) {
+                case "<" -> ">"; case "<=" -> ">=";
+                case ">" -> "<"; case ">=" -> "<=";
+                default -> op;
+            };
+        }
+        if (!(left instanceof Ast.NameExpr name)) return result;
+        Range current = input.get(name.name());
+        if (current == null) return result;
+        Range bound;
+        if (right instanceof Ast.NameExpr n) bound = input.get(n.name());
+        else if (right instanceof Ast.LiteralExpr lit
+                && (lit.value() instanceof Byte || lit.value() instanceof Short
+                    || lit.value() instanceof Integer || lit.value() instanceof Long)) {
+            long v = ((Number)lit.value()).longValue();
+            bound = Range.checked(v,v);
+        } else return result;
+        if (bound == null || bound.lo != bound.hi) return result;
+        if (!truth) op = switch(op) {
+            case "<" -> ">="; case "<=" -> ">";
+            case ">" -> "<="; case ">=" -> "<";
+            case "eq","==" -> "neq"; case "neq","!=" -> "eq";
+            default -> "";
+        };
+        long k = bound.lo, lo = current.lo, hi = current.hi;
+        switch(op) {
+            case "<" -> hi = Math.min(hi,k-1);
+            case "<=" -> hi = Math.min(hi,k);
+            case ">" -> lo = Math.max(lo,k+1);
+            case ">=" -> lo = Math.max(lo,k);
+            case "eq","==" -> { lo = Math.max(lo,k); hi = Math.min(hi,k); }
+            case "neq","!=" -> {
+                if (lo == k) lo++;
+                if (hi == k) hi--;
+            }
+            default -> { return result; }
+        }
+        if (lo <= hi) result.put(name.name(),Range.checked(lo,hi));
+        return result;
     }
 
     private static Range expression(Ast.Expr e, Map<String,Range> locals, int depth) {
