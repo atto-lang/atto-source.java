@@ -10,6 +10,9 @@ javac --release 21 -Xlint:all -Werror -d "$component_tmp" \
   src/main/java/dev/oreslang/runtime/ManagedRestartAdmission.java \
   tools/formal-standalone/managed-restart/CheckManagedRestart.java
 java -cp "$component_tmp" dev.oreslang.runtime.CheckManagedRestart
+javac --release 21 -Xlint:all -Werror -cp "$component_tmp" -d "$component_tmp" \
+  tools/formal-standalone/managed-restart/CheckManagedRestartRecovery.java
+java -cp "$component_tmp" dev.oreslang.runtime.CheckManagedRestartRecovery
 rm -rf "$component_tmp"
 tests=(ActorSupervisorControlLanePortTest ActorSupervisorControlAtomicTransferTest ActorSupervisorControlCounterSaturationTest ActorSupervisorControlV2Test ActorSupervisorControlConservationTest)
 for t in "${tests[@]}"; do rm -f "target/surefire-reports/TEST-dev.oreslang.runtime.$t.xml"; done
@@ -60,6 +63,7 @@ class Verify {
           "subtreeStopRejectsPreviouslyRetiredUnqualifiedChild",
           "managedRootRestartRetainsExactReplacementAcrossRetry",
           "managedRootRestartAdmissionFailureCannotAuthorizeReplay",
+          "deferredManagedRestartCanProceedAfterCapacityReturns",
           "managedRootRestartRejectsReplacementInitializationFailure");
         if (!names.containsAll(required)) throw new AssertionError("missing typed decision integration regressions");
       }
