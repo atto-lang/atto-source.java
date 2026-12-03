@@ -6,7 +6,40 @@ import java.util.ArrayList;
 public final class SharedReturnLifetimeV1Proof {
     static boolean bit(int a,int i){return (a&(1<<i))!=0;}
     static void require(boolean x){if(!x)throw new AssertionError("independent oracle mismatch");}
+
+    static void fullWidth(){
+        int[] slots=new int[64];long[] zero=new long[64],allowed=new long[64];
+        int[][] chain=new int[63][2],reverse=new int[63][2],cut=new int[62][2];
+        Arrays.fill(allowed,-1L);
+        for(int i=0;i<64;i++)slots[i]=i;
+        for(int i=0,j=0;i<63;i++){chain[i]=new int[]{i,i+1};reverse[62-i]=chain[i];if(i!=31)cut[j++]=chain[i];}
+        int cases=0;
+        for(int p=0;p<64;p++){
+            long uses=1L<<p;long[] expected=new long[64];Arrays.fill(expected,uses);
+            for(int[][] edges:new int[][][]{chain,reverse}){
+                var a=SharedReturnLifetimeV1.instantiate(64,64,slots,63,slots,edges,zero,allowed,uses);
+                require(a.status()==Status.ACCEPTED&&a.originSlots()==-1L&&Arrays.equals(a.regions(),expected));cases++;
+            }
+            var b=SharedReturnLifetimeV1.instantiate(64,64,slots,63,slots,cut,zero,allowed,uses);
+            require(b.status()==Status.UNPROVEN_ORIGIN&&b.originSlots()==0&&b.regions().length==0);cases++;
+            allowed[0]=~uses;
+            var c=SharedReturnLifetimeV1.instantiate(64,64,slots,63,slots,chain,zero,allowed,uses);
+            require(c.status()==Status.INFEASIBLE&&c.originSlots()==0&&c.regions().length==0);cases++;
+            allowed[0]=-1L;
+        }
+        int[][] dense=new int[4096][2];
+        for(int i=0;i<64;i++)for(int j=0;j<64;j++)dense[64*i+j]=new int[]{i,j};
+        var a=SharedReturnLifetimeV1.instantiate(64,64,slots,63,slots,dense,zero,allowed,-1L);
+        require(a.status()==Status.ACCEPTED&&a.originSlots()==-1L&&Arrays.equals(a.regions(),allowed));cases++;
+        int[][] oversized=Arrays.copyOf(dense,4097);oversized[4096]=new int[]{0,0};
+        int[] duplicate=slots.clone();duplicate[63]=0;
+        try{SharedReturnLifetimeV1.instantiate(64,64,slots,63,slots,oversized,zero,allowed,-1L);throw new AssertionError("oversized accepted");}catch(IllegalArgumentException e){cases++;}
+        try{SharedReturnLifetimeV1.instantiate(64,64,slots,63,duplicate,chain,zero,allowed,-1L);throw new AssertionError("duplicate accepted");}catch(IllegalArgumentException e){cases++;}
+        require(cases==259);
+        System.out.println("SHARED_RETURN_FULL_WIDTH_PASS cases=259 accepted=129 unproven=64 infeasible=64 malformed=2");
+    }
     public static void main(String[] args){
+        fullWidth();
         int[][] pairs={{0,1},{0,2},{1,0},{1,2},{2,0},{2,1}};
         int[][] originSets={{0},{1},{0,1}};
         long cases=0,accepted=0,infeasible=0,unproven=0,coincident=0;
