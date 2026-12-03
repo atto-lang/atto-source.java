@@ -27,8 +27,18 @@ final class AggregateLifetimePlacement {
         return new IllegalArgumentException("E_AGGREGATE_LIFETIME_PLACEMENT_V1: "+reason);
     }
     static Plan plan(List<Shape> input,List<Event> trace,int stackBudget,int continuationBudget) {
-        List<Shape> shapes=List.copyOf(input);
-        List<Event> events=List.copyOf(trace);
+        if(input==null||trace==null)throw deny("null inventory");
+        if(stackBudget<0||stackBudget>AggregateStackLayout.MAX_BYTES
+                ||continuationBudget<0||continuationBudget>AggregateStackLayout.MAX_BYTES
+                ||input.size()>AggregateStackLayout.MAX_VALUES||trace.size()>MAX_EVENTS)throw deny("inventory or budget");
+        final List<Shape> shapes;
+        final List<Event> events;
+        try {
+            shapes=List.copyOf(input);
+            events=List.copyOf(trace);
+        } catch(NullPointerException invalid) {
+            throw deny("null inventory entry");
+        }
         int n=shapes.size();
         if(n>AggregateStackLayout.MAX_VALUES||events.size()>MAX_EVENTS)throw deny("inventory");
         for(Shape s:shapes)if(s.bytes()<=0||s.bytes()>AggregateStackLayout.MAX_BYTES
