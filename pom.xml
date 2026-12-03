@@ -150,6 +150,7 @@
           <archive>
             <manifest>
               <mainClass>dev.oreslang.launcher.OresMain</mainClass>
+              <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
             </manifest>
           </archive>
         </configuration>
