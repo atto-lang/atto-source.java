@@ -7,7 +7,7 @@ on:
       - 'src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['feat/2649-linked-scalar-runtime-input-20261203']
+    branches: ['refactor/2654-verified-scalar-mir-20261203']
 permissions:
   contents: read
 jobs:
@@ -31,14 +31,16 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 030c892b805381e9666f10ac0fa242236411687a
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 0e9b5517ec6dfd5c3db82a31e64d4860222f4966
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 47bb5f9aff8de9eccf9fd8a756e7483eac8c423c
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = 736587198eff6113649da173b2dc033d6fa2b3d8
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java)" = c6429ad3fb79ebc8aad7636e2d3cd9195918162f
           gcc --version
           clang --version
-          mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarRuntimeInputTest,LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
-          grep -F 'Tests run: 26, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarMirTest,LinkedScalarRuntimeInputTest,LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
+          grep -F 'Tests run: 29, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
           grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=gcc accepted=[0-9]+ rejected=[0-9]+ total=5824
       - name: Verify unchanged source
         if: always()
