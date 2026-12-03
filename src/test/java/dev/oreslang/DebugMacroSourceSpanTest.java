@@ -1,6 +1,8 @@
 package dev.oreslang;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.compiler.MacroExpansionPlanner;
+import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Lexer;
 import dev.oreslang.parser.Parser;
 import org.junit.jupiter.api.Test;
@@ -102,5 +104,40 @@ final class DebugMacroSourceSpanTest {
         assertThrows(IllegalArgumentException.class, () -> new Ast.SourceTextSpan(2, 2, 1, 1));
         assertThrows(IllegalArgumentException.class, () -> new Ast.SourceTextSpan(0, 2, 0, 1));
         assertThrows(IllegalArgumentException.class, () -> new Ast.SourceTextSpan(0, 2, 1, 0));
+    }
+
+    @Test void candidateBuiltinFailsClosedBeforeExecutableLowering() {
+        for (String expression : new String[] {
+                "expand! dbg()", "expand! dbg(syntax expr 42)",
+                "expand! core.dbg(syntax expr 42)"}) {
+            String source = "pub fnc main() -> int { return " + expression + "; }";
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(source));
+            assertTrue(failure.getMessage().contains("DBG_LOWERING_UNAVAILABLE"), failure::toString);
+        }
+    }
+
+    @Test void invalidBuiltinArgumentKindsAndArityHaveSpecificDiagnostics() {
+        String[] operands = {"expand! dbg(const 42)", "expand! dbg(syntax expr 21, syntax expr 2)"};
+        String[] codes = {"DBG_MACRO_ARGUMENT_KIND", "DBG_MACRO_ARITY"};
+        for (int i = 0; i < operands.length; i++) {
+            String source = "pub fnc main() -> int { return " + operands[i] + "; }";
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> MacroExpansionPlanner.plan(Parser.parse(source)));
+            assertTrue(failure.getMessage().contains(codes[i]), failure::toString);
+        }
+    }
+
+    @Test void existingUserMacroAndOrdinaryFunctionAreNotReclassifiedAsBuiltin() {
+        String userMacro = """
+                define macro dbg(Syntax<Expr> value) -> Syntax<Expr> { return value; }
+                pub fnc main() -> int { return expand! dbg(syntax expr 42); }
+                """;
+        assertEquals(1, MacroExpansionPlanner.plan(Parser.parse(userMacro)).workItems().size());
+        String ordinaryFunction = """
+                fnc dbg(int value) -> int { return value; }
+                pub fnc main() -> int { return dbg(42); }
+                """;
+        assertFalse(MacroExpansionPlanner.plan(Parser.parse(ordinaryFunction)).hasInvocations());
     }
 }
