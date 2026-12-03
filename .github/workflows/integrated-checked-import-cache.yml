@@ -54,6 +54,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          rm -f target/surefire-reports/TEST-dev.oreslang.ProjectManifestImportTest.xml
           set +e
           mvn -B -ntp -Dores.runtime.carriers=native -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=ProjectManifestImportTest test
           status=$?

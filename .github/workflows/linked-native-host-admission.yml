@@ -3,8 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/verify-linked-native-host-admission.sh'
-      - 'src/main/java/dev/oreslang/runtime/**'
-      - 'src/main/java/dev/oreslang/OresLanguage.java'
+      - 'src/main/java/**'
       - 'pom.xml'
       - '.github/workflows/linked-native-host-admission.yml'
   push:
@@ -38,7 +37,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object scripts/verify-linked-native-host-admission.sh)" = 41701cb2bb13b095db0a25ec1f2fac0bd3771782
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          native-image --version
+          native-image --version | tee "$RUNNER_TEMP/native-version.txt"
+          grep -F 'Oracle GraalVM 25.3.4.1' "$RUNNER_TEMP/native-version.txt"
           mvn -B -ntp -Pnative-aot -DskipTests package
           test -x target/ores-aot
           file target/ores-aot
