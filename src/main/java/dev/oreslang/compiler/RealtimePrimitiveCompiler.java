@@ -38,6 +38,7 @@ public final class RealtimePrimitiveCompiler {
     private static final int MAX_AST_NESTING = 64;
     private int visitedStatements;
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops;
+    private final Set<Ast.AssignExpr> writes;
     private int currentNesting;
     private int matchExpressionSlots;
     private static final int MAX_MATCH_EXPRESSION_SLOTS = 64;
@@ -68,11 +69,13 @@ public final class RealtimePrimitiveCompiler {
     private final LinkedHashSet<String> reachable = new LinkedHashSet<>();
 
     private RealtimePrimitiveCompiler(Ast.Program program) {
-        this(program,Map.of());
+        this(program,Map.of(),Set.of());
     }
 
-    private RealtimePrimitiveCompiler(Ast.Program program,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops) {
+    private RealtimePrimitiveCompiler(Ast.Program program,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes) {
         this.loops=loops;
+        this.writes=writes;
         if (!program.imports().isEmpty() || program.modules().size() != 1) {
             throw invalid("primitive real-time subset requires one closed module without imports");
         }
@@ -103,12 +106,13 @@ public final class RealtimePrimitiveCompiler {
     /** Emits ordinary Java 8 classfile bytecode; does not load or execute it. */
     static Artifact compile(Ast.Program checkedProgram, String entry, int arity,
                                    Budget budget, Path outputDirectory) throws IOException {
-        return compile(checkedProgram,entry,arity,budget,outputDirectory,Map.of());
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,Map.of(),Set.of());
     }
 
     static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
-            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops) throws IOException {
-        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops);
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes) throws IOException {
+        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes);
         SourceReport report = compiler.report(entry, arity, budget);
         if (outputDirectory == null) throw invalid("output directory is required");
         Files.createDirectories(outputDirectory);
@@ -242,6 +246,12 @@ public final class RealtimePrimitiveCompiler {
             mostExpensiveBody = Math.max(mostExpensiveBody, other.steps());
             depth = Math.max(depth, other.depth());
             return new Cost(plus(tests, mostExpensiveBody), depth);
+        }
+        if (stmt instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr assign) {
+            if (!writes.contains(assign) || !(assign.target() instanceof Ast.NameExpr target)
+                    || !locals.contains(target.name()))
+                throw invalid("assignment lacks checked scalar write admission");
+            return added(2,expression(assign.value(),locals));
         }
         if (stmt instanceof Ast.ForStmt loop) {
             CheckedI32UnitLoop.Plan plan=loops.get(loop);
@@ -528,13 +538,18 @@ public final class RealtimePrimitiveCompiler {
                     emitStatements(out, branch.elseBody(), indent + "  ");
                     out.append(indent).append("}\n");
                 }
+            } else if (stmt instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr assign) {
+                if (!writes.contains(assign) || !(assign.target() instanceof Ast.NameExpr target))
+                    throw invalid("missing checked scalar assignment");
+                out.append(indent).append(target.name()).append(" = ")
+                        .append(emitExpr(assign.value())).append(";\n");
             } else if (stmt instanceof Ast.ForStmt loop) {
                 CheckedI32UnitLoop.Plan plan=loops.get(loop);
                 if (plan==null) throw invalid("missing checked expansion plan");
                 for (int k=0;k<plan.trips();k++) {
                     long value=(long)plan.start()+k;
                     out.append(indent).append("{\n");
-                    out.append(indent).append("  final int ").append(plan.name())
+                    out.append(indent).append("  int ").append(plan.name())
                             .append(" = ").append(value).append(";\n");
                     emitStatements(out,loop.body(),indent+"  ");
                     out.append(indent).append("}\n");
