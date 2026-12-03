@@ -3,6 +3,8 @@ package dev.oreslang;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.compiler.BuildOptions;
 import dev.oreslang.compiler.OresCompiler;
+import dev.oreslang.compiler.TreeShaker;
+import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
 import org.junit.jupiter.api.Test;
@@ -49,6 +51,30 @@ final class ValueArmTreeShaker458Test {
                         """));
         assertTrue(failure.getMessage().contains("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH"),
                 failure::getMessage);
+    }
+
+    @Test
+    void namedResultTypeDependenciesSurviveExecutablePruning() {
+        var parsed = Parser.parse("""
+                type MatchOnly = string;
+                type SelectOnly = string;
+                type Unused = string;
+                pub fnc main(): void {
+                    val value = match true over
+                        on true (: MatchOnly) -> "m",
+                        on false -> "n"
+                    end;
+                    val pending = select over default: -> "s" as <SelectOnly> end;
+                    stdio.println(value);
+                    return;
+                }
+                """);
+        var checked = TypeChecker.check(parsed);
+        var result = TreeShaker.shake(checked, BuildOptions.executable());
+        assertTrue(result.retained(Parser.ROOT_MODULE + ".MatchOnly"));
+        assertTrue(result.retained(Parser.ROOT_MODULE + ".SelectOnly"));
+        assertTrue(result.removed(Parser.ROOT_MODULE + ".Unused"));
+        assertDoesNotThrow(() -> TypeChecker.check(result.program()));
     }
 
     private static void assertRetained(String source, boolean first) {
