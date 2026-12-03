@@ -16,7 +16,8 @@ fnc right(int n): int {
 
 define actor MutualWorker as
   receive(ActorMail<String> mail): void {
-    self.send(left(100000));
+    val int result = left(100000);
+    self.send(result);
     self.end();
     return;
   }
