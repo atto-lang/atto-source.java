@@ -25,15 +25,15 @@ public final class Handle32ReleaseOwnershipProbe {
             throw new AssertionError("underfunded sidecar admitted: " + unexpected.ownershipMetadataBytes());
         } catch (IllegalArgumentException expected) { denied = true; }
         require(denied, "underfunded sidecar refused");
-        try (var mixed = new ActorSlabHeap(reserve, reserve, 4096, 4, 2, charge)) {
+        var mixed = new ActorSlabHeap(reserve, reserve, 4096, 4, 2, charge);
+        try {
             require(mixed.ownershipMetadataReservationBytes() == charge, "reservation exact");
             require(mixed.ownershipMetadataBytes() == 48, "initial sidecar payload");
             int handle = mixed.allocateHandle(8192, 8).word();
             require(handle != 0 && mixed.ownershipMetadataBytes() > 48 && mixed.ownershipMetadataBytes() <= charge, "grown sidecar accounted");
             status(mixed.freeHandle(handle), OK);
-            mixed.close();
-            require(mixed.ownershipMetadataBytes() == 0 && mixed.ownershipMetadataReservationBytes() == 0, "retired sidecar dropped");
-        }
+        } finally { mixed.close(); }
+        require(mixed.ownershipMetadataBytes() == 0 && mixed.ownershipMetadataReservationBytes() == 0, "retired sidecar dropped");
         System.out.println("OWNERSHIP_METADATA_BUDGET_PASS");
         for (int size : new int[] {16, 40, 2048, 3000, 8192}) {
             for (int capacity : new int[] {1, 2, 4}) {
