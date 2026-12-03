@@ -3070,9 +3070,12 @@ public final class Parser {
                 while (!check(RBRACE) && !check(EOF)) {
                     if (sealedStateFields.size() >= 64)
                         throw error(peek(), "sealed actor state exceeds 64-field bound");
-                    consume(LET, "sealed actor state requires private 'let' fields");
+                    Ast.BindingKind binding;
+                    if (match(LET)) binding = Ast.BindingKind.LET;
+                    else if (match(VAL)) binding = Ast.BindingKind.VAL;
+                    else throw error(peek(), "sealed actor state requires private 'let' or 'val' fields");
                     Ast.TypeRef type = parseTypeRef();
-                    if (!type.arguments().isEmpty()
+                    if (type.inferArguments() || !type.arguments().isEmpty()
                             || (!type.name().equals("int") && !type.name().equals("bool")))
                         throw error(previous(), "sealed actor state v1 requires scalar int/bool fields");
                     String fieldName = consume(IDENT, "expected sealed actor state field name").lexeme();
@@ -3093,7 +3096,7 @@ public final class Parser {
                         throw error(previous(), "sealed actor state initializer type must match "
                                 + type.name());
                     consume(SEMICOLON, "sealed actor state field requires ';'");
-                    sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer));
+                    sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer, binding));
                 }
                 consume(RBRACE, "unterminated sealed actor state container");
                 if (sealedStateFields.isEmpty() && !inspectMachines)
