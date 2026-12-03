@@ -35,7 +35,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object src/test/java/dev/oreslang/StrictImportGraphRefinementTest.java)" = 9d1807048a4497ec2ed2ee38c658c982caa4856f
-          test "$(git hash-object src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java)" = a86292222bf21335d6094729c207bd546dacf3f8
+          test "$(git hash-object src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java)" = 91729ec1aacdf85bfd5866b6e8e7ae08b8d0662f
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           mvn -B -ntp -Dores.runtime.carriers=native -Dtest=StrictAttoLinkedGraphTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest -DfailIfNoTests=true test
           for item in StrictAttoLinkedGraphTest:9 StrictImportGraphRefinementTest:3 StrictImportCacheLifecycleTest:2 IncrementalPackageLayoutIsolationTest:10; do
