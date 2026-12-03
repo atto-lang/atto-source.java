@@ -70,4 +70,24 @@ final class NamespaceReceiverOwnershipTest {
         String error = rejection(units);
         assertTrue(error.contains("[alpha, zeta]"), error);
     }
+
+    @Test void canonicalSelfReceiverBindsOnlyLocalActor() {
+        var bound = bind(Map.of("a.atto", unit("bar", ACTOR),
+                "b.atto", unit("bar", "pub mtd (Worker self) ping(): void { return; }")));
+        assertEquals(1, bound.size());
+        assertEquals("self", bound.values().iterator().next().nominalBinding().method().receiverName());
+    }
+    @Test void legacyNameFirstSelfCannotAttachAcrossNamespaces() {
+        String error = rejection(Map.of("a.atto", unit("foo", ACTOR),
+                "b.atto", unit("bar", "define mtd ping(Worker self)(): void { return; }")));
+        assertTrue(error.contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error);
+    }
+    @Test void repeatedNamespaceHeaderRejected() {
+        for (String header : java.util.List.of("use namespace bar;", "namespace bar;",
+                "use default namespace(1);")) {
+            var error = assertThrows(IllegalArgumentException.class, () ->
+                    Parser.parse("use namespace foo;\n" + ACTOR + "\n" + header));
+            assertTrue(error.getMessage().contains("namespace header must occur once"), error.getMessage());
+        }
+    }
 }
