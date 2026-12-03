@@ -183,8 +183,27 @@ public final class ActorReceiverBinder {
             }
         }
 
+        // Package-local nominal owner index is diagnostic only. Include all
+        // nominal kinds handled by bindModule, even those not admissible as
+        // actor receivers. A local homonym takes precedence over foreign names.
+        Map<String, Set<String>> owners = new TreeMap<>();
+        for (Map.Entry<String, List<Ast.Decl>> group : grouped.entrySet()) {
+            for (Ast.Decl declaration : group.getValue()) {
+                String name = nominalName(declaration);
+                if (name != null) {
+                    owners.computeIfAbsent(name, ignored -> new LinkedHashSet<>())
+                            .add(group.getKey());
+                }
+            }
+        }
         Map<SourceSlot, SourceBinding> resolved = new LinkedHashMap<>();
         for (Map.Entry<String, List<Ast.Decl>> group : grouped.entrySet()) {
+            for (Ast.Decl declaration : group.getValue()) {
+                if (declaration instanceof Ast.ExternalActorMethodDecl method) {
+                    ReceiverNamespaceGate.requireLocalOwner(group.getKey(),
+                            method.actorName(), method.name(), owners);
+                }
+            }
             // Validate namespace-wide nominal type collisions even if there
             // are zero external methods. Otherwise adding an mtd later could
             // silently change the actor bound to an existing type identity.
@@ -216,6 +235,15 @@ public final class ActorReceiverBinder {
             }
         }
         return Collections.unmodifiableMap(new LinkedHashMap<>(resolved));
+    }
+
+    private static String nominalName(Ast.Decl declaration) {
+        if (declaration instanceof Ast.StandaloneActorDecl actor) return actor.name();
+        if (declaration instanceof Ast.ClassDecl klass) return klass.name();
+        if (declaration instanceof Ast.InterfaceDecl iface) return iface.name();
+        if (declaration instanceof Ast.TypeAliasDecl alias) return alias.name();
+        if (declaration instanceof Ast.EnumDecl enumeration) return enumeration.name();
+        return null;
     }
 
     /** Only normalized, package-relative slash-delimited source IDs are valid. */
@@ -290,6 +318,9 @@ public final class ActorReceiverBinder {
             } else if (declaration instanceof Ast.TypeAliasDecl alias) {
                 typeName = alias.name();
                 category = "type alias";
+            } else if (declaration instanceof Ast.EnumDecl enumeration) {
+                typeName = enumeration.name();
+                category = "enum";
             }
             if (typeName != null) {
                 if (typeName.equals("Symbol")) {
