@@ -108,4 +108,87 @@ final class ActorNativeRegionCopyTest {
         }
         assertEquals(0L, charged.get());
     }
+
+    @Test
+    void readLoanSurvivesCopyAndOnlyItsOwnReleaseUnpinsSource() {
+        var charged = new AtomicLong();
+        try (var arena = new ActorNativeArena(64, () -> {}, tracked(charged));
+             var source = arena.region(16)) {
+            source.writeLong(0, 71L);
+            try (var loan = source.leaseReadOnly(0, 8);
+                 var copy = arena.copyPrimitiveRegion(source)) {
+                assertEquals(32L, charged.get());
+                assertEquals(71L, loan.readLong(0));
+                copy.writeLong(0, 72L);
+                assertEquals(71L, loan.readLong(0));
+                assertEquals(72L, copy.readLong(0));
+                assertThrows(IllegalStateException.class, () -> source.writeLong(0, 73L));
+                assertThrows(IllegalStateException.class, source::close);
+                assertEquals(32L, charged.get());
+            }
+            assertEquals(16L, charged.get());
+            source.writeLong(0, 74L);
+            assertEquals(74L, source.readLong(0));
+        }
+        assertEquals(0L, charged.get());
+    }
+
+    @Test
+    void copyAdmissionUsesLiveActorCombinedQuotaAndRetirementRefundsResult() throws Exception {
+        final int mib = 1024 * 1024;
+        final int nativeBytes = 6 * mib;
+        String output = "o".repeat(3 * mib);
+        var ceiling = IsolatePolicy.developer();
+        var policy = new IsolatePolicy(ceiling.capabilities(), 16L * mib, 32,
+                ceiling.maxWallTime(), false);
+        try (var runtime = new ActorRuntime(ceiling)) {
+            var rejected = new java.util.concurrent.CompletableFuture<Void>();
+            var copied = new java.util.concurrent.CompletableFuture<ActorNativeArena.Region>();
+            var ref = runtime.<String>spawnSharedTrusted(policy, factory -> {
+                var source = factory.heap().region(nativeBytes);
+                source.writeLong(0, 123L);
+                return (mail, turn) -> {
+                    try {
+                        if (mail.equals("reject")) {
+                            turn.runtime().emitCurrentActorOutput(output);
+                            assertThrows(IllegalStateException.class,
+                                    () -> turn.heap().copyPrimitiveRegion(source));
+                            assertEquals(nativeBytes, turn.heap().committedBytes());
+                            assertEquals(123L, source.readLong(0));
+                            rejected.complete(null);
+                        } else if (mail.equals("copy")) {
+                            var result = turn.heap().copyPrimitiveRegion(source);
+                            assertEquals(2L * nativeBytes, turn.heap().committedBytes());
+                            assertEquals(123L, result.readLong(0));
+                            result.writeLong(0, 456L);
+                            assertEquals(123L, source.readLong(0));
+                            source.close();
+                            copied.complete(result);
+                        }
+                    } catch (Throwable failure) {
+                        rejected.completeExceptionally(failure);
+                        copied.completeExceptionally(failure);
+                        throw failure;
+                    }
+                };
+            });
+            ref.ready().get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(nativeBytes, runtime.actorMemoryBytes());
+            ref.send("reject");
+            rejected.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            ref.drain().get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(runtime.actorMemoryBytes() > 2L * nativeBytes);
+            assertEquals(output, ref.outputs().tryNext().orElseThrow().value());
+            assertEquals(nativeBytes, runtime.actorMemoryBytes());
+            ref.send("copy");
+            var result = copied.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            ref.drain().get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(nativeBytes, runtime.actorMemoryBytes());
+            ref.stop();
+            assertTrue(ref.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(ref.failure().isEmpty());
+            assertTrue(result.closed());
+            assertEquals(0L, runtime.actorMemoryBytes());
+        }
+    }
 }
