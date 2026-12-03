@@ -4,7 +4,9 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-javac -d "$tmp" \
+javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/types/EffectContracts.java" \
-  "$root/tools/formal-standalone/VerifyEffectClosure.java"
+  "$root/tools/formal-standalone/VerifyEffectClosure.java" \
+  "$root/tools/formal-standalone/VerifyExceptionRoutes.java"
 java -cp "$tmp" VerifyEffectClosure
+java -Xmx256m -cp "$tmp" VerifyExceptionRoutes
