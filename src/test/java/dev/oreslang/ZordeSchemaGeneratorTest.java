@@ -207,4 +207,57 @@ final class ZordeSchemaGeneratorTest {
                 () -> OresCompiler.parseAndTypeCheck(source));
         assertTrue(err.getMessage().contains("not yet executable"), err::getMessage);
     }
+
+    @Test void explicitPolicyPlanCannotBecomeLegacyOrCheckedConstruction() {
+        String source = "namespace app; type Name = string with min_length 2 and max_length 20 and chars ascii_letters;";
+        assertThrows(IllegalArgumentException.class, () -> ZordeSchemaGenerator.planSource(source));
+        var plan = ZordeSchemaGenerator.planSourceWithStringPolicies(source);
+        var p = plan.stringPolicy("app.Name");
+        assertEquals(2L, p.minimum());
+        assertEquals(20L, p.maximum());
+        assertEquals(1, p.policy());
+        assertTrue(p.accepts("Az"));
+        assertFalse(p.accepts("A1"));
+        assertFalse(p.accepts("é😀"));
+        assertThrows(UnsupportedOperationException.class, () -> plan.stringPolicies().clear());
+        assertThrows(IllegalStateException.class, plan::schemas);
+        assertThrows(IllegalStateException.class, plan::inferredTypes);
+        assertThrows(IllegalArgumentException.class, () -> plan.schema("app.Name"));
+        assertThrows(IllegalArgumentException.class, () -> plan.inferType("app.Name"));
+        assertThrows(IllegalArgumentException.class, () -> plan.tryFrom("app.Name", "Az"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(source));
+    }
+
+    @Test void candidateFingerprintIncludesPolicyAndCanonicalBounds() {
+        var a = ZordeSchemaGenerator.planSourceWithStringPolicies(
+                "namespace app; type A = string with min_length 2 and max_length 20 and chars ascii_letters;")
+                .stringPolicy("app.A");
+        var b = ZordeSchemaGenerator.planSourceWithStringPolicies(
+                "namespace app; type B = string with chars ascii_letters and length > 1 and length < 21;")
+                .stringPolicy("app.B");
+        assertEquals(a, b);
+        assertEquals(a.candidateFingerprint(), b.candidateFingerprint());
+        assertEquals(64, a.candidateFingerprint().length());
+        for(int policy : new int[]{0,2,3})
+            assertNotEquals(a.candidateFingerprint(),
+                    new dev.oreslang.types.ZordeStringProjection(2,20,policy).candidateFingerprint());
+        assertNotEquals(a.candidateFingerprint(),
+                new dev.oreslang.types.ZordeStringProjection(2,21,1).candidateFingerprint());
+        var legacy = ZordeSchemaGenerator.planSource(
+                "namespace app; type A = string with min_length 2 and max_length 20;").schema("app.A");
+        assertNotEquals(legacy.fingerprint(), a.candidateFingerprint());
+    }
+
+    @Test void mixedPlansDoNotSilentlyDropPoliciesOrDuplicateAliases() {
+        var mixed = ZordeSchemaGenerator.planSourceWithStringPolicies(
+                "namespace app; type Port = int with value >= 1; type Name = string with chars ascii_letters;");
+        assertTrue(mixed.schema("app.Port").accepts(443L));
+        assertTrue(mixed.stringPolicy("app.Name").accepts("Ab"));
+        assertThrows(IllegalStateException.class, mixed::schemas);
+        assertThrows(IllegalArgumentException.class, () -> ZordeSchemaGenerator.planSourceWithStringPolicies(
+                "namespace app; type A = string with chars ascii_letters; type A = int with value >= 1;"));
+        assertThrows(IllegalArgumentException.class, () -> ZordeSchemaGenerator.planSourceWithStringPolicies(
+                "namespace app; type A = string; type A = string with chars ascii_letters;"));
+    }
+
 }
