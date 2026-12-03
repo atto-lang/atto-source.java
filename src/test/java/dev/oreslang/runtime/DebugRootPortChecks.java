@@ -13,8 +13,8 @@ public final class DebugRootPortChecks {
         checks++;
     }
     public static void main(String[] args) throws Exception {
-        var value = new DebugScalarTap.Site("main.atto", 2, 3, "x");
-        var marker = new DebugScalarTap.Site("main.atto", 3, 1, null);
+        var value = new DebugScalarRecord.Site("main.atto", 2, 3, "x");
+        var marker = new DebugScalarRecord.Site("main.atto", 3, 1, null);
         var denied = new DebugRootPort(false);
         eq(false, denied.enable(true, 2));
         eq(42L, denied.integer(true, value, 42));
