@@ -5279,6 +5279,7 @@ public final class TypeChecker {
                     }
                     String label = "function " + functionName.name();
                     validateCallTypeArgumentMarker(call, target.genericParameters(), label);
+                    checkKnownGenericChannelSlots(call, target, env);
                     Type result = checkGenericCallable(
                             target.genericParameters(),
                             target.parameters(),
@@ -8234,8 +8235,42 @@ public final class TypeChecker {
     // channel as Channel<int> and admit an out-of-range write. Do not infer
     // through arbitrary generic functions: effects, multiple parameters and
     // transformed return types require their own explicit refinement rules.
+    private boolean lexicalMethodOwnsCallName(Ast.CallExpr call, Env env, String name) {
+        return currentInstanceMethodOwner != null && currentClassOwner == currentInstanceMethodOwner
+                && call.origin() == Ast.CallOrigin.DIRECT && env.lookup("self") != null
+                && !CallableSelector.reservedImplicitReceiverCallName(name)
+                && !findMethodsByName(currentInstanceMethodOwner, name, new LinkedHashSet<>()).isEmpty();
+    }
+
+    // Check numeric provenance per generic slot, independently of erased types.
+    private void checkKnownGenericChannelSlots(Ast.CallExpr call, Ast.FunctionDecl target, Env env) {
+        if (!strictAttoEquality || target.genericParameters().isEmpty()
+                || target.parameters().size() != call.arguments().size()
+                || !CheckedDispatchPlansV1.fixedSourceArity(call)) return;
+        var explicit = GenericCallArguments.bind(target.genericParameters(), call.typeArguments(), target.name()).explicitTypes();
+        Map<String, String> known = new HashMap<>();
+        for (int i = 0; i < target.parameters().size(); i++) {
+            Ast.TypeRef parameter = target.parameters().get(i).type();
+            if (parameter == null || parameter.isBorrow() || parameter.inferArguments()
+                    || !parameter.name().equals("Channel") || parameter.arguments().size() != 1) continue;
+            Ast.TypeRef slot = parameter.arguments().getFirst();
+            if (!slot.arguments().isEmpty() || !target.genericParameters().contains(slot.name())) continue;
+            String actual = strictNumericName(strictChannelPayloadRef(call.arguments().get(i), env));
+            if (actual == null) continue;
+            Ast.TypeRef declared = explicit.get(slot.name());
+            String expected = strictNumericName(declared);
+            if (declared != null && expected == null) continue;
+            if (expected == null) expected = known.putIfAbsent(slot.name(), actual);
+            if (expected != null && !expected.equals(actual)) {
+                throw new IllegalArgumentException("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES: numeric Channel payload "
+                        + actual + " conflicts with generic slot " + slot.name() + " width " + expected);
+            }
+        }
+    }
+
     private Ast.TypeRef strictGenericChannelCallPayloadRef(Ast.CallExpr call, Env env) {
-        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null) return null;
+        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
+                || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
         if (target == null || target.genericParameters().isEmpty()
                 || target.parameters().size() != call.arguments().size()) return null;
@@ -13178,8 +13213,9 @@ public final class TypeChecker {
     }
 
     private Ast.TypeRef strictDirectCallReturnRef(Ast.CallExpr call, Env env) {
-        // A lexical callable shadows the module function with the same name.
-        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null) return null;
+        // A lexical value or method family owns the name before root lookup.
+        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
+                || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
         return target == null || !target.genericParameters().isEmpty() ? null : target.returnType();
     }
