@@ -170,6 +170,68 @@ final class LambdaCommaPipelineGuestTest {
     }
 
     @Test
+    void prefixResultLambdasExecuteThroughExistingTypedCallablePath() throws Exception {
+        assertEquals("42:26:17:31:19:18:42:true", execute("""
+                pub fnc main(): void {
+                    const a = <int> |int x| -> x * 2;
+                    const b = int • |int x| -> x * 2;
+                    val c = <int> |x: int| -> x - 3;
+                    val d = <int> || -> 31;
+                    val e = int • || -> 19;
+                    val f = int • |int x| -> { return x * 2; };
+                    val g = <int> |int x, y: int| -> x + y;
+                    stdio.stdout.write(a(21));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(b(13));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(c(20));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(d());
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(e());
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(f(9));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(g(40,2));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(3 < 4);
+                    return;
+                }
+                """));
+    }
+
+    @Test
+    void prefixResultLambdasRejectMalformedAndDuplicateClauses() {
+        for (String invalid : new String[] {
+                "<int |int x| -> x",
+                "<int> (int x) -> x",
+                "int • (int x) -> x",
+                "int • |int x| x",
+                "<int> |int x| (: int) -> x",
+                "int • |int x| => int -> x",
+                "<int> |int x| -> <int> x",
+                "int • |int x| -> x as <int>"
+        }) {
+            String source = "fnc main(): void { val callback = " + invalid + "; return; }";
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(source), invalid);
+        }
+    }
+
+    @Test
+    void prefixResultLambdasRejectSemanticMismatches() {
+        for (String invalid : new String[] {
+                "<int> |int x| -> true",
+                "int • |int x| -> true",
+                "<int> || -> {}",
+                "int • || -> { return true; }"
+        }) {
+            String source = "fnc main(): void { val callback = " + invalid + "; return; }";
+            assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source)), invalid);
+        }
+    }
+
+    @Test
     void bothTypedAndInferredSameLineCommaLocalsExecute() throws Exception {
         assertEquals("8:8:42", execute("""
                 pub fnc main(): void {
