@@ -2332,12 +2332,12 @@ public final class Parser {
 
         while (!check(classTerminator) && !check(EOF)) {
             List<Ast.Annotation> annotations = parseAnnotations();
-            Modifiers mods = parseModifiers();
+            Modifiers mods = parseModifiers(false, true);
 
             // Nested members never require `define`, but admit either legacy
             // modifier ordering so formatting is not a prerequisite to parsing.
             if (match(DEFINE)) {
-                mods = mergeModifiers(mods, parseModifiers());
+                mods = mergeModifiers(mods, parseModifiers(false, true));
             }
             if (check(DEFINE) || check(CLASS) || check(MODULE) || check(INTERFACE)
                     || check(TRAIT) || check(TYPE) || check(ACTOR) || check(ISOACTOR)) {
@@ -2402,7 +2402,7 @@ public final class Parser {
                 throw error(previous(), "an instance member cannot combine 'fnc' and 'mtd' markers");
             }
             if (explicitFnc || explicitMethod) {
-                mods = mergeModifiers(mods, parseModifiers());
+                mods = mergeModifiers(mods, parseModifiers(false, true));
             }
             if (mods.generator) throw error(peek(), "'generator' is not permitted on class methods or static class fnc; declare a module/top-level generator fnc or routine");
             if (mods.nonLexical) throw error(peek(), "'nlex' is unnecessary on class members; methods/static fnc never capture enclosing local scopes");
@@ -4325,6 +4325,25 @@ public final class Parser {
     private Modifiers parseModifiers() { return parseModifiers(false); }
 
     private Modifiers parseModifiers(boolean actorBareCriticalAstOnly) {
+        return parseModifiers(actorBareCriticalAstOnly, false);
+    }
+
+    // Only a complete existing iterator method head in a class member lane
+    // is distinct from the unsupported package-visibility qualifier.
+    private boolean looksLikePublicIteratorMethodHead() {
+        return current + 5 < tokens.size()
+                && tokens.get(current).type() == LBRACKET
+                && tokens.get(current + 1).type() == IDENT
+                && tokens.get(current + 1).lexeme().equals("Symbol")
+                && tokens.get(current + 2).type() == DOT
+                && tokens.get(current + 3).type() == IDENT
+                && (tokens.get(current + 3).lexeme().equals("iterator")
+                    || tokens.get(current + 3).lexeme().equals("asyncIterator"))
+                && tokens.get(current + 4).type() == RBRACKET
+                && tokens.get(current + 5).type() == LPAREN;
+    }
+
+    private Modifiers parseModifiers(boolean actorBareCriticalAstOnly, boolean classMember) {
         Ast.Visibility visibility = Ast.Visibility.PRIVATE;
         boolean async = false;
         boolean suspends = false;
@@ -4388,7 +4407,7 @@ public final class Parser {
                 // A package-scoped member cannot be represented by today's
                 // two-valued PRIVATE/PUBLIC AST. Never erase [pkg] and widen
                 // access across tenant or package boundaries.
-                if (check(LBRACKET)) {
+                if (check(LBRACKET) && !(classMember && looksLikePublicIteratorMethodHead())) {
                     throw error(peek(), "E_PKG_VISIBILITY_UNSUPPORTED: pub[pkg] requires "
                             + "an authenticated package scope and non-widening compiler lowering");
                 }
