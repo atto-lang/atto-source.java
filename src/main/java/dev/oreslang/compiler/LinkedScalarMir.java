@@ -132,6 +132,9 @@ final class LinkedScalarMir {
                             .append(call.target).append("(").append(String.join(", ",call.arguments.stream()
                                     .map(LinkedScalarMir::c).toList())).append(");\n");
                 }
+                // An unused initializer may still trap; retain the operation
+                // and avoid unused-variable diagnostics in strict C builds.
+                out.append("  (void)t").append(i).append(";\n");
             }
             out.append("  return ").append(c(b.result)).append(";\n}\n");
         }
