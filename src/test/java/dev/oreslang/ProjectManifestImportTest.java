@@ -489,7 +489,6 @@ final class ProjectManifestImportTest {
     }
 
     @Test
-    @org.junit.jupiter.api.Disabled("blocked by main's cross-file `import fnc` resolution regression (unknown name for imported functions; 9 sibling tests in this class fail on main 614aefc20d)")
     void equalSpellingAndTagFromDifferentSourceUnitsRemainNominallyDistinct() throws Exception {
         Path app = temp.resolve("enum-unit-identity");
         Files.createDirectories(app);
