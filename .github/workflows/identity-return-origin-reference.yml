@@ -2,6 +2,8 @@ name: Identity return origin reference
 on:
   pull_request:
     paths:
+      - 'pom.xml'
+      - 'src/main/java/dev/oreslang/**'
       - 'formal/IdentityReturnOriginReference.smt2'
       - '.github/workflows/identity-return-origin-reference.yml'
       - 'src/test/java/dev/oreslang/StaticObjectModelRecoveryTest.java'
