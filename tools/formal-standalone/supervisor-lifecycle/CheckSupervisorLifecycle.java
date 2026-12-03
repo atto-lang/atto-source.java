@@ -39,11 +39,19 @@ final class CheckSupervisorLifecycle {
     static State requeue(State s, Effect effect) {
         return change(s, s.reserved, append(s.queue, s.active), 0, effect, s.life);
     }
-    static List<Edge> edges(State s, int capacity, boolean mutant) {
+    static List<Edge> edges(State s, int capacity, boolean mutant, boolean pin) {
         var out = new ArrayList<Edge>();
-        if (s.active == 0 && !s.queue.isEmpty())
-            out.add(new Edge(Action.POLL, change(s, s.reserved, s.queue.subList(1,s.queue.size()),
-                    s.queue.getFirst(), s.effect, s.life)));
+        if (s.active == 0 && !s.queue.isEmpty()) {
+            var eligible = new ArrayList<>(s.queue);
+            int index = 0;
+            // Candidate policy: preserve successor evidence until predecessor settles.
+            if (pin && has(s, OLD) && s.effect == Effect.RECORDED && eligible.getFirst() == NEW)
+                index = 1;
+            if (index < eligible.size()) {
+                int next = eligible.remove(index);
+                out.add(new Edge(Action.POLL, change(s,s.reserved,eligible,next,s.effect,s.life)));
+            }
+        }
         if (s.active != 0) out.add(new Edge(Action.RETRY, requeue(s, s.effect)));
         if (s.active == NEW || (s.active == OLD && s.effect == Effect.NONE))
             out.add(new Edge(Action.ACK, settle(s)));
@@ -129,7 +137,7 @@ final class CheckSupervisorLifecycle {
         if (e.action == Action.STALE_ATTEMPT || e.action == Action.STALE_DELIVERY)
             require(s.equals(n),"stale authority mutated state");
     }
-    static void explore(int capacity, boolean blocked, boolean mutant) {
+    static void explore(int capacity, boolean blocked, boolean mutant, boolean pin) {
         State initial=new State(OLD|(blocked?BLOCKER:0),List.of(OLD),0,Effect.NONE,false,Life.NONE,0,0);
         var seen=new LinkedHashMap<State,Prev>(); var todo=new ArrayDeque<State>();
         seen.put(initial,null); todo.add(initial); long transitions=0; State witness=null;
@@ -137,25 +145,31 @@ final class CheckSupervisorLifecycle {
         while (!todo.isEmpty()) {
             State s=todo.remove(); invariant(s,capacity);
             if (s.active==OLD && s.effect==Effect.RECORDED && s.life==Life.RETIRED_FAILED && !has(s,NEW)) witness=s;
-            for (Edge e:edges(s,capacity,mutant)) {
+            for (Edge e:edges(s,capacity,mutant,pin)) {
                 transition(s,e); transitions++; coverage.add(e.action);
                 if (!seen.containsKey(e.next)) { seen.put(e.next,new Prev(s,e.action)); todo.add(e.next); }
             }
         }
-        System.out.println("capacity="+capacity+" blocked="+blocked+" states="+seen.size()+" transitions="+transitions+" actions="+coverage.size());
+        System.out.println("capacity="+capacity+" blocked="+blocked+" pinned="+pin+" states="+seen.size()+" transitions="+transitions+" actions="+coverage.size());
         if (capacity>=2) {
             require(coverage.contains(Action.CONFIRM_READY)&&coverage.contains(Action.CONFIRM_FAILED),"missing success/failure path");
-            require(witness!=null,"expected successor-consumption liveness witness missing");
-            var trace=new ArrayList<Action>();
-            for (State cursor=witness; seen.get(cursor)!=null; cursor=seen.get(cursor).state) trace.add(seen.get(cursor).action);
-            Collections.reverse(trace);
-            System.out.println("KNOWN_LIVENESS_WITNESS " + trace);
+            if (pin) require(witness==null,"candidate successor pin failed");
+            else {
+                require(witness!=null,"expected successor-consumption liveness witness missing");
+                var trace=new ArrayList<Action>();
+                for (State cursor=witness; seen.get(cursor)!=null; cursor=seen.get(cursor).state) trace.add(seen.get(cursor).action);
+                Collections.reverse(trace);
+                System.out.println("KNOWN_LIVENESS_WITNESS " + trace);
+            }
         } else require(!coverage.contains(Action.START) && coverage.contains(Action.ABANDON),"capacity-one semantics");
     }
     public static void main(String[] args) {
-        explore(1,false,false); explore(2,false,false); explore(2,true,false); explore(3,true,false);
+        explore(1,false,false,false); explore(2,false,false,false);
+        explore(2,true,false,false); explore(3,true,false,false);
+        explore(1,false,false,true); explore(2,false,false,true);
+        explore(2,true,false,true); explore(3,true,false,true);
         boolean detected=false;
-        try { explore(2,false,true); }
+        try { explore(2,false,true,false); }
         catch (AssertionError expected) {
             if (!expected.getMessage().equals("generic reconciliation bypassed managed authority")) throw expected;
             detected=true;
