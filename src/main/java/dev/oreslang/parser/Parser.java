@@ -4932,6 +4932,10 @@ public final class Parser {
                 expr = new Ast.CaptureExpr(expr, name);
                 continue;
             }
+            // Angle ascription is a result-boundary token, not a checked cast.
+            // Other expression contexts must still reject it until a static
+            // expression-ascription node has been implemented.
+            if (check(AS) && checkNext(LT)) break;
             if (!suppressRefinementOperators && match(AS)) {
                 boolean optional = match(QUESTION);
                 expr = new Ast.CastExpr(expr, parseTypeRef(),
@@ -5854,8 +5858,11 @@ public final class Parser {
             }
             consume(ARROW, "typed lambda requires '->' after its result annotation");
             if (pipeHead && check(LBRACE)) {
-                return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, returnType);
+                List<Ast.Stmt> body = parseBlock();
+                return new Ast.LambdaExpr(params, null, body, nonLexical,
+                        parseTrailingLambdaResult(returnType));
             }
+            if (check(LT)) throw error(peek(), "duplicate lambda result annotation");
             return parseInlineCommaLambda(params, nonLexical, inlinePipelineStage, returnType);
         }
         consume(ARROW, "lambda requires '->' for the body or a result annotation before '->'");
@@ -5871,8 +5878,21 @@ public final class Parser {
         // Three distinct bodies: { statements }, :: comma-items end, and
         // inline expression. Explicit inline types occur before '->' in
         // the header: => Type -> expression. No whitespace-only separator.
+        if (check(LT)) {
+            advance();
+            Ast.TypeRef type = parseTypeRef();
+            consume(GT, "expected '>' after lambda result type");
+            if (check(LBRACE)) {
+                List<Ast.Stmt> body = parseBlock();
+                return new Ast.LambdaExpr(params, null, body, nonLexical,
+                        parseTrailingLambdaResult(type));
+            }
+            return parseInlineCommaLambda(params, nonLexical, inlinePipelineStage, type);
+        }
         if (check(LBRACE)) {
-            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical);
+            List<Ast.Stmt> body = parseBlock();
+            return new Ast.LambdaExpr(params, null, body, nonLexical,
+                    parseTrailingLambdaResult(null));
         }
         // A declaration at the start of an inferred inline lambda cannot be
         // mistaken for a value expression. Its comma-separated body ends at
@@ -5889,7 +5909,9 @@ public final class Parser {
         }
         if (resultType != null) {
             if (check(LBRACE)) {
-                return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, resultType);
+                List<Ast.Stmt> body = parseBlock();
+                return new Ast.LambdaExpr(params, null, body, nonLexical,
+                        parseTrailingLambdaResult(resultType));
             }
             if (match(DOUBLE_COLON)) {
                 return new Ast.LambdaExpr(params, null,
@@ -5915,6 +5937,17 @@ public final class Parser {
         return parseInlineCommaLambda(params, nonLexical, inlinePipelineStage, null);
     }
 
+    private Ast.TypeRef parseTrailingLambdaResult(Ast.TypeRef declared) {
+        if (!check(AS) || !checkNext(LT)) return declared;
+        if (declared != null) throw error(peek(), "duplicate lambda result annotation");
+        advance();
+        consume(LT, "expected '<' before lambda result type");
+        Ast.TypeRef result = parseTypeRef();
+        consume(GT, "expected '>' after lambda result type");
+        if (check(AS) && checkNext(LT)) throw error(peek(), "duplicate lambda result annotation");
+        return result;
+    }
+
     /** An inline comma sequence is unambiguous only when it starts with a
      *  local binding. An unparenthesized 'a, b' inside a call remains two
      *  arguments, not a silently merged lambda body.
@@ -5930,7 +5963,8 @@ public final class Parser {
             // For an inline pipeline stage, its trailing '|>' belongs to the
             // *outer* pipeline. Parentheses explicitly request a nested pipe.
             Ast.Expr value = inlinePipelineStage ? parseConditional() : parseExpression();
-            return new Ast.LambdaExpr(params, value, null, nonLexical, resultType);
+            return new Ast.LambdaExpr(params, value, null, nonLexical,
+                    parseTrailingLambdaResult(resultType));
         }
         boolean previousCommaBody = commaCallableBody;
         commaCallableBody = true;
@@ -5946,7 +5980,8 @@ public final class Parser {
             } while (startsInlineLambdaBinding());
             Ast.Expr tail = inlinePipelineStage ? parseConditional() : parseExpression();
             items.add(new Ast.ReturnStmt(tail));
-            return new Ast.LambdaExpr(params, null, items, nonLexical, resultType);
+            return new Ast.LambdaExpr(params, null, items, nonLexical,
+                    parseTrailingLambdaResult(resultType));
         } finally {
             localTypeScopes.pop();
             commaCallableBody = previousCommaBody;
