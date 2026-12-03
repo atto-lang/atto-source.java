@@ -7710,6 +7710,14 @@ public final class TypeChecker {
                         if (armDeclared != null && declaredResult != null) {
                             requireReadonlyCapabilityPreserved(armDeclared, declaredResult, "value match arm annotation");
                             requireAssignable(armDeclared, declaredResult, "value match arm annotation");
+                            requireAssignable(declaredResult, armDeclared, "value match arm annotation");
+                            String armNumeric = strictNumericName(arm.resultType());
+                            String matchNumeric = strictNumericName(valueMatch.resultType());
+                            if (armNumeric != null && matchNumeric != null
+                                    && !armNumeric.equals(matchNumeric)) {
+                                throw new IllegalArgumentException(
+                                        "value match arm annotation conflicts with explicit match result width");
+                            }
                         }
                         Type expected = armDeclared != null ? armDeclared : declaredResult;
                         checkStatementsInExistingScope(
