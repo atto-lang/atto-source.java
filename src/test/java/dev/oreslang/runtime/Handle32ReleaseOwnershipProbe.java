@@ -53,6 +53,28 @@ public final class Handle32ReleaseOwnershipProbe {
         } catch (IllegalArgumentException expected) { fixedDenied = true; }
         require(fixedDenied, "fixed cap-1 denied");
         System.out.println("FIXED_OWNERSHIP_METADATA_PASS");
+        var oldHeap = new ActorSlabHeap(reserve,reserve,4096,1,2);
+        try (var other = new ActorSlabHeap(reserve,reserve,4096,1,2);
+             var restarted = new ActorSlabHeap(reserve,reserve,4096,1,2)) {
+            var x = oldHeap.allocateScopedHandle(16,8).handle();
+            var y = other.allocateScopedHandle(16,8).handle();
+            require(x.word() == y.word(), "equal bits across heaps");
+            status(other.resolveScopedHandle(x).status(), INVALID_REF);
+            status(other.freeScopedHandle(x), INVALID_REF);
+            status(other.resolveScopedHandle(null).status(), INVALID_REF);
+            status(other.resolveScopedHandle(y).status(), OK);
+            status(oldHeap.freeScopedHandle(x), OK);
+            var z = oldHeap.allocateScopedHandle(16,8).handle();
+            status(oldHeap.freeScopedHandle(x), STALE_HANDLE);
+            status(oldHeap.resolveScopedHandle(z).status(), OK);
+            oldHeap.close();
+            status(oldHeap.resolveScopedHandle(z).status(), ActorSlabHeap.Status.RETIRED);
+            var fresh = restarted.allocateScopedHandle(16,8).handle();
+            require(fresh.word() == x.word(), "restart reuses bits");
+            status(restarted.freeScopedHandle(x), INVALID_REF);
+            status(restarted.resolveScopedHandle(fresh).status(), OK);
+        } finally { oldHeap.close(); }
+        System.out.println("SCOPED_HEAP_AUTHORITY_PASS");
         for (int size : new int[] {16, 40, 2048, 3000, 8192}) {
             for (int capacity : new int[] {1, 2, 4}) {
                 try (var h = new ActorSlabHeap(1 << 20, 1 << 20, 4096, capacity, 2)) {
