@@ -6,7 +6,7 @@ on:
       - 'src/main/java/dev/oreslang/compiler/LinkedScalarMir.java'
       - '.github/workflows/scalar-mir-budget-algebra.yml'
   push:
-    branches: ['formal/scalar-mir-budget-algebra-20261203']
+    branches: ['integration/scalar-mir-2690-corrected-20261203']
 permissions:
   contents: read
 jobs:
