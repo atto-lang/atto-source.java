@@ -1,0 +1,36 @@
+name: Strict import transaction reference
+on:
+  pull_request:
+    paths:
+      - 'formal/StrictImportTransactionReference.mjs'
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - 'src/test/java/dev/oreslang/StrictAttoLinkedGraphTest.java'
+      - '.github/workflows/strict-import-transaction-reference.yml'
+  push:
+    branches: ['formal/2499-transactional-import-cache-reference-20261203']
+permissions:
+  contents: read
+jobs:
+  bounded-reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact reference and execute full finite model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/StrictImportTransactionReference.mjs)" = 8018441a8ed1ba2fc2de3b3ae685317f0a88c74e
+          actual="$(node formal/StrictImportTransactionReference.mjs)"
+          expected='STRICT_IMPORT_TRANSACTION_REFERENCE_PASS {"states":17,"requests":96,"transitions":1632,"rejected":1360,"exactReuse":16,"helperOnly":16,"twoStepHistories":156672,"mutants":{"ignoreResolution":272,"ignoreLexical":272,"ignoreContract":136,"partialPublish":1312,"ignoreHelperBody":64,"ignoreDependencyABI":16}}'
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
