@@ -602,12 +602,17 @@ public final class CapabilityChecker {
             // Closed static conversion: inspect the target and the entire
             // operand under the unchanged policy. Other casts keep their
             // existing fail-closed admission until independently qualified.
-            if (!(e.value() instanceof Ast.LambdaExpr lambda)) {
-                throw new SecurityException("static callable conversion requires a fresh lambda");
-            }
             checkType(e.targetType(), policy);
-            checkCallableTypes(lambda.parameters(), lambda.declaredReturnType(), policy);
-            checkExpr(lambda, policy);
+            if (e.value() instanceof Ast.LambdaExpr lambda) {
+                checkCallableTypes(lambda.parameters(), lambda.declaredReturnType(), policy);
+                checkExpr(lambda, policy);
+            } else if (e.value() instanceof Ast.NameExpr name) {
+                // Normal name checks remain in force. The type checker must
+                // independently prove the local binding's source signature.
+                checkExpr(name, policy);
+            } else {
+                throw new SecurityException("static callable conversion requires a fresh lambda or proven local name");
+            }
         }
         // Value matches: the subject, every pattern, guard, prefix statement and arm value.
         else if (expr instanceof Ast.MatchExpr e) {

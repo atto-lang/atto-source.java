@@ -5069,6 +5069,17 @@ public final class Parser {
                     return Ast.TypeRef.functionType(params, first);
                 }
 
+                // The explicit dot distinguishes the return-first list from
+                // legacy Fnc<R, (P)> (whose result is the grouped type P).
+                // Never reinterpret the undotted legacy form.
+                if (looksLikeDottedCallableArgumentList()) {
+                    consume(COMMA, "expected ',' before callable parameter list");
+                    consume(LPAREN, "expected '(' before callable parameters");
+                    List<Ast.TypeRef> params = parseFunctionTypeParametersAfterOpen();
+                    consume(DOT, "expected '.' after callable parameter list");
+                    consume(GT, "expected '>' after dotted callable signature");
+                    return Ast.TypeRef.functionType(params, first);
+                }
                 args.add(first);
                 while (match(COMMA)) args.add(parseTypeRef());
                 consume(GT, "expected '>' after type arguments");
@@ -5248,6 +5259,23 @@ public final class Parser {
         }
         Ast.TypeRef result = parseTypeRef();
         return Ast.TypeRef.functionType(params, result);
+    }
+
+    // Pure lookahead: identify the top-level close of the parenthesized
+    // parameter list, not a nested callable/tuple close. No parser state changes.
+    private boolean looksLikeDottedCallableArgumentList() {
+        if (!check(COMMA) || !checkNext(LPAREN)) return false;
+        int depth = 0;
+        for (int i = current + 1; i < tokens.size(); i++) {
+            Token.Type type = tokens.get(i).type();
+            if (type == LPAREN) depth++;
+            else if (type == RPAREN && --depth == 0)
+                return i + 1 < tokens.size() && tokens.get(i + 1).type() == DOT
+                        && !(i + 2 < tokens.size()
+                            && (tokens.get(i + 2).type() == ARROW || tokens.get(i + 2).type() == FAT_ARROW));
+            else if (type == EOF || type == SEMICOLON) return false;
+        }
+        return false;
     }
 
     private List<Ast.TypeRef> parseFunctionTypeParametersAfterOpen() {
