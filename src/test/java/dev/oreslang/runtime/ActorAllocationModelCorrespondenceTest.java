@@ -14,7 +14,7 @@ final class ActorAllocationModelCorrespondenceTest {
         var policy = new IsolatePolicy(ceiling.capabilities(), 64 * 1024L,
                 32, ceiling.maxWallTime(), false);
         try (var runtime = new ActorRuntime(ceiling)) {
-            try (var shared = runtime.shareReadonly("independent shared value")) {
+            try (var shared = runtime.syncCell("independent shared value")) {
                 long sharedCharge = runtime.sharedMemoryBytes();
                 assertTrue(sharedCharge > 0);
                 var firstReady = new CompletableFuture<ActorRuntime.MemoryReservation>();
