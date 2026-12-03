@@ -5292,9 +5292,7 @@ public final class TypeChecker {
                                     target.genericParameters(), call.typeArguments(), label).inferenceHoles());
                     if (strictAttoEquality) {
                         checkStrictNumericCallArguments(target, call.arguments(), env);
-                        if (generics.isEmpty()) {
-                            checkStrictGenericChannelArguments(target, call, env, label);
-                        }
+                        checkStrictGenericChannelArguments(target, call, env, label);
                     }
                     requireSuspendableCall(target.suspends() && !target.generator(), "function '" + target.name() + "'");
                     recordStaticFunctionCall(target);
@@ -8289,6 +8287,14 @@ public final class TypeChecker {
         return null;
     }
 
+    private boolean lexicalMethodOwnsCallName(Ast.CallExpr call, Env env, String name) {
+        return currentInstanceMethodOwner != null && currentClassOwner == currentInstanceMethodOwner
+                && call.origin() == Ast.CallOrigin.DIRECT && env.lookup(name) == null
+                && env.lookup("self") != null
+                && !CallableSelector.reservedImplicitReceiverCallName(name)
+                && !findMethodsByName(currentInstanceMethodOwner, name, new LinkedHashSet<>()).isEmpty();
+    }
+
     // Recover the source-width witness for the narrow, invariant identity
     // transport shape fnc f<T>(Channel<T>): Channel<T>. The ordinary type
     // representation intentionally erases i8/i16/i32/int to Primitive.INT;
@@ -8297,7 +8303,8 @@ public final class TypeChecker {
     // through arbitrary generic functions: effects, multiple parameters and
     // transformed return types require their own explicit refinement rules.
     private Ast.TypeRef strictGenericChannelCallPayloadRef(Ast.CallExpr call, Env env) {
-        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null) return null;
+        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
+                || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
         if (target == null || target.genericParameters().isEmpty()
                 || target.parameters().size() != call.arguments().size()) return null;
@@ -13282,7 +13289,8 @@ public final class TypeChecker {
 
     private Ast.TypeRef strictDirectCallReturnRef(Ast.CallExpr call, Env env) {
         // A lexical callable shadows the module function with the same name.
-        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null) return null;
+        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
+                || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
         return target == null || !target.genericParameters().isEmpty() ? null : target.returnType();
     }
