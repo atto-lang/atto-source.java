@@ -75,4 +75,24 @@ final class ExceptionalSiteInventoryV1Test {
                 source, "../main.atto", STRICT));
     }
 
+
+    @Test
+    void directTargetsComeFromCheckedProgramIdentityButRemainPartial() {
+        var report = ExceptionalSiteInventoryV1.analyze("""
+                fnc answer(): int { return 42; }
+                fnc caller(): int { return answer(); }
+                fnc nested(): int { return answer() + 1; }
+                """, STRICT);
+        var answer = report.functions().stream().filter(f -> f.name().equals("answer")).findFirst().orElseThrow();
+        var caller = report.functions().stream().filter(f -> f.name().equals("caller")).findFirst().orElseThrow();
+        assertEquals(1, report.checkedTargets().size());
+        var edge = report.checkedTargets().getFirst();
+        assertEquals(new ExceptionalSiteInventoryV1.DeclarationSite(caller.moduleOrdinal(), caller.declarationOrdinal()), edge.caller());
+        assertEquals(new ExceptionalSiteInventoryV1.DeclarationSite(answer.moduleOrdinal(), answer.declarationOrdinal()), edge.target());
+        assertEquals(CALL_GAP, caller.nodes().get(edge.node()).kind());
+        assertEquals(ExceptionalSiteInventoryV1.CallBoundary.DIRECT, edge.boundary());
+        assertFalse(report.complete());
+        assertFalse(report.proofAvailable());
+    }
+
 }
