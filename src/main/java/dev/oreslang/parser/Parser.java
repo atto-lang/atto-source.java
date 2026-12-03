@@ -4553,6 +4553,9 @@ public final class Parser {
         if (pipeIndex + 1 >= tokens.size() || tokens.get(pipeIndex).type() != PIPE) return false;
         return switch (tokens.get(pipeIndex + 1).type()) {
             case ARROW, COLON, FAT_ARROW -> true;
+            case LPAREN -> pipeIndex + 2 < tokens.size()
+                    && (tokens.get(pipeIndex + 2).type() == COLON
+                        || tokens.get(pipeIndex + 2).type() == FAT_ARROW);
             default -> false;
         };
     }
@@ -6354,7 +6357,11 @@ public final class Parser {
      * This parser never speculatively consumes an event while checking types.
      */
     private SelectReadBinding parseSelectReadBinding() {
-        if (check(LBRACE) || check(ARROW)) {
+        return parseSelectReadBinding(false);
+    }
+
+    private SelectReadBinding parseSelectReadBinding(boolean valueArm) {
+        if (check(LBRACE) || check(ARROW) || (valueArm && startsGroupedValueArmResult())) {
             // A typed operation can return void; it has no value to bind.
             return new SelectReadBinding(null, null, null, false);
         }
@@ -6363,14 +6370,17 @@ public final class Parser {
         if (isBindingKind(peek().type())) {
             kind = parseBindingKind();
             mutable = parseReferentMutability(kind);
-            if (check(IDENT) && (checkNext(LBRACE) || checkNext(ARROW) || checkNext(FAT_ARROW))) {
+            if (check(IDENT) && (checkNext(LBRACE) || checkNext(ARROW) || checkNext(FAT_ARROW)
+                    || (valueArm && checkNext(LPAREN) && current + 2 < tokens.size()
+                        && (tokens.get(current + 2).type() == COLON
+                            || tokens.get(current + 2).type() == FAT_ARROW)))) {
                 String name = advance().lexeme();
                 return new SelectReadBinding(kind, name, null, mutable);
             }
         }
         Ast.TypeRef type = parseTypeRef();
         String name = consume(IDENT, "typed select arm requires a binding name").lexeme();
-        if (!check(ARROW)) {
+        if (!check(ARROW) && !(valueArm && startsGroupedValueArmResult())) {
             if (!check(LBRACE)) {
                 throw error(peek(), "select arm requires a braced body '{ ... }'");
             }
@@ -7823,6 +7833,43 @@ public final class Parser {
         return parseValueMatch(injectedSubject, false);
     }
 
+    private boolean startsGroupedValueArmResult() {
+        return check(LPAREN) && (checkNext(COLON) || checkNext(FAT_ARROW));
+    }
+
+    private Ast.TypeRef parseOptionalValueArmResultType() {
+        if (startsGroupedValueArmResult()) {
+            advance();
+            if (!match(COLON)) consume(FAT_ARROW, "expected ':' or '=>' in arm result");
+            Ast.TypeRef type = parseTypeRef();
+            consume(RPAREN, "expected ')' after arm result clause");
+            return type;
+        }
+        return match(COLON) ? parseTypeRef() : null;
+    }
+
+    private Ast.TypeRef parseTrailingValueArmResultType(Ast.TypeRef previousType) {
+        if (!check(AS) || !checkNext(LT)) return previousType;
+        if (previousType != null) throw error(peek(), "duplicate value arm result annotation");
+        advance();
+        consume(LT, "expected '<' before arm result type");
+        Ast.TypeRef type = parseTypeRef();
+        consume(GT, "expected '>' after arm result type");
+        if (check(AS) && checkNext(LT)) throw error(peek(), "duplicate value arm result annotation");
+        return type;
+    }
+
+    private boolean atOuterMatchGuard() {
+        if (matchGuardStartToken < 0 || current < matchGuardStartToken) return false;
+        int depth = 0;
+        for (int i = matchGuardStartToken; i < current; i++) {
+            Token.Type type = tokens.get(i).type();
+            if (type == LPAREN || type == LBRACKET || type == LBRACE) depth++;
+            else if (type == RPAREN || type == RBRACKET || type == RBRACE) depth--;
+        }
+        return depth == 0;
+    }
+
     private Ast.MatchExpr parseValueMatch(Ast.Expr injectedSubject, boolean valueSwitch) {
         // A single result type is an expression constraint, not the subject type.
         // Preserve the historical <ret=T> spelling while preferring <T>.
@@ -7909,6 +7956,12 @@ public final class Parser {
             Ast.Pattern pattern;
             try {
                 pattern = defaultArm ? new Ast.WildcardPattern() : parsePattern();
+                if (!defaultArm && pattern instanceof Ast.WildcardPattern && match(AS)) {
+                    // A named catch-all is the existing immutable pattern binding,
+                    // not a cast or a second evaluation of the subject.
+                    pattern = new Ast.BindingPattern(
+                            consume(IDENT, "expected name after wildcard 'as'").lexeme());
+                }
             } finally {
                 listPatternsAllowed = outerListPatterns;
             }
@@ -7917,12 +7970,7 @@ public final class Parser {
             if (discardTrapError) {
                 pattern = new Ast.ConstructorPattern("Err", List.of(new Ast.WildcardPattern()));
             }
-            if (match(COLON)) {
-                Ast.TypeRef armType = parseTypeRef();
-                if (declaredResult == null || !declaredResult.equals(armType)) {
-                    throw error(previous(), "match arm type must equal explicit match result type");
-                }
-            }
+            Ast.TypeRef armType = parseOptionalValueArmResultType();
             Ast.Expr guard = null;
             if (matchWhenKeyword()) {
                 if (defaultArm) throw error(previous(), "default match arm cannot have a guard");
@@ -7938,11 +7986,10 @@ public final class Parser {
                 guard = guard == null ? structuralGuard : new Ast.BinaryExpr("&&", structuralGuard, guard);
             }
 
-            if (match(COLON)) {
-                Ast.TypeRef armType = parseTypeRef();
-                if (declaredResult == null || !declaredResult.equals(armType)) {
-                    throw error(previous(), "match arm type must equal explicit match result type");
-                }
+            Ast.TypeRef afterGuardType = parseOptionalValueArmResultType();
+            if (afterGuardType != null) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = afterGuardType;
             }
             if (pattern instanceof Ast.WildcardPattern && guard == null) {
                 seenUnconditionalWildcard = true;
@@ -7955,8 +8002,13 @@ public final class Parser {
 
             // Both outer delimiter styles use the same expression and block
             // arms. Retain the historical arrow-less braced block spelling.
-            if (!match(ARROW) && !(braced && check(LBRACE))) {
+            if (!match(ARROW) && !(armType == null && braced && check(LBRACE))) {
                 throw error(peek(), "value match arms use the slim arrow '->'");
+            }
+            if (match(LT)) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = parseTypeRef();
+                consume(GT, "expected '>' after value arm result type");
             }
 
             if (match(DOUBLE_COLON)) {
@@ -7974,7 +8026,8 @@ public final class Parser {
                             "value match block arm v1 permits only its terminal top-level 'return value;' result");
                 }
                 valueArms.add(new Ast.MatchValueArm(
-                        pattern, guard, List.copyOf(prefix), returned.value()));
+                        pattern, guard, List.copyOf(prefix), returned.value(),
+                        parseTrailingValueArmResultType(armType)));
                 match(COMMA);
                 continue;
             }
@@ -7983,7 +8036,8 @@ public final class Parser {
                 // A block arm is independent of the outer match delimiter.
                 List<Ast.Stmt> body = parseBlock();
                 if (canonicalAttoSource) {
-                    valueArms.add(canonicalBracedValueMatchArm(pattern, guard, body));
+                    valueArms.add(canonicalBracedValueMatchArm(pattern, guard, body)
+                            .withResultType(parseTrailingValueArmResultType(armType)));
                 } else {
                     if (body.size() != 1
                             || !(body.getFirst() instanceof Ast.ReturnStmt returned)
@@ -7991,13 +8045,15 @@ public final class Parser {
                         throw error(previous(),
                                 "legacy braced value match arms require exactly one 'return expression;'");
                     }
-                    valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), returned.value()));
+                    valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), returned.value(),
+                            parseTrailingValueArmResultType(armType)));
                 }
                 match(COMMA);
                 continue;
             }
 
             Ast.Expr value = parseExpression();
+            armType = parseTrailingValueArmResultType(armType);
             // Arm delimiters are token-boundary based, never newline-sensitive.
             // Retain ';' for compatibility, but the canonical over/on/default/end
             // grammar also allows adjacent arms without redundant punctuation.
@@ -8008,7 +8064,7 @@ public final class Parser {
                     && !(check(IDENT) && peek().lexeme().equals("on"))) {
                 throw error(peek(), "value match arm requires ',', ';', 'on', 'default' or the match closing delimiter");
             }
-            valueArms.add(new Ast.MatchValueArm(pattern, guard, value));
+            valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), value, armType));
             } finally {
                 listPatternAliases.clear();
                 listPatternAliases.putAll(outerAliases);
@@ -8040,7 +8096,17 @@ public final class Parser {
             if (seenDefault) throw error(peek(), "value switch default must be last");
             Ast.Pattern pattern;
             if (matchContextualKeyword("case")) {
-                Ast.Expr label = parseExpression();
+                // Reuse the existing outer guard delimiter protection for
+                // a scalar label followed by a grouped result clause. Ordinary
+                // grouped label expressions retain their existing grammar.
+                int previousGuardStart = matchGuardStartToken;
+                Ast.Expr label;
+                matchGuardStartToken = current;
+                try {
+                    label = parseExpression();
+                } finally {
+                    matchGuardStartToken = previousGuardStart;
+                }
                 Long value = colonSwitchInteger(label);
                 if (value == null) {
                     throw error(previous(), "value switch requires a scalar integer literal case");
@@ -8053,20 +8119,23 @@ public final class Parser {
             } else {
                 throw error(peek(), "value switch requires case/default arms");
             }
-            if (match(COLON)) {
-                Ast.TypeRef armType = parseTypeRef();
-                if (resultType == null || !resultType.equals(armType)) {
-                    throw error(previous(), "value switch arm type must equal explicit result type");
-                }
-            }
+            Ast.TypeRef armType = parseOptionalValueArmResultType();
             consume(ARROW, "value switch requires '->' result arms");
+            if (match(LT)) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = parseTypeRef();
+                consume(GT, "expected '>' after switch arm result type");
+            }
             if (check(LBRACE)) {
                 List<Ast.Stmt> body = parseBlock();
                 // Use the same lexical prefix/result validation as value match.
                 // In particular, reject nested early transfers before CFG support.
-                arms.add(canonicalBracedValueMatchArm(pattern, null, body));
+                arms.add(canonicalBracedValueMatchArm(pattern, null, body)
+                        .withResultType(parseTrailingValueArmResultType(armType)));
             } else {
-                arms.add(new Ast.MatchValueArm(pattern, null, parseExpression()));
+                Ast.Expr value = parseExpression();
+                arms.add(new Ast.MatchValueArm(pattern, null, List.of(), value,
+                        parseTrailingValueArmResultType(armType)));
             }
             if (!match(COMMA)) match(SEMICOLON);
         }
@@ -8539,7 +8608,7 @@ public final class Parser {
             } while (check(DOT));
             // Canonical nominal enum patterns: bare `E.Case` (nullary) and
             // `E.Case(binding)`; `E.Case as (a, b)` remains accepted.
-            if (!check(AS) && !check(LPAREN)) {
+            if (!check(AS) && (!check(LPAREN) || startsGroupedValueArmResult())) {
                 return new Ast.ConstructorPattern(variant.toString(), List.of());
             }
             boolean asForm = match(AS);
@@ -8567,7 +8636,7 @@ public final class Parser {
                         IDENT,
                         "expected enum case after '.' in match pattern").lexeme();
             }
-            if (match(LPAREN)) {
+            if (!startsGroupedValueArmResult() && match(LPAREN)) {
                 List<Ast.Pattern> args = new ArrayList<>();
                 if (!check(RPAREN)) {
                     do args.add(parsePattern()); while (match(COMMA));
@@ -8902,6 +8971,13 @@ public final class Parser {
                 if (introducer != IF) predicate = new Ast.UnaryExpr("!", predicate);
                 consume(THEN, "pipeline if requires 'then' after its receiver predicate");
                 value = parseValueIfElse(predicate, parseConditionalValueArm());
+                continue;
+            }
+            Ast.TypeRef leadingResult = tryLeadingLambdaResult();
+            if (leadingResult != null) {
+                Ast.LambdaExpr lambda = parsePipeLambda(false, true, leadingResult);
+                value = new Ast.CallExpr(lambda, List.of(), false, List.of(value),
+                        Ast.CallOrigin.VALUE_PIPE_ARGUMENT);
                 continue;
             }
             if (canonicalAttoSource && (check(QUESTION) || pipelinePredicateStarts())) {
@@ -9396,6 +9472,9 @@ public final class Parser {
                 expr = new Ast.CaptureExpr(expr, name);
                 continue;
             }
+            // The enclosing value-arm parser owns a trailing static result clause.
+            // Other uses remain unsupported rather than becoming a checked cast.
+            if (check(AS) && checkNext(LT)) break;
             if (!suppressRefinementOperators && match(AS)) {
                 boolean optional = match(QUESTION);
                 expr = new Ast.CastExpr(expr, parseTypeRef(),
@@ -10203,6 +10282,7 @@ public final class Parser {
         if (!endDelimited) consume(LBRACE, "value select requires '{ ... }' or 'over ... end'");
         List<Ast.SelectArm> arms = new ArrayList<>();
         List<Ast.Expr> values = new ArrayList<>();
+        List<java.util.Optional<Ast.TypeRef>> resultTypes = new ArrayList<>();
         boolean seenDefault = false;
         while (!(endDelimited ? check(END) : check(RBRACE)) && !check(EOF)) {
             Ast.ChannelOperation operation;
@@ -10217,7 +10297,7 @@ public final class Parser {
                     operation = op == READCH ? Ast.ChannelOperation.READ : Ast.ChannelOperation.AWAIT;
                     channel = parseExpression();
                     consume(COLON, (op == READCH ? "readch" : "await") + " select arm requires ':'");
-                    binding = parseSelectReadBinding();
+                    binding = parseSelectReadBinding(true);
                 } else if (match(WRITECH)) {
                     operation = Ast.ChannelOperation.WRITE;
                     channel = parseExpression();
@@ -10238,7 +10318,13 @@ public final class Parser {
             if (check(FAT_ARROW)) {
                 throw error(peek(), "select arms use the slim arrow '->'; '=>' is not an arm delimiter");
             }
+            Ast.TypeRef armType = parseOptionalValueArmResultType();
             consume(ARROW, "value select arm requires '-> expression'");
+            if (match(LT)) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = parseTypeRef();
+                consume(GT, "expected '>' after select arm result type");
+            }
             if (check(LBRACE)) {
                 // Block arm `-> { ...; return v; }` (atto-spec ch. 6): the arm's
                 // return supplies the select's value, not a callable return.
@@ -10248,11 +10334,16 @@ public final class Parser {
                 Token armStart = peek();
                 List<Ast.Stmt> armBody = parseBlock();
                 if (armBody.isEmpty()) throw error(armStart, "value select block arm must return a value");
+                armType = parseTrailingValueArmResultType(armType);
+                // Preserve existing block-arm lowering; the same checked result
+                // type constrains the lambda and the enclosing select payload.
                 values.add(new Ast.CallExpr(
-                        new Ast.LambdaExpr(List.of(), null, armBody, false, null), List.of()));
+                        new Ast.LambdaExpr(List.of(), null, armBody, false, armType), List.of()));
             } else {
                 values.add(parseExpression());
+                armType = parseTrailingValueArmResultType(armType);
             }
+            resultTypes.add(java.util.Optional.ofNullable(armType));
             if (!match(COMMA)) match(SEMICOLON);
             arms.add(operation == Ast.ChannelOperation.DEFAULT
                     ? new Ast.SelectArm(operation, null, null, null, null, List.of())
@@ -10266,7 +10357,7 @@ public final class Parser {
         if (endDelimited) consume(END, "expected 'end' after select over");
         else consume(RBRACE, "expected '}' after select");
         if (arms.isEmpty()) throw error(previous(), "select requires at least one arm");
-        return new Ast.SelectExpr(new Ast.SelectStmt(mode, policy, arms, false), values);
+        return new Ast.SelectExpr(new Ast.SelectStmt(mode, policy, arms, false), values, resultTypes);
     }
 
     private Ast.Expr parsePostfix() {
@@ -10375,6 +10466,7 @@ public final class Parser {
     /** Preserve postfix member/index behavior for typed aggregate literals. */
     private Ast.Expr parsePostfixSuffix(Ast.Expr expr) {
         while (true) {
+            if (startsGroupedValueArmResult() && atOuterMatchGuard()) break;
             // A pending standard-library factory is not a dynamic host
             // member. User-defined/shadowed nominal methods remain ordinary
             // calls so the typechecker, not this parser, resolves identity.
@@ -10706,6 +10798,8 @@ public final class Parser {
     }
 
     private Ast.Expr parsePrimary() {
+        Ast.TypeRef leadingResult = tryLeadingLambdaResult();
+        if (leadingResult != null) return parsePipeLambda(false, false, leadingResult);
         // Expression-start only: infix Entry/arm arrows are not lambda heads.
         if (check(ARROW)) return parseZeroArityArrow(false);
         if (check(LBRACE) && checkNext(ARROW)) {
@@ -11399,7 +11493,9 @@ public final class Parser {
     private Ast.LambdaExpr parseAnnotatedLambdaBody(List<Ast.Param> params,
             boolean nonLexical, boolean inlinePipelineStage, Ast.TypeRef resultType) {
         if (check(LBRACE)) {
-            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, resultType);
+            List<Ast.Stmt> body = parseBlock();
+            return new Ast.LambdaExpr(params, null, body, nonLexical,
+                    parseTrailingValueArmResultType(resultType));
         }
         if (startsImperativeLambdaBody()) {
             localTypeScopes.push(new java.util.HashSet<>());
@@ -11412,17 +11508,56 @@ public final class Parser {
                 localTypeScopes.pop();
             }
         }
-        return new Ast.LambdaExpr(params,
-                inlinePipelineStage ? parseConditional() : parseExpression(),
-                null, nonLexical, resultType);
+        Ast.Expr value = inlinePipelineStage ? parseConditional() : parseExpression();
+        return new Ast.LambdaExpr(params, value, null, nonLexical,
+                parseTrailingValueArmResultType(resultType));
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical) {
         return parsePipeLambda(nonLexical, false);
     }
 
+    // A leading result clause commits only after the explicit pipe opener.
+    // A failed type probe must leave ordinary expressions and comparisons intact.
+    private Ast.TypeRef tryLeadingLambdaResult() {
+        boolean angle = check(LT) && !checkAdjacentPair(LT);
+        if (!angle && !(check(IDENT) || check(VOID) || check(LPAREN)
+                || check(LBRACKET) || check(FNC))) return null;
+        // Fast path: ordinary names and calls need no speculative type parse.
+        if (!angle && check(IDENT) && !(checkNext(BULLET) || checkNext(LT)
+                || checkNext(DOT) || checkNext(PIPE) || checkNext(QUESTION)
+                || checkNext(LBRACKET))) return null;
+        int start = current;
+        boolean matched = false;
+        try {
+            if (angle) advance();
+            Ast.TypeRef type = parseTypeRef();
+            if (angle) {
+                if (!match(GT)) return null;
+            } else if (!match(BULLET)) return null;
+            if (!check(PIPE)) return null;
+            matched = true;
+            return type;
+        } catch (IllegalArgumentException notAType) {
+            return null;
+        } finally {
+            if (!matched) current = start;
+        }
+    }
+
+    private boolean startsLeadingResultLambda() {
+        int mark = current;
+        try { return tryLeadingLambdaResult() != null; }
+        finally { current = mark; }
+    }
+
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage) {
-        if (!nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
+        return parsePipeLambda(nonLexical, inlinePipelineStage, null);
+    }
+
+    private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage,
+            Ast.TypeRef leadingResult) {
+        if (leadingResult == null && !nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
                 && tokens.get(current + 2).type() == LBRACE) {
             advance();
             advance();
@@ -11485,21 +11620,31 @@ public final class Parser {
                         "$ignored_lambda_" + i, param.structural(), param.mutable()));
             }
         }
+        if (startsGroupedValueArmResult()) {
+            if (leadingResult != null) throw error(peek(), "duplicate lambda result annotation");
+            Ast.TypeRef declared = parseOptionalValueArmResultType();
+            consume(ARROW, "lambdas use the slim arrow '->'");
+            if (check(LT)) throw error(peek(), "duplicate lambda result annotation");
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
+        }
         if (match(COLON, FAT_ARROW)) {
+            if (leadingResult != null) throw error(previous(), "duplicate lambda result annotation");
             // Both prefix result annotations have identical semantics.
             // Preserve the established explicit braceless return path.
             Ast.TypeRef declared = parseTypeRef();
             consume(ARROW, "lambdas use the slim arrow '->'");
             if (check(LBRACE)) {
-                return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, declared);
+                return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
             }
+            if (check(LT)) throw error(peek(), "duplicate lambda result annotation");
             match(RETURN); // `|n| : bool -> return n > 0;` is the same braceless return body
             Ast.Expr value = inlinePipelineStage ? parseConditional() : parseExpression();
             return new Ast.LambdaExpr(params, null,
-                    List.of(new Ast.ReturnStmt(value)), nonLexical, declared);
+                    List.of(new Ast.ReturnStmt(value)), nonLexical,
+                    parseTrailingValueArmResultType(declared));
         }
         consume(ARROW, "lambdas use the slim arrow '->'");
-        return parseLambdaBody(params, nonLexical, inlinePipelineStage);
+        return parseLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
     }
 
     private Ast.LambdaExpr parseLambdaBody(List<Ast.Param> params, boolean nonLexical) {
@@ -11508,26 +11653,39 @@ public final class Parser {
 
     private Ast.LambdaExpr parseLambdaBody(
             List<Ast.Param> params, boolean nonLexical, boolean inlinePipelineStage) {
+        return parseLambdaBody(params, nonLexical, inlinePipelineStage, null);
+    }
+
+    private Ast.LambdaExpr parseLambdaBody(
+            List<Ast.Param> params, boolean nonLexical, boolean inlinePipelineStage,
+            Ast.TypeRef leadingResult) {
+        // A complete leading lambda head in the body starts a distinct scope,
+        // not a second annotation on the enclosing callable.
+        if (startsLeadingResultLambda()) {
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
+        }
         if (match(LT)) {
+            if (leadingResult != null) throw error(previous(), "duplicate lambda result annotation");
             Ast.TypeRef declared = parseTypeRef();
             consume(GT, "expected '>' after lambda result type");
             return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
         }
         if (groupedResultBeforeLambdaBody()) {
+            if (leadingResult != null) throw error(peek(), "duplicate lambda result annotation");
             consume(LPAREN, "expected '(' before lambda result type");
             Ast.TypeRef declared = parseTypeRef();
             consume(RPAREN, "expected ')' after lambda result type");
             return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
         }
         if (startsImperativeLambdaBody()) {
-            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
         }
         // Immediate '{' denotes an inferred block. Preserve expression-bodied
         // lambdas, while recognizing an explicitly typed *braced* block:
         //   || -> void { cleanup(); }
         //   |x: int| -> int { return x + 1; }
         if (check(LBRACE)) {
-            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical);
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
         }
         // Speculate only on the return type plus a following block opener.
         // A failed type probe cannot consume an expression-bodied lambda.
@@ -11539,7 +11697,8 @@ public final class Parser {
             // Not a type header: parse the existing expression-body grammar.
         }
         if (resultType != null && check(LBRACE)) {
-            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, resultType);
+            if (leadingResult != null) throw error(peek(), "duplicate lambda result annotation");
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, resultType);
         }
         // Scalar type names are contextual IDENTs, so '|| -> int;' would
         // otherwise be accepted as an expression-bodied lambda returning an
@@ -11559,9 +11718,7 @@ public final class Parser {
         // appears unparenthesized immediately after |>, a following top-level
         // |> belongs to the enclosing pipeline. Group (x |> inner) explicitly
         // to request a nested pipeline inside the lambda.
-        return new Ast.LambdaExpr(
-                params, inlinePipelineStage ? parseConditional() : parseExpression(),
-                null, nonLexical);
+        return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
     }
 
     private static boolean isBareScalarReturnType(String name) {

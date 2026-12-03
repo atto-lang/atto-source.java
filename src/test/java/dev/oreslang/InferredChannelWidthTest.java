@@ -120,31 +120,6 @@ final class InferredChannelWidthTest {
         pair(source.formatted("i8"), source.formatted("int"));
     }
 
-    @Test void explicitGenericSlotCannotRetagArgumentEvenWhenResultDiscarded() {
-        var source = """
-            fnc consume<T>(Channel<T> input): void { return; }
-            fnc compute(): int {
-                val original = Channel.new<i8>(1);
-                consume<%s>(original);
-                return 9;
-            }
-            """;
-        pair(source.formatted("i8"), source.formatted("int"));
-    }
-
-    @Test void sameGenericSlotCannotMixKnownWidths() {
-        var source = """
-            fnc consume<T>(Channel<T> first, Channel<T> second): void { return; }
-            fnc compute(): int {
-                val first = Channel.new<i8>(1);
-                val second = Channel.new<%s>(1);
-                consume<i8>(first, second);
-                return 9;
-            }
-            """;
-        pair(source.formatted("i8"), source.formatted("int"));
-    }
-
     @Test void genericIdentityTransportPreservesWriteWidth() {
         var source = """
             fnc carry<T>(Channel<T> input): Channel<T> {
@@ -158,5 +133,54 @@ final class InferredChannelWidthTest {
             }
             """;
         pair(source.formatted("127"), source.formatted("128"));
+    }
+
+    @Test void discardedGenericCallCannotRetagKnownChannel() {
+        var source = """
+            fnc consume<T>(Channel<T> input): void { return; }
+            fnc compute(): int {
+                val original = Channel.new<i8>(1);
+                consume<%s>(original);
+                return 9;
+            }
+            """;
+        pair(source.formatted("i8"), source.formatted("int"));
+    }
+
+    @Test void genericChannelInputsMustAgreeWithAnExplicitWidth() {
+        String source = """
+            fnc carry<T>(Channel<T> input): Channel<T> { return input; }
+            fnc compute(): int {
+                val original = Channel.new<i8>(1);
+                val output = carry<%s>(original);
+                return 42;
+            }
+            """;
+        pair(source.formatted("i8"), source.formatted("int"));
+    }
+
+    @Test void genericChannelInputsMustAgreeWithinOneSlot() {
+        String source = """
+            fnc choose<T>(Channel<T> first, Channel<T> second, T seed): Channel<T> { return first; }
+            fnc compute(): int {
+                val first = Channel.new<int>(1);
+                val second = Channel.new<%s>(1);
+                val output = choose(first, second, 42);
+                return 42;
+            }
+            """;
+        pair(source.formatted("int"), source.formatted("i8"));
+    }
+
+    @Test void independentGenericChannelSlotsMayHaveDifferentWidths() {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto("""
+            fnc choose<T, U>(Channel<T> first, Channel<U> second): Channel<T> { return first; }
+            fnc compute(): int {
+                val first = Channel.new<i8>(1);
+                val second = Channel.new<int>(1);
+                val output = choose<i8, int>(first, second);
+                return 42;
+            }
+            """));
     }
 }

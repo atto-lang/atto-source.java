@@ -7,7 +7,10 @@ on:
       - 'src/test/java/dev/oreslang/CanonicalMatchJoinCurrentMainTest.java'
       - 'src/test/java/dev/oreslang/CanonicalSelectJoinCurrentMainTest.java'
       - 'src/test/java/dev/oreslang/InferredChannelWidthTest.java'
+      - 'src/test/java/dev/oreslang/GenericChannelWidthDifferentialTest.java'
+      - 'pom.xml'
       - 'formal/ProceduralDispatchUnwind.smt2'
+      - 'formal/GenericChannelInputWidth.smt2'
       - '.github/workflows/strict-dispatch-callable-exits.yml'
 permissions:
   contents: read
@@ -39,7 +42,7 @@ jobs:
       - name: Strict compiler and actual JVM guests
         run: |
           set -euo pipefail
-          suites=CanonicalMatchJoinCurrentMainTest,CanonicalSelectJoinCurrentMainTest,ScalarValueSwitchReturnTest,StaticSelectReturnModeAdmissionTest,InferredChannelWidthTest,StrictAttoNumericReturnTest
+          suites=CanonicalMatchJoinCurrentMainTest,CanonicalSelectJoinCurrentMainTest,ScalarValueSwitchReturnTest,StaticSelectReturnModeAdmissionTest,InferredChannelWidthTest,StrictAttoNumericReturnTest,GenericChannelWidthDifferentialTest
           mvn -B -ntp -DfailIfNoTests=true -Dtest="$suites" test
           IFS=, read -r -a classes <<< "$suites"
           for cls in "${classes[@]}"; do
@@ -50,7 +53,7 @@ jobs:
             grep -E '^<testsuite .* failures="0"' "$report"
             grep -E '^<testsuite .* errors="0"' "$report"
           done
-      - name: Check sequential unwind obligations and mutation controls
+      - name: Check unwind and generic channel-width models
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -59,3 +62,6 @@ jobs:
           actual="$(timeout 30s z3 -smt2 formal/ProceduralDispatchUnwind.smt2)"
           test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat)"
           printf '%s\n' "$actual"
+          widths="$(timeout 30s z3 -smt2 formal/GenericChannelInputWidth.smt2)"
+          test "$widths" = "$(printf '%s\n' unsat unsat sat sat sat)"
+          printf '%s\n' "$widths"
