@@ -187,11 +187,11 @@ public final class CheckedI32PrimitiveCompiler {
                 Range start=expression(shape.start(),locals,depth+1);
                 Range end=expression(shape.end(),locals,depth+1);
                 Range stride=expression(shape.stride(),locals,depth+1);
-                if (stride.lo!=1 || stride.hi!=1)
-                    throw CheckedI32UnitLoop.deny("stride must be exactly one");
+                if (stride.lo!=stride.hi)
+                    throw CheckedI32UnitLoop.deny("non-singleton stride");
                 if (start.lo!=start.hi || end.lo!=end.hi)
                     throw CheckedI32UnitLoop.deny("non-singleton endpoint");
-                CheckedI32UnitLoop.Plan plan=CheckedI32UnitLoop.plan(shape,start.lo,end.lo);
+                CheckedI32UnitLoop.Plan plan=CheckedI32UnitLoop.plan(shape,start.lo,end.lo,stride.lo);
                 CheckedI32UnitLoop.Plan prior=loops.putIfAbsent(loop,plan);
                 if (prior!=null && !prior.equals(plan))
                     throw CheckedI32UnitLoop.deny("context-dependent loop expansion");
@@ -203,7 +203,7 @@ public final class CheckedI32PrimitiveCompiler {
                 // Check even an empty body instance conservatively; never
                 // admit effects by hiding them behind a zero trip count.
                 for (int k=0;k<Math.max(1,plan.trips());k++) {
-                    long value=(long)plan.start()+k;
+                    long value=plan.value(k);
                     Map<String,Range> iteration=new HashMap<>(locals);
                     iteration.put(plan.name(),Range.checked(value,value));
                     Flow flow=statements(loop.body(),iteration,depth+1,new HashSet<>(mutable),targets);
