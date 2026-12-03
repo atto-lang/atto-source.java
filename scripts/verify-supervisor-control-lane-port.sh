@@ -6,6 +6,10 @@ javac --release 21 -Xlint:all -Werror -d "$component_tmp" \
   src/main/java/dev/oreslang/runtime/ActorSubtreeRetirement.java \
   tools/formal-standalone/subtree-retirement/Check.java
 java -cp "$component_tmp" dev.oreslang.runtime.Check
+javac --release 21 -Xlint:all -Werror -d "$component_tmp" \
+  src/main/java/dev/oreslang/runtime/ManagedRestartAdmission.java \
+  tools/formal-standalone/managed-restart/CheckManagedRestart.java
+java -cp "$component_tmp" dev.oreslang.runtime.CheckManagedRestart
 rm -rf "$component_tmp"
 tests=(ActorSupervisorControlLanePortTest ActorSupervisorControlAtomicTransferTest ActorSupervisorControlCounterSaturationTest ActorSupervisorControlV2Test ActorSupervisorControlConservationTest)
 for t in "${tests[@]}"; do rm -f "target/surefire-reports/TEST-dev.oreslang.runtime.$t.xml"; done
@@ -53,7 +57,10 @@ class Verify {
           "retiredLeafStopRequiresPhysicalBarrierAndExactInvocation",
           "retiredLeafStopRejectsCleanupFailureEvenAfterBarrier",
           "subtreeStopWaitsForRemovedChildFinalBarrier",
-          "subtreeStopRejectsPreviouslyRetiredUnqualifiedChild");
+          "subtreeStopRejectsPreviouslyRetiredUnqualifiedChild",
+          "managedRootRestartRetainsExactReplacementAcrossRetry",
+          "managedRootRestartAdmissionFailureCannotAuthorizeReplay",
+          "managedRootRestartRejectsReplacementInitializationFailure");
         if (!names.containsAll(required)) throw new AssertionError("missing typed decision integration regressions");
       }
       System.out.println("SUPERVISOR_CONTROL_JUNIT_PASS " + test + " tests=" + cases.getLength());
