@@ -216,6 +216,58 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
+    void strictRootSettlementCannotDiscardUncertainPriorOutcome() {
+        var source = new ActorSupervisorControlLane(2);
+        var root = new ActorSupervisorControlLane(2);
+        var a = ActorRuntime.ActorId.create();
+        var b = ActorRuntime.ActorId.create();
+        for (var id : new ActorRuntime.ActorId[]{a, b}) {
+            source.reserve(id, 1);
+            root.reserve(id, 1);
+        }
+        assertTrue(root.pollStrictMapped(d -> d).isEmpty());
+        assertThrows(IllegalStateException.class, root::poll);
+        source.publish(notice(a, 1, 1));
+        var original = source.poll().orElseThrow();
+        source.transferPublishedTo(root, true, true);
+        source.publish(notice(b, 1, 2));
+        source.transferPublishedTo(root, true, false);
+        var first = root.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(original.notice(), first.notice());
+        assertTrue(root.priorCallbackUncertain(first));
+        var before = root.snapshot();
+        assertThrows(IllegalStateException.class, () -> root.ack(first));
+        assertThrows(IllegalStateException.class, () -> root.clearPriorCallbackUncertainty(first));
+        assertThrows(IllegalStateException.class, () -> root.transferPublishedTo(source));
+        assertEquals(before, root.snapshot());
+        root.retry(first);
+        var sibling = root.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(b, sibling.notice().actor());
+        root.ack(sibling);
+        var second = root.pollStrictMapped(d -> d).orElseThrow();
+        assertTrue(root.priorCallbackUncertain(second));
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorApplied(first));
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorFencedNotApplied(first));
+        root.confirmPriorFencedNotApplied(second);
+        var fresh = root.pollStrictMapped(d -> d).orElseThrow();
+        assertFalse(root.priorCallbackUncertain(fresh));
+        assertThrows(IllegalStateException.class, () -> root.ack(second));
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorApplied(fresh));
+        root.ack(fresh);
+        assertEquals(0, root.snapshot().reserved());
+
+        source.reserve(a, 2);
+        root.reserve(a, 2);
+        source.publish(notice(a, 2, 3));
+        source.poll().orElseThrow();
+        source.transferPublishedTo(root, true, true);
+        var applied = root.pollStrictMapped(d -> d).orElseThrow();
+        root.confirmPriorApplied(applied);
+        assertEquals(0, root.snapshot().reserved());
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorApplied(applied));
+    }
+
+    @Test
     void staleAndForeignSettlementLeasesCannotAckANewerDelivery() {
         var parent = new ActorSupervisorControlLane(1);
         var root = new ActorSupervisorControlLane(1);

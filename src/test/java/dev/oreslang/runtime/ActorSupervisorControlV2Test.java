@@ -343,6 +343,44 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void strictRootRejectsObservationAckForFailedParentCallback() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+            assertThrows(IllegalStateException.class, runtime::pollRootSupervisionControl);
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var parent = runtime.<String>spawnShared(() -> (message, context) -> {
+                var child = context.runtime().<String>spawnShared(
+                        childContext -> (m, c) -> { throw new IllegalStateException("child"); });
+                childRef.set(child);
+                child.send("fail");
+            });
+            parent.send("spawn");
+            assertThrows(ExecutionException.class, () -> parent.done().get(5, TimeUnit.SECONDS));
+            boolean sawChild = false;
+            for (int i = 0; i < 2; i++) {
+                try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                    if (lease.notice().actor().equals(childRef.get().id())) {
+                        sawChild = true;
+                        assertTrue(lease.priorParentCallbackUncertain());
+                        assertThrows(IllegalStateException.class, lease::ack);
+                        assertThrows(IllegalStateException.class,
+                                () -> lease.beginEffect(ActorRuntime.RootControlEffect.RESTART));
+                        // Simulated trusted applied evidence; no actual lifecycle effect here.
+                        lease.confirmPriorParentCallbackApplied();
+                    } else {
+                        assertEquals(parent.id(), lease.notice().actor());
+                        assertFalse(lease.priorParentCallbackUncertain());
+                        lease.ack();
+                    }
+                }
+            }
+            assertTrue(sawChild);
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+        }
+    }
+
+    @Test
     void defaultChildFailurePolicyEscalatesWithoutRawChildThrowable() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {
             CountDownLatch spawned = new CountDownLatch(1);

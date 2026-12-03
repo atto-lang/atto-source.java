@@ -1447,7 +1447,16 @@ public final class ActorRuntime implements AutoCloseable {
         public synchronized void confirmPriorParentCallbackNotApplied() {
             requireSupervisorContext("reconcile prior parent CONTROL callback");
             requireObservationOnly();
-            rootSupervisionControl.clearPriorCallbackUncertainty(delivery);
+            rootSupervisionControl.confirmPriorFencedNotApplied(delivery);
+            settled = true;
+        }
+
+        /** Trusted authoritative applied evidence; never infer from callback exit. */
+        public synchronized void confirmPriorParentCallbackApplied() {
+            requireSupervisorContext("confirm prior parent CONTROL disposition");
+            requireObservationOnly();
+            rootSupervisionControl.confirmPriorApplied(delivery);
+            settled = true;
         }
 
         public synchronized Optional<RootControlEffect> pendingEffect() {
@@ -1530,6 +1539,12 @@ public final class ActorRuntime implements AutoCloseable {
     public Optional<RootControlLease> pollRootSupervisionControl() {
         requireSupervisorContext("poll root supervisor CONTROL events");
         return rootSupervisionControl.pollMapped(RootControlLease::new);
+    }
+
+    /** Irreversible opt-in, including on an empty lane. No legacy poll after selection. */
+    public Optional<RootControlLease> pollRootSupervisionControlStrict() {
+        requireSupervisorContext("poll strict root supervisor CONTROL events");
+        return rootSupervisionControl.pollStrictMapped(RootControlLease::new);
     }
 
     public ActorControlStats rootSupervisionStats() {

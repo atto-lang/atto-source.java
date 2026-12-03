@@ -20,7 +20,8 @@ class Verify {
       "staleOrOccupiedRootReservationNeverConsumesParentNotice", "transferredInFlightNoticeCannotBeDroppedByParentAck",
       "opposingTransfersDoNotDeadlockAndRetainEveryNotice", "staleAndForeignSettlementLeasesCannotAckANewerDelivery",
       "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "failedReceiptConstructionPreservesPendingNotice",
-      "stoppedParentDefersInFlightTransferAndPreservesUncertaintyAcrossRetry");
+      "stoppedParentDefersInFlightTransferAndPreservesUncertaintyAcrossRetry",
+      "strictRootSettlementCannotDiscardUncertainPriorOutcome");
     for (String test : args) {
       Path p = Path.of("target/surefire-reports/TEST-dev.oreslang.runtime." + test + ".xml");
       if (!Files.isRegularFile(p) || Files.isSymbolicLink(p)) throw new AssertionError("missing report: " + test);

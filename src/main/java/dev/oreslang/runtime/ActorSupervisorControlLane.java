@@ -54,6 +54,7 @@ final class ActorSupervisorControlLane {
     private Slot tail;
     private int pending;
     private int inFlight;
+    private boolean strictMode; // irreversible root-only selection
     private long published;
     private long acknowledged;
     private long retried;
@@ -126,16 +127,30 @@ final class ActorSupervisorControlLane {
 
     // Trusted internal receipt factory only. Construct outward receipt before dequeue.
     synchronized <T> Optional<T> pollMapped(java.util.function.Function<Delivery, T> receipt) {
+        if (strictMode) throw new IllegalStateException("strict CONTROL lane cannot downgrade");
+        return pollMappedLocked(receipt, false);
+    }
+
+    synchronized <T> Optional<T> pollStrictMapped(java.util.function.Function<Delivery, T> receipt) {
+        return pollMappedLocked(receipt, true);
+    }
+
+    private <T> Optional<T> pollMappedLocked(java.util.function.Function<Delivery, T> receipt,
+            boolean strict) {
         if (inFlight != 0) {
             throw new IllegalStateException("overlapping supervisor CONTROL admissions");
         }
-        if (head == null) return Optional.empty();
+        if (head == null) {
+            if (strict) strictMode = true;
+            return Optional.empty();
+        }
         Slot slot = head;
         // Allocate both the opaque delivery lease and its Optional wrapper
         // before removing the notice from the queue. An allocation failure
         // must leave the original CONTROL notice reachable and retryable.
         Delivery delivery = new Delivery(this, slot);
         Optional<T> ready = Optional.of(receipt.apply(delivery));
+        if (strict) strictMode = true;
         head = slot.next;
         if (head == null) tail = null;
         slot.next = null;
@@ -154,13 +169,34 @@ final class ActorSupervisorControlLane {
     // Trusted caller must establish nonapplication and fence the old callback.
     synchronized void clearPriorCallbackUncertainty(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
+        if (strictMode || !slot.priorCallbackUncertain)
+            throw new IllegalStateException("legacy clear unavailable");
+        slot.priorCallbackUncertain = false;
+    }
+
+    synchronized void confirmPriorApplied(Delivery delivery) {
+        Slot slot = requiredDelivery(delivery);
+        if (!slot.priorCallbackUncertain)
+            throw new IllegalStateException("no prior callback uncertainty");
+        settle(slot);
+    }
+
+    synchronized void confirmPriorFencedNotApplied(Delivery delivery) {
+        Slot slot = requiredDelivery(delivery);
         if (!slot.priorCallbackUncertain)
             throw new IllegalStateException("no prior callback uncertainty");
         slot.priorCallbackUncertain = false;
+        retry(delivery);
     }
 
     synchronized void ack(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
+        if (strictMode && slot.priorCallbackUncertain)
+            throw new IllegalStateException("prior CONTROL effect requires reconciliation");
+        settle(slot);
+    }
+
+    private void settle(Slot slot) {
         slots.remove(slot.child);
         slot.inFlight = false;
         slot.activeDelivery = null;
@@ -228,6 +264,7 @@ final class ActorSupervisorControlLane {
 
     private void transferLocked(ActorSupervisorControlLane root, boolean includeInFlight,
             boolean markInFlightUncertain) {
+        if (strictMode) throw new IllegalStateException("strict root CONTROL cannot transfer");
         if ((!includeInFlight || inFlight == 0) && head == null) return;
         synchronized (root) {
             if (includeInFlight && inFlight != 0) {
