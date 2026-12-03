@@ -110,14 +110,19 @@ final class LinkedScalarGuestCTest {
         nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 2+3; return 7; }"),0,"7\n");
     }
     @Test void unusedLocalInitializersStillTrap() throws Exception {
-        String constantOverflow = "pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }";
-        var rejected = assertThrows(IllegalArgumentException.class,
-                () -> LinkedScalarGuestC.emit(Map.of(ENTRY,constantOverflow),ENTRY));
-        assertTrue(rejected.getMessage().contains("E_CONST_OVERFLOW"), rejected::getMessage);
-        // Parameter-dependent expression is not a constant initializer; even
-        // though the binding is unused, evaluation must trap at runtime.
-        nativeOutcome(Map.of(ENTRY,"pub fnc evaluate(int x): int { const int ignored = x+1; return 7; } "
+        var rejection = assertThrows(dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedScalarGuestC.emit(Map.of(ENTRY,
+                        "pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"), ENTRY));
+        assertTrue(rejection.detail().contains("E_CONST_OVERFLOW"), rejection::getMessage);
+        assertEquals(ENTRY, rejection.unitId());
+        String runtime = "pub fnc evaluate(int x): int { const int ignored = x+1; return 7; } ";
+        nativeOutcome(Map.of(ENTRY,runtime+"pub fnc main(): int { return evaluate(9223372036854775807); }"),70,"ORES_I64_OVERFLOW\n");
+        nativeOutcome(Map.of(ENTRY,runtime+"pub fnc main(): int { return evaluate(1); }"),0,"7\n");
+        nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
+                ENTRY,"import fnc {twice} from \"./helper.atto\"; "
+                +"pub fnc evaluate(int x): int { const int ignored = twice(x); return 7; } "
                 +"pub fnc main(): int { return evaluate(9223372036854775807); }"),70,"ORES_I64_OVERFLOW\n");
+        // Retain prior qualified direct imported-call and positive runtime controls.
         nativeOutcome(Map.of(ENTRY,"pub fnc evaluate(int x): int { const int ignored = x+1; return 7; } "
                 +"pub fnc main(): int { return evaluate(42); }"),0,"7\n");
         nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
@@ -161,6 +166,83 @@ final class LinkedScalarGuestCTest {
                 "pub fnc main(): int { do if 1 eq 1 then const int x = 1; return x; else return 2; fi }")) {
             assertThrows(IllegalArgumentException.class,()->LinkedScalarGuestC.emit(Map.of(ENTRY,source),ENTRY),source);
         }
+    }
+
+
+    private record SharedBranchVector(String id,String operator,String a,String b,String kind,String value) {}
+    @Test void exactSharedTerminalBranchCorpusCompilesAndRuns() throws Exception {
+        var templates = new LinkedHashMap<String,String>();
+        var vectors = new java.util.ArrayList<SharedBranchVector>();
+        String entry = null;
+        try (var in = getClass().getResourceAsStream("/conformance/linked-scalar-terminal-branch-v1.json")) {
+            assertNotNull(in, "missing exact shared fixture");
+            try (var p = new com.fasterxml.jackson.core.JsonFactory().createParser(in)) {
+                var object = com.fasterxml.jackson.core.JsonToken.START_OBJECT;
+                var endObject = com.fasterxml.jackson.core.JsonToken.END_OBJECT;
+                var array = com.fasterxml.jackson.core.JsonToken.START_ARRAY;
+                var endArray = com.fasterxml.jackson.core.JsonToken.END_ARRAY;
+                assertEquals(object,p.nextToken());
+                while (p.nextToken() != endObject) {
+                    String field = p.currentName(); p.nextToken();
+                    switch (field) {
+                        case "entry" -> entry = p.getText();
+                        case "files" -> {
+                            assertEquals(object,p.currentToken());
+                            while(p.nextToken()!=endObject) {
+                                String name=p.currentName(); p.nextToken();
+                                assertNull(templates.put(name,p.getText()));
+                            }
+                        }
+                        case "cases" -> {
+                            assertEquals(array,p.currentToken());
+                            while(p.nextToken()!=endArray) {
+                                assertEquals(object,p.currentToken());
+                                var fields=new LinkedHashMap<String,String>();
+                                while(p.nextToken()!=endObject) {
+                                    String name=p.currentName(); p.nextToken();
+                                    if(name.equals("expected")) {
+                                        assertEquals(object,p.currentToken());
+                                        while(p.nextToken()!=endObject) {
+                                            String key=p.currentName(); p.nextToken();
+                                            assertNull(fields.put(key,p.getText()));
+                                        }
+                                    } else assertNull(fields.put(name,p.getText()));
+                                }
+                                vectors.add(new SharedBranchVector(fields.get("id"),fields.get("operator"),
+                                        fields.get("a"),fields.get("b"),fields.get("kind"),fields.get("value")));
+                            }
+                        }
+                        default -> p.skipChildren();
+                    }
+                }
+                assertNull(p.nextToken());
+            }
+        }
+        assertEquals(ENTRY,entry);
+        assertEquals(Set.of("src/helper.atto",ENTRY),templates.keySet());
+        assertEquals(294,vectors.size());
+        var ids=new java.util.HashSet<String>();
+        int returned=0,trapped=0;
+        for(var vector:vectors) {
+            assertNotNull(vector.id());
+            assertTrue(ids.add(vector.id()),vector.id());
+            assertTrue(Set.of("eq","neq","<","<=",">",">=").contains(vector.operator()));
+            Long.parseLong(vector.a()); Long.parseLong(vector.b());
+            var sources=new LinkedHashMap<>(templates);
+            sources.put(ENTRY,templates.get(ENTRY).replace("@OP@",vector.operator())
+                    .replace("@A@",vector.a()).replace("@B@",vector.b()));
+            if(vector.kind().equals("return")) {
+                Long.parseLong(vector.value());
+                nativeOutcome(sources,0,vector.value()+"\n"); returned++;
+            } else {
+                assertEquals("checked_integer_overflow",vector.kind());
+                assertNull(vector.value());
+                nativeOutcome(sources,70,"ORES_I64_OVERFLOW\n"); trapped++;
+            }
+        }
+        assertEquals(252,returned); assertEquals(42,trapped);
+        System.out.printf("LINKED_SCALAR_SHARED_CORPUS_PASS vectors=%d returns=%d traps=%d native_outcomes=%d%n",
+                vectors.size(),returned,trapped,2*vectors.size());
     }
 
 }
