@@ -144,7 +144,9 @@ public final class Parser {
     // Exact token index of the standalone subject's closing single bar.
     private int delimitedSubjectEnd = -1;
     private final java.util.Map<String, Ast.Pattern> storedPatterns = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, java.util.Map<String, java.util.OptionalLong>> namedPatternEnums = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, Ast.TypeRef> storedTypeSets = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, List<Ast.Pattern>> storedPatternArrays = new java.util.LinkedHashMap<>();
     private final java.util.Set<Integer> patternNameUses = new java.util.HashSet<>();
     // A long chain of contextual ownership prefixes must not exhaust the JVM
     // call stack before the compiler can issue a deterministic parse error.
@@ -879,10 +881,11 @@ public final class Parser {
         List<Ast.ModuleDecl> modules = new ArrayList<>();
         List<Ast.Decl> rootDeclarations = new ArrayList<>();
 
-        while (check(CONST) && current + 1 < tokens.size()
-                && tokens.get(current + 1).lexeme().equals("Pattern")) {
+        while (namedPatternEnumAhead() || (check(CONST) && current + 1 < tokens.size()
+                && tokens.get(current + 1).lexeme().equals("Pattern"))) {
             if (!imports.isEmpty()) throw error(peek(), "stored patterns with imported names require lexical resolution");
-            parseStoredPatternDeclaration();
+            if (namedPatternEnumAhead()) parseNamedPatternEnum();
+            else parseStoredPatternDeclaration();
         }
         while (!check(EOF)) {
             rejectUnsupportedAcceleratorSyntax();
@@ -1206,7 +1209,7 @@ public final class Parser {
         validateForwardTypes(rootForwards, rootDeclarations, "file root");
         for (int i = 0; i < tokens.size(); i++) {
             Token t = tokens.get(i);
-            if (t.type() == IDENT && (storedPatterns.containsKey(t.lexeme()) || storedTypeSets.containsKey(t.lexeme()))
+            if (t.type() == IDENT && (storedPatterns.containsKey(t.lexeme()) || storedPatternArrays.containsKey(t.lexeme()) || namedPatternEnums.containsKey(t.lexeme()))
                     && !patternNameUses.contains(i))
                 throw error(t, "compile-time Pattern name cannot escape or be shadowed");
         }
@@ -7852,7 +7855,7 @@ public final class Parser {
                 defaultArm = match(DEFAULT);
                 if (!defaultArm) {
                     if (seenDefault) throw error(peek(), "default match arm must be last");
-                    if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in")) {
+                    if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in") && !isDirectStoredPatternHead()) {
                         if (check(ELSE)) throw error(peek(), "match fallback is 'default ->', not else");
                         throw error(peek(), "match arm must start with 'on' or 'is'");
                     }
@@ -8014,6 +8017,7 @@ public final class Parser {
             throw error(peek(), "value switch requires case/default arms");
         }
         List<Ast.MatchValueArm> valueArms = new ArrayList<>();
+        boolean namedPatternSeen = false;
         boolean seenDefault = false;
         boolean seenUnconditionalWildcard = false;
 
@@ -8026,7 +8030,7 @@ public final class Parser {
             boolean defaultArm = match(DEFAULT);
             if (!defaultArm) {
                 if (seenDefault) throw error(peek(), "default match arm must be last");
-                if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in")) {
+                if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in") && !isDirectStoredPatternHead()) {
                     if (check(ELSE)) throw error(peek(), "match fallback is 'default ->', not else");
                     throw error(peek(), "match arm must start with 'on' or 'is'");
                 }
@@ -8049,7 +8053,12 @@ public final class Parser {
             listPatternsAllowed = true;
             Ast.Pattern pattern;
             try {
-                pattern = defaultArm ? new Ast.WildcardPattern() : parsePattern();
+                if (!defaultArm && check(IDENT) && namedPatternEnums.containsKey(peek().lexeme())) {
+                    if (declaredResult == null || !declaredResult.name().equals("int") || canonicalFirst || legacyFirst || valueSwitch)
+                        throw error(peek(), "named pattern requires ordinary typed int match");
+                    namedPatternSeen = true;
+                    pattern = new Ast.LiteralPattern(readNamedPattern(true));
+                } else pattern = defaultArm ? new Ast.WildcardPattern() : parsePattern();
                 if (!defaultArm && pattern instanceof Ast.WildcardPattern && match(AS)) {
                     // A named catch-all is the existing immutable pattern binding,
                     // not a cast or a second evaluation of the subject.
@@ -8170,6 +8179,20 @@ public final class Parser {
 
         if (valueArms.isEmpty()) {
             throw error(previous(), "value match requires at least one match arm");
+        }
+        if (namedPatternSeen) {
+            var values = new java.util.HashSet<Long>();
+            boolean fallback = false;
+            for (int i = 0; i < valueArms.size(); i++) {
+                var arm = valueArms.get(i);
+                if (arm.guard() != null) throw error(previous(), "guarded named pattern unsupported");
+                if (arm.pattern() instanceof Ast.LiteralPattern literal && literal.value() instanceof Long n) {
+                    if (!values.add(n)) throw error(previous(), "overlapping named pattern");
+                } else if (arm.pattern() instanceof Ast.WildcardPattern && i + 1 == valueArms.size()) {
+                    fallback = true;
+                } else throw error(previous(), "named pattern requires integer arms or final wildcard");
+            }
+            if (!fallback) throw error(previous(), "non-exhaustive named pattern");
         }
         return new Ast.MatchExpr(subject, valueArms, declaredResult,
                 canonicalFirst || legacyFirst);
@@ -8484,6 +8507,93 @@ public final class Parser {
         return new Ast.TypeRef(canonical, List.of(), false);
     }
 
+    // Named pattern enums are a compile-time namespace, not nominal enum values.
+    private boolean namedPatternEnumAhead() {
+        return current + 5 < tokens.size() && check(DEFINE)
+                && tokens.get(current + 1).lexeme().equals("enum")
+                && tokens.get(current + 2).type() == IDENT
+                && tokens.get(current + 3).type() == AS
+                && tokens.get(current + 4).type() == IDENT
+                && (tokens.get(current + 5).type() == ARROW || tokens.get(current + 5).type() == LPAREN);
+    }
+
+    private long namedPatternI64() {
+        boolean negative = match(MINUS);
+        Token token = consume(INT, "named pattern input requires signed integer literal");
+        String digits = token.lexeme();
+        if (!digits.matches("[0-9]+(?:_[0-9]+)*")) throw error(token, "named pattern requires decimal integer literal");
+        try {
+            return new java.math.BigInteger((negative ? "-" : "") + digits.replace("_", "")).longValueExact();
+        } catch (ArithmeticException ex) {
+            throw error(token, "named pattern input exceeds signed i64");
+        }
+    }
+
+    private void parseNamedPatternEnum() {
+        consume(DEFINE, "expected define");
+        if (!peek().lexeme().equals("enum")) throw error(peek(), "expected enum");
+        advance();
+        int at = current;
+        Token name = consume(IDENT, "expected pattern enum name");
+        String namespace = name.lexeme();
+        if (java.util.Set.of("Pattern", "int", "bool", "float", "string", "Int", "String", "Some", "None", "Ok", "Err", "Option", "Result", "Integer", "Symbol").contains(namespace)
+                || storedPatterns.containsKey(namespace) || storedPatternArrays.containsKey(namespace)
+                || namedPatternEnums.containsKey(namespace) || namedPatternEnums.size() >= 64)
+            throw error(name, "duplicate, reserved or excessive named pattern enum");
+        patternNameUses.add(at);
+        var members = new java.util.LinkedHashMap<String, java.util.OptionalLong>();
+        namedPatternEnums.put(namespace, members);
+        consume(AS, "expected as");
+        while (!match(END)) {
+            Token member = consume(IDENT, "expected named pattern member");
+            if (member.lexeme().equals(namespace) || members.containsKey(member.lexeme()) || members.size() >= 64)
+                throw error(member, "duplicate, reserved or excessive named pattern member");
+            String parameter = null;
+            if (match(LPAREN)) {
+                if (!peek().lexeme().equals("int")) throw error(peek(), "named parameter requires int");
+                advance();
+                parameter = consume(IDENT, "expected named pattern parameter").lexeme();
+                if (parameter.equals(namespace)) throw error(previous(), "pattern parameter shadows namespace");
+                consume(RPAREN, "expected ')' after named pattern parameter");
+            }
+            consume(ARROW, "expected '->' in named pattern declaration");
+            java.util.OptionalLong value;
+            if (parameter != null) {
+                if (!matchContextualIdentifier("on")) throw error(peek(), "parameter pattern requires on");
+                Token body = consume(IDENT, "expected named pattern parameter");
+                if (!body.lexeme().equals(parameter)) throw error(body, "pattern body must use its bound input");
+                value = java.util.OptionalLong.empty();
+            } else if (matchContextualIdentifier("on")) {
+                value = java.util.OptionalLong.of(namedPatternI64());
+            } else {
+                value = java.util.OptionalLong.of(readNamedPattern(false));
+            }
+            members.put(member.lexeme(), value);
+            match(SEMICOLON);
+        }
+        if (members.isEmpty()) throw error(name, "empty named pattern enum");
+    }
+
+    private long readNamedPattern(boolean allowParameter) {
+        int at = current;
+        Token name = consume(IDENT, "expected named pattern enum");
+        consume(DOT, "expected '.' before named pattern member");
+        Token member = consume(IDENT, "expected named pattern member");
+        var entries = namedPatternEnums.get(name.lexeme());
+        var value = entries == null ? null : entries.get(member.lexeme());
+        if (value == null) throw error(member, "unknown or forward/cyclic named pattern member");
+        patternNameUses.add(at);
+        if (value.isPresent()) {
+            if (check(LPAREN)) throw error(peek(), "closed named pattern takes no arguments");
+            return value.getAsLong();
+        }
+        if (!allowParameter) throw error(member, "parameterized named alias unsupported");
+        consume(LPAREN, "expected '(' before named input");
+        long input = namedPatternI64();
+        consume(RPAREN, "expected ')' after named input");
+        return input;
+    }
+
     private void parseStoredPatternDeclaration() {
         consume(CONST, "expected const");
         consume(IDENT, "expected Pattern");
@@ -8491,27 +8601,49 @@ public final class Parser {
         if (array) consume(RBRACKET, "expected Pattern[]");
         Token name = consume(IDENT, "expected Pattern name");
         int at = current - 1;
-        if (storedPatterns.containsKey(name.lexeme()) || storedTypeSets.containsKey(name.lexeme())
-                || java.util.Set.of("Pattern", "on", "in", "_", "int", "bool", "float", "string").contains(name.lexeme())
-                || storedPatterns.size() + storedTypeSets.size() >= 128)
+        if (storedPatterns.containsKey(name.lexeme()) || storedPatternArrays.containsKey(name.lexeme()) || namedPatternEnums.containsKey(name.lexeme())
+                || java.util.Set.of("Pattern", "on", "in", "_", "int", "bool", "float", "string", "Some", "None", "Ok", "Err").contains(name.lexeme())
+                || storedPatterns.size() + storedPatternArrays.size() >= 128)
             throw error(name, "duplicate, reserved or over-budget Pattern name");
         consume(EQUAL, "expected '=' in Pattern declaration");
         if (array) {
             consume(LBRACKET, "expected '[' in Pattern[]");
+            List<Ast.Pattern> elements = new ArrayList<>();
             List<Ast.TypeRef> members = new ArrayList<>();
+            boolean typeOnly = true;
             do {
-                consume(IS, "only type-test Pattern[] members supported in this profile");
-                Ast.TypeRef member = readStoredScalarType();
-                if (members.contains(member)) throw error(previous(), "duplicate canonical type in Pattern[]");
-                members.add(member);
+                if (elements.size() >= 64) throw error(peek(), "Pattern[] exceeds 64 elements");
+                Ast.Pattern element;
+                if (match(IS)) {
+                    Ast.TypeRef member = readStoredScalarType();
+                    if (members.contains(member)) throw error(previous(), "duplicate canonical type in Pattern[]");
+                    members.add(member);
+                    element = new Ast.TypePattern(member, null);
+                } else if (isClosedOptionHead()) {
+                    typeOnly = false;
+                    element = readClosedOptionDescriptor(0);
+                } else {
+                    typeOnly = false;
+                    if (!matchContextualIdentifier("on")) throw error(peek(), "stored Pattern[] element requires on or is");
+                    if (!(check(INT) || check(FLOAT) || check(STRING) || check(TRUE) || check(FALSE) || check(SYMBOL_LITERAL)))
+                        throw error(peek(), "stored Pattern[] requires closed scalar literal");
+                    element = parsePattern();
+                    if (!(element instanceof Ast.LiteralPattern))
+                        throw error(previous(), "stored Pattern[] requires literal pattern");
+                }
+                if (elements.contains(element)) throw error(previous(), "duplicate stored Pattern[] element");
+                elements.add(element);
             } while (match(COMMA));
             consume(RBRACKET, "expected ']' in Pattern[]");
-            storedTypeSets.put(name.lexeme(), Ast.TypeRef.union(members));
+            storedPatternArrays.put(name.lexeme(), List.copyOf(elements));
+            if (typeOnly) storedTypeSets.put(name.lexeme(), Ast.TypeRef.union(members));
         } else {
             Ast.Pattern pattern;
             if (match(IS)) {
                 Ast.TypeRef type = matchContextualIdentifier("in") ? parseScalarMatchTypeList() : readStoredScalarType();
                 pattern = new Ast.TypePattern(type, null);
+            } else if (isClosedOptionHead()) {
+                pattern = readClosedOptionDescriptor(0);
             } else {
                 if (!matchContextualIdentifier("on")) throw error(peek(), "stored scalar pattern requires on or is");
                 if (check(IDENT) && storedPatterns.containsKey(peek().lexeme())) {
@@ -8551,7 +8683,65 @@ public final class Parser {
         return Ast.TypeRef.union(types);
     }
 
+    // Stored Option descriptors have no lexical binding authority. Do not
+    // reuse the general parser, whose identifier patterns introduce bindings.
+    private boolean isClosedOptionHead() {
+        return check(IDENT) && (peek().lexeme().equals("Some") || peek().lexeme().equals("None"));
+    }
+
+    private Ast.Pattern readClosedOptionDescriptor(int depth) {
+        if (depth >= 16) throw error(peek(), "closed Option descriptor nesting limit");
+        Token tag = consume(IDENT, "expected Some or None");
+        if (tag.lexeme().equals("None")) {
+            if (check(LPAREN)) throw error(peek(), "None has no payload");
+            return new Ast.ConstructorPattern("None", List.of());
+        }
+        if (!tag.lexeme().equals("Some")) throw error(tag, "expected closed Option descriptor");
+        consume(LPAREN, "expected '(' after Some");
+        Ast.Pattern child;
+        if (match(RPAREN)) {
+            return new Ast.ConstructorPattern("Some", List.of(new Ast.WildcardPattern()));
+        }
+        if (check(IDENT) && peek().lexeme().equals("_")) {
+            advance();
+            child = new Ast.WildcardPattern();
+        } else if (isClosedOptionHead()) {
+            child = readClosedOptionDescriptor(depth + 1);
+        } else if (matchContextualIdentifier("on")) {
+            if (!(check(INT) || check(FLOAT) || check(STRING) || check(TRUE) || check(FALSE) || check(SYMBOL_LITERAL)))
+                throw error(peek(), "closed Option payload requires scalar literal after on");
+            child = parsePattern();
+            if (!(child instanceof Ast.LiteralPattern))
+                throw error(previous(), "closed Option payload requires literal");
+        } else {
+            throw error(peek(), "stored Option descriptor cannot bind a name; use _, on literal or closed Option");
+        }
+        consume(RPAREN, "expected ')' after closed Some descriptor");
+        return new Ast.ConstructorPattern("Some", List.of(child));
+    }
+
+    private boolean isDirectStoredPatternHead() {
+        return check(IDENT) && (java.util.Set.of("_", "Some", "None", "Ok", "Err").contains(peek().lexeme())
+                || storedPatterns.containsKey(peek().lexeme())
+                || namedPatternEnums.containsKey(peek().lexeme()) && checkNext(DOT)
+                || storedPatternArrays.containsKey(peek().lexeme()) && checkNext(LBRACKET));
+    }
+
     private Ast.Pattern parsePattern() {
+        if (check(IDENT) && storedPatternArrays.containsKey(peek().lexeme())) {
+            Token name = advance();
+            int at = current - 1;
+            consume(LBRACKET, "Pattern[] direct arm requires literal index");
+            Token index = consume(INT, "Pattern index requires nonnegative integer literal");
+            final long value;
+            try { value = Long.parseLong(index.lexeme().replace("_", "")); }
+            catch (NumberFormatException ex) { throw error(index, "invalid Pattern index"); }
+            consume(RBRACKET, "expected ']' after Pattern index");
+            List<Ast.Pattern> elements = storedPatternArrays.get(name.lexeme());
+            if (value < 0 || value >= elements.size()) throw error(index, "Pattern index out of bounds");
+            patternNameUses.add(at);
+            return elements.get((int) value);
+        }
         if (check(IDENT) && peek().lexeme().equals("List") && current + 3 < tokens.size()
                 && tokens.get(current + 1).type() == DOT && tokens.get(current + 2).lexeme().equals("of")
                 && tokens.get(current + 3).type() == LPAREN) {
@@ -8561,8 +8751,7 @@ public final class Parser {
             patternNameUses.add(current);
             return storedPatterns.get(advance().lexeme());
         }
-        if (check(IDENT) && storedTypeSets.containsKey(peek().lexeme()))
-            throw error(peek(), "Pattern[] requires in or is in, not on");
+
         if (matchContextualIdentifier("in")) {
             return new Ast.TypePattern(readStoredTypeSet(), null);
         }
