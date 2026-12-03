@@ -7,6 +7,8 @@ trap 'rm -rf "$tmp"' EXIT
 javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/types/EffectContracts.java" \
   "$root/tools/formal-standalone/VerifyEffectClosure.java" \
-  "$root/tools/formal-standalone/VerifyExceptionRoutes.java"
+  "$root/tools/formal-standalone/VerifyExceptionRoutes.java" \
+  "$root/tools/formal-standalone/VerifyUnwindObligations.java"
 java -cp "$tmp" VerifyEffectClosure
 java -Xmx256m -cp "$tmp" VerifyExceptionRoutes
+java -Xmx256m -cp "$tmp" VerifyUnwindObligations
