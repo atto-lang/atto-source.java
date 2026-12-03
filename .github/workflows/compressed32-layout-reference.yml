@@ -1,0 +1,47 @@
+name: Compressed32 layout exact reference
+on:
+  pull_request:
+    paths:
+      - 'formal/Compressed32LayoutReference.mjs'
+      - 'formal/Compressed32Layout.smt2'
+      - 'tools/formal-standalone/Compressed32LayoutHarness.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java'
+      - '.github/workflows/compressed32-layout-reference.yml'
+permissions:
+  contents: read
+jobs:
+  codec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact codec and independent references
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java)" = 169cbf76c906377119b0398edc297dd23fb20f0c
+          test "$(git hash-object tools/formal-standalone/Compressed32LayoutHarness.java)" = 189c4b5558400070cca40a0fb0557325ac6f5618
+          test "$(git hash-object formal/Compressed32LayoutReference.mjs)" = a4bd841d1d3f1da943b4c02007ccca67140fb2fa
+          test -d "$JAVA_HOME_25_X64"
+          export JAVA_HOME="$JAVA_HOME_25_X64" PATH="$JAVA_HOME_25_X64/bin:$PATH"
+          java -version
+          javac -version
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/codec" src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java tools/formal-standalone/Compressed32LayoutHarness.java
+          java -cp "$RUNNER_TEMP/codec" dev.oreslang.runtime.Compressed32LayoutHarness | tee "$RUNNER_TEMP/codec.log"
+          grep -Fx 'COMPRESSED32_LAYOUT_PASS checked=1800 accepted=183 rejected=1617 roundTrips=12' "$RUNNER_TEMP/codec.log"
+          node formal/Compressed32LayoutReference.mjs | tee "$RUNNER_TEMP/ref.log"
+          grep -Fx '{"checked":1800,"accepted":183,"rejected":1617,"roundTrips":12}' "$RUNNER_TEMP/ref.log"
+          test "$(git hash-object formal/Compressed32Layout.smt2)" = 2e459a4b33499fe95b8fa1eb123e20961b2a1fbc
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 formal/Compressed32Layout.smt2 | tee "$RUNNER_TEMP/smt.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/smt.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
