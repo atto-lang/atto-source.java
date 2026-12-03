@@ -4667,6 +4667,42 @@ public final class TypeChecker {
             return value;
         }
         if (expr instanceof Ast.CastExpr cast) {
+            if (cast.mode() == Ast.CastMode.STATIC_CALLABLE) {
+                // First closed profile: an explicitly typed fresh lambda and an
+                // exact, synchronous, effect-compatible scalar signature.
+                // Never treat an erased dynamic callable as runtime-reifiable.
+                Ast.TypeRef ref = cast.targetType();
+                if (!ref.name().equals("Fnc") || ref.inferArguments() || ref.arguments().isEmpty()
+                        || ref.arguments().stream().anyMatch(t -> !t.arguments().isEmpty()
+                                || t.inferArguments()
+                                || !Set.of("int", "bool", "string", "void").contains(t.name()))) {
+                    throw new IllegalArgumentException("E_PREFIX_CONVERSION_TARGET: requires a closed scalar callable signature");
+                }
+                if (!(cast.value() instanceof Ast.LambdaExpr lambda) || lambda.discardsRest()) {
+                    throw new IllegalArgumentException("E_PREFIX_CONVERSION_OPERAND: requires a fresh explicitly typed lambda");
+                }
+                if (lambda.parameters().size() != ref.arguments().size() - 1) {
+                    throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: arity mismatch");
+                }
+                for (int i = 0; i < lambda.parameters().size(); i++) {
+                    Ast.Param parameter = lambda.parameters().get(i);
+                    if (parameter.mutable() || parameter.structural()
+                            || !parameter.type().equals(ref.arguments().get(i))) {
+                        throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: parameter mismatch");
+                    }
+                }
+                if (lambda.declaredReturnType() != null
+                        && !lambda.declaredReturnType().equals(ref.arguments().getLast())) {
+                    throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: explicit result mismatch");
+                }
+                Type source = typeOf(lambda, env, generics, self);
+                Type target = resolve(ref, generics, self);
+                if (!(source instanceof Function actual) || !(target instanceof Function expected)
+                        || containsUnknown(actual) || !actual.equals(expected)) {
+                    throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: incompatible callable contract");
+                }
+                return source;
+            }
             requireRuntimeReifiableType(cast.targetType(), cast.mode() == Ast.CastMode.OPTIONAL ? "as?" : "as");
             Type source = deref(typeOf(cast.value(), env, generics, self));
             Type target = deref(resolve(cast.targetType(), generics, self));
@@ -5217,16 +5253,8 @@ public final class TypeChecker {
             // family before arity selection or file-root/import fallback.
             // The explicit self.method checker enforces all inherited visibility,
             // generic, actor-turn, loan and suspension requirements.
-            if (currentInstanceMethodOwner != null
-                    && currentClassOwner == currentInstanceMethodOwner
-                    && call.origin() == Ast.CallOrigin.DIRECT
-                    && call.callee() instanceof Ast.NameExpr implicit
-                    && !CallableSelector.reservedImplicitReceiverCallName(implicit.name())
-                    && env.lookup(implicit.name()) == null
-                    && env.lookup("self") != null
-                    && !findMethodsByName(
-                            currentInstanceMethodOwner, implicit.name(),
-                            new LinkedHashSet<>()).isEmpty()) {
+            if (call.callee() instanceof Ast.NameExpr implicit
+                    && lexicalMethodOwnsCallName(call, env, implicit.name())) {
                 return typeOf(call.rewrite(
                                 new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
                                 call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
