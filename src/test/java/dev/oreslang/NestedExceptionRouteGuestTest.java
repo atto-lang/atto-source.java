@@ -115,6 +115,35 @@ final class NestedExceptionRouteGuestTest {
         }
     }
 
+    @Test
+    void strictProfileExplicitlyRejectsTheUnqualifiedNestedTrapContract() {
+        // Strict admission is explicit, not inferred from an .atto filename.
+        // These are negative controls until checked Error/throw/trap lowering lands.
+        // Do not weaken the gate to make compatibility-mode traces pass.
+        for (int depth : DEPTHS) {
+            int middle = Math.max(1, depth / 2);
+            for (String layers : new String[]{
+                    layers(depth, middle, false),
+                    layers(depth, -1, false),
+                    layers(depth, middle, true)}) {
+                String program = layers + guard(depth) + """
+                        pub fnc main(): void {
+                          val Result<int, Error> result = guard(new Cat());
+                          return;
+                        }
+                        """;
+                var parserFailure = assertThrows(IllegalArgumentException.class,
+                        () -> dev.oreslang.parser.Parser.parseStrictAtto(program), "depth " + depth);
+                assertTrue(parserFailure.getMessage().contains("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED"),
+                        parserFailure::getMessage);
+                var compilerFailure = assertThrows(IllegalArgumentException.class,
+                        () -> OresCompiler.parseAndTypeCheckStrictAtto(program), "depth " + depth);
+                assertTrue(compilerFailure.getMessage().contains("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED"),
+                        compilerFailure::getMessage);
+            }
+        }
+    }
+
     private static String run(String program) throws Exception {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program));
         ByteArrayOutputStream output = new ByteArrayOutputStream();

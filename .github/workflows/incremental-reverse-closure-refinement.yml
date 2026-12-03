@@ -1,0 +1,39 @@
+name: Incremental reverse closure algorithm correspondence
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - 'tools/formal-standalone/VerifyIncrementalReverseClosure.java'
+      - '.github/workflows/incremental-reverse-closure-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and compare extracted compiler algorithm
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          git hash-object src/main/java/dev/oreslang/compiler/IncrementalCompiler.java
+          git hash-object tools/formal-standalone/VerifyIncrementalReverseClosure.java
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK21 unavailable}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          javac --release 21 -Xlint:all -Werror -d "$tmp" tools/formal-standalone/VerifyIncrementalReverseClosure.java
+          timeout 180s java -Xmx256m -cp "$tmp" VerifyIncrementalReverseClosure src/main/java/dev/oreslang/compiler/IncrementalCompiler.java | tee "$tmp/result"
+          grep -Fx 'INCREMENTAL_REVERSE_CLOSURE_REFINEMENT_PASS three=27648 four=327680 total=355328' "$tmp/result"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -1,0 +1,42 @@
+name: Actual incremental cache clear race
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - 'src/test/java/dev/oreslang/IncrementalCacheClearRaceTest.java'
+      - '.github/workflows/incremental-cache-clear-race.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Execute actual clear race and lifecycle tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          mvn -B -ntp -Dores.runtime.carriers=native -DfailIfNoTests=true -Dtest=IncrementalCacheClearRaceTest,IncrementalCacheResetTest,IncrementalPackageLayoutIsolationTest test
+          for item in IncrementalCacheClearRaceTest:1 IncrementalCacheResetTest:2 IncrementalPackageLayoutIsolationTest:10; do
+            report="target/surefire-reports/TEST-dev.oreslang.${item%:*}.xml"
+            test -s "$report"
+            grep -F "tests=\"${item#*:}\"" "$report"
+            grep -F 'failures="0"' "$report"
+            grep -F 'errors="0"' "$report"
+            grep -F 'skipped="0"' "$report"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
