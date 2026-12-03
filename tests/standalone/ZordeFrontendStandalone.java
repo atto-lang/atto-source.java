@@ -34,6 +34,83 @@ public final class ZordeFrontendStandalone {
             default -> throw new AssertionError("bad reference policy");
         };
     }
+    /** Same-plan checked values must retain the exact immutable payload.
+     * Enumerate the complete bounded predicate relation against an independent
+     * finite alphabet, including the vacuous empty-only domain.
+     */
+    private static void verifyEntailmentAndConstruction(List<String> corpus) {
+        var source = new StringBuilder("namespace app; ");
+        var descriptors = new java.util.ArrayList<ZordeStringProjection>();
+        var names = new java.util.ArrayList<String>();
+        for (int lo = 0; lo <= 3; lo++) for (int hi = lo; hi <= 3; hi++) for (int p = 0; p < 4; p++) {
+            String name = "T" + descriptors.size();
+            names.add("app." + name);
+            descriptors.add(new ZordeStringProjection(lo, hi, p));
+            source.append("type ").append(name).append(" = string with min_length ")
+                .append(lo).append(" and max_length ").append(hi)
+                .append(" and chars ").append(policies[p]).append("; ");
+        }
+        var plan = ZordeSchemaGenerator.planSourceWithStringPolicies(source.toString());
+        var other = ZordeSchemaGenerator.planSourceWithStringPolicies(source.toString());
+        int pairs = 0, witnesses = 0, widenings = 0, refusals = 0;
+        for (int i = 0; i < names.size(); i++) {
+            var from = plan.stringPolicy(names.get(i));
+            check(from.equals(descriptors.get(i)), "source descriptor");
+            check(from.candidateFingerprint().equals(other.stringPolicy(names.get(i)).candidateFingerprint()),
+                    "same schema digest across separate plans");
+            var values = new java.util.ArrayList<ZordeSchemaGenerator.CheckedString>();
+            for (String s : corpus) {
+                String raw = new String(s);
+                var converted = plan.tryFromStringPolicy(names.get(i), raw);
+                boolean expected = reference(raw, (int)from.minimum(), (int)from.maximum(), from.policy());
+                check(converted.ok() == expected, "construction oracle");
+                if (expected) {
+                    check(converted.value().intoInner() == raw, "exact immutable payload");
+                    check(converted.value().qualifiedTypeName().equals(names.get(i)), "source identity");
+                    check(converted.value().candidateFingerprint().equals(from.candidateFingerprint()), "source digest");
+                    refuse(converted::error);
+                    values.add(converted.value());
+                } else {
+                    check(converted.error().code().equals("constraint_violation"), "failure code");
+                    check(converted.error().schemaFingerprint().equals(from.candidateFingerprint()), "failure digest");
+                    refuse(converted::value);
+                }
+            }
+            for (int j = 0; j < names.size(); j++) {
+                var to = plan.stringPolicy(names.get(j));
+                boolean proof = from.entails(to);
+                boolean counterexample = false;
+                for (String s : corpus) {
+                    boolean sourceAccepts = reference(s, (int)from.minimum(), (int)from.maximum(), from.policy());
+                    boolean targetAccepts = reference(s, (int)to.minimum(), (int)to.maximum(), to.policy());
+                    if (sourceAccepts && !targetAccepts) counterexample = true;
+                    witnesses++;
+                }
+                check(!proof || !counterexample, "sound structural entailment");
+                check(proof || counterexample || from.maximum() == 0, "unexpected conservative gap");
+                for (var value : values) {
+                    String target = names.get(j);
+                    if (proof) {
+                        var widened = plan.widenStringPolicy(value, target);
+                        check(widened.intoInner() == value.intoInner(), "widening payload identity");
+                        check(widened.qualifiedTypeName().equals(target), "widening target identity");
+                        check(widened.candidateFingerprint().equals(to.candidateFingerprint()), "widening target digest");
+                        widenings++;
+                    } else {
+                        refuse(() -> plan.widenStringPolicy(value, target));
+                        refusals++;
+                    }
+                    refuse(() -> other.widenStringPolicy(value, target));
+                }
+                pairs++;
+            }
+        }
+        check(pairs == 1600 && witnesses == 1600 * corpus.size(), "complete finite relation");
+        System.out.println("ZORDE_HOST_ENTAILMENT pairs=" + pairs + " witnesses=" + witnesses
+                + " widenings=" + widenings + " refused=" + refusals
+                + " cross_plan_refusals=" + (widenings + refusals));
+    }
+
     public static void main(String[] args) {
         var corpus = new java.util.ArrayList<String>();
         corpus.add("");
@@ -114,6 +191,7 @@ public final class ZordeFrontendStandalone {
             }
             check(rejected, "strict host decode");
         }
+        verifyEntailmentAndConstruction(corpus);
         System.out.println("ZORDE_FRONTEND_HOST_PASS checks=" + checks + " corpus=" + corpus.size()
                 + " java=" + System.getProperty("java.version"));
     }
