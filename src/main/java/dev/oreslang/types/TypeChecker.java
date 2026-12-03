@@ -181,6 +181,10 @@ public final class TypeChecker {
     // The lexical environment identity prevents reuse in another checking scope.
     private final IdentityHashMap<Ast.MatchExpr, Env> checkedIntMatchScopes =
             new IdentityHashMap<>();
+    // Exact return-width evidence only after the actual linked call is checked.
+    // Bind to the original call identity and lexical environment.
+    private final IdentityHashMap<Ast.CallExpr, Env> checkedLinkedIntCallScopes =
+            new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -5396,14 +5400,36 @@ public final class TypeChecker {
                     && linkedImportCallables.contains(importedName.name())) {
                 int arity = fixedCallArity(call.arguments(), env, generics, self,
                         "imported function " + importedName.name());
-                if (findQualifiedFunction(Parser.IMPORTS_NAMESPACE + "." + importedName.name(), arity) == null) {
+                Ast.FunctionDecl target = findQualifiedFunction(
+                        Parser.IMPORTS_NAMESPACE + "." + importedName.name(), arity);
+                if (target == null) {
                     throw new IllegalArgumentException("imported function '" + importedName.name()
                             + "' has no matching arity");
                 }
-                return typeOf(call.rewrite(
+                checkedLinkedIntCallScopes.remove(call);
+                Type result = typeOf(call.rewrite(
                                 new Ast.MemberExpr(new Ast.NameExpr(Parser.IMPORTS_NAMESPACE), importedName.name()),
                                 call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
                         env, generics, self);
+                // Deliberately limited to the closed synchronous int ABI.
+                // Never manufacture width from an erased result or opaque import.
+                if (strictAttoEquality && checkedI64Arithmetic && result == Primitive.INT
+                        && !call.typeArgumentsPresent() && target.genericParameters().isEmpty()
+                        && target.genericSpecs().isEmpty() && target.effects().isEmpty()
+                        && target.kind() == Ast.CallableKind.FNC
+                        && target.actorKind() == Ast.ActorKind.NONE
+                        && !target.async() && !target.suspends() && !target.generator()
+                        && !target.trapped() && !target.structural() && !target.nonLexical()
+                        && Ast.TypeRef.simple("int").equals(target.returnType())
+                        && target.parameters().size() == call.arguments().size()
+                        && target.parameters().stream().allMatch(p ->
+                                Ast.TypeRef.simple("int").equals(p.type())
+                                        && !p.structural() && !p.mutable() && !p.consuming())
+                        && call.arguments().stream().noneMatch(Ast.SpreadExpr.class::isInstance)) {
+                    checkStrictNumericCallArguments(target, call.arguments(), env);
+                    checkedLinkedIntCallScopes.put(call, env);
+                }
+                return result;
             }
             // Primitive display is explicit, deterministic, and not a host
             // Object.toString() escape hatch. Declared user functions win at
@@ -13349,6 +13375,8 @@ public final class TypeChecker {
             String right = strictNumericSource(arithmetic.right(), env);
             return left != null && left.equals(right) ? left : null;
         }
+        if (expr instanceof Ast.CallExpr linked && checkedLinkedIntCallScopes.get(linked) == env)
+            return "int";
         if (expr instanceof Ast.CallExpr memberCall && checkedFreshMethodWidths.containsKey(memberCall)) {
             return checkedFreshMethodWidths.get(memberCall);
         }
@@ -14217,8 +14245,8 @@ public final class TypeChecker {
         declared.addAll(effects.raisesTypes());
         declared.addAll(effects.panicsTypes());
         for (Ast.TypeRef effect : declared) {
-            boolean known = effect.arguments().isEmpty()
-                    && (effect.name().equals("Error") || isErrorType(new Named(effect.name(), List.of())));
+            boolean known = effect.arguments().isEmpty() && !effect.inferArguments()
+                    && isErrorType(new Named(effect.name(), List.of()));
             if (!known) {
                 throw new IllegalArgumentException("checked exceptional effect '" + effect.name()
                         + "' on " + owner + " must name Error or a declared Error subclass");
@@ -16605,18 +16633,31 @@ public final class TypeChecker {
         return op.equals("throw") || op.equals("raise") || op.equals("panic");
     }
 
-    /** The built-in or prelude Error, or a class that extends it. */
+    /**
+     * Exceptional payloads in the local-source compatibility lane must reach
+     * the exact compiler-injected Error declaration, not a user class with the
+     * same spelling. Ordinary user Error classes remain legal as values.
+     * The internal $Prelude marker is compiler-owned in parsed source; this
+     * check is not authentication for an arbitrary host-constructed AST.
+     * Imported/qualified/generic ancestry requires separate linker evidence.
+     */
     private boolean isErrorType(Type type) {
         if (!(type instanceof Named named) || !named.arguments().isEmpty()) return false;
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        String name = named.name();
-        while (name != null && seen.add(name)) {
-            if (name.equals("Error")) return true;
-            Ast.ClassDecl klass = findClass(name);
-            if (klass == null) return false;
-            name = klass.parents().isEmpty() ? null : klass.parents().getFirst().name();
+        Ast.ClassDecl root = classes.get("__root__.Error");
+        if (root == null || !isPreludeClass(root)
+                || !"__root__".equals(classOwners.get(root))) return false;
+        try {
+            NominalErrorProof.requireNominalError(Ast.TypeRef.simple(named.name()), root, ref -> {
+                Ast.ClassDecl resolved = findClass(ref.name());
+                // A local-only proof cannot borrow identity from an import or
+                // resolve a parent in a different lexical module.
+                return resolved != null && "__root__".equals(classOwners.get(resolved))
+                        && !linkedClassNames.containsKey(resolved) ? resolved : null;
+            });
+            return true;
+        } catch (IllegalArgumentException invalidOrUnresolved) {
+            return false;
         }
-        return false;
     }
 
     private boolean definitelyReturns(List<Ast.Stmt> body) {
