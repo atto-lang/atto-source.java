@@ -215,18 +215,26 @@ final class ProjectManifestImportTest {
                 """);
 
         for (Path entry : List.of(namedMain, wildcardMain)) {
-            PolyglotException failure = assertThrows(
-                    PolyglotException.class,
-                    () -> LinkedProgramRunner.run(
-                            entry,
-                            IsolatePolicy.developer(),
-                            ExecutionProfile.serverJit(),
-                            Set.of(),
-                            Map.of(),
-                            new ByteArrayOutputStream(),
-                            new ByteArrayOutputStream()));
-            assertTrue(failure.getMessage().contains("function wrapped returned String"));
-            assertTrue(failure.getMessage().contains("name=int"));
+            // Concrete imported signatures now reject this mismatch before
+            // execution. Require the actual return-type diagnostic, not an
+            // arbitrary import or ownership failure.
+            var failure = assertThrows(
+                    dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                    () -> LinkedProgramRunner.validate(entry));
+            assertTrue(failure.detail().contains("return value has type STRING but expected INT"),
+                    failure::getMessage);
+        }
+
+        // The same two import routes must still admit a valid return.
+        Files.writeString(child, """
+                pub fnc wrong(): int { return 42; }
+                """);
+        for (Path entry : List.of(namedMain, wildcardMain)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            LinkedProgramRunner.run(entry, IsolatePolicy.developer(),
+                    ExecutionProfile.serverJit(), Set.of(), Map.of(), out,
+                    new ByteArrayOutputStream());
+            assertEquals("42", out.toString(StandardCharsets.UTF_8));
         }
     }
 
