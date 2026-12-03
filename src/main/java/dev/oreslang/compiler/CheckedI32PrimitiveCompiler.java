@@ -3,6 +3,7 @@ package dev.oreslang.compiler;
 import dev.oreslang.ast.Ast;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -18,7 +19,10 @@ public final class CheckedI32PrimitiveCompiler {
     private CheckedI32PrimitiveCompiler() {}
     private record Signature(String name, int arity) {}
     private final Map<Signature,Ast.FunctionDecl> functions = new HashMap<>();
-    private final Map<Signature,Range> summaries = new HashMap<>();
+    private record Summary(Range range, int height) {}
+    private static final int MAX_CALL_HEIGHT = 32;
+    private final Map<Signature,Summary> summaries = new HashMap<>();
+    private final ArrayDeque<Integer> heights = new ArrayDeque<>();
     private final Set<Signature> active = new HashSet<>();
 
     private record Range(long lo, long hi) {
@@ -55,12 +59,17 @@ public final class CheckedI32PrimitiveCompiler {
         return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output);
     }
 
-    private Range summary(Signature sig) {
-        Range cached=summaries.get(sig);
-        if (cached!=null) return cached;
+    private Summary summary(Signature sig) {
+        Summary cached=summaries.get(sig);
+        if (cached!=null) {
+            if (active.size()+cached.height()>MAX_CALL_HEIGHT)
+                throw deny("recursive or deep call graph");
+            return cached;
+        }
         Ast.FunctionDecl fn=functions.get(sig);
         if (fn==null) throw deny("unknown static function: "+sig.name());
-        if (active.size()>=32 || !active.add(sig)) throw deny("recursive or deep call graph");
+        if (active.size()>=MAX_CALL_HEIGHT || !active.add(sig)) throw deny("recursive or deep call graph");
+        heights.push(1);
         try {
             Map<String,Range> locals=new HashMap<>();
             for (Ast.Param p:fn.parameters()) {
@@ -70,9 +79,11 @@ public final class CheckedI32PrimitiveCompiler {
             Range result=statements(fn.body(),locals,0);
             if (result==null) throw deny("missing return summary");
             // Publish only after all syntactic returns have been checked.
-            summaries.put(sig,result);
-            return result;
+            Summary completed=new Summary(result,heights.peek());
+            summaries.put(sig,completed);
+            return completed;
         } finally {
+            heights.pop();
             active.remove(sig);
         }
     }
@@ -246,7 +257,9 @@ public final class CheckedI32PrimitiveCompiler {
             if (c.typeArgumentsPresent() || !c.typeArguments().isEmpty())
                 throw deny("generic call is not admitted");
             Ast.NameExpr name=(Ast.NameExpr)c.callee();
-            return summary(new Signature(name.name(),c.arguments().size()));
+            Summary callee=summary(new Signature(name.name(),c.arguments().size()));
+            heights.push(Math.max(heights.pop(),1+callee.height()));
+            return callee.range();
         }
         throw deny("unverified expression: "+e.getClass().getSimpleName());
     }
