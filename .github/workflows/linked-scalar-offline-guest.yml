@@ -31,11 +31,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = efc5d1fa3683b2e5c5cb1405f6b7dca28ca259fc
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 317629bea87c8a6718e4a0fb6aaee5e11f4fa951
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 47bb5f9aff8de9eccf9fd8a756e7483eac8c423c
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
           gcc --version
           clang --version
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
-          grep -F 'Tests run: 23, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+          grep -F 'Tests run: 24, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
       - name: Verify unchanged source
         if: always()
         env:
