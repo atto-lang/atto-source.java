@@ -20,12 +20,14 @@ public final class GuestErrorValue {
         DIVISION_BY_ZERO("DivisionByZeroError", 0x0001_0002, "ORES_I64_DIVISION_BY_ZERO"),
         // Internal candidate codes; not registered in the wire catalog.
         OPTION_UNWRAP("OptionUnwrapError", 0x0001_0003, "ORES_OPTION_UNWRAP"),
-        RESULT_UNWRAP("ResultUnwrapError", 0x0001_0004, "ORES_RESULT_UNWRAP");
+        RESULT_UNWRAP("ResultUnwrapError", 0x0001_0004, "ORES_RESULT_UNWRAP"),
+        // Guest-local nominal discriminator only: no assigned wire/ABI code.
+        OPTION_ABSENT("OptionAbsentError", null, "ATTO_OPTION_ABSENT");
 
         private final String nominalType;
-        private final int abiCode;
+        private final Integer abiCode;
         private final String diagnostic;
-        Kind(String nominalType, int abiCode, String diagnostic) {
+        Kind(String nominalType, Integer abiCode, String diagnostic) {
             this.nominalType = nominalType;
             this.abiCode = abiCode;
             this.diagnostic = diagnostic;
@@ -53,6 +55,11 @@ public final class GuestErrorValue {
         return new GuestErrorValue(Kind.OPTION_UNWRAP, "called Option::unwrap() on a None value");
     }
 
+    /** Internal factory for direct None-to-Err normalization; never throws a guest signal. */
+    public static GuestErrorValue optionAbsent() {
+        return new GuestErrorValue(Kind.OPTION_ABSENT, "trapped Option returned None");
+    }
+
     public static GuestErrorValue resultUnwrap(Object original) {
         return new GuestErrorValue(Kind.RESULT_UNWRAP, "called Result::unwrap() on an Err value", original);
     }
@@ -76,7 +83,12 @@ public final class GuestErrorValue {
     }
 
     public String nominalType() { return kind.nominalType; }
-    public int abiCode() { return kind.abiCode; }
+    public int abiCode() {
+        if (kind.abiCode == null) {
+            throw new IllegalStateException("guest error ABI code is unregistered: " + kind.nominalType);
+        }
+        return kind.abiCode;
+    }
     public String diagnostic() { return kind.diagnostic; }
 
     public String message() {
