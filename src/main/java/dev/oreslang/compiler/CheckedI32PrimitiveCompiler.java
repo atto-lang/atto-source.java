@@ -84,7 +84,14 @@ public final class CheckedI32PrimitiveCompiler {
         if (!(predicate instanceof Ast.BinaryExpr b)) return result;
         String op = b.operator();
         Ast.Expr left = b.left(), right = b.right();
-        if (!(left instanceof Ast.NameExpr) && right instanceof Ast.NameExpr) {
+        // Prefer the non-singleton variable when both operands are named.
+        // A named constant is still a singleton bound, not the target.
+        Range leftRange = left instanceof Ast.NameExpr n ? input.get(n.name()) : null;
+        Range rightRange = right instanceof Ast.NameExpr n ? input.get(n.name()) : null;
+        if (right instanceof Ast.NameExpr
+                && (!(left instanceof Ast.NameExpr)
+                    || (leftRange != null && leftRange.lo == leftRange.hi
+                        && rightRange != null && rightRange.lo != rightRange.hi))) {
             Ast.Expr tmp = left; left = right; right = tmp;
             op = switch (op) {
                 case "<" -> ">"; case "<=" -> ">=";
