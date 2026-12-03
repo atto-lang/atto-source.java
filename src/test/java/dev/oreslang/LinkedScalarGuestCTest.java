@@ -110,7 +110,18 @@ final class LinkedScalarGuestCTest {
         nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 2+3; return 7; }"),0,"7\n");
     }
     @Test void unusedLocalInitializersStillTrap() throws Exception {
-        nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"),70,"ORES_I64_OVERFLOW\n");
+        var constant = assertThrows(IllegalArgumentException.class, () ->
+                LinkedScalarGuestC.emit(Map.of(ENTRY,
+                        "pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"), ENTRY));
+        assertTrue(constant.getMessage().contains("E_CONST_OVERFLOW"), constant::getMessage);
+        // A parameter prevents constant folding at local initialization. Both
+        // compiler-time rejection and actual unused runtime effects are required.
+        nativeOutcome(Map.of(ENTRY,
+                "pub fnc evaluate(int x): int { const int ignored = x+1; return 7; } "
+                +"pub fnc main(): int { return evaluate(9223372036854775807); }"),70,"ORES_I64_OVERFLOW\n");
+        nativeOutcome(Map.of(ENTRY,
+                "pub fnc evaluate(int x): int { const int ignored = x+1; return 7; } "
+                +"pub fnc main(): int { return evaluate(9223372036854775806); }"),0,"7\n");
         nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
                 ENTRY,"import fnc {twice} from \"./helper.atto\"; pub fnc main(): int { "
                 +"const int ignored = twice(9223372036854775807); return 7; }"),70,"ORES_I64_OVERFLOW\n");
