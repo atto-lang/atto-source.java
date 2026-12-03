@@ -39,7 +39,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 7a8f1a1edbce1ec106a8e9012fa547d9b958375a
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = a23a41cb915ad67d0ca7c92c56a6793b289f1505
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = ba47994ab69534aa03aa49e7d3a6d0cfac38b34e
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 74f74ae79d54ba987ee312b2579f086b866bd790
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
