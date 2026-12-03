@@ -9,8 +9,9 @@ import static dev.oreslang.compiler.ExceptionalSiteSkeletonV1.Kind.*;
 final class ExceptionalSiteInventoryV1Test {
     @Test
     void strictSourceCannotPublishLegacyExceptionalEvidence() {
-        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
-                "fnc f(): int { throw! new Error(); }", STRICT));
+        var failure = assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
+                "fnc f(): int { throw! new Error(\"strict\"); }", STRICT));
+        assertTrue(failure.getMessage().contains("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED"), failure::getMessage);
         var result = ExceptionalSiteInventoryV1.analyze("fnc main(): int { return 42; }", STRICT);
         assertFalse(result.complete());
         assertFalse(result.proofAvailable());
@@ -22,8 +23,8 @@ final class ExceptionalSiteInventoryV1Test {
         var result = ExceptionalSiteInventoryV1.analyze("""
                 fnc probe(): void {
                     try {
-                        try { throw! new Error(); }
-                        catch (err) { throw! new Error(); }
+                        try { throw! new Error("inner"); }
+                        catch (err) { throw! new Error("outer"); }
                     } catch (outer) { return; }
                 }
                 """, COMPATIBILITY);
@@ -43,6 +44,9 @@ final class ExceptionalSiteInventoryV1Test {
     void invalidOperandsAndMalformedSourceNeverEmitAReport() {
         assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
                 "fnc f(): void { throw! 1; }", COMPATIBILITY));
+        var missing = assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
+                "fnc f(): void { throw! new Error(); }", COMPATIBILITY));
+        assertTrue(missing.getMessage().contains("missing field 'message'"), missing::getMessage);
         assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
                 "fnc f(", COMPATIBILITY));
         assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
@@ -70,7 +74,7 @@ final class ExceptionalSiteInventoryV1Test {
         assertEquals(wire, ExceptionalSiteInventoryV1.emitSidecar(source, "src/main.atto", STRICT));
         assertNotEquals(wire, ExceptionalSiteInventoryV1.emitSidecar(source + "\n", "src/main.atto", STRICT));
         assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.emitSidecar(
-                "fnc f(): int { throw! new Error(); }", "src/f.atto", STRICT));
+                "fnc f(): int { throw! new Error(\"strict\"); }", "src/f.atto", STRICT));
         assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.emitSidecar(
                 source, "../main.atto", STRICT));
     }
@@ -107,7 +111,7 @@ final class ExceptionalSiteInventoryV1Test {
         assertNotEquals(bundle.calls(), ExceptionalSiteInventoryV1.emitCallBundle(
                 source + "\n", "src/main.atto", STRICT).calls());
         assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.emitCallBundle(
-                "fnc f(): int { throw! new Error(); }", "src/f.atto", STRICT));
+                "fnc f(): int { throw! new Error(\"strict\"); }", "src/f.atto", STRICT));
     }
 
 }
