@@ -144,7 +144,7 @@ public final class Parser {
     // Exact token index of the standalone subject's closing single bar.
     private int delimitedSubjectEnd = -1;
     private final java.util.Map<String, Ast.Pattern> storedPatterns = new java.util.LinkedHashMap<>();
-    private final java.util.Map<String, java.util.Map<String, java.util.OptionalLong>> namedPatternEnums = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, java.util.Map<String, NamedInterval>> namedPatternEnums = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, Ast.TypeRef> storedTypeSets = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, List<Ast.Pattern>> storedPatternArrays = new java.util.LinkedHashMap<>();
     private final java.util.Set<Integer> patternNameUses = new java.util.HashSet<>();
@@ -8018,6 +8018,8 @@ public final class Parser {
         }
         List<Ast.MatchValueArm> valueArms = new ArrayList<>();
         boolean namedPatternSeen = false;
+        boolean namedRangeSeen = false;
+        var namedIntervals = new ArrayList<NamedInterval>();
         boolean seenDefault = false;
         boolean seenUnconditionalWildcard = false;
 
@@ -8052,12 +8054,16 @@ public final class Parser {
             boolean outerListPatterns = listPatternsAllowed;
             listPatternsAllowed = true;
             Ast.Pattern pattern;
+            NamedInterval interval = null;
             try {
                 if (!defaultArm && check(IDENT) && namedPatternEnums.containsKey(peek().lexeme())) {
                     if (declaredResult == null || !declaredResult.name().equals("int") || canonicalFirst || legacyFirst || valueSwitch)
                         throw error(peek(), "named pattern requires ordinary typed int match");
                     namedPatternSeen = true;
-                    pattern = new Ast.LiteralPattern(readNamedPattern(true));
+                    interval = readNamedPattern(true);
+                    if (interval.lo().equals(interval.hi()) && interval.lo().compareTo(NAMED_MIN)>=0 && interval.hi().compareTo(NAMED_MAX)<=0) {
+                        pattern = new Ast.LiteralPattern(interval.lo().longValueExact());
+                    } else { namedRangeSeen = true; pattern = new Ast.BindingPattern("$named_range_placeholder_" + current); }
                 } else pattern = defaultArm ? new Ast.WildcardPattern() : parsePattern();
                 if (!defaultArm && pattern instanceof Ast.WildcardPattern && match(AS)) {
                     // A named catch-all is the existing immutable pattern binding,
@@ -8068,6 +8074,7 @@ public final class Parser {
             } finally {
                 listPatternsAllowed = outerListPatterns;
             }
+            namedIntervals.add(interval);
             Ast.Expr structuralGuard = listPatternGuard;
             listPatternGuard = null;
             if (discardTrapError) {
@@ -8180,6 +8187,7 @@ public final class Parser {
         if (valueArms.isEmpty()) {
             throw error(previous(), "value match requires at least one match arm");
         }
+        if (namedRangeSeen) return lowerNamedRange(subject, valueArms, namedIntervals, declaredResult);
         if (namedPatternSeen) {
             var values = new java.util.HashSet<Long>();
             boolean fallback = false;
@@ -8508,6 +8516,67 @@ public final class Parser {
     }
 
     // Named pattern enums are a compile-time namespace, not nominal enum values.
+    private static final java.math.BigInteger NAMED_MIN = java.math.BigInteger.valueOf(Long.MIN_VALUE);
+    private static final java.math.BigInteger NAMED_MAX = java.math.BigInteger.valueOf(Long.MAX_VALUE);
+    private record NamedInterval(java.math.BigInteger lo, java.math.BigInteger hi) {}
+
+    // Admission is proven on widened endpoints. Only then lower into an
+    // ordered guarded match with a final residual arm. The outer binding
+    // evaluates the subject once and checks its int type even for full range.
+    private Ast.MatchExpr lowerNamedRange(Ast.Expr subject, List<Ast.MatchValueArm> arms,
+            List<NamedInterval> intervals, Ast.TypeRef resultType) {
+        if (arms.size() > 64 || intervals.size() != arms.size()) throw error(previous(), "named range arm limit");
+        var spans = new ArrayList<NamedInterval>();
+        var original = new ArrayList<NamedInterval>();
+        boolean fallback = false;
+        for (int i=0; i<arms.size(); i++) {
+            var arm = arms.get(i);
+            if (arm.guard()!=null || !arm.prefixStatements().isEmpty()) throw error(previous(), "guarded or block named range unsupported");
+            var span = intervals.get(i);
+            if (span == null) {
+                if (arm.pattern() instanceof Ast.LiteralPattern literal && literal.value() instanceof Long n) {
+                    var b = java.math.BigInteger.valueOf(n); span = new NamedInterval(b,b);
+                } else if (arm.pattern() instanceof Ast.WildcardPattern && i+1==arms.size()) fallback = true;
+                else throw error(previous(), "named range requires integer arms or final wildcard");
+            }
+            if (span != null) {
+                if (span.lo().compareTo(NAMED_MIN)<0 || span.hi().compareTo(NAMED_MAX)>0 || span.lo().compareTo(span.hi())>0)
+                    throw error(previous(), "unreachable empty named range");
+                spans.add(span);
+            }
+            original.add(span);
+        }
+        spans.sort(java.util.Comparator.comparing(NamedInterval::lo));
+        var frontier = NAMED_MIN;
+        java.math.BigInteger gap = null, last = null;
+        for (var span : spans) {
+            if (last!=null && span.lo().compareTo(last)<=0) throw error(previous(), "overlapping named range at "+span.lo());
+            if (gap==null && span.lo().compareTo(frontier)>0) gap=frontier;
+            frontier=span.hi().add(java.math.BigInteger.ONE);
+            last=span.hi();
+        }
+        if (gap==null && frontier.compareTo(NAMED_MAX)<=0) gap=frontier;
+        if (!fallback && gap!=null) throw error(previous(), "non-exhaustive named range; uncovered value "+gap);
+        if (fallback && gap==null) throw error(previous(), "unreachable wildcard after complete named range coverage");
+        String captured="$named_range_capture_"+current, slot="$named_range_subject_"+current;
+        var lowered = new ArrayList<Ast.MatchValueArm>();
+        for (int i=0;i<arms.size();i++) {
+            var arm=arms.get(i);
+            Ast.Expr guard=null;
+            if (i+1<arms.size()) {
+                var span=original.get(i);
+                var lo=new Ast.LiteralExpr(span.lo().longValueExact());
+                var hi=new Ast.LiteralExpr(span.hi().longValueExact());
+                guard=span.lo().equals(span.hi()) ? new Ast.BinaryExpr("eq",new Ast.NameExpr(slot),lo)
+                    : new Ast.BinaryExpr("&&",new Ast.BinaryExpr(">=",new Ast.NameExpr(slot),lo),new Ast.BinaryExpr("<=",new Ast.NameExpr(slot),hi));
+            }
+            lowered.add(new Ast.MatchValueArm(new Ast.WildcardPattern(),guard,List.of(),arm.value(),arm.resultType()));
+        }
+        var inner=new Ast.MatchExpr(new Ast.NameExpr(slot),lowered,resultType,true);
+        var binding=new Ast.BindingStmt(Ast.BindingKind.VAL,Ast.TypeRef.simple("int"),slot,new Ast.NameExpr(captured),false);
+        return new Ast.MatchExpr(subject,List.of(new Ast.MatchValueArm(new Ast.BindingPattern(captured),null,List.of(binding),inner,resultType)),resultType,true);
+    }
+
     private boolean namedPatternEnumAhead() {
         return current + 5 < tokens.size() && check(DEFINE)
                 && tokens.get(current + 1).lexeme().equals("enum")
@@ -8541,7 +8610,7 @@ public final class Parser {
                 || namedPatternEnums.containsKey(namespace) || namedPatternEnums.size() >= 64)
             throw error(name, "duplicate, reserved or excessive named pattern enum");
         patternNameUses.add(at);
-        var members = new java.util.LinkedHashMap<String, java.util.OptionalLong>();
+        var members = new java.util.LinkedHashMap<String, NamedInterval>();
         namedPatternEnums.put(namespace, members);
         consume(AS, "expected as");
         while (!match(END)) {
@@ -8557,16 +8626,30 @@ public final class Parser {
                 consume(RPAREN, "expected ')' after named pattern parameter");
             }
             consume(ARROW, "expected '->' in named pattern declaration");
-            java.util.OptionalLong value;
+            NamedInterval value;
             if (parameter != null) {
                 if (!matchContextualIdentifier("on")) throw error(peek(), "parameter pattern requires on");
                 Token body = consume(IDENT, "expected named pattern parameter");
                 if (!body.lexeme().equals(parameter)) throw error(body, "pattern body must use its bound input");
-                value = java.util.OptionalLong.empty();
+                value = new NamedInterval(null, null);
             } else if (matchContextualIdentifier("on")) {
-                value = java.util.OptionalLong.of(namedPatternI64());
+                Token.Type op = peek().type();
+                if (op == LT || op == LTE || op == GT || op == GTE) {
+                    advance();
+                    var n = java.math.BigInteger.valueOf(namedPatternI64());
+                    value = switch (op) {
+                        case LT -> new NamedInterval(NAMED_MIN, n.subtract(java.math.BigInteger.ONE));
+                        case LTE -> new NamedInterval(NAMED_MIN, n);
+                        case GT -> new NamedInterval(n.add(java.math.BigInteger.ONE), NAMED_MAX);
+                        default -> new NamedInterval(n, NAMED_MAX);
+                    };
+                } else {
+                    var n = java.math.BigInteger.valueOf(namedPatternI64());
+                    if (match(DOT)) { consume(DOT, "second '.' in named range"); value = new NamedInterval(n, java.math.BigInteger.valueOf(namedPatternI64())); }
+                    else value = new NamedInterval(n, n);
+                }
             } else {
-                value = java.util.OptionalLong.of(readNamedPattern(false));
+                value = readNamedPattern(false);
             }
             members.put(member.lexeme(), value);
             match(SEMICOLON);
@@ -8574,7 +8657,7 @@ public final class Parser {
         if (members.isEmpty()) throw error(name, "empty named pattern enum");
     }
 
-    private long readNamedPattern(boolean allowParameter) {
+    private NamedInterval readNamedPattern(boolean allowParameter) {
         int at = current;
         Token name = consume(IDENT, "expected named pattern enum");
         consume(DOT, "expected '.' before named pattern member");
@@ -8583,15 +8666,16 @@ public final class Parser {
         var value = entries == null ? null : entries.get(member.lexeme());
         if (value == null) throw error(member, "unknown or forward/cyclic named pattern member");
         patternNameUses.add(at);
-        if (value.isPresent()) {
+        if (value.lo() != null) {
             if (check(LPAREN)) throw error(peek(), "closed named pattern takes no arguments");
-            return value.getAsLong();
+            return value;
         }
         if (!allowParameter) throw error(member, "parameterized named alias unsupported");
         consume(LPAREN, "expected '(' before named input");
         long input = namedPatternI64();
         consume(RPAREN, "expected ')' after named input");
-        return input;
+        var n = java.math.BigInteger.valueOf(input);
+        return new NamedInterval(n, n);
     }
 
     private void parseStoredPatternDeclaration() {
