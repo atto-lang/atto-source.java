@@ -175,6 +175,47 @@ final class ActorSupervisorControlLanePortTest {
                 "two immutable notices must remain exactly once");
     }
     @Test
+    void stoppedParentDefersInFlightTransferAndPreservesUncertaintyAcrossRetry() {
+        var parent = new ActorSupervisorControlLane(2);
+        var root = new ActorSupervisorControlLane(2);
+        var active = ActorRuntime.ActorId.create();
+        var sibling = ActorRuntime.ActorId.create();
+        for (var id : new ActorRuntime.ActorId[]{active, sibling}) {
+            parent.reserve(id, 1);
+            root.reserve(id, 1);
+        }
+        var original = notice(active, 1, 1);
+        parent.publish(original);
+        parent.publish(notice(sibling, 1, 2));
+        var old = parent.poll().orElseThrow();
+        parent.transferPublishedTo(root, false, true);
+        assertEquals(1, parent.snapshot().inFlight());
+        assertEquals(1, parent.snapshot().reserved());
+        var queued = root.poll().orElseThrow();
+        assertEquals(sibling, queued.notice().actor());
+        assertFalse(root.priorCallbackUncertain(queued));
+        root.ack(queued);
+        assertTrue(root.poll().isEmpty());
+
+        // Local callback exited without ACK: preserve the original notice
+        // and its unknown outcome, not a clean retry authorization.
+        parent.transferPublishedTo(root, true, true);
+        assertEquals(0, parent.snapshot().reserved());
+        assertThrows(IllegalStateException.class, () -> parent.ack(old));
+        var first = root.poll().orElseThrow();
+        assertSame(original, first.notice());
+        assertTrue(root.priorCallbackUncertain(first));
+        root.retry(first);
+        var second = root.poll().orElseThrow();
+        assertTrue(root.priorCallbackUncertain(second));
+        assertThrows(IllegalStateException.class, () -> root.clearPriorCallbackUncertainty(first));
+        root.clearPriorCallbackUncertainty(second);
+        assertFalse(root.priorCallbackUncertain(second));
+        root.ack(second);
+        assertEquals(0, root.snapshot().reserved());
+    }
+
+    @Test
     void staleAndForeignSettlementLeasesCannotAckANewerDelivery() {
         var parent = new ActorSupervisorControlLane(1);
         var root = new ActorSupervisorControlLane(1);

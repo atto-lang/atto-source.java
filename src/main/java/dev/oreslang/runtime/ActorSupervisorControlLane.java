@@ -38,6 +38,7 @@ final class ActorSupervisorControlLane {
         boolean queued;
         boolean inFlight;
         Delivery activeDelivery;
+        boolean priorCallbackUncertain;
 
         Slot(ActorRuntime.ActorId child, long generation) {
             this.child = child;
@@ -146,6 +147,18 @@ final class ActorSupervisorControlLane {
         return ready;
     }
 
+    synchronized boolean priorCallbackUncertain(Delivery delivery) {
+        return requiredDelivery(delivery).priorCallbackUncertain;
+    }
+
+    // Trusted caller must establish nonapplication and fence the old callback.
+    synchronized void clearPriorCallbackUncertainty(Delivery delivery) {
+        Slot slot = requiredDelivery(delivery);
+        if (!slot.priorCallbackUncertain)
+            throw new IllegalStateException("no prior callback uncertainty");
+        slot.priorCallbackUncertain = false;
+    }
+
     synchronized void ack(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
         slots.remove(slot.child);
@@ -195,21 +208,29 @@ final class ActorSupervisorControlLane {
      * validation and commit so root poll/ack cannot observe a partial batch.
      */
     void transferPublishedTo(ActorSupervisorControlLane root) {
+        transferPublishedTo(root, true, false);
+    }
+
+    // Runtime STOP may transfer queued notices immediately but must retain
+    // the active callback's slot until the owning local turn exits.
+    void transferPublishedTo(ActorSupervisorControlLane root, boolean includeInFlight,
+            boolean markInFlightUncertain) {
         Objects.requireNonNull(root, "root");
         if (root == this) {
             throw new IllegalArgumentException("cannot transfer CONTROL to its own lane");
         }
         synchronized (TRANSFER_COORDINATOR) {
             synchronized (this) {
-                transferLocked(root);
+                transferLocked(root, includeInFlight, markInFlightUncertain);
             }
         }
     }
 
-    private void transferLocked(ActorSupervisorControlLane root) {
-        if (inFlight == 0 && head == null) return;
+    private void transferLocked(ActorSupervisorControlLane root, boolean includeInFlight,
+            boolean markInFlightUncertain) {
+        if ((!includeInFlight || inFlight == 0) && head == null) return;
         synchronized (root) {
-            if (inFlight != 0) {
+            if (includeInFlight && inFlight != 0) {
                 for (Slot slot : slots.values()) {
                     if (slot.inFlight) {
                         validateTarget(root, slot);
@@ -221,11 +242,11 @@ final class ActorSupervisorControlLane {
                 validateTarget(root, slot);
             }
 
-            if (inFlight != 0) {
+            if (includeInFlight && inFlight != 0) {
                 for (var iterator = slots.values().iterator(); iterator.hasNext();) {
                     Slot slot = iterator.next();
                     if (slot.inFlight) {
-                        root.publish(slot.notice);
+                        root.publishTransferred(slot, markInFlightUncertain);
                         iterator.remove();
                         slot.inFlight = false;
                         slot.activeDelivery = null;
@@ -239,7 +260,7 @@ final class ActorSupervisorControlLane {
 
             while (head != null) {
                 Slot slot = head;
-                root.publish(slot.notice);
+                root.publishTransferred(slot, false);
                 head = slot.next;
                 slot.next = null;
                 slot.queued = false;
@@ -250,6 +271,13 @@ final class ActorSupervisorControlLane {
             }
             tail = null;
         }
+    }
+
+    // Both monitors are held; destination was validated before any move.
+    private void publishTransferred(Slot source, boolean uncertain) {
+        Slot target = required(source.child, source.generation);
+        target.priorCallbackUncertain = source.priorCallbackUncertain || uncertain;
+        publish(source.notice);
     }
 
     private static void validateTarget(ActorSupervisorControlLane root, Slot source) {

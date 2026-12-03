@@ -1428,10 +1428,26 @@ public final class ActorRuntime implements AutoCloseable {
             requireSupervisorContext("begin root supervisor CONTROL effect");
             Objects.requireNonNull(effect, "effect");
             requireUnsettled();
+            if (rootSupervisionControl.priorCallbackUncertain(delivery))
+                throw new IllegalStateException("prior parent CONTROL callback requires fencing and reconciliation");
             if (uncertainEffect != null || !uncertainRootControl.compareAndSet(null, this)) {
                 throw new IllegalStateException("root CONTROL effect already pending");
             }
             uncertainEffect = effect;
+        }
+
+        /** True when a prior parent callback exited without confirmed disposition. */
+        public synchronized boolean priorParentCallbackUncertain() {
+            requireSupervisorContext("inspect prior parent CONTROL callback");
+            requireUnsettled();
+            return rootSupervisionControl.priorCallbackUncertain(delivery);
+        }
+
+        /** Trusted proof of nonapplication and fencing is required before new effects. */
+        public synchronized void confirmPriorParentCallbackNotApplied() {
+            requireSupervisorContext("reconcile prior parent CONTROL callback");
+            requireObservationOnly();
+            rootSupervisionControl.clearPriorCallbackUncertainty(delivery);
         }
 
         public synchronized Optional<RootControlEffect> pendingEffect() {
@@ -11641,7 +11657,12 @@ public final class ActorRuntime implements AutoCloseable {
                                     + ": activeTurns=" + activeTurns);
                 }
                 activeTurns = 0;
-                if (stopped.get()) finalizeStopLocked();
+                if (stopped.get()) {
+                    // The parent callback can no longer execute on this turn.
+                    // An unacknowledged in-flight notice still has unknown outcome.
+                    childControl.transferPublishedTo(rootSupervisionControl, true, true);
+                    finalizeStopLocked();
+                }
                 lifecycleLock.notifyAll();
             }
         }
@@ -12498,14 +12519,15 @@ public final class ActorRuntime implements AutoCloseable {
                             behavior.onChildFailure(controlNotice, context);
                         }
                         synchronized (lifecycleLock) {
-                            if (!stopped.get()) {
-                                childControl.ack(controlDelivery);
-                                rootSupervisionControl.retireGracefully(
-                                        controlNotice.actor(),
-                                        controlNotice.generation());
-                                if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
-                                    consecutiveSupervisorControls++;
-                                }
+                            // STOP cannot transfer this in-flight receipt until endTurn.
+                            // A normal callback return is the existing local ACK boundary,
+                            // even when STOP raced the callback.
+                            childControl.ack(controlDelivery);
+                            rootSupervisionControl.retireGracefully(
+                                    controlNotice.actor(),
+                                    controlNotice.generation());
+                            if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
+                                consecutiveSupervisorControls++;
                             }
                         }
                         processed++;
@@ -12887,10 +12909,10 @@ public final class ActorRuntime implements AutoCloseable {
                                 this::sourceTaskCleanupQuiesced);
                 Throwable asyncSendFailure = cause == null ? terminated(ref) : cause;
                 failAsyncSendWaiters = sealAsyncSendAdmission(asyncSendFailure);
-                // Once a parent is stopping, it cannot safely invoke another
-                // child-failure callback. Move every already-published event
-                // into its independently pre-reserved root fallback slot.
-                childControl.transferPublishedTo(rootSupervisionControl);
+                // STOP seals new callback admission under lifecycleLock. Queued
+                // notices can move immediately; the active callback's notice stays
+                // local until endTurn, so root cannot race the running callback.
+                childControl.transferPublishedTo(rootSupervisionControl, activeTurns == 0, true);
                 // Detach pending observers under the actor monitor. Settling an
                 // OresFuture invokes runtime callbacks inline, so never settle
                 // one while holding lifecycleLock.
