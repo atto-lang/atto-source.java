@@ -6,9 +6,10 @@ on:
       - 'src/test/java/dev/oreslang/LinkedScalarGuestCTest.java'
       - 'src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java'
       - 'tools/formal-standalone/MirBudgetHarness.java'
+      - 'tools/formal-standalone/MirBranchHarness.java'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['feat/2666-scalar-immutable-locals-20261203']
+    branches: ['feat/2667-scalar-terminal-branch-20261203']
 permissions:
   contents: read
 jobs:
@@ -32,16 +33,16 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 322b21ab5c226b66e68cb01e8ffa6716a9cda5df
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 354e0ba2053dae776ab0dfcfdcce783948fcb391
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 7a8f1a1edbce1ec106a8e9012fa547d9b958375a
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = a23a41cb915ad67d0ca7c92c56a6793b289f1505
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = a08fc7b7a6f75166ac31488fac4e0a7f7a25a55b
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
           test "$(git hash-object src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java)" = c6429ad3fb79ebc8aad7636e2d3cd9195918162f
           gcc --version
           clang --version
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarMirTest,LinkedScalarRuntimeInputTest,LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
-          grep -F 'Tests run: 32, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+          grep -F 'Tests run: 34, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
           grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=gcc accepted=[0-9]+ rejected=[0-9]+ total=5824$' "$RUNNER_TEMP/guest.log"
           grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=clang accepted=[0-9]+ rejected=[0-9]+ total=5824$' "$RUNNER_TEMP/guest.log"
       - name: Independent expanded work and depth oracle
@@ -49,11 +50,22 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git hash-object tools/formal-standalone/MirBudgetHarness.java)" = 1fd7735856e8338ca6af373f5be21125b881a3a3
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = a08fc7b7a6f75166ac31488fac4e0a7f7a25a55b
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
           mkdir -p "$RUNNER_TEMP/mir-budget"
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/mir-budget" src/main/java/dev/oreslang/compiler/LinkedScalarMir.java tools/formal-standalone/MirBudgetHarness.java
           java -cp "$RUNNER_TEMP/mir-budget" dev.oreslang.compiler.MirBudgetHarness | tee "$RUNNER_TEMP/budget.log"
           grep -Fx 'MIR_BUDGET_PASS graphs=729 entry_checks=2916 boundaries=5' "$RUNNER_TEMP/budget.log"
+      - name: Actual independent native branch oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tools/formal-standalone/MirBranchHarness.java)" = 9080a2f8a00662747008338113bce46f3445031c
+          mkdir -p "$RUNNER_TEMP/mir-branch"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/mir-branch" src/main/java/dev/oreslang/compiler/LinkedScalarMir.java tools/formal-standalone/MirBranchHarness.java
+          cd "$RUNNER_TEMP/mir-branch"
+          java -cp . dev.oreslang.compiler.MirBranchHarness | tee branch.log
+          grep -Fx 'MIR_BRANCH_NEGATIVES_PASS 8/8' branch.log
+          grep -Fx 'MIR_BRANCH_NATIVE_PASS gcc accepted=252 rejected=42 unselected_trap=36 total=294' branch.log
+          grep -Fx 'MIR_BRANCH_NATIVE_PASS clang accepted=252 rejected=42 unselected_trap=36 total=294' branch.log
       - name: Verify unchanged source
         if: always()
         env:
