@@ -4,6 +4,7 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.RefinementRules;
 import dev.oreslang.types.StaticZordeSchema;
+import dev.oreslang.types.ZordeStringProjection;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -30,15 +31,36 @@ public final class ZordeSchemaGenerator {
     public static final class Plan {
         private final Map<String, RefinementRules.Descriptor> schemas;
         private final Map<String, InferredScalarType> inferredTypes;
+        private final Map<String, ZordeStringProjection> stringPolicies;
 
         private Plan(Map<String, RefinementRules.Descriptor> schemas,
                      Map<String, InferredScalarType> inferredTypes) {
+            this(schemas, inferredTypes, Map.of());
+        }
+
+        private Plan(Map<String, RefinementRules.Descriptor> schemas,
+                     Map<String, InferredScalarType> inferredTypes,
+                     Map<String, ZordeStringProjection> stringPolicies) {
+            this.stringPolicies = Collections.unmodifiableMap(new LinkedHashMap<>(stringPolicies));
             this.schemas = Collections.unmodifiableMap(new LinkedHashMap<>(schemas));
             this.inferredTypes = Collections.unmodifiableMap(new LinkedHashMap<>(inferredTypes));
         }
 
-        public Map<String, RefinementRules.Descriptor> schemas() { return schemas; }
-        public Map<String, InferredScalarType> inferredTypes() { return inferredTypes; }
+        private void requireLegacyOnly() {
+            if (!stringPolicies.isEmpty())
+                throw new IllegalStateException("legacy aggregate cannot represent string policies");
+        }
+        public Map<String, RefinementRules.Descriptor> schemas() { requireLegacyOnly(); return schemas; }
+        public Map<String, InferredScalarType> inferredTypes() { requireLegacyOnly(); return inferredTypes; }
+
+        /** Host analysis metadata, never a checked value or executable ABI. */
+        public Map<String, ZordeStringProjection> stringPolicies() { return stringPolicies; }
+
+        public ZordeStringProjection stringPolicy(String qualifiedName) {
+            var projection = stringPolicies.get(qualifiedName);
+            if (projection == null) throw new IllegalArgumentException("no string policy projection");
+            return projection;
+        }
 
         /** This type projection must eventually be installed into TypeChecker. */
         public InferredScalarType inferType(String qualifiedName) {
@@ -279,6 +301,15 @@ public final class ZordeSchemaGenerator {
     }
 
     public static Plan plan(Ast.Program program) {
+        return plan(program, false);
+    }
+
+    /** Explicit opt-in analysis only; legacy planSource continues to refuse chars. */
+    public static Plan planSourceWithStringPolicies(String source) {
+        return plan(Parser.parse(source), true);
+    }
+
+    private static Plan plan(Ast.Program program, boolean allowStringPolicies) {
         Objects.requireNonNull(program, "program");
         // Import resolution and external schema fingerprints are not yet
         // integrated. Reject rather than issue potentially ambiguous schemas.
@@ -293,6 +324,8 @@ public final class ZordeSchemaGenerator {
 
         Map<String, RefinementRules.Descriptor> collected = new TreeMap<>();
         Map<String, InferredScalarType> inferred = new TreeMap<>();
+        Map<String, ZordeStringProjection> stringPolicies = new TreeMap<>();
+        Set<String> declaredTypes = new java.util.HashSet<>();
         for (Ast.ModuleDecl module : program.modules()) {
             String moduleName = module.name();
             if (!moduleName.matches("[A-Za-z_][A-Za-z_0-9]*")) {
@@ -324,10 +357,10 @@ public final class ZordeSchemaGenerator {
                         "core Zorde schema intrinsic cannot be shadowed by a source declaration");
             }
             for (Ast.Decl declaration : module.declarations()) {
-                if (!(declaration instanceof Ast.TypeAliasDecl alias)
-                        || (alias.refinement() == null && !isInferredSchemaAlias(alias))) {
-                    continue;
-                }
+                if (!(declaration instanceof Ast.TypeAliasDecl alias)) continue;
+                if (!declaredTypes.add(prefix + alias.name()))
+                    throw new IllegalArgumentException("duplicate type declaration in schema plan");
+                if (alias.refinement() == null && !isInferredSchemaAlias(alias)) continue;
                 if (!alias.name().matches("[A-Za-z_][A-Za-z_0-9]*")) {
                     throw new IllegalArgumentException("invalid refined type name");
                 }
@@ -346,6 +379,14 @@ public final class ZordeSchemaGenerator {
                     throw new IllegalArgumentException(
                             "nominal Zorde schema requires a namespace: " + alias.name());
                 }
+                if (!inferredFromSource && alias.refinement().bounds().stream()
+                        .anyMatch(b -> b.property().equals("chars"))) {
+                    if (!allowStringPolicies)
+                        throw new IllegalArgumentException("character policy requires explicit projection plan");
+                    stringPolicies.put(qualifiedName,
+                            ZordeStringProjection.from(alias.target(), alias.refinement()));
+                    continue;
+                }
                 // Annotation-first and schema-first MUST lower through the
                 // same pure schema builder, descriptor and acceptance kernel.
                 StaticZordeSchema staticSchema = inferredFromSource
@@ -354,6 +395,6 @@ public final class ZordeSchemaGenerator {
                 insertSchema(collected, inferred, qualifiedName, staticSchema, nominal);
             }
         }
-        return new Plan(collected, inferred);
+        return new Plan(collected, inferred, stringPolicies);
     }
 }
