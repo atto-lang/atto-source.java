@@ -38,7 +38,16 @@ final class PackageReceiverPreflight {
                 }
                 continue; // unnamed units cannot supply namespace-owned types
             }
-            groups.computeIfAbsent(pkg, ignored -> new TreeMap<>()).put(id, program);
+            // Pinned file plans use absolute physical IDs; the binder accepts
+            // logical relative IDs only. Keep the two ID domains disjoint,
+            // preserve complete paths (including case), and never grant
+            // membership by stripping a basename or guessing a common root.
+            String binderId = id.startsWith("/")
+                    ? "physical/" + id.substring(1) : "logical/" + id;
+            if (groups.computeIfAbsent(pkg, ignored -> new TreeMap<>())
+                    .putIfAbsent(binderId, program) != null) {
+                throw new IllegalArgumentException("ambiguous package receiver source ID: " + id);
+            }
             if (external) active.add(pkg);
         }
         for (String pkg : active) {
