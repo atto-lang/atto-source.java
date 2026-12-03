@@ -82,6 +82,7 @@ public final class ActorSlabHeap implements AutoCloseable {
     private long[] bitmap = new long[0]; // BITMAP_BITS / 64 words per page
     // Only mixed Handle32 heaps need the second page-indexed ownership bitmap.
     private final boolean tracksHandleOwnership;
+    private final boolean fixedOwnershipMetadata;
     private long[] handleOwned = new long[0];
     private final int[] partial = new int[CLASSES];
     private int handleBase, handleCapacity, slotBits, maxGen, freeSlotHead, freeSlotTail, quarantined;
@@ -97,10 +98,17 @@ public final class ActorSlabHeap implements AutoCloseable {
     /** Separate conservative cap for the ownership bitmap payload, not guest committed memory. */
     public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity,
                          int handleGenerationBits, long ownershipMetadataBudget) {
+        this(reserveBytes, budgetBytes, commitGranule, handleCapacity, handleGenerationBits, ownershipMetadataBudget, false);
+    }
+
+    /** Fixed mode allocates the entire sidecar once, eliminating replacement bitmap peaks. */
+    public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity,
+                         int handleGenerationBits, long ownershipMetadataBudget, boolean fixedOwnershipMetadata) {
         long reserveL = reserveBytes / PAGE_BYTES * PAGE_BYTES;
         if (reserveL == 0 || budgetBytes <= 0 || budgetBytes > reserveL || reserveL > MAX_SPAN)
             throw new IllegalArgumentException("invalid actor slab heap configuration");
         tracksHandleOwnership = handleCapacity != 0;
+        this.fixedOwnershipMetadata = fixedOwnershipMetadata;
         reserve = (int) reserveL;
         budget = (int) budgetBytes;
         granule = Math.max(commitGranule, PAGE_BYTES) / PAGE_BYTES * PAGE_BYTES;
@@ -108,6 +116,8 @@ public final class ActorSlabHeap implements AutoCloseable {
         metadataBytes = maxPages;
         if (ownershipMetadataBudget < 0 || ownershipMetadataReservationBytes() > ownershipMetadataBudget)
             throw new IllegalArgumentException("handle ownership metadata budget exceeded");
+        if (tracksHandleOwnership && fixedOwnershipMetadata)
+            handleOwned = new long[maxPages * (BITMAP_BITS / 64)];
         if (handleCapacity != 0) {
             Status s = initHandles(handleCapacity, handleGenerationBits);
             if (s != Status.OK) throw new IllegalArgumentException("invalid Handle32 profile: " + s);
@@ -193,7 +203,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         next = java.util.Arrays.copyOf(next, slots);
         run = java.util.Arrays.copyOf(run, slots);
         bitmap = java.util.Arrays.copyOf(bitmap, slots * (BITMAP_BITS / 64));
-        if (tracksHandleOwnership)
+        if (tracksHandleOwnership && !fixedOwnershipMetadata)
             handleOwned = java.util.Arrays.copyOf(handleOwned, slots * (BITMAP_BITS / 64));
         pageSlots = slots;
     }
