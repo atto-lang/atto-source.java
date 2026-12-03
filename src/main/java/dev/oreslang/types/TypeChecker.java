@@ -7763,16 +7763,7 @@ public final class TypeChecker {
                             // A direct explicitly typed arm-local binding has passed its
                             // own strict initializer check in this exact lexical scope.
                             Ast.Expr value = arm.value();
-                            boolean eligible = contextualIntegerLiteral(value) != null
-                                    || (value instanceof Ast.MatchExpr nested
-                                        && checkedIntMatchScopes.get(nested) == armEnv)
-                                    || (value instanceof Ast.NameExpr name
-                                        && armEnv.bindings.containsKey(name.name())
-                                        && arm.prefixStatements().stream().anyMatch(stmt ->
-                                            stmt instanceof Ast.BindingStmt local
-                                            && local.name().equals(name.name())
-                                            && local.kind() == Ast.BindingKind.VAL
-                                            && "int".equals(strictNumericName(local.declaredType()))));
+                            boolean eligible = exactIntMatchArmValue(value, arm, armEnv);
                             allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv))
                                     && (arm.resultType() == null
                                         || "int".equals(strictNumericName(arm.resultType())));
@@ -13180,6 +13171,28 @@ public final class TypeChecker {
             }
         }
         return null;
+    }
+
+    // Compose only the previously admitted exact-int leaf witnesses.
+    // Neither an erased INT type nor a result annotation establishes width.
+    // No outer names, calls, narrowing casts or mixed-width arithmetic are
+    // admitted by this closed arm-local proof.
+    private boolean exactIntMatchArmValue(Ast.Expr value, Ast.MatchValueArm arm, Env armEnv) {
+        if (contextualIntegerLiteral(value) != null) return true;
+        if (value instanceof Ast.MatchExpr nested)
+            return checkedIntMatchScopes.get(nested) == armEnv;
+        if (value instanceof Ast.NameExpr name)
+            return armEnv.bindings.containsKey(name.name())
+                    && arm.prefixStatements().stream().anyMatch(stmt ->
+                        stmt instanceof Ast.BindingStmt local
+                        && local.name().equals(name.name())
+                        && local.kind() == Ast.BindingKind.VAL
+                        && "int".equals(strictNumericName(local.declaredType())));
+        if (value instanceof Ast.BinaryExpr arithmetic
+                && Set.of("+", "-", "*").contains(arithmetic.operator()))
+            return exactIntMatchArmValue(arithmetic.left(), arm, armEnv)
+                    && exactIntMatchArmValue(arithmetic.right(), arm, armEnv);
+        return false;
     }
 
     private String strictNumericSource(Ast.Expr expr, Env env) {
