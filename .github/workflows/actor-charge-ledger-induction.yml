@@ -1,0 +1,35 @@
+name: Actor charge ledger induction
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorChargeLedgerInduction.smt2'
+      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
+      - '.github/workflows/actor-charge-ledger-induction.yml'
+  push:
+    branches: ['main', 'formal/five-category-ledger-induction-20261203']
+    paths:
+      - 'formal/ActorChargeLedgerInduction.smt2'
+      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
+      - '.github/workflows/actor-charge-ledger-induction.yml'
+permissions:
+  contents: read
+jobs:
+  induction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Exact model obligations and feasibility controls
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 --version
+          z3 formal/ActorChargeLedgerInduction.smt2 | tee "$RUNNER_TEMP/ledger-induction.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat > "$RUNNER_TEMP/expected.log"
+          diff -u "$RUNNER_TEMP/expected.log" "$RUNNER_TEMP/ledger-induction.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
