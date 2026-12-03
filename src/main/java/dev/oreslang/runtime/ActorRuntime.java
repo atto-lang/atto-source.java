@@ -11672,7 +11672,13 @@ public final class ActorRuntime implements AutoCloseable {
                                     + ": activeTurns=" + activeTurns);
                 }
                 activeTurns = 0;
-                if (stopped.get()) finalizeStopLocked();
+                if (stopped.get()) {
+                    // A local callback can no longer execute on this turn.
+                    // External effects may still be outstanding; preserve the
+                    // original invocation as unresolved if it was not settled.
+                    childControl.transferPublishedTo(rootSupervisionControl, true);
+                    finalizeStopLocked();
+                }
                 lifecycleLock.notifyAll();
             }
         }
@@ -12535,14 +12541,16 @@ public final class ActorRuntime implements AutoCloseable {
                             behavior.onChildFailure(controlNotice, context);
                         }
                         synchronized (lifecycleLock) {
-                            if (!stopped.get()) {
-                                childControl.ack(controlDelivery);
-                                rootSupervisionControl.retireGracefully(
-                                        controlNotice.actor(),
-                                        controlNotice.generation());
-                                if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
-                                    consecutiveSupervisorControls++;
-                                }
+                            // STOP retains this local delivery while the turn
+                            // owns it. A normal synchronous callback return is
+                            // the existing local policy disposition, not a
+                            // receipt for any asynchronous external effect.
+                            childControl.ack(controlDelivery);
+                            rootSupervisionControl.retireGracefully(
+                                    controlNotice.actor(),
+                                    controlNotice.generation());
+                            if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
+                                consecutiveSupervisorControls++;
                             }
                         }
                         processed++;
@@ -12924,10 +12932,10 @@ public final class ActorRuntime implements AutoCloseable {
                                 this::sourceTaskCleanupQuiesced);
                 Throwable asyncSendFailure = cause == null ? terminated(ref) : cause;
                 failAsyncSendWaiters = sealAsyncSendAdmission(asyncSendFailure);
-                // Once a parent is stopping, it cannot safely invoke another
-                // child-failure callback. Move every already-published event
-                // into its independently pre-reserved root fallback slot.
-                childControl.transferPublishedTo(rootSupervisionControl);
+                // STOP closes new CONTROL admission. Queued notices can move
+                // now; an admitted local callback retains its original lease
+                // until endTurn. No root consumer may race that callback.
+                childControl.transferPublishedTo(rootSupervisionControl, activeTurns == 0);
                 // Detach pending observers under the actor monitor. Settling an
                 // OresFuture invokes runtime callbacks inline, so never settle
                 // one while holding lifecycleLock.

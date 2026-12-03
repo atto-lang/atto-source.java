@@ -201,6 +201,68 @@ final class ActorSupervisorControlAtomicTransferTest {
     }
 
     @Test
+    void queuedOnlyTransferRetainsActiveIdentityAndLaterHandoffIsAtomic() {
+        var source = new ActorSupervisorControlLane(3);
+        var root = new ActorSupervisorControlLane(3);
+        var active = ActorRuntime.ActorId.create();
+        var sibling = ActorRuntime.ActorId.create();
+        var later = ActorRuntime.ActorId.create();
+        for (var id : new ActorRuntime.ActorId[]{active, sibling, later}) {
+            source.reserve(id, 1);
+            root.reserve(id, 1);
+        }
+        var original = notice(active, 1, 41);
+        source.publish(original);
+        source.publish(notice(sibling, 1, 42));
+        var held = source.poll().orElseThrow();
+        source.transferPublishedTo(root, false);
+        assertEquals(1, source.snapshot().inFlight());
+        assertEquals(0, source.snapshot().pending());
+        assertEquals(1, root.snapshot().pending());
+        var queued = root.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(sibling, queued.notice().actor());
+        assertFalse(root.requiresReconciliation(queued));
+        root.ack(queued);
+        assertTrue(root.pollStrictMapped(d -> d).isEmpty());
+        assertThrows(IllegalStateException.class, () -> root.ack(held));
+        source.publish(notice(later, 1, 43));
+        source.transferPublishedTo(root, true);
+        assertEquals(0, source.snapshot().reserved());
+        assertThrows(IllegalStateException.class, () -> source.ack(held));
+        var recovery = root.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(original, recovery.notice());
+        var invocation = root.pendingEffect(recovery).orElseThrow();
+        assertEquals(ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN, invocation.kind());
+        assertThrows(IllegalStateException.class, () -> root.ack(recovery));
+        root.retry(recovery);
+        var next = root.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(later, next.notice().actor());
+        root.ack(next);
+        var again = root.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(invocation, root.pendingEffect(again).orElseThrow());
+        root.confirmApplied(again, invocation);
+        assertEquals(0, root.snapshot().reserved());
+    }
+
+    @Test
+    void normalCallbackDispositionRetiresReservedRootSlotWithoutDuplicate() {
+        var source = new ActorSupervisorControlLane(1);
+        var root = new ActorSupervisorControlLane(1);
+        var child = ActorRuntime.ActorId.create();
+        source.reserve(child, 1);
+        root.reserve(child, 1);
+        source.publish(notice(child, 1, 44));
+        var held = source.poll().orElseThrow();
+        source.transferPublishedTo(root, false);
+        assertTrue(root.poll().isEmpty());
+        source.ack(held);
+        root.retireGracefully(child, 1);
+        source.transferPublishedTo(root, true);
+        assertTrue(root.poll().isEmpty());
+        assertEquals(0, root.snapshot().reserved());
+    }
+
+    @Test
     void duplicateLaterNoticeCannotPartiallyPublishEarlierNotice() {
         var source = new ActorSupervisorControlLane(2);
         var root = new ActorSupervisorControlLane(2);

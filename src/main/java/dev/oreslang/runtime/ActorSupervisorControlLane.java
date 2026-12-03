@@ -294,24 +294,30 @@ final class ActorSupervisorControlLane {
      * validation and commit so root poll/ack cannot observe a partial batch.
      */
     void transferPublishedTo(ActorSupervisorControlLane root) {
+        transferPublishedTo(root, true);
+    }
+
+    // Caller holds actor lifecycle authority. False transfers queued notices
+    // only; true requires local callback exit or no active callback.
+    void transferPublishedTo(ActorSupervisorControlLane root, boolean includeInFlight) {
         Objects.requireNonNull(root, "root");
         if (root == this) {
             throw new IllegalArgumentException("cannot transfer CONTROL to its own lane");
         }
         synchronized (TRANSFER_COORDINATOR) {
             synchronized (this) {
-                transferLocked(root);
+                transferLocked(root, includeInFlight);
             }
         }
     }
 
-    private void transferLocked(ActorSupervisorControlLane root) {
+    private void transferLocked(ActorSupervisorControlLane root, boolean includeInFlight) {
         // Strict mode is the root recovery boundary, never a source of
         // transfers to a less strict ledger.
         if (strictMode) throw new IllegalStateException("strict root CONTROL cannot transfer");
-        if (inFlight == 0 && head == null) return;
+        if ((!includeInFlight || inFlight == 0) && head == null) return;
         synchronized (root) {
-            if (inFlight != 0) {
+            if (includeInFlight && inFlight != 0) {
                 for (Slot slot : slots.values()) {
                     if (slot.inFlight) {
                         validateTarget(root, slot);
@@ -323,7 +329,7 @@ final class ActorSupervisorControlLane {
                 validateTarget(root, slot);
             }
 
-            if (inFlight != 0) {
+            if (includeInFlight && inFlight != 0) {
                 for (var iterator = slots.values().iterator(); iterator.hasNext();) {
                     Slot slot = iterator.next();
                     if (slot.inFlight) {
