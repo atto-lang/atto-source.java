@@ -168,6 +168,9 @@ public final class CheckedI32PrimitiveCompiler {
                 if (locals.containsKey(shape.name())) throw deny("induction binding shadows local");
                 Range start=expression(shape.start(),locals,depth+1);
                 Range end=expression(shape.end(),locals,depth+1);
+                Range stride=expression(shape.stride(),locals,depth+1);
+                if (stride.lo!=1 || stride.hi!=1)
+                    throw CheckedI32UnitLoop.deny("stride must be exactly one");
                 if (start.lo!=start.hi || end.lo!=end.hi)
                     throw CheckedI32UnitLoop.deny("non-singleton endpoint");
                 CheckedI32UnitLoop.Plan plan=CheckedI32UnitLoop.plan(shape,start.lo,end.lo);
