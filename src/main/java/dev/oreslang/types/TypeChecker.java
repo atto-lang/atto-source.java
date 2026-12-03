@@ -159,7 +159,7 @@ public final class TypeChecker {
     private final IdentityHashMap<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans =
             new IdentityHashMap<>();
 
-    private final IdentityHashMap<Ast.TrapExpr, CheckedTrapPlansV2.Shape> checkedTrapPlans = new IdentityHashMap<>();
+    private final IdentityHashMap<Object, CheckedTrapPlansV2.Shape> checkedTrapPlans = new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -1664,8 +1664,8 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "*_blocking function '" + fn.name() + "' must declare suspends");
         if (fn.trapped()) {
-            if (fn.async()) {
-                throw new IllegalArgumentException("async trap callables are not enabled until the trap boundary spans every await");
+            if (fn.async() || fn.suspends()) {
+                throw new IllegalArgumentException("suspending trap callables are not enabled until the trap boundary spans every await");
             }
             if (fn.generator()) {
                 throw new IllegalArgumentException("trap generators are not enabled until the trap boundary spans generator suspension");
@@ -1767,6 +1767,12 @@ public final class TypeChecker {
         Type returns = fn.generator()
                 ? generatorYieldType(fn.async() || fn.suspends(), declaredReturn)
                 : declaredReturn;
+        if (fn.trapped()) {
+            if (!generics.isEmpty() || returns instanceof Borrow
+                    || (returns instanceof Named named && named.name().equals("Future")))
+                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: trapped declaration requires a closed owned return");
+            recordTrapShape(fn, returns);
+        }
         if (returns == Primitive.VOID && fn.generator()) {
             throw new IllegalArgumentException(
                     "generator '" + module + "." + fn.name() + "' must declare a non-void yielded element type");
@@ -4389,30 +4395,8 @@ public final class TypeChecker {
             if (inner instanceof Borrow)
                 throw new IllegalArgumentException(
                         "trap cannot wrap a borrowed value without a proven Result loan lifetime");
-            // The static shape, not the runtime carrier, determines the trap result.
-            // Restrict new Option admission to closed scalar/nested Option payloads
-            // until generic specialization and Result loan provenance are verified.
-            if (inner == Unknown.INSTANCE || inner instanceof Generic || containsUnknown(inner)) {
-                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: unresolved trap operand type");
-            }
-            CheckedTrapPlansV2.Shape shape = CheckedTrapPlansV2.Shape.WRAP_VALUE;
-            Type result = trapResultType(inner);
-            if (inner instanceof Named named && named.name().equals("Option")
-                    && named.arguments().size() == 1) {
-                Type payload = named.arguments().getFirst();
-                if (!closedTrapOptionPayload(payload)) {
-                    throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: Option payload needs verified lowering and ownership");
-                }
-                shape = CheckedTrapPlansV2.Shape.NORMALIZE_OPTION;
-                result = new Named("Result", List.of(payload, TRAP_ERROR));
-            } else if (inner instanceof Named named && named.name().equals("Result")
-                    && named.arguments().size() == 2) {
-                shape = CheckedTrapPlansV2.Shape.PRESERVE_RESULT;
-            }
-            CheckedTrapPlansV2.Shape previous = checkedTrapPlans.putIfAbsent(trapped, shape);
-            if (previous != null && previous != shape)
-                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: conflicting trap specialization");
-            return result;
+            recordTrapShape(trapped, inner);
+            return trapResultType(inner);
         }
         if (expr instanceof Ast.UnaryExpr unary) {
             Type operand = typeOf(unary.operand(), env, generics, self);
@@ -12718,7 +12702,29 @@ public final class TypeChecker {
                 && closedTrapOptionPayload(named.arguments().getFirst());
     }
 
+    private void recordTrapShape(Object node, Type inner) {
+        CheckedTrapPlansV2.Shape shape = checkedTrapShape(inner);
+        CheckedTrapPlansV2.Shape previous = checkedTrapPlans.putIfAbsent(node, shape);
+        if (previous != null && previous != shape)
+            throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: conflicting trap specialization");
+    }
+
+    private CheckedTrapPlansV2.Shape checkedTrapShape(Type inner) {
+        if (inner == Unknown.INSTANCE || inner instanceof Generic || containsUnknown(inner))
+            throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: unresolved trap operand type");
+        if (inner instanceof Named named && named.name().equals("Option") && named.arguments().size() == 1) {
+            if (!closedTrapOptionPayload(named.arguments().getFirst()))
+                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: Option payload needs verified lowering and ownership");
+            return CheckedTrapPlansV2.Shape.NORMALIZE_OPTION;
+        }
+        if (inner instanceof Named named && named.name().equals("Result") && named.arguments().size() == 2)
+            return CheckedTrapPlansV2.Shape.PRESERVE_RESULT;
+        return CheckedTrapPlansV2.Shape.WRAP_VALUE;
+    }
+
     private Type trapResultType(Type inner) {
+        if (checkedTrapShape(inner) == CheckedTrapPlansV2.Shape.NORMALIZE_OPTION)
+            return new Named("Result", List.of(((Named) inner).arguments().getFirst(), TRAP_ERROR));
         if (inner instanceof Named named && named.name().equals("Result")
                 && named.arguments().size() == 2) {
             Type error = named.arguments().get(1);
