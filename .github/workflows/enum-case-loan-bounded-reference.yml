@@ -1,0 +1,28 @@
+name: Bounded enum case loan reference
+on:
+  pull_request:
+    paths:
+      - 'formal/enum-case-loan-bounded-reference.mjs'
+      - '.github/workflows/enum-case-loan-bounded-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  finite-reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact model and source identity
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/enum-case-loan-bounded-reference.mjs)" = "bbc08db6f33bfc60e892669160c910f44e43771f"
+          node formal/enum-case-loan-bounded-reference.mjs
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
