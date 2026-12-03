@@ -119,88 +119,53 @@ public final class LinkedScalarGuestC {
         Function start=units.get(entry).functions.get(function);
         if (start==null || start.decl.visibility()!=Ast.Visibility.PUBLIC || start.decl.parameters().size()!=arity)
             throw deny("public int entry with exact arity required");
-        var bodies = new TreeMap<Integer,String>();
-        var edges = new HashMap<Integer,Set<Integer>>();
-        for (Unit unit : units.values()) {
-            for (Function f : unit.functions.values()) {
-                var out=new StringBuilder(signature(f)).append(" {\n");
-                var env=new HashMap<String,String>();
-                for (int i=0;i<f.decl.parameters().size();i++)
-                    { env.put(f.decl.parameters().get(i).name(),"p"+i); out.append("  (void)p").append(i).append(";\n"); }
-                var lower=new Lower(units,unit,env,out);
-                String result=lower.expr(((Ast.ReturnStmt)f.decl.body().getFirst()).value(),0);
-                out.append("  return ").append(result).append(";\n}\n");
-                bodies.put(f.id,out.toString());edges.put(f.id,lower.calls);
+        var bodies = new TreeMap<Integer,LinkedScalarMir.Body>();
+        for(Unit unit:units.values()) {
+            for(Function f:unit.functions.values()) {
+                var env=new HashMap<String,LinkedScalarMir.Value>();
+                for(int j=0;j<f.decl.parameters().size();j++)
+                    env.put(f.decl.parameters().get(j).name(),new LinkedScalarMir.Parameter(j));
+                var lower=new Lower(units,unit,env);
+                var result=lower.expr(((Ast.ReturnStmt)f.decl.body().getFirst()).value(),0);
+                bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,result));
             }
         }
-        // Acyclic calls give this v1 a finite stack bound; no recursive fallback.
-        for (int id : bodies.keySet()) acyclic(id,edges,new HashSet<>(),new HashSet<>());
-        var out=new StringBuilder("""
-                #include <stdint.h>
-                #include <inttypes.h>
-                #include <stdio.h>
-                #include <stdlib.h>
-                void atto_overflow(void) {
-                  fputs("ORES_I64_OVERFLOW\\n", stderr);
-                  exit(70);
-                }
-                """);
-        for (Unit unit:units.values()) for (Function f:unit.functions.values())
-            out.append(signature(f)).append(";\n");
-        bodies.values().forEach(out::append);
-        if (library) {
-            var args=new ArrayList<String>();
-            var values=new ArrayList<String>();
-            for(int i=0;i<arity;i++) { args.add("int64_t a"+i); values.add("a"+i); }
-            out.append("int64_t atto_guest(")
-                    .append(args.isEmpty()?"void":String.join(", ",args))
-                    .append(") { return atto_f").append(start.id).append("(")
-                    .append(String.join(", ",values)).append("); }\n");
-        } else {
-            out.append("int main(void) {\n  int64_t result = atto_f").append(start.id)
-                    .append("();\n  printf(\"%\" PRId64 \"\\n\", result);\n  return 0;\n}\n");
-        }
-        return out.toString();
+        return LinkedScalarMir.emitVerified(bodies,start.id,arity,library);
     }
 
-    private static String signature(Function f) {
-        var args=new ArrayList<String>();
-        for(int i=0;i<f.decl.parameters().size();i++)args.add("int64_t p"+i);
-        return "int64_t atto_f"+f.id+"("+(args.isEmpty()?"void":String.join(", ",args))+")";
-    }
-    private static void acyclic(int id,Map<Integer,Set<Integer>> edges,Set<Integer> active,Set<Integer> done) {
-        if(done.contains(id))return;
-        if(!active.add(id))throw deny("recursive calls");
-        for(int dep:edges.get(id))acyclic(dep,edges,active,done);
-        active.remove(id);done.add(id);
-    }
     private static final class Lower {
         final Map<String,Unit> units;
         final Unit unit;
-        final Map<String,String> env;
-        final StringBuilder out;
-        final Set<Integer> calls=new HashSet<>();
+        final Map<String,LinkedScalarMir.Value> env;
+        final List<LinkedScalarMir.Instruction> instructions=new ArrayList<>();
         int count;
-        Lower(Map<String,Unit> units,Unit unit,Map<String,String> env,StringBuilder out) {
-            this.units=units;this.unit=unit;this.env=env;this.out=out;
+        Lower(Map<String,Unit> units,Unit unit,Map<String,LinkedScalarMir.Value> env) {
+            this.units=units;this.unit=unit;this.env=env;
         }
-        String expr(Ast.Expr e,int depth) {
+        LinkedScalarMir.Value append(LinkedScalarMir.Instruction ins) {
+            var result=new LinkedScalarMir.Temporary(instructions.size());
+            instructions.add(ins);
+            return result;
+        }
+        LinkedScalarMir.Value expr(Ast.Expr e,int depth) {
             if(depth>32 || ++count>256)throw deny("expression budget");
-            if(e instanceof Ast.LiteralExpr l && l.value() instanceof Long n) {
-                if(n==Long.MIN_VALUE)return "INT64_MIN";
-                return n<0?"(-INT64_C("+(-n)+"))":"INT64_C("+n+")";
-            }
+            if(e instanceof Ast.LiteralExpr l && l.value() instanceof Long n)
+                return new LinkedScalarMir.Constant(n);
             if(e instanceof Ast.NameExpr n && env.containsKey(n.name()))return env.get(n.name());
             if(e instanceof Ast.BinaryExpr b) {
-                String op=switch(b.operator()) {
-                    case "+" -> "add";case "-" -> "sub";case "*" -> "mul";
+                LinkedScalarMir.Op op=switch(b.operator()) {
+                    case "+" -> LinkedScalarMir.Op.ADD;
+                    case "-" -> LinkedScalarMir.Op.SUB;
+                    case "*" -> LinkedScalarMir.Op.MUL;
                     default -> throw deny("unsupported binary operation");
                 };
-                String left=expr(b.left(),depth+1),right=expr(b.right(),depth+1);
-                return checked(op,left,right);
+                var left=expr(b.left(),depth+1);
+                var right=expr(b.right(),depth+1);
+                return append(new LinkedScalarMir.Arithmetic(op,left,right));
             }
             if(e instanceof Ast.UnaryExpr u && u.operator().equals("-"))
-                return checked("sub","INT64_C(0)",expr(u.operand(),depth+1));
+                return append(new LinkedScalarMir.Arithmetic(LinkedScalarMir.Op.SUB,
+                        new LinkedScalarMir.Constant(0),expr(u.operand(),depth+1)));
             if(e instanceof Ast.CallExpr call && call.origin()==Ast.CallOrigin.DIRECT
                     && !call.typeArgumentsPresent() && call.callee() instanceof Ast.NameExpr n
                     && !env.containsKey(n.name())) {
@@ -208,22 +173,11 @@ public final class LinkedScalarGuestC {
                 if(key==null)throw deny("unbound direct call");
                 Function f=units.get(key.unit).functions.get(key.name);
                 if(f.decl.parameters().size()!=call.arguments().size())throw deny("call arity");
-                var args=new ArrayList<String>();
+                var args=new ArrayList<LinkedScalarMir.Value>();
                 for(Ast.Expr arg:call.arguments())args.add(expr(arg,depth+1));
-                String tmp="t"+count++;
-                out.append("  int64_t ").append(tmp).append(" = atto_f").append(f.id)
-                        .append("(").append(String.join(", ",args)).append(");\n");
-                calls.add(f.id);return tmp;
+                return append(new LinkedScalarMir.Call(f.id,args));
             }
             throw deny("unsupported scalar expression");
-        }
-        String checked(String op,String left,String right) {
-            String tmp="t"+count++;
-            out.append("  int64_t ").append(tmp).append(";\n")
-                    .append("  if (__builtin_").append(op).append("_overflow(")
-                    .append(left).append(", ").append(right).append(", &").append(tmp)
-                    .append(")) atto_overflow();\n");
-            return tmp;
         }
     }
 }
