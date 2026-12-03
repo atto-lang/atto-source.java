@@ -17,12 +17,12 @@ final class DirectStaticPatternGuestTest {
                 pub fnc main(): void {
                     val int result = match<int> 7 over
                         ps[1] -> 42;
-                        _ -> 0;
+                        %s
                     end;
                     stdio.println(result);
                     return;
                 }
-                """;
+                """.formatted(defs.contains("is int") ? "" : "_ -> 0;");
             var typed=TypeChecker.check(Parser.parse(src));
             OwnershipChecker.check(typed);
             var out=new ByteArrayOutputStream();
