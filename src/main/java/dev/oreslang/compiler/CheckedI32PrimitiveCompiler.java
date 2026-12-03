@@ -3,6 +3,8 @@ package dev.oreslang.compiler;
 import dev.oreslang.ast.Ast;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -17,8 +19,12 @@ import java.util.Set;
 public final class CheckedI32PrimitiveCompiler {
     private CheckedI32PrimitiveCompiler() {}
     private record Signature(String name, int arity) {}
-    private final Map<Signature,Ast.FunctionDecl> functions = new HashMap<>();
-    private final Map<Signature,Range> summaries = new HashMap<>();
+    private record Context(Signature signature, List<Range> arguments) {
+        Context { arguments=List.copyOf(arguments); }
+    }
+    private static final int MAX_CONTEXTS=512;
+    private final Map<Signature,Ast.FunctionDecl> functions = new LinkedHashMap<>();
+    private final Map<Context,Range> summaries = new HashMap<>();
     private final Set<Signature> active = new HashSet<>();
 
     private record Range(long lo, long hi) {
@@ -55,23 +61,48 @@ public final class CheckedI32PrimitiveCompiler {
         return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output);
     }
 
-    private Range summary(Signature sig) {
-        Range cached=summaries.get(sig);
-        if (cached!=null) return cached;
+    private Ast.FunctionDecl function(Signature sig) {
         Ast.FunctionDecl fn=functions.get(sig);
         if (fn==null) throw deny("unknown static function: "+sig.name());
-        if (active.size()>=32 || !active.add(sig)) throw deny("recursive or deep call graph");
+        return fn;
+    }
+
+    private static Range domain(Ast.Param p) {
+        return p.type().name().equals("bool")?Range.BOOL:Range.FULL;
+    }
+
+    private Range summary(Signature sig) {
+        return summary(sig,function(sig).parameters().stream()
+                .map(CheckedI32PrimitiveCompiler::domain).toList());
+    }
+
+    private Range summary(Signature sig,List<Range> arguments) {
+        Ast.FunctionDecl fn=function(sig);
+        if (arguments.size()!=fn.parameters().size()) throw deny("argument arity mismatch");
+        if (active.contains(sig)) throw deny("recursive call graph");
+        Context context=new Context(sig,arguments);
+        Range cached=summaries.get(context);
+        if (cached!=null) return cached;
+        if (active.size()>=32) throw deny("deep call graph");
+        if (summaries.size()+active.size()>=MAX_CONTEXTS)
+            throw deny("interval context limit exceeded");
+        active.add(sig);
         try {
             Map<String,Range> locals=new HashMap<>();
-            for (Ast.Param p:fn.parameters()) {
-                if (locals.putIfAbsent(p.name(),p.type().name().equals("bool")?Range.BOOL:Range.FULL)!=null)
+            for (int i=0;i<arguments.size();i++) {
+                Ast.Param p=fn.parameters().get(i);
+                Range actual=arguments.get(i), allowed=domain(p);
+                // A conservative bool expression can have a wider abstract
+                // interval; intersect it with its checked declared domain.
+                long lo=Math.max(actual.lo,allowed.lo), hi=Math.min(actual.hi,allowed.hi);
+                if (lo>hi) throw deny("argument outside declared domain");
+                if (locals.putIfAbsent(p.name(),Range.checked(lo,hi))!=null)
                     throw deny("duplicate parameter");
             }
             Flow flow=statements(fn.body(),locals,0);
             Range result=flow.returns();
             if (result==null || flow.fallsThrough()) throw deny("missing return summary");
-            // Publish only after all syntactic returns have been checked.
-            summaries.put(sig,result);
+            summaries.put(context,result);
             return result;
         } finally {
             active.remove(sig);
@@ -271,11 +302,19 @@ public final class CheckedI32PrimitiveCompiler {
                     expression(c.whenFalse(),refine(c.condition(),locals,false),depth+1));
         }
         if (e instanceof Ast.CallExpr c && c.callee() instanceof Ast.NameExpr) {
-            for (Ast.Expr arg:c.arguments()) expression(arg,locals,depth+1);
             if (c.typeArgumentsPresent() || !c.typeArguments().isEmpty())
                 throw deny("generic call is not admitted");
             Ast.NameExpr name=(Ast.NameExpr)c.callee();
-            return summary(new Signature(name.name(),c.arguments().size()));
+            Signature sig=new Signature(name.name(),c.arguments().size());
+            List<Range> arguments=new ArrayList<>();
+            for (Ast.Expr arg:c.arguments()) arguments.add(expression(arg,locals,depth+1));
+            // Always retain the full-domain admission requirement. A narrow
+            // call cannot authorize a function unsafe at another invocation.
+            Range full=summary(sig);
+            Range narrow=summary(sig,arguments);
+            long lo=Math.max(full.lo,narrow.lo), hi=Math.min(full.hi,narrow.hi);
+            if (lo>hi) throw deny("inconsistent call summary");
+            return Range.checked(lo,hi);
         }
         throw deny("unverified expression: "+e.getClass().getSimpleName());
     }
