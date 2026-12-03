@@ -19,6 +19,7 @@ public final class Parser {
     }
 
     private final List<Token> tokens;
+    private final List<Ast.SourceTextSpan> sourceSpans;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private int current;
     private boolean suppressRefinementOperators;
@@ -42,8 +43,14 @@ public final class Parser {
     private final java.util.IdentityHashMap<Ast.InterfaceDecl, Token.Type> interfaceKinds =
             new java.util.IdentityHashMap<>();
 
-    public Parser(List<Token> tokens) {
+    public Parser(List<Token> tokens) { this(tokens, List.of()); }
+
+    private Parser(List<Token> tokens, List<Ast.SourceTextSpan> sourceSpans) {
         this.tokens = List.copyOf(tokens);
+        this.sourceSpans = List.copyOf(sourceSpans);
+        if (!this.sourceSpans.isEmpty() && this.sourceSpans.size() != this.tokens.size() - 1) {
+            throw new IllegalArgumentException("lexer source span alignment mismatch");
+        }
         // A public parser must not trust an externally supplied Token stream to
         // have come from Lexer. In particular, a synthesized IDENT("unsafe")
         // must not bypass the same G0 admission gate as ordinary source text.
@@ -57,8 +64,24 @@ public final class Parser {
         }
     }
 
+    private static Parser sourceParser(String source) {
+        Lexer lexer = new Lexer(source, true);
+        List<Token> scanned = lexer.scan();
+        return new Parser(scanned, lexer.sourceSpans());
+    }
+
+    private Ast.SourceTextSpan span(int first, int last) {
+        if (sourceSpans.isEmpty()) return null;
+        if (first < 0 || last < first || last >= sourceSpans.size()) {
+            throw new IllegalArgumentException("invalid macro source span token range");
+        }
+        Ast.SourceTextSpan begin = sourceSpans.get(first);
+        Ast.SourceTextSpan end = sourceSpans.get(last);
+        return new Ast.SourceTextSpan(begin.startOffset(), end.endOffset(), begin.line(), begin.column());
+    }
+
     public static Ast.Program parse(String source) {
-        return new Parser(new Lexer(source).scan()).parseProgram();
+        return sourceParser(source).parseProgram();
     }
 
     /**
@@ -68,8 +91,8 @@ public final class Parser {
      * which would otherwise be reparsed outside the selected source profile.
      */
     public static Ast.Program parseStrictAtto(String source) {
-        List<Token> scanned = new Lexer(source).scan();
-        for (Token token : scanned) {
+        Parser parser = sourceParser(source);
+        for (Token token : parser.tokens) {
             if (token.type() == EQUAL_EQUAL || token.type() == BANG_EQUAL) {
                 throw new IllegalArgumentException("ATTO_STRICT_INVALID_EQUALITY_TOKEN at "
                         + token.line() + ":" + token.column() + ": use eq / neq / !eq");
@@ -80,7 +103,7 @@ public final class Parser {
                         + ": template interpolation requires profile-preserving typed lowering");
             }
         }
-        return new Parser(scanned).parseProgram();
+        return parser.parseProgram();
     }
 
 
@@ -104,7 +127,7 @@ public final class Parser {
     }
 
     public static ParseResult parseWithWarnings(String source) {
-        Parser parser = new Parser(new Lexer(source).scan());
+        Parser parser = sourceParser(source);
         Ast.Program program = parser.parseProgram();
         return new ParseResult(program, parser.warnings);
     }
@@ -1080,7 +1103,9 @@ public final class Parser {
     private Ast.MacroArgument parseMacroSyntaxArgument() {
         if (isContextualIdentifier("expr")) {
             advance();
-            return new Ast.MacroSyntaxExprArgument(parseExpression());
+            int first = current;
+            Ast.Expr expression = parseExpression();
+            return new Ast.MacroSyntaxExprArgument(expression, span(first, current - 1));
         }
         if (match(TYPE)) {
             return new Ast.MacroSyntaxTypeArgument(parseTypeRef());
@@ -6068,6 +6093,7 @@ public final class Parser {
         // Canonical typed macro expansion is 'expand! namespace.name(args)'.
         // Parse it directly as a compiler-only AST node, never a runtime call.
         if (isExpandBangHead()) {
+            int invocationStart = current;
             Token site = advance(); // contextual expand
             consume(BANG, "expected '!' immediately after expand");
             Token first = consume(IDENT, "expected macro name after expand!");
@@ -6080,7 +6106,7 @@ public final class Parser {
             List<Ast.MacroArgument> arguments = parseMacroInvocationArguments();
             consume(RPAREN, "expected ')' after expand! macro arguments");
             return new Ast.MacroInvocationExpr(name.toString(), arguments,
-                    new Ast.SourceSite(site.line(), site.column()));
+                    new Ast.SourceSite(site.line(), site.column()), span(invocationStart, current - 1));
         }
         if (match(MATCH)) return parseValueMatch();
         if (match(INT)) return new Ast.LiteralExpr(parseSignedI64(previous()));
