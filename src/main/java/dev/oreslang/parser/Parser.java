@@ -6294,9 +6294,6 @@ public final class Parser {
                             + "or use 'do select' with block arms");
                 }
                 List<Ast.Stmt> body = parseBlock();
-                if (canonicalAttoSource && explicitDo && mode == Ast.WaitMode.BLOCKING) {
-                    body = normalizeTerminalVoidDispatchArm(body, "do select");
-                }
                 arms.add(new Ast.SelectArm(
                         operation,
                         channel,
@@ -6324,9 +6321,6 @@ public final class Parser {
                     throw error(peek(), "select default arm requires a braced body '{ ... }'");
                 }
                 List<Ast.Stmt> body = parseBlock();
-                if (canonicalAttoSource && explicitDo && mode == Ast.WaitMode.BLOCKING) {
-                    body = normalizeTerminalVoidDispatchArm(body, "do select");
-                }
                 arms.add(new Ast.SelectArm(
                         Ast.ChannelOperation.DEFAULT,
                         null,
@@ -7798,7 +7792,6 @@ public final class Parser {
                 throw error(peek(), "match arms in 'over ... end' use '->'");
             }
             List<Ast.Stmt> body = parseBlock();
-            if (canonicalAttoSource && procedural) body = normalizeTerminalVoidDispatchArm(body, "do match");
             arms.add(new Ast.MatchArm(pattern, guard, body));
         }
         if (braced) consume(RBRACE, "expected '}' to close braced match");
@@ -8030,26 +8023,6 @@ public final class Parser {
         }
         return new Ast.MatchExpr(subject, valueArms, declaredResult,
                 canonicalFirst || legacyFirst);
-    }
-
-    /**
-     * Lower the verified subset directly to the existing lexical match block.
-     * A terminal void exit is identical to falling through after cleanup.
-     * Earlier/nested exits need a dedicated ownership CFG join and are rejected,
-     * never silently interpreted as enclosing callable returns.
-     */
-    private List<Ast.Stmt> normalizeTerminalVoidDispatchArm(List<Ast.Stmt> body, String construct) {
-        List<Ast.Stmt> prefix = body;
-        if (!body.isEmpty() && body.getLast() instanceof Ast.ReturnStmt returned) {
-            if (returned.value() != null) {
-                throw error(previous(), construct + " arm must return void");
-            }
-            prefix = body.subList(0, body.size() - 1);
-        }
-        if (valueArmPrefixContainsReturn(prefix)) {
-            throw error(previous(), construct + " early or nested arm return requires ownership CFG lowering");
-        }
-        return List.copyOf(prefix);
     }
 
     /**
