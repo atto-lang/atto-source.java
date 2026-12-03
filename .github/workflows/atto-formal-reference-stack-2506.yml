@@ -1,0 +1,69 @@
+name: Atto portable formal reference stack 2506
+on:
+  pull_request:
+    paths:
+      - 'formal/StrictImportTransactionReference.mjs'
+      - 'formal/GenericChannelMultiSlotReference.mjs'
+      - 'formal/LexicalDispatchFamilyReference.mjs'
+      - 'ci/formal/actor-allocation-budget-model.mjs'
+      - 'formal/ImportCacheConcurrentPublicationReference.mjs'
+      - 'formal/JointBudgetMachineWidth.smt2'
+      - 'formal/SequenceIndexFrameReference.smt2'
+      - '.github/workflows/atto-formal-reference-stack-2506.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head identity and bounded references
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          node --version
+          test "$(git hash-object 'formal/StrictImportTransactionReference.mjs')" = '8018441a8ed1ba2fc2de3b3ae685317f0a88c74e'
+          test "$(git hash-object 'formal/GenericChannelMultiSlotReference.mjs')" = 'e5cd4d04798f7b87cb975862c17423846486f461'
+          test "$(git hash-object 'formal/LexicalDispatchFamilyReference.mjs')" = '376dea18e62d53b171c2c51e2f154e6e7aa5456d'
+          test "$(git hash-object 'ci/formal/actor-allocation-budget-model.mjs')" = '25d27297a377d4e022bf37013cf39fcb8a3471b2'
+          test "$(git hash-object 'formal/ImportCacheConcurrentPublicationReference.mjs')" = '67626bb9fab240e1b609b2c8b18375895ce5e86a'
+          test "$(git hash-object 'formal/JointBudgetMachineWidth.smt2')" = 'a6fa71de10b7b63d123e09bd83e8192af308d2c8'
+          test "$(git hash-object 'formal/SequenceIndexFrameReference.smt2')" = '78d63c196e3b9dbd0a13689519087fc1adc529b5'
+          actual="$(timeout 60s node 'formal/StrictImportTransactionReference.mjs')"
+          printf '%s\n' "$actual"
+          test "$actual" = 'STRICT_IMPORT_TRANSACTION_REFERENCE_PASS {"states":17,"requests":96,"transitions":1632,"rejected":1360,"exactReuse":16,"helperOnly":16,"twoStepHistories":156672,"mutants":{"ignoreResolution":272,"ignoreLexical":272,"ignoreContract":136,"partialPublish":1312,"ignoreHelperBody":64,"ignoreDependencyABI":16}}'
+          actual="$(timeout 60s node 'formal/GenericChannelMultiSlotReference.mjs')"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"cases":117025,"accepted":29713,"rejected":87312,"reverseChecks":117025,"mutants":{"ignoreLast":12144,"ignoreFirst":12144,"mergeSlots":23580,"resetUnknown":1032,"ignoreExplicit":34428}}'
+          actual="$(timeout 60s node 'formal/LexicalDispatchFamilyReference.mjs')"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"cases":288,"mutants":{"arityFallback":8,"dynamicHijack":8,"nonInstanceSelf":16,"ignoreLocal":192,"ignoreReserved":48}}'
+          actual="$(timeout 60s node 'ci/formal/actor-allocation-budget-model.mjs')"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"states":181,"transitions":2172,"rejected":1136,"retirements":292,"negativeControls":4}'
+          actual="$(timeout 60s node 'formal/ImportCacheConcurrentPublicationReference.mjs')"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"histories":480,"events":1424,"commits":336,"stale":80,"invalid":416,"reads":304,"mutants":{"ignoreEpoch":96,"splitPublish":368,"rejectPublishes":296,"skipEpoch":736}}'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/atto-expected-smt"
+          timeout 60s z3 -smt2 'formal/JointBudgetMachineWidth.smt2' > "$RUNNER_TEMP/atto-actual-smt"
+          diff -u "$RUNNER_TEMP/atto-expected-smt" "$RUNNER_TEMP/atto-actual-smt"
+          cat "$RUNNER_TEMP/atto-actual-smt"
+          timeout 60s z3 -smt2 'formal/SequenceIndexFrameReference.smt2' > "$RUNNER_TEMP/atto-actual-smt"
+          diff -u "$RUNNER_TEMP/atto-expected-smt" "$RUNNER_TEMP/atto-actual-smt"
+          cat "$RUNNER_TEMP/atto-actual-smt"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'ATTO_PORTABLE_REFERENCE_STACK_PASS implementation_refinement=false compiler_guest=false'
