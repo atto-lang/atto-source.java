@@ -36,7 +36,21 @@ public final class VerifyExceptionalSidecar {
         reject(() -> ExceptionalSiteSidecarV1.digest("x" + (char)0xd800));
         reject(() -> ExceptionalSiteSidecarV1.digest("x".repeat(262145)));
         require(ExceptionalSiteSidecarV1.encode("p.atto", hash, Profile.STRICT, List.of()).endsWith("Z\t0\t0\n"));
+        for (Kind gap : List.of(Kind.CALL_GAP, Kind.TRAP_GAP, Kind.RECOVER_GAP,
+                Kind.AWAIT_GAP, Kind.TASK_GAP, Kind.DEFER_GAP)) {
+            var gapNodes = List.of(new Node(-1, Kind.ROOT), new Node(0, gap));
+            require(ExceptionalSiteSidecarV1.encode("p.atto", hash, Profile.STRICT,
+                    List.of(new Function(0, 0, 0, "f", gapNodes))).contains("N\t0\t" + gap.name() + "\n"));
+            require(dev.oreslang.compiler.ExceptionalSiteSkeletonV1.project(gapNodes).origins().isEmpty());
+            reject(() -> ExceptionalSiteSidecarV1.encode("p.atto", hash, Profile.STRICT, List.of(
+                    new Function(0, 0, 0, "f", List.of(new Node(-1, Kind.ROOT), new Node(0, gap), new Node(1, Kind.THROW))))));
+        }
+        var wide = new java.util.ArrayList<Node>();
+        wide.add(new Node(-1, Kind.ROOT));
+        wide.addAll(java.util.Collections.nCopies(2048, new Node(0, Kind.GAP)));
+        reject(() -> ExceptionalSiteSidecarV1.encode("p.atto", hash, Profile.STRICT,
+                List.of(new Function(0, 0, 0, "f", wide), new Function(0, 1, 0, "g", wide))));
         if (args.length == 1 && args[0].equals("--fixture")) System.out.print(wire);
-        else { require(args.length == 0); System.out.println("PASS 29 sidecar controls (partial wire only)"); }
+        else { require(args.length == 0); System.out.println("PASS 48 sidecar controls (partial wire only)"); }
     }
 }
