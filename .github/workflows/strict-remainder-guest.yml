@@ -29,7 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 0b83c926aeaeb31b86f20e7abc0e120662a30a2c
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 54be10b91c813a849582d03ef3fd8ff6caa56913
           test "$(git hash-object src/test/java/dev/oreslang/AttoEqualityGuestParityTest.java)" = 2dbcb7b15b7555eb3bd98c1b8257c63af0747a86
           test "$(git hash-object src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java)" = 78dd287d195d789ada397701b1de48e4a310bdf9
           mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=AttoEqualityGuestParityTest,StrictAttoEqualityAdmissionTest,StrictIntegerArithmeticTest,AttoCheckedI64ProfileTest test

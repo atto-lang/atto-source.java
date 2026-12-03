@@ -47,6 +47,7 @@ jobs:
           expected='PACKAGE_SCOPE_V3_PORTABLE_REFERENCE_PASS {"rows":76,"permutationChecks":456,"equal":256,"distinct":4368,"pinnedRows":24,"pinnedPairs":144,"mutants":{"dropPackage":278,"dropKind":42,"dropKey":428}}'
           test "$actual" = "$expected"
           printf '%s\n' "$actual"
+          test "$(git hash-object formal/NearestManifestReference.mjs)" = f21969424e8fa0c766846040a4b7cc503e093d99
           nearest="$(node formal/NearestManifestReference.mjs)"
           test "$nearest" = 'NEAREST_MANIFEST_REFERENCE_PASS {"orders":326,"units":341,"checks":111166,"naivePrefixWitnesses":4165,"firstMatchWitnesses":19622}'
           printf '%s\n' "$nearest"
