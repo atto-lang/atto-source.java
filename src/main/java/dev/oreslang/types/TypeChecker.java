@@ -4658,7 +4658,8 @@ public final class TypeChecker {
                     && call.callee() instanceof Ast.MemberExpr status
                     && (status.member().equals("is_ok") || status.member().equals("is_err"))
                     && status.receiver() instanceof Ast.TrapExpr trap
-                    && trap.expression() instanceof Ast.NameExpr name) {
+                    && trap.expression() instanceof Ast.NameExpr name
+                    && plainLocalTrapStatusInitializer(currentFunction, call, name.name())) {
                 Env.Binding binding = env.lookup(name.name());
                 if (binding != null && binding.kind() != Ast.BindingKind.LET
                         && binding.type().equals(new Named("Option", List.of(Primitive.INT)))) {
@@ -12727,6 +12728,25 @@ public final class TypeChecker {
         return type instanceof Named named && named.name().equals("Option")
                 && named.arguments().size() == 1
                 && closedTrapOptionPayload(named.arguments().getFirst());
+    }
+
+    // First projection slice: a direct initializer of a plain synchronous
+    // function, reading an earlier immutable local. Exclude nested control,
+    // defer/try, closures, parameters and module bindings from this fast path.
+    private static boolean plainLocalTrapStatusInitializer(
+            Ast.FunctionDecl function, Ast.CallExpr call, String name) {
+        boolean priorLocal = false;
+        boolean admitted = false;
+        for (Ast.Stmt stmt : function.body()) {
+            if (stmt instanceof Ast.BindingStmt binding) {
+                if (binding.initializer() == call) admitted = priorLocal;
+                if (binding.name().equals(name))
+                    priorLocal = binding.kind() != Ast.BindingKind.LET && !binding.mutableReferent();
+            } else if (!(stmt instanceof Ast.ReturnStmt || stmt instanceof Ast.ExprStmt)) {
+                return false;
+            }
+        }
+        return admitted;
     }
 
     private void recordTrapShape(Object node, Type inner) {
