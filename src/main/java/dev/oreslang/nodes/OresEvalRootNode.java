@@ -11123,6 +11123,7 @@ public final class OresEvalRootNode extends RootNode {
                 return switch (name) {
                     case "print", "print_blocking" -> (Invokable) stdio::print;
                     case "println", "println_blocking" -> (Invokable) stdio::println;
+                    case "log" -> (Invokable) stdio::log;
                     case "println_async" -> (Invokable) stdio::printlnAsync;
                     case "flush_async_logs" -> (Invokable) args -> {
                         context.requireCapability(IsolatePolicy.Capability.STDOUT, "stdio.flush_async_logs");
@@ -16191,27 +16192,36 @@ public final class OresEvalRootNode extends RootNode {
 
     private record StdioFacade(OresContext context) {
         private Object print(List<Object> args) {
-            return emitConsole(context, args, "stdio.print", false);
+            return emitConsole(context, args, "stdio.print", false, false);
         }
         private Object println(List<Object> args) {
-            return emitConsole(context, args, "stdio.println", true);
+            return emitConsole(context, args, "stdio.println", true, false);
+        }
+        private Object log(List<Object> args) {
+            return emitConsole(context, args, "stdio.log", true, true);
         }
         private Object printlnAsync(List<Object> args) {
             return emitStdoutAsync(context, args, "stdio.println_async");
         }
     }
-    private static Object emitConsole(OresContext context, List<Object> args, String operation, boolean newline) {
+    private static Object emitConsole(OresContext context, List<Object> args, String operation,
+                                      boolean newline, boolean spaced) {
         context.requireCapability(IsolatePolicy.Capability.STDOUT, operation);
-        if (args.isEmpty() || args.size() > 32)
-            throw new IllegalArgumentException(operation + " requires 1 to 32 values");
-        // The evaluator has already evaluated every argument in source order.
-        // Render the complete record before publishing one output operation.
+        if (args.size() > 32)
+            throw new IllegalArgumentException(operation + " requires 0 to 32 values");
+        // Evaluate on the owner turn; publish one complete record, including LF.
+        // This compatibility path retains existing synchronous sink behavior.
+        if (args.isEmpty() && !newline) return null;
         StringBuilder text = new StringBuilder();
-        for (Object argument : args) text.append(CycleSafeDisplay.render(argument));
+        for (int i = 0; i < args.size(); i++) {
+            if (spaced && i != 0) text.append(' ');
+            text.append(CycleSafeDisplay.render(args.get(i)));
+        }
+        if (newline) text.append('\n');
         long started = dev.oreslang.runtime.CorePerf.start();
         try {
-            if (newline) context.output().println(text);
-            else { context.output().print(text); context.output().flush(); }
+            context.output().print(text.toString());
+            context.output().flush();
         } finally {
             dev.oreslang.runtime.CorePerf.end(dev.oreslang.runtime.CorePerf.STDIO_WRITE, started);
         }
