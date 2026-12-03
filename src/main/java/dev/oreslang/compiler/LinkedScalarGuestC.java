@@ -31,6 +31,33 @@ public final class LinkedScalarGuestC {
 
     /** Returns complete C only after every source unit and function is admitted. */
     public static String emit(Map<String,String> sources, String entry) {
+        return emit(sources, entry, "main", 0, false, false);
+    }
+
+    /**
+     * Export a public closed int function as atto_guest(int64_t ...).
+     * The caller owns input decoding and output. No C main, Java runtime,
+     * parser, or interpreter is needed at guest execution time.
+     */
+    public static String emitFunction(Map<String,String> sources, String entry,
+                                      String function, int arity) {
+        if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
+        return emit(sources, entry, function, arity, true, false);
+    }
+
+    /**
+     * Experimental opt-in call-free single-function source-to-block C ABI.
+     * Returns a status and writes the result through the caller-owned output.
+     * The existing linked emitter remains the default, with no fallback.
+     */
+    public static String emitStackFunction(Map<String,String> sources, String entry,
+                                           String function, int arity) {
+        if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
+        return emit(sources, entry, function, arity, true, true);
+    }
+
+    private static String emit(Map<String,String> sources, String entry,
+                               String function, int arity, boolean library, boolean stack) {
         if (sources == null || sources.isEmpty() || sources.size() > 32 || entry == null)
             throw deny("bounded source inventory required");
         var input = new TreeMap<String,String>();
@@ -64,8 +91,8 @@ public final class LinkedScalarGuestC {
                         || f.nonLexical() || f.trapped() || !f.annotations().isEmpty()
                         || !f.genericParameters().isEmpty() || !f.genericSpecs().isEmpty()
                         || !f.effects().isEmpty() || !integer(f.returnType())
-                        || f.parameters().size()>8 || f.body().size()!=1
-                        || !(f.body().getFirst() instanceof Ast.ReturnStmt ret) || ret.value()==null)
+                        || f.parameters().size()>8 || f.body().isEmpty() || f.body().size()>65
+                        || !(f.body().getLast() instanceof Ast.ReturnStmt || f.body().getLast() instanceof Ast.IfStmt))
                     throw deny("unsupported function shape");
                 var parameters = new HashSet<String>();
                 for (var p : f.parameters()) {
@@ -100,81 +127,106 @@ public final class LinkedScalarGuestC {
             if (!targets.equals(checked.units().get(e.getKey()).dependencies()))
                 throw deny("resolved dependency mismatch");
         }
-        Function start=units.get(entry).functions.get("main");
-        if (start==null || start.decl.visibility()!=Ast.Visibility.PUBLIC || !start.decl.parameters().isEmpty())
-            throw deny("public zero-argument int main required");
-        var bodies = new TreeMap<Integer,String>();
-        var edges = new HashMap<Integer,Set<Integer>>();
-        for (Unit unit : units.values()) {
-            for (Function f : unit.functions.values()) {
-                var out=new StringBuilder(signature(f)).append(" {\n");
-                var env=new HashMap<String,String>();
-                for (int i=0;i<f.decl.parameters().size();i++)
-                    { env.put(f.decl.parameters().get(i).name(),"p"+i); out.append("  (void)p").append(i).append(";\n"); }
-                var lower=new Lower(units,unit,env,out);
-                String result=lower.expr(((Ast.ReturnStmt)f.decl.body().getFirst()).value(),0);
-                out.append("  return ").append(result).append(";\n}\n");
-                bodies.put(f.id,out.toString());edges.put(f.id,lower.calls);
+        Function start=units.get(entry).functions.get(function);
+        if (start==null || start.decl.visibility()!=Ast.Visibility.PUBLIC || start.decl.parameters().size()!=arity)
+            throw deny("public int entry with exact arity required");
+        var bodies = new TreeMap<Integer,LinkedScalarMir.Body>();
+        for(Unit unit:units.values()) {
+            for(Function f:unit.functions.values()) {
+                var env=new HashMap<String,LinkedScalarMir.Value>();
+                for(int j=0;j<f.decl.parameters().size();j++)
+                    env.put(f.decl.parameters().get(j).name(),new LinkedScalarMir.Parameter(j));
+                var lower=new Lower(units,unit,env);
+                // Locals are immutable SSA aliases, not new mutable storage.
+                // Lower each initializer in source order even if its binding is unused:
+                // checked arithmetic and calls can trap.
+                var statements=f.decl.body();
+                for(int j=0;j<statements.size()-1;j++) {
+                    if(!(statements.get(j) instanceof Ast.BindingStmt b)
+                            || b.kind()!=Ast.BindingKind.CONST || b.mutableReferent()
+                            || b.inferredTypeName()!=null || !integer(b.declaredType())
+                            || b.initializer()==null || env.containsKey(b.name())
+                            || unit.names.containsKey(b.name()))
+                        throw deny("explicit immutable int local without shadowing required");
+                    var value=lower.expr(b.initializer(),0);
+                    env.put(b.name(),value);
+                }
+                Ast.Stmt terminal=statements.getLast();
+                if(terminal instanceof Ast.ReturnStmt ret && ret.value()!=null) {
+                    var result=lower.expr(ret.value(),0);
+                    bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,result));
+                } else if(terminal instanceof Ast.IfStmt conditional && conditional.branches().size()==1) {
+                    var arm=conditional.branches().getFirst();
+                    if(!(arm.condition() instanceof Ast.BinaryExpr test))throw deny("signed comparison required");
+                    var compare=switch(test.operator()) {
+                        case "eq" -> LinkedScalarMir.Compare.EQ;
+                        case "neq" -> LinkedScalarMir.Compare.NE;
+                        case "<" -> LinkedScalarMir.Compare.LT;
+                        case "<=" -> LinkedScalarMir.Compare.LE;
+                        case ">" -> LinkedScalarMir.Compare.GT;
+                        case ">=" -> LinkedScalarMir.Compare.GE;
+                        default -> throw deny("unsupported branch comparison");
+                    };
+                    var left=lower.expr(test.left(),0);
+                    var right=lower.expr(test.right(),0);
+                    var yes=lower.arm(arm.body());
+                    var no=lower.arm(conditional.elseBody());
+                    bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,null,
+                            new LinkedScalarMir.Branch(compare,left,right,yes,no)));
+                } else throw deny("terminal return or two-way returning branch required");
             }
         }
-        // Acyclic calls give this v1 a finite stack bound; no recursive fallback.
-        for (int id : bodies.keySet()) acyclic(id,edges,new HashSet<>(),new HashSet<>());
-        var out=new StringBuilder("""
-                #include <stdint.h>
-                #include <inttypes.h>
-                #include <stdio.h>
-                #include <stdlib.h>
-                void atto_overflow(void) {
-                  fputs("ORES_I64_OVERFLOW\\n", stderr);
-                  exit(70);
-                }
-                """);
-        for (Unit unit:units.values()) for (Function f:unit.functions.values())
-            out.append(signature(f)).append(";\n");
-        bodies.values().forEach(out::append);
-        out.append("int main(void) {\n  int64_t result = atto_f").append(start.id)
-                .append("();\n  printf(\"%\" PRId64 \"\\n\", result);\n  return 0;\n}\n");
-        return out.toString();
+        if (stack) {
+            LinkedScalarMir.verify(bodies,start.id,arity);
+            if (bodies.size()!=1) throw deny("stack profile requires a single function");
+            return ScalarBlockSourceBridge.emit(bodies.get(start.id));
+        }
+        return LinkedScalarMir.emitVerified(bodies,start.id,arity,library);
     }
 
-    private static String signature(Function f) {
-        var args=new ArrayList<String>();
-        for(int i=0;i<f.decl.parameters().size();i++)args.add("int64_t p"+i);
-        return "int64_t atto_f"+f.id+"("+(args.isEmpty()?"void":String.join(", ",args))+")";
-    }
-    private static void acyclic(int id,Map<Integer,Set<Integer>> edges,Set<Integer> active,Set<Integer> done) {
-        if(done.contains(id))return;
-        if(!active.add(id))throw deny("recursive calls");
-        for(int dep:edges.get(id))acyclic(dep,edges,active,done);
-        active.remove(id);done.add(id);
-    }
     private static final class Lower {
         final Map<String,Unit> units;
         final Unit unit;
-        final Map<String,String> env;
-        final StringBuilder out;
-        final Set<Integer> calls=new HashSet<>();
+        final Map<String,LinkedScalarMir.Value> env;
+        final List<LinkedScalarMir.Instruction> instructions=new ArrayList<>();
         int count;
-        Lower(Map<String,Unit> units,Unit unit,Map<String,String> env,StringBuilder out) {
-            this.units=units;this.unit=unit;this.env=env;this.out=out;
+        Lower(Map<String,Unit> units,Unit unit,Map<String,LinkedScalarMir.Value> env) {
+            this.units=units;this.unit=unit;this.env=env;
         }
-        String expr(Ast.Expr e,int depth) {
+        LinkedScalarMir.Region arm(List<Ast.Stmt> statements) {
+            if(statements.size()!=1 || !(statements.getFirst() instanceof Ast.ReturnStmt ret) || ret.value()==null)
+                throw deny("each terminal branch arm must contain exactly one return");
+            var arm=new Lower(units,unit,new HashMap<>(env));
+            arm.instructions.addAll(instructions);
+            arm.count=count;
+            var result=arm.expr(ret.value(),0);
+            int prefix=instructions.size();
+            return new LinkedScalarMir.Region(arm.instructions.subList(prefix,arm.instructions.size()),result);
+        }
+        LinkedScalarMir.Value append(LinkedScalarMir.Instruction ins) {
+            var result=new LinkedScalarMir.Temporary(instructions.size());
+            instructions.add(ins);
+            return result;
+        }
+        LinkedScalarMir.Value expr(Ast.Expr e,int depth) {
             if(depth>32 || ++count>256)throw deny("expression budget");
-            if(e instanceof Ast.LiteralExpr l && l.value() instanceof Long n) {
-                if(n==Long.MIN_VALUE)return "INT64_MIN";
-                return n<0?"(-INT64_C("+(-n)+"))":"INT64_C("+n+")";
-            }
+            if(e instanceof Ast.LiteralExpr l && l.value() instanceof Long n)
+                return new LinkedScalarMir.Constant(n);
             if(e instanceof Ast.NameExpr n && env.containsKey(n.name()))return env.get(n.name());
             if(e instanceof Ast.BinaryExpr b) {
-                String op=switch(b.operator()) {
-                    case "+" -> "add";case "-" -> "sub";case "*" -> "mul";
+                LinkedScalarMir.Op op=switch(b.operator()) {
+                    case "+" -> LinkedScalarMir.Op.ADD;
+                    case "-" -> LinkedScalarMir.Op.SUB;
+                    case "*" -> LinkedScalarMir.Op.MUL;
                     default -> throw deny("unsupported binary operation");
                 };
-                String left=expr(b.left(),depth+1),right=expr(b.right(),depth+1);
-                return checked(op,left,right);
+                var left=expr(b.left(),depth+1);
+                var right=expr(b.right(),depth+1);
+                return append(new LinkedScalarMir.Arithmetic(op,left,right));
             }
             if(e instanceof Ast.UnaryExpr u && u.operator().equals("-"))
-                return checked("sub","INT64_C(0)",expr(u.operand(),depth+1));
+                return append(new LinkedScalarMir.Arithmetic(LinkedScalarMir.Op.SUB,
+                        new LinkedScalarMir.Constant(0),expr(u.operand(),depth+1)));
             if(e instanceof Ast.CallExpr call && call.origin()==Ast.CallOrigin.DIRECT
                     && !call.typeArgumentsPresent() && call.callee() instanceof Ast.NameExpr n
                     && !env.containsKey(n.name())) {
@@ -182,22 +234,11 @@ public final class LinkedScalarGuestC {
                 if(key==null)throw deny("unbound direct call");
                 Function f=units.get(key.unit).functions.get(key.name);
                 if(f.decl.parameters().size()!=call.arguments().size())throw deny("call arity");
-                var args=new ArrayList<String>();
+                var args=new ArrayList<LinkedScalarMir.Value>();
                 for(Ast.Expr arg:call.arguments())args.add(expr(arg,depth+1));
-                String tmp="t"+count++;
-                out.append("  int64_t ").append(tmp).append(" = atto_f").append(f.id)
-                        .append("(").append(String.join(", ",args)).append(");\n");
-                calls.add(f.id);return tmp;
+                return append(new LinkedScalarMir.Call(f.id,args));
             }
             throw deny("unsupported scalar expression");
-        }
-        String checked(String op,String left,String right) {
-            String tmp="t"+count++;
-            out.append("  int64_t ").append(tmp).append(";\n")
-                    .append("  if (__builtin_").append(op).append("_overflow(")
-                    .append(left).append(", ").append(right).append(", &").append(tmp)
-                    .append(")) atto_overflow();\n");
-            return tmp;
         }
     }
 }
