@@ -8645,7 +8645,7 @@ public final class Parser {
                     };
                 } else {
                     var n = java.math.BigInteger.valueOf(namedPatternI64());
-                    if (match(DOT)) { consume(DOT, "second '.' in named range"); value = new NamedInterval(n, java.math.BigInteger.valueOf(namedPatternI64())); }
+                    if (match(RANGE_DOTS)) { value = new NamedInterval(n, java.math.BigInteger.valueOf(namedPatternI64())); }
                     else value = new NamedInterval(n, n);
                 }
             } else {
