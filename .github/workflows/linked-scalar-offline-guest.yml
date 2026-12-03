@@ -4,9 +4,10 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/compiler/**'
       - 'src/test/java/dev/oreslang/LinkedScalarGuestCTest.java'
+      - 'src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['integration/current-main-linked-scalar-guest-20261203']
+    branches: ['feat/2649-linked-scalar-runtime-input-20261203']
 permissions:
   contents: read
 jobs:
@@ -30,13 +31,36 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = efc5d1fa3683b2e5c5cb1405f6b7dca28ca259fc
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 030c892b805381e9666f10ac0fa242236411687a
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 47bb5f9aff8de9eccf9fd8a756e7483eac8c423c
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           gcc --version
           clang --version
-          mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
-          grep -F 'Tests run: 24, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarRuntimeInputTest,LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
+          grep -F 'Tests run: 26, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+          grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=gcc accepted=[0-9]+ rejected=[0-9]+ total=5824
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+ "$RUNNER_TEMP/guest.log"
+          grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=clang accepted=[0-9]+ rejected=[0-9]+ total=5824
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+ "$RUNNER_TEMP/guest.log"
       - name: Verify unchanged source
         if: always()
         env:
