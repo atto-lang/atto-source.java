@@ -91,6 +91,12 @@ public final class ActorSlabHeap implements AutoCloseable {
     public ActorSlabHeap(long reserveBytes, long budgetBytes) { this(reserveBytes, budgetBytes, 64 * 1024, 0, 0); }
 
     public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity, int handleGenerationBits) {
+        this(reserveBytes, budgetBytes, commitGranule, handleCapacity, handleGenerationBits, Long.MAX_VALUE);
+    }
+
+    /** Separate conservative cap for the ownership bitmap payload, not guest committed memory. */
+    public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity,
+                         int handleGenerationBits, long ownershipMetadataBudget) {
         long reserveL = reserveBytes / PAGE_BYTES * PAGE_BYTES;
         if (reserveL == 0 || budgetBytes <= 0 || budgetBytes > reserveL || reserveL > MAX_SPAN)
             throw new IllegalArgumentException("invalid actor slab heap configuration");
@@ -100,6 +106,8 @@ public final class ActorSlabHeap implements AutoCloseable {
         granule = Math.max(commitGranule, PAGE_BYTES) / PAGE_BYTES * PAGE_BYTES;
         maxPages = reserve / PAGE_BYTES;
         metadataBytes = maxPages;
+        if (ownershipMetadataBudget < 0 || ownershipMetadataReservationBytes() > ownershipMetadataBudget)
+            throw new IllegalArgumentException("handle ownership metadata budget exceeded");
         if (handleCapacity != 0) {
             Status s = initHandles(handleCapacity, handleGenerationBits);
             if (s != Status.OK) throw new IllegalArgumentException("invalid Handle32 profile: " + s);
@@ -142,6 +150,12 @@ public final class ActorSlabHeap implements AutoCloseable {
     public long committedBytes() { return committed; }
     public long liveBlockBytes() { return liveBlockBytes; }
     public long metadataBytes() { return metadataBytes; }
+    /** Worst-case sidecar payload reservation; excludes Java array headers and GC overhead. */
+    public long ownershipMetadataReservationBytes() {
+        return retired || !tracksHandleOwnership ? 0 : (long) maxPages * (BITMAP_BITS / 8);
+    }
+    /** Current sidecar array payload (not a process RSS measurement). */
+    public long ownershipMetadataBytes() { return (long) handleOwned.length * Long.BYTES; }
     public int quarantinedHandles() { return quarantined; }
     public int handleSlotBits() { return slotBits; }
     public int handleMaxGeneration() { return maxGen; }
@@ -498,6 +512,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         if (!retired) zero(0, committed);
         mem = ByteBuffer.allocateDirect(0);
         committed = 0;
+        handleOwned = new long[0];
         retired = true;
         liveObjects = liveBlockBytes = livePages = freePages = metadataBytes = 0;
     }
