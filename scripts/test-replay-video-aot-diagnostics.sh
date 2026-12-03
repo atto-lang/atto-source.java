@@ -27,12 +27,16 @@ case "${1:-}" in
     if [[ "$CONTROL" == false-metadata ]]; then echo '{}'; else
       echo '{"build_mode":"aot","default_execution_mode":"aot","managed_reference_mode":"compressed32","guest_execution":"interpreter-no-jit","full_guest_aot_proven":false,"zero_guest_tracing_gc_proven":false,"zero_process_gc_proven":false}'
     fi
+    if [[ "$CONTROL" == metadata-trailing ]]; then printf %s bogus; fi
     exit 0;;
 esac
 if [[ "$CONTROL" != silent ]]; then cat "$(dirname "$0")/warning" >&2; fi
 if [[ " $* " == *" --check "* ]]; then
   if [[ "$CONTROL" == check-receipt ]]; then echo VIDEO-REPLAY-PASS; fi
   if [[ "$CONTROL" == check-extra ]]; then echo 'unrelated compile diagnostic' >&2; fi
+  if [[ "$CONTROL" == check-stdout-extra ]]; then printf %s bogus; fi
+  if [[ "$CONTROL" == check-stdout-blank ]]; then printf '\n'; fi
+  if [[ "$CONTROL" == check-stdout-nul ]]; then printf '\0'; fi
   exit 0
 fi
 case "$CONTROL" in
@@ -57,10 +61,10 @@ for control in silent warning; do
   CONTROL="$control" bash "$tmp/scripts/run-replay-video-aot-smoke.sh" > "$tmp/out" 2> "$tmp/err"
   grep -Fxq 'NATIVE_HOST_INTERPRETED_GUEST_ONLY; full_guest_aot_proven=false' "$tmp/out"
 done
-for control in false-metadata check-receipt check-extra runtime-extra duplicate-warning runtime-exit stdout-extra; do
+for control in false-metadata metadata-trailing check-receipt check-extra check-stdout-extra check-stdout-blank check-stdout-nul runtime-extra duplicate-warning runtime-exit stdout-extra; do
   if CONTROL="$control" bash "$tmp/scripts/run-replay-video-aot-smoke.sh" > "$tmp/out" 2> "$tmp/err"; then
     echo "UNDETECTED_HARNESS_MUTATION=$control" >&2; exit 1
   fi
   if grep -Fq 'AOT_GUEST_VIDEO_REPLAY_SMOKE_PASS' "$tmp/out"; then exit 1; fi
 done
-echo 'NATIVE_REPLAY_HARNESS_ONLY_PASS positive=2 negative=7 guest_executed=0'
+echo 'NATIVE_REPLAY_HARNESS_ONLY_PASS positive=2 negative=11 guest_executed=0'

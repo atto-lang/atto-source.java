@@ -174,6 +174,10 @@ public final class TypeChecker {
     // Only fresh, exact, nongeneric ordinary class receivers qualify here.
     private final IdentityHashMap<Ast.CallExpr, String> checkedFreshMethodWidths =
             new IdentityHashMap<>();
+    // Only a fully checked value match may publish this narrow width witness.
+    // The lexical environment identity prevents reuse in another checking scope.
+    private final IdentityHashMap<Ast.MatchExpr, Env> checkedIntMatchScopes =
+            new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -7655,6 +7659,7 @@ public final class TypeChecker {
             };
         }
         if (expr instanceof Ast.MatchExpr valueMatch) {
+            checkedIntMatchScopes.remove(valueMatch);
             Type subject = deref(typeOf(valueMatch.subject(), env, generics, self));
             requireRuntimeValue(subject, "value match subject");
             Type declaredResult = valueMatch.resultType() == null ? null
@@ -7668,6 +7673,9 @@ public final class TypeChecker {
                         "value match cannot produce an explicit borrowed result until loan escape is proven");
             }
             Type result = declaredResult;
+            boolean allExactInt = strictAttoEquality && !valueMatch.arms().isEmpty()
+                    && (valueMatch.resultType() == null
+                        || "int".equals(strictNumericName(valueMatch.resultType())));
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             try {
                 for (Ast.MatchValueArm arm : valueMatch.arms()) {
@@ -7702,6 +7710,23 @@ public final class TypeChecker {
                                 ? typeOf(arm.value(), armEnv, generics, self)
                                 : typeOfAgainstExpected(
                                         arm.value(), declaredResult, armEnv, generics, self);
+                        if (allExactInt) {
+                            // Do not infer from the erased actual type or a result annotation.
+                            // A direct explicitly typed arm-local binding has passed its
+                            // own strict initializer check in this exact lexical scope.
+                            Ast.Expr value = arm.value();
+                            boolean eligible = contextualIntegerLiteral(value) != null
+                                    || (value instanceof Ast.MatchExpr nested
+                                        && checkedIntMatchScopes.get(nested) == armEnv)
+                                    || (value instanceof Ast.NameExpr name
+                                        && armEnv.bindings.containsKey(name.name())
+                                        && arm.prefixStatements().stream().anyMatch(stmt ->
+                                            stmt instanceof Ast.BindingStmt local
+                                            && local.name().equals(name.name())
+                                            && local.kind() == Ast.BindingKind.VAL
+                                            && "int".equals(strictNumericName(local.declaredType()))));
+                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv));
+                        }
                     } finally {
                         currentTypeScope = previousTypeScope;
                         loopDepth = previousLoopDepth;
@@ -7727,6 +7752,9 @@ public final class TypeChecker {
 
                 checkValueMatchCoverage(
                         valueMatch.arms(), subject, generics, self, valueMatch.first());
+                if (allExactInt && result == Primitive.INT) {
+                    checkedIntMatchScopes.put(valueMatch, env);
+                }
                 return result;
             } finally {
                 // Only the selected arm executes at runtime. Type-checking all
@@ -12946,6 +12974,7 @@ public final class TypeChecker {
         // environment for a name declared or shadowed by an arm pattern/prefix.
         // Explicit result annotations alone cannot prove exact numeric width.
         if (expr instanceof Ast.MatchExpr match) {
+            if (checkedIntMatchScopes.get(match) == env) return "int";
             String common = null;
             for (Ast.MatchValueArm arm : match.arms()) {
                 // Signed literals are parsed as unary expressions. Prove
@@ -12999,6 +13028,15 @@ public final class TypeChecker {
         }
         if (expr instanceof Ast.CallExpr memberCall && checkedFreshMethodWidths.containsKey(memberCall)) {
             return checkedFreshMethodWidths.get(memberCall);
+        }
+        if (expr instanceof Ast.CallExpr call && !call.typeArgumentsPresent()
+                && call.arguments().size() == 2) {
+            String intrinsic = integerIntrinsicName(call, env);
+            if (("rem".equals(intrinsic) || "mod".equals(intrinsic))
+                    && "int".equals(strictNumericSource(call.arguments().get(0), env))
+                    && "int".equals(strictNumericSource(call.arguments().get(1), env))) {
+                return "int";
+            }
         }
         if (expr instanceof Ast.CallExpr call && call.callee() instanceof Ast.NameExpr fn) {
             // An in-scope callable binding shadows any same-named module function.

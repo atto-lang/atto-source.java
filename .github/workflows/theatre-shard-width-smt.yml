@@ -1,0 +1,36 @@
+name: Theatre shard fixed-width reference
+on:
+  pull_request:
+    paths:
+      - 'formal/TheatreShardWidth.smt2'
+      - 'src/main/java/dev/oreslang/runtime/TheatreShardIndexV1.java'
+      - '.github/workflows/theatre-shard-width-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact bitvector obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/TheatreShardIndexV1.java)" = cf0e2299f3b1d8d4c25cefc372c1a0c4c95ac5ff
+          test "$(git hash-object formal/TheatreShardWidth.smt2)" = c50c9c74ee2a7d46290dfed57269ddce4a27fa0e
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/TheatreShardWidth.smt2 | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code
+          echo 'THEATRE_SHARD_WIDTH_REFERENCE_PASS unsat=4 sat=4'
