@@ -13,10 +13,12 @@ on:
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
       - 'tools/formal-standalone/ScalarBlockMirHarness.java'
+      - 'formal/ScalarStoragePlacementReference.mjs'
+      - 'src/test/java/dev/oreslang/runtime/ActorSlabStoragePlacementTest.java'
       - 'src/test/resources/conformance/linked-scalar-terminal-branch-v1.json'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['test/2745-shared-terminal-branch-corpus-20261203']
+    branches: ['formal/2748-stack-heap-placement-20261203']
 permissions:
   contents: read
 jobs:
@@ -96,6 +98,14 @@ jobs:
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/block-mir" src/main/java/dev/oreslang/compiler/ScalarBlockMir.java tools/formal-standalone/ScalarBlockMirHarness.java
           java -cp "$RUNNER_TEMP/block-mir" dev.oreslang.compiler.ScalarBlockMirHarness | tee "$RUNNER_TEMP/block.log"
           grep -Fx 'SCALAR_BLOCK_MIR_PASS accepted=1280 rejected=3088 total=4368 negative=10 diamond=1' "$RUNNER_TEMP/block.log"
+      - name: Stack versus actor heap placement reference and actual allocator
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/ScalarStoragePlacementReference.mjs)" = 3e22b980b3d49fb4a0ad5662da4020e27183793d
+          node formal/ScalarStoragePlacementReference.mjs | tee "$RUNNER_TEMP/storage.log"
+          grep -Fx '{"cases":2048,"spills":320,"denied":416,"mutants":{"ignoreRight":96,"ignoreJoin":192,"spillDead":240,"loanAcross":160,"offsetEscape":256}}' "$RUNNER_TEMP/storage.log"
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=ActorSlabStoragePlacementTest,ActorSlabHeapTest,ActorNativeArenaCompressed32Test' test | tee "$RUNNER_TEMP/heap.log"
+          grep -F 'BUILD SUCCESS' "$RUNNER_TEMP/heap.log"
       - name: Verify unchanged source
         if: always()
         env:
