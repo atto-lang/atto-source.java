@@ -42,19 +42,19 @@ jobs:
           set -euo pipefail
           rm -rf target/surefire-reports
           mvn -B -ntp -Dores.runtime.carriers=native -Dtest=NamespaceReceiverOwnershipTest,ActorReceiverBinderTest -DfailIfNoTests=true test
-          python3 - <<'PY'
-          import pathlib, xml.etree.ElementTree as ET
-          required = {"foreignActorRejected", "localActorWinsOverForeignHomonym", "foreignClassRejected", "localClassCannotAcquireForeignActorAuthority", "absentReceiverRetainsUnknownDiagnostic", "distinctPackageIdentitiesRemainDistinct", "foreignDiagnosticIsOrderIndependent", "finiteModelAgreesWithRealParserAndBinder", "separatePackageCannotSupplyReceiverAuthority", "canonicalSelfReceiverBindsOnlyLocalActor", "legacyNameFirstSelfCannotAttachAcrossNamespaces", "repeatedNamespaceHeaderRejected"}
-          for suite in ("NamespaceReceiverOwnershipTest", "ActorReceiverBinderTest"):
-              root = ET.parse(pathlib.Path("target/surefire-reports") / ("TEST-dev.oreslang." + suite + ".xml")).getroot()
-              cases = root.findall("testcase")
-              assert cases and int(root.attrib["tests"]) == len(cases), suite
-              assert all(int(root.attrib[k]) == 0 for k in ("errors", "failures", "skipped")), suite
-              assert all(not list(c) or not any(x.tag in ("failure", "error", "skipped") for x in c) for c in cases), suite
-              if suite == "NamespaceReceiverOwnershipTest":
-                  assert required == {c.attrib["name"] for c in cases}, suite
-              print(suite, len(cases), "PASS")
-          PY
+          for suite in NamespaceReceiverOwnershipTest ActorReceiverBinderTest; do
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test -s "$report"
+            grep -E '^<testsuite .* tests="[1-9][0-9]*"' "$report"
+            grep -E '^<testsuite .* skipped="0"' "$report"
+            grep -E '^<testsuite .* failures="0"' "$report"
+            grep -E '^<testsuite .* errors="0"' "$report"
+          done
+          report=target/surefire-reports/TEST-dev.oreslang.NamespaceReceiverOwnershipTest.xml
+          grep -F 'tests="12"' "$report"
+          for name in foreignActorRejected localActorWinsOverForeignHomonym foreignClassRejected localClassCannotAcquireForeignActorAuthority absentReceiverRetainsUnknownDiagnostic distinctPackageIdentitiesRemainDistinct foreignDiagnosticIsOrderIndependent finiteModelAgreesWithRealParserAndBinder separatePackageCannotSupplyReceiverAuthority canonicalSelfReceiverBindsOnlyLocalActor legacyNameFirstSelfCannotAttachAcrossNamespaces repeatedNamespaceHeaderRejected; do
+            grep -F "name=\"$name\"" "$report"
+          done
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet HEAD
           git diff --cached --quiet HEAD
