@@ -2400,7 +2400,15 @@ public final class Parser {
 
             rejectObsoleteMethodIntroducer();
             boolean explicitFnc = match(FNC);
-            boolean explicitMethod = matchExplicitMethodMarker();
+            // A visibility token after contextual mtd is a modifier only in
+            // the class-member lane; preserve ordinary mtd(...) and other lanes.
+            boolean explicitMethod;
+            if (isContextualIdentifier("mtd") && (checkNext(PUB) || checkNext(PRIVATE))) {
+                advance();
+                explicitMethod = true;
+            } else {
+                explicitMethod = matchExplicitMethodMarker();
+            }
             if (!explicitMethod && looksLikeReceiverlessReturnFirstMethodHead()) {
                 advance();
                 explicitMethod = true;
