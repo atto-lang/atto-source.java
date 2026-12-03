@@ -4,9 +4,10 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/compiler/ScalarBlock*.java'
       - 'tools/formal-standalone/ScalarBlock*Harness.java'
+      - 'formal/ScalarBlockEdgeAlgebra.smt2'
       - '.github/workflows/scalar-block-mir-native.yml'
   push:
-    branches: ['feat/2674-scalar-block-native-c-20261203']
+    branches: ['integration/2706-block-mir-edge-proof-20261203']
 permissions:
   contents: read
 jobs:
@@ -45,6 +46,17 @@ jobs:
           grep -Fx 'BLOCK_C_REJECT_PASS 5/5' native.log
           grep -Fx 'BLOCK_C_NATIVE_PASS gcc accepted=339 rejected=147 avoided=39 total=486' native.log
           grep -Fx 'BLOCK_C_NATIVE_PASS clang accepted=339 rejected=147 avoided=39 total=486' native.log
+      - name: Prove disjoint block-edge slots and local reference bounds
+        if: always()
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/ScalarBlockEdgeAlgebra.smt2)" = c7fe611bb3c3841d0f8172935f454734bf692a27
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 formal/ScalarBlockEdgeAlgebra.smt2 | tee "$RUNNER_TEMP/block-edge.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/block-edge.expected"
+          diff -u "$RUNNER_TEMP/block-edge.expected" "$RUNNER_TEMP/block-edge.log"
       - name: Verify unchanged source
         if: always()
         env:
