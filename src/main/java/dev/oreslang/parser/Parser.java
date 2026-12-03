@@ -8995,6 +8995,13 @@ public final class Parser {
                 value = parseValueIfElse(predicate, parseConditionalValueArm());
                 continue;
             }
+            Ast.TypeRef leadingResult = tryLeadingLambdaResult();
+            if (leadingResult != null) {
+                Ast.LambdaExpr lambda = parsePipeLambda(false, true, leadingResult);
+                value = new Ast.CallExpr(lambda, List.of(), false, List.of(value),
+                        Ast.CallOrigin.VALUE_PIPE_ARGUMENT);
+                continue;
+            }
             if (canonicalAttoSource && (check(QUESTION) || pipelinePredicateStarts())) {
                 value = parsePipelinePredicate(value);
                 if (match(QUESTION)) {
@@ -10813,6 +10820,8 @@ public final class Parser {
     }
 
     private Ast.Expr parsePrimary() {
+        Ast.TypeRef leadingResult = tryLeadingLambdaResult();
+        if (leadingResult != null) return parsePipeLambda(false, false, leadingResult);
         // Expression-start only: infix Entry/arm arrows are not lambda heads.
         if (check(ARROW)) return parseZeroArityArrow(false);
         if (check(LBRACE) && checkNext(ARROW)) {
@@ -11511,8 +11520,47 @@ public final class Parser {
         return parsePipeLambda(nonLexical, false);
     }
 
+    // A leading result clause commits only after the explicit pipe opener.
+    // A failed type probe must leave ordinary expressions and comparisons intact.
+    private Ast.TypeRef tryLeadingLambdaResult() {
+        boolean angle = check(LT) && !checkAdjacentPair(LT);
+        if (!angle && !(check(IDENT) || check(VOID) || check(LPAREN)
+                || check(LBRACKET) || check(FNC))) return null;
+        // Fast path: ordinary names and calls need no speculative type parse.
+        if (!angle && check(IDENT) && !(checkNext(BULLET) || checkNext(LT)
+                || checkNext(DOT) || checkNext(PIPE) || checkNext(QUESTION)
+                || checkNext(LBRACKET))) return null;
+        int start = current;
+        boolean matched = false;
+        try {
+            if (angle) advance();
+            Ast.TypeRef type = parseTypeRef();
+            if (angle) {
+                if (!match(GT)) return null;
+            } else if (!match(BULLET)) return null;
+            if (!check(PIPE)) return null;
+            matched = true;
+            return type;
+        } catch (IllegalArgumentException notAType) {
+            return null;
+        } finally {
+            if (!matched) current = start;
+        }
+    }
+
+    private boolean startsLeadingResultLambda() {
+        int mark = current;
+        try { return tryLeadingLambdaResult() != null; }
+        finally { current = mark; }
+    }
+
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage) {
-        if (!nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
+        return parsePipeLambda(nonLexical, inlinePipelineStage, null);
+    }
+
+    private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage,
+            Ast.TypeRef leadingResult) {
+        if (leadingResult == null && !nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
                 && tokens.get(current + 2).type() == LBRACE) {
             advance();
             advance();
@@ -11576,12 +11624,14 @@ public final class Parser {
             }
         }
         if (startsGroupedValueArmResult()) {
+            if (leadingResult != null) throw error(peek(), "duplicate lambda result annotation");
             Ast.TypeRef declared = parseOptionalValueArmResultType();
             consume(ARROW, "lambdas use the slim arrow '->'");
             if (check(LT)) throw error(peek(), "duplicate lambda result annotation");
             return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
         }
         if (match(COLON, FAT_ARROW)) {
+            if (leadingResult != null) throw error(previous(), "duplicate lambda result annotation");
             // Both prefix result annotations have identical semantics.
             // Preserve the established explicit braceless return path.
             Ast.TypeRef declared = parseTypeRef();
@@ -11597,7 +11647,7 @@ public final class Parser {
                     parseTrailingValueArmResultType(declared));
         }
         consume(ARROW, "lambdas use the slim arrow '->'");
-        return parseLambdaBody(params, nonLexical, inlinePipelineStage);
+        return parseLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
     }
 
     private Ast.LambdaExpr parseLambdaBody(List<Ast.Param> params, boolean nonLexical) {
@@ -11606,26 +11656,39 @@ public final class Parser {
 
     private Ast.LambdaExpr parseLambdaBody(
             List<Ast.Param> params, boolean nonLexical, boolean inlinePipelineStage) {
+        return parseLambdaBody(params, nonLexical, inlinePipelineStage, null);
+    }
+
+    private Ast.LambdaExpr parseLambdaBody(
+            List<Ast.Param> params, boolean nonLexical, boolean inlinePipelineStage,
+            Ast.TypeRef leadingResult) {
+        // A complete leading lambda head in the body starts a distinct scope,
+        // not a second annotation on the enclosing callable.
+        if (startsLeadingResultLambda()) {
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
+        }
         if (match(LT)) {
+            if (leadingResult != null) throw error(previous(), "duplicate lambda result annotation");
             Ast.TypeRef declared = parseTypeRef();
             consume(GT, "expected '>' after lambda result type");
             return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
         }
         if (groupedResultBeforeLambdaBody()) {
+            if (leadingResult != null) throw error(peek(), "duplicate lambda result annotation");
             consume(LPAREN, "expected '(' before lambda result type");
             Ast.TypeRef declared = parseTypeRef();
             consume(RPAREN, "expected ')' after lambda result type");
             return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
         }
         if (startsImperativeLambdaBody()) {
-            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
         }
         // Immediate '{' denotes an inferred block. Preserve expression-bodied
         // lambdas, while recognizing an explicitly typed *braced* block:
         //   || -> void { cleanup(); }
         //   |x: int| -> int { return x + 1; }
         if (check(LBRACE)) {
-            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
         }
         // Speculate only on the return type plus a following block opener.
         // A failed type probe cannot consume an expression-bodied lambda.
@@ -11637,6 +11700,7 @@ public final class Parser {
             // Not a type header: parse the existing expression-body grammar.
         }
         if (resultType != null && check(LBRACE)) {
+            if (leadingResult != null) throw error(peek(), "duplicate lambda result annotation");
             return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, resultType);
         }
         // Scalar type names are contextual IDENTs, so '|| -> int;' would
@@ -11657,7 +11721,7 @@ public final class Parser {
         // appears unparenthesized immediately after |>, a following top-level
         // |> belongs to the enclosing pipeline. Group (x |> inner) explicitly
         // to request a nested pipeline inside the lambda.
-        return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
+        return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
     }
 
     private static boolean isBareScalarReturnType(String name) {
