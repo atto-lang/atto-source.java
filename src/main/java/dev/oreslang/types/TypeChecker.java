@@ -3693,6 +3693,10 @@ public final class TypeChecker {
                     }
                 }
             }
+            // Capture immutable channel source provenance before installing a shadowing binding.
+            Ast.TypeRef inferredChannelPayload = strictAttoEquality
+                    && binding.declaredType() == null && binding.kind() != Ast.BindingKind.LET
+                    ? strictChannelPayloadRef(binding.initializer(), env) : null;
             if (recursiveLambda && declaredAhead instanceof Function) env.replace(binding.name(), declared, binding.kind());
             else env.define(binding.name(), declared, binding.kind(), missingExplicitFields);
             if (exactAggregate) env.lookup(binding.name()).setExactAggregate(true);
@@ -3703,6 +3707,8 @@ public final class TypeChecker {
                 if (sourceType == null) {
                     String inferred = strictNumericSource(binding.initializer(), env);
                     if (inferred != null) sourceType = Ast.TypeRef.simple(inferred);
+                    else if (inferredChannelPayload != null)
+                        sourceType = new Ast.TypeRef("Channel", List.of(inferredChannelPayload), false);
                 }
                 if (sourceType != null) env.defineStrictSourceType(binding.name(), sourceType);
             }
@@ -4020,6 +4026,7 @@ public final class TypeChecker {
                         requireAssignable(
                                 typeOf(arm.value(), env, generics, self),
                                 element, "writech select value");
+                        requireStrictChannelWriteWidth(arm.channel(), arm.value(), env);
                     } else if (arm.bindingName() != null) {
                         Type bound = element;
                         if (arm.bindingType() != null) {
@@ -5276,6 +5283,7 @@ public final class TypeChecker {
                                     target.genericParameters(), call.typeArguments(), label).inferenceHoles());
                     if (strictAttoEquality) {
                         checkStrictNumericCallArguments(target, call.arguments(), env);
+                        if (generics.isEmpty()) checkStrictGenericChannelArguments(target, call, env, label);
                     }
                     requireSuspendableCall(target.suspends() && !target.generator(), "function '" + target.name() + "'");
                     recordStaticFunctionCall(target);
@@ -7628,6 +7636,7 @@ public final class TypeChecker {
                         typeOf(channelOp.value(), env, generics, self),
                         element,
                         "writech value");
+                requireStrictChannelWriteWidth(channelOp.channel(), channelOp.value(), env);
                 if (channelOp.callback()) {
                     if (channelOp.mode() != Ast.WaitMode.NONBLOCKING) {
                         throw new IllegalArgumentException(
@@ -7783,6 +7792,7 @@ public final class TypeChecker {
                     }
                     if (arm.operation() == Ast.ChannelOperation.WRITE) {
                         requireAssignable(typeOf(arm.value(), env, generics, self), element, "writech select value");
+                        requireStrictChannelWriteWidth(arm.channel(), arm.value(), env);
                     } else if (arm.bindingName() != null) {
                         Type bound = element;
                         if (arm.bindingType() != null) {
@@ -13079,6 +13089,12 @@ public final class TypeChecker {
     private void requireStrictNumericSourceAssignment(
             Ast.TypeRef expectedType, Ast.Expr value, Env env, String where) {
         if (!strictAttoEquality) return;
+        Ast.TypeRef expectedPayload = channelSourcePayloadArgument(expectedType);
+        if (expectedPayload != null) {
+            requireSameChannelPayloadWidth(strictNumericName(expectedPayload),
+                    strictNumericName(strictChannelPayloadRef(value, env)), where);
+            return;
+        }
         String expected = strictNumericName(expectedType);
         if (expected == null) return;
         Long integerLiteral = contextualIntegerLiteral(value);
@@ -13174,6 +13190,87 @@ public final class TypeChecker {
         } else {
             requireStrictNumericSourceAssignment(expected, value, env, "named call argument");
         }
+    }
+
+    // Narrow source-level witness only: erased numeric types are never evidence.
+    private static Ast.TypeRef channelSourcePayloadArgument(Ast.TypeRef ref) {
+        if (ref == null || ref.isBorrow() || ref.inferArguments()
+                || !ref.name().equals("Channel") || ref.arguments().size() != 1) return null;
+        return ref.arguments().getFirst();
+    }
+
+    private Ast.TypeRef knownNumericChannelPayload(Ast.TypeRef ref) {
+        Ast.TypeRef payload = channelSourcePayloadArgument(ref);
+        return strictNumericName(payload) == null ? null : payload;
+    }
+
+    private Ast.TypeRef strictChannelPayloadRef(Ast.Expr expression, Env env) {
+        if (!strictAttoEquality) return null;
+        if (expression instanceof Ast.NameExpr name)
+            return knownNumericChannelPayload(env.lookupStrictSourceType(name.name()));
+        if (!(expression instanceof Ast.CallExpr call) || !CheckedDispatchPlansV1.fixedSourceArity(call))
+            return null;
+        if (call.callee() instanceof Ast.MemberExpr member
+                && member.receiver() instanceof Ast.NameExpr factory
+                && factory.name().equals("Channel") && env.lookup("Channel") == null
+                && member.member().equals("new") && call.typeArgumentsPresent()
+                && call.typeArguments().size() == 1 && call.arguments().size() == 1) {
+            Ast.TypeRef payload = call.typeArguments().getFirst();
+            return strictNumericName(payload) == null ? null : payload;
+        }
+        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null) return null;
+        Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
+        if (target == null || target.parameters().size() != call.arguments().size()
+                || target.async() || target.suspends() || target.generator() || target.trapped()) return null;
+        if (target.genericParameters().isEmpty()) return knownNumericChannelPayload(target.returnType());
+        Ast.TypeRef returned = channelSourcePayloadArgument(target.returnType());
+        if (returned == null || returned.isBorrow() || returned.inferArguments()
+                || !returned.arguments().isEmpty()
+                || !target.genericParameters().contains(returned.name())) return null;
+        Ast.TypeRef witness = null;
+        for (int i = 0; i < target.parameters().size(); i++) {
+            Ast.TypeRef parameter = channelSourcePayloadArgument(target.parameters().get(i).type());
+            if (parameter == null || parameter.isBorrow() || parameter.inferArguments()
+                    || !parameter.name().equals(returned.name()) || !parameter.arguments().isEmpty()) continue;
+            Ast.TypeRef actual = strictChannelPayloadRef(call.arguments().get(i), env);
+            if (actual == null) return null;
+            if (witness != null && !strictNumericName(witness).equals(strictNumericName(actual))) return null;
+            witness = actual;
+        }
+        return witness;
+    }
+
+    private void checkStrictGenericChannelArguments(
+            Ast.FunctionDecl target, Ast.CallExpr call, Env env, String label) {
+        List<String> slots = target.genericParameters();
+        if (slots.isEmpty() || target.parameters().size() != call.arguments().size()
+                || !CheckedDispatchPlansV1.fixedSourceArity(call)
+                || target.parameters().stream().noneMatch(p -> channelSourcePayloadArgument(p.type()) != null))
+            return;
+        Map<String, Ast.TypeRef> explicit = GenericCallArguments.bind(slots, call.typeArguments(), label).explicitTypes();
+        Map<String, String> inferredWidths = new HashMap<>();
+        for (int i = 0; i < target.parameters().size(); i++) {
+            Ast.TypeRef payload = channelSourcePayloadArgument(target.parameters().get(i).type());
+            if (payload == null || payload.isBorrow() || !payload.arguments().isEmpty()
+                    || payload.inferArguments() || !slots.contains(payload.name())) continue;
+            String actual = strictNumericName(strictChannelPayloadRef(call.arguments().get(i), env));
+            if (actual == null) continue;
+            String slot = payload.name();
+            String expected = explicit.containsKey(slot)
+                    ? strictNumericName(explicit.get(slot)) : inferredWidths.putIfAbsent(slot, actual);
+            requireSameChannelPayloadWidth(expected, actual, "argument " + (i + 1) + " to " + target.name());
+        }
+    }
+
+    private static void requireSameChannelPayloadWidth(String expected, String actual, String where) {
+        if (expected != null && actual != null && !expected.equals(actual))
+            throw new IllegalArgumentException("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES: numeric Channel payload "
+                    + actual + " cannot flow to " + expected + " in " + where);
+    }
+
+    private void requireStrictChannelWriteWidth(Ast.Expr channel, Ast.Expr value, Env env) {
+        Ast.TypeRef payload = strictChannelPayloadRef(channel, env);
+        if (payload != null) requireStrictNumericSourceAssignment(payload, value, env, "channel payload");
     }
 
     private void checkStrictNumericCallArguments(

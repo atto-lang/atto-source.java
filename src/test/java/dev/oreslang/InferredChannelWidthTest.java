@@ -97,8 +97,8 @@ final class InferredChannelWidthTest {
                 val first = original;
                 val second = first;
                 do select {
-                    case writech second, %s: { return 7; }
-                    default: { return 9; }
+                    case writech second, %s: { }
+                    default: { }
                 }
                 return 9;
             }
