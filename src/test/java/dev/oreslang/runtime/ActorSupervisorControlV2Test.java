@@ -305,6 +305,44 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void stopCannotPublishActiveParentCallbackToRootBeforeLocalReturn() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var spawned = new CountDownLatch(1);
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var parent = runtime.<String>spawnShared(() -> new ActorRuntime.Behavior<String>() {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                    var child = context.runtime().<String>spawnShared(
+                            childContext -> (m, c) -> { throw new IllegalStateException("child"); });
+                    childRef.set(child);
+                    spawned.countDown();
+                    child.send("fail");
+                }
+                @Override public void onChildFailure(ActorRuntime.ActorFailureNotice failure,
+                        ActorRuntime.ActorContext<String> context) throws Exception {
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                }
+            });
+            try {
+                parent.send("spawn");
+                assertTrue(spawned.await(5, TimeUnit.SECONDS));
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                parent.stop();
+                assertTrue(runtime.pollRootSupervisionControl().isEmpty(),
+                        "running parent callback must retain its original receipt");
+            } finally {
+                release.countDown();
+            }
+            assertTrue(parent.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(runtime.pollRootSupervisionControl().isEmpty(),
+                    "normal callback completion settles rather than replays");
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
     void defaultChildFailurePolicyEscalatesWithoutRawChildThrowable() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {
             CountDownLatch spawned = new CountDownLatch(1);
@@ -332,6 +370,11 @@ final class ActorSupervisorControlV2Test {
             for (int i = 0; i < 2; ++i) {
                 try (var lease = runtime.pollRootSupervisionControl().orElseThrow()) {
                     root.add(lease.notice());
+                    if (lease.notice().actor().equals(childRef.get().id())) {
+                        assertTrue(lease.priorParentCallbackUncertain());
+                        assertThrows(IllegalStateException.class,
+                                () -> lease.beginEffect(ActorRuntime.RootControlEffect.RESTART));
+                    }
                     lease.ack();
                 }
             }
