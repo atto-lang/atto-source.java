@@ -5,6 +5,16 @@ on:
       - 'examples/native-replay-stream-contract.atto'
       - 'stdlib/replay_stream.atto'
       - 'scripts/run-replay-contract-smoke.sh'
+      - 'scripts/run-replay-video-aot-smoke.sh'
+      - 'scripts/test-replay-video-aot-runner.sh'
+      - 'scripts/test-replay-video-aot-diagnostics.sh'
+      - 'examples/replay-video-disconnect-smoke.atto'
+      - 'src/main/java/dev/oreslang/launcher/OresMain.java'
+      - 'src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java'
+      - 'src/main/java/dev/oreslang/ast/Ast.java'
+      - 'src/main/java/dev/oreslang/types/OwnershipChecker.java'
+      - 'src/main/resources/META-INF/native-image/dev.oreslang/ast-record-ownership/reflect-config.json'
+      - 'src/test/java/dev/oreslang/types/AstOwnershipReflectionMetadataTest.java'
       - 'formal/ReplayAckOrder.smt2'
       - 'tests/replay-ack-state-refinement.mjs'
       - '.github/workflows/replay-contract-ack-order.yml'
@@ -46,6 +56,40 @@ jobs:
           test "$model_actual" = '{"states":1696,"transitions":128896,"mutants":{"capacityBeforeOffset":2622,"byteBeforeCapacity":1682,"dropAckedOnAck":2952,"partialInvalidWrite":140}}'
           printf '%s\n' "$model_actual"
           bash scripts/run-replay-contract-smoke.sh
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+  native-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Verify exact AST accessor metadata and run replay in the native host
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object scripts/run-replay-video-aot-smoke.sh)" = d41e8855c527e96d74a8811d949ff3e94b834476
+          test "$(git hash-object scripts/test-replay-video-aot-diagnostics.sh)" = e3231e1f735122d35fb7960ea14980e2a53486ba
+          test "$(git hash-object scripts/test-replay-video-aot-runner.sh)" = 98d28dd76b91f84177d99324a09dc6d0286ab96e
+          native-image --version
+          bash scripts/test-replay-video-aot-runner.sh
+          bash scripts/test-replay-video-aot-diagnostics.sh
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=AstOwnershipReflectionMetadataTest test
+          mvn -B -ntp -Pnative-aot -DskipTests package
+          ./target/ores-aot --build-info | tee "$RUNNER_TEMP/replay-build-info.json"
+          jq -e '.build_mode == "aot" and .guest_execution == "interpreter-no-jit" and .full_guest_aot_proven == false' "$RUNNER_TEMP/replay-build-info.json"
+          bash scripts/run-replay-video-aot-smoke.sh
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
