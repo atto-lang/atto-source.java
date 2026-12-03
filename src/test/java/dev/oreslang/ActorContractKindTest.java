@@ -1,0 +1,68 @@
+package dev.oreslang;
+
+import dev.oreslang.ast.Ast;
+import dev.oreslang.parser.Parser;
+import dev.oreslang.types.TypeChecker;
+import dev.oreslang.compiler.IncrementalCompiler;
+import org.junit.jupiter.api.Test;
+import java.util.Map;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class ActorContractKindTest {
+    private static final String CONTRACT = "define pub contract WorkerApi for actor as mtd ping(int x): int; end";
+    private static Ast.InterfaceDecl parse(String source) {
+        return (Ast.InterfaceDecl) Parser.parse(source).modules().getFirst().declarations().getFirst();
+    }
+    @Test void actorContractIsNeitherOrdinaryInterfaceNorModuleContract() {
+        var contract = parse(CONTRACT);
+        assertEquals(Ast.InterfaceKind.ACTOR_CONTRACT, contract.declarationKind());
+        assertFalse(contract.moduleContract());
+        var method = (Ast.InterfaceFunctionDecl) contract.members().getFirst();
+        assertEquals("ping", method.name());
+        assertEquals("int", method.parameters().getFirst().type().name());
+        assertEquals("int", method.returnType().name());
+        assertEquals(Ast.InterfaceKind.CONTRACT, parse("define pub contract ModuleApi as actor Worker; end").declarationKind());
+        assertEquals(Ast.InterfaceKind.INTERFACE, parse("define pub interface Ordinary as fnc ping(int x): int; end").declarationKind());
+    }
+    @Test void actorContractDoesNotEnterOrdinaryTypeChecking() {
+        var error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(CONTRACT)));
+        assertTrue(error.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), error.getMessage());
+    }
+    @Test void actorContractCannotBeSatisfiedByOrdinaryClass() {
+        var error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(CONTRACT
+                + " define class Worker implements WorkerApi as ping(int x): int { return x; } end")));
+        assertTrue(error.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), error.getMessage());
+    }
+    @Test void actorContractClaimStillRequiresCheckedWitness() {
+        var error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(CONTRACT
+                + " pub define actor Worker implements WorkerApi;")));
+        assertTrue(error.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), error.getMessage());
+    }
+    @Test void actorContractRejectsDuplicateSelectors() {
+        var error = assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                "define pub contract WorkerApi for actor as mtd ping(int x): int; mtd ping(bool x): bool; end"));
+        assertTrue(error.getMessage().contains("duplicate actor contract method slot"), error.getMessage());
+    }
+    @Test void actorContractRejectsFieldsBodiesAndLifecycleHooks() {
+        for (String signature : java.util.List.of("int x;", "mtd ping(): int { return 1; }",
+                "mtd receive(int x): void;", "mtd init(): void;", "mtd ping();")) {
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                    "define pub contract WorkerApi for actor as " + signature + " end"), signature);
+        }
+    }
+    @Test void actorContractCannotForgeCompilerOwnedProtocol() {
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                "define pub contract Sendable for actor as mtd ping(): int; end"));
+    }
+    @Test void rejectedActorContractDoesNotPublishIncrementalCache() {
+        var compiler = new IncrementalCompiler();
+        var sources = Map.of("main.atto","pub fnc answer(): int { return 42; }");
+        var before = compiler.compile(sources);
+        var error = assertThrows(IllegalArgumentException.class, () -> compiler.compile(
+                Map.of("main.atto","pub fnc answer(): int { return 99; }","contract.atto",CONTRACT)));
+        assertTrue(error.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), error.getMessage());
+        var after = compiler.compile(sources);
+        assertSame(before.units().get("main.atto"),after.units().get("main.atto"));
+        assertTrue(after.rebuiltUnits().isEmpty());
+    }
+}
