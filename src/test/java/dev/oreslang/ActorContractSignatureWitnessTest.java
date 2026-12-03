@@ -42,7 +42,7 @@ final class ActorContractSignatureWitnessTest {
     }
     @Test void missingMethodAndPrivateMethodFailClosed() {
         reject(CONTRACT,"pub mtd (Worker self) other(int y): int { return y; }","missing actor contract implementation");
-        reject(CONTRACT,"mtd (Worker self) ping(int y): int { return y; }","contract method must be public");
+        reject(CONTRACT,"define private mtd (Worker self) ping(int y): int { return y; }","contract method must be public");
     }
     @Test void publicActorCannotExposePrivateContract() {
         reject(CONTRACT.replace("define pub","define"),METHOD,"public actor exposes private contract");
