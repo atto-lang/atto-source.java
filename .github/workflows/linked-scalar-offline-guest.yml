@@ -9,6 +9,7 @@ on:
       - 'tools/formal-standalone/MirHarness.java'
       - 'scripts/verify-linked-scalar-mir-standalone.sh'
       - 'formal/ScalarMirBranchCostReference.mjs'
+      - 'tools/formal-standalone/MirMixedDagHarness.java'
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
       - '.github/workflows/linked-scalar-offline-guest.yml'
@@ -76,6 +77,14 @@ jobs:
           test "$(git hash-object formal/ScalarMirBranchCostReference.mjs)" = f60a4d1ce1e79c76feac050465348f6322bcfc01
           node formal/ScalarMirBranchCostReference.mjs | tee "$RUNNER_TEMP/branch-cost.log"
           grep -Fx '{"checked":4096,"paths":32768,"mutants":{"sumArms":3096,"omitBranch":4096,"collapseCalls":3071,"omitDepth":3584}}' "$RUNNER_TEMP/branch-cost.log"
+      - name: Actual production mixed DAG cost oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tools/formal-standalone/MirMixedDagHarness.java)" = 0f2970487982d5795335650e2e133ca110d7ac98
+          mkdir -p "$RUNNER_TEMP/mir-mixed-dag"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/mir-mixed-dag" src/main/java/dev/oreslang/compiler/LinkedScalarMir.java tools/formal-standalone/MirMixedDagHarness.java
+          java -cp "$RUNNER_TEMP/mir-mixed-dag" dev.oreslang.compiler.MirMixedDagHarness | tee "$RUNNER_TEMP/mixed-dag.log"
+          grep -Fx 'MIR_MIXED_DAG_PASS exhaustive=4096 seeded=1000 entry_checks=16821 distinct_trace_pairs=35638 boundaries=7' "$RUNNER_TEMP/mixed-dag.log"
       - name: Verify unchanged source
         if: always()
         env:
