@@ -254,6 +254,106 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void subtreeStopWaitsForRemovedChildFinalBarrier() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var spawned = new CountDownLatch(1);
+            var childDoneEntered = new CountDownLatch(1);
+            var releaseChildDone = new CountDownLatch(1);
+            var parent = runtime.<String>spawnShared(() -> (message, context) -> {
+                if ("spawn".equals(message)) {
+                    childRef.set(context.runtime().<String>spawnPrivate(
+                            childContext -> (m, c) -> c.self().stop()));
+                    spawned.countDown();
+                } else {
+                    throw new IllegalStateException("parent failure");
+                }
+            });
+            parent.send("spawn");
+            assertTrue(spawned.await(5, TimeUnit.SECONDS));
+            var child = childRef.get();
+            child.done().whenCompleteRuntime((ignored, failure) -> {
+                childDoneEntered.countDown();
+                try {
+                    if (!releaseChildDone.await(10, TimeUnit.SECONDS))
+                        throw new AssertionError("test release timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+            });
+            try {
+                child.send("stop");
+                assertTrue(childDoneEntered.await(5, TimeUnit.SECONDS));
+                parent.send("fail");
+                assertTrue(parent.awaitTermination(5, TimeUnit.SECONDS));
+                assertFalse(parent.awaitQualifiedSubtreeRetirement(0, TimeUnit.NANOSECONDS));
+                try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                    assertEquals(parent.id(), lease.notice().actor());
+                    var attempt = lease.submitDecision(ActorRuntime.RootControlDecision.STOP).orElseThrow();
+                    assertThrows(IllegalStateException.class,
+                            () -> lease.confirmRetiredSubtreeStop(attempt, parent));
+                    assertSame(attempt, lease.pendingEffect().orElseThrow());
+                }
+            } finally {
+                releaseChildDone.countDown();
+            }
+            assertTrue(parent.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                var attempt = lease.pendingEffect().orElseThrow();
+                assertThrows(IllegalStateException.class,
+                        () -> lease.confirmRetiredLeafStop(attempt, parent));
+                lease.confirmRetiredSubtreeStop(attempt, parent);
+            }
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+        }
+    }
+
+    @Test
+    void subtreeStopRejectsPreviouslyRetiredUnqualifiedChild() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var exits = new AtomicInteger();
+            runtime.setActorExitHook(domain -> {
+                if (exits.getAndIncrement() == 0)
+                    throw new IllegalStateException("child cleanup failed");
+            });
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var spawned = new CountDownLatch(1);
+            var observed = new CountDownLatch(1);
+            var parent = runtime.<String>spawnShared(() -> new ActorRuntime.Behavior<String>() {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                    if ("spawn".equals(message)) {
+                        childRef.set(context.runtime().<String>spawnPrivate(
+                                childContext -> (m, c) -> { throw new IllegalArgumentException("child"); }));
+                        spawned.countDown();
+                    } else {
+                        throw new IllegalStateException("parent");
+                    }
+                }
+                @Override public void onChildFailure(ActorRuntime.ActorFailureNotice notice,
+                        ActorRuntime.ActorContext<String> context) {
+                    observed.countDown();
+                }
+            });
+            parent.send("spawn");
+            assertTrue(spawned.await(5, TimeUnit.SECONDS));
+            childRef.get().send("fail");
+            assertTrue(childRef.get().awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(observed.await(5, TimeUnit.SECONDS));
+            parent.send("fail");
+            assertTrue(parent.awaitTermination(5, TimeUnit.SECONDS));
+            assertFalse(parent.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(parent.id(), lease.notice().actor());
+                var attempt = lease.submitDecision(ActorRuntime.RootControlDecision.STOP).orElseThrow();
+                assertThrows(IllegalStateException.class,
+                        () -> lease.confirmRetiredSubtreeStop(attempt, parent));
+                assertSame(attempt, lease.pendingEffect().orElseThrow());
+            }
+        }
+    }
+
+    @Test
     void rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
             var failed = runtime.<String>spawnShared(
