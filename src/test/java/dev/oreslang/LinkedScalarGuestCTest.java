@@ -82,4 +82,24 @@ final class LinkedScalarGuestCTest {
         assertThrows(IllegalArgumentException.class,()->LinkedScalarGuestC.emit(
                 Map.of("src/main.ores","pub fnc main(): int { return 1; }"),"src/main.ores"));
     }
+
+    @Test void checkedLinkedWidthWitnessDoesNotPermitErasedWidthConversions() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        Map<String,String> valid = Map.of(
+                "src/helper.atto", "pub fnc ident(int x): int { return x; }",
+                ENTRY, "import fnc {ident} from \"./helper.atto\"; pub fnc main(): int { return ident(42); }");
+        assertDoesNotThrow(() -> compiler.compileStrictAtto(valid));
+        Map<String,String> wrongArgument = Map.of(
+                "src/helper.atto", valid.get("src/helper.atto"),
+                ENTRY, "import fnc {ident} from \"./helper.atto\"; pub fnc main(i32 x): int { return ident(x); }");
+        var a = assertThrows(IllegalArgumentException.class, () -> compiler.compileStrictAtto(wrongArgument));
+        assertTrue(a.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"), a::getMessage);
+        Map<String,String> wrongResult = Map.of(
+                "src/helper.atto", valid.get("src/helper.atto"),
+                ENTRY, "import fnc {ident} from \"./helper.atto\"; pub fnc main(): i32 { return ident(42); }");
+        var b = assertThrows(IllegalArgumentException.class, () -> compiler.compileStrictAtto(wrongResult));
+        assertTrue(b.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"), b::getMessage);
+        assertEquals(valid.keySet(), compiler.compileStrictAtto(valid).reusedUnits());
+    }
+
 }
