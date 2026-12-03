@@ -12977,6 +12977,10 @@ public final class TypeChecker {
             if (recordWidth != null) return Ast.TypeRef.simple(recordWidth);
             Ast.TypeRef receiver = strictSourceRef(member.receiver(), env);
             if (receiver == null || receiver.isBorrow()) return null;
+            // Closed declared rows preserve exact source member widths; never infer from erased INT.
+            if (receiver.isRecordType() && !receiver.inferArguments()) {
+                return receiver.recordMembers().get(member.member());
+            }
             Ast.ClassDecl klass = findClass(receiver.name());
             if (klass == null || !klass.genericParameters().isEmpty()) return null;
             for (Ast.FieldDecl field : klass.fields()) {
@@ -15392,6 +15396,11 @@ public final class TypeChecker {
             String collectionName,
             Map<String, Ast.TypeRef> metadata,
             int exactSize) {
+        Integer declaredRank = metadataRank(metadata);
+        if (declaredRank != null && declaredRank != 1) {
+            throw new IllegalArgumentException(collectionName
+                    + " has fixed arity and currently requires rank=1; use nested Tuple/FixedArray element types for exact multidimensional layout");
+        }
         Ast.TypeRef size = metadata.get("size");
         if (size != null && size.intLiteralValue() != exactSize) {
             throw new IllegalArgumentException(collectionName + " size=" + size.intLiteralValue()
