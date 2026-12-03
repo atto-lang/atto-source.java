@@ -1599,7 +1599,8 @@ public final class ActorRuntime implements AutoCloseable {
             ActorRef<M> replacement;
             synchronized (runtimeLifecycleLock) {
                 rootSupervisionControl.admitManagedRestart(delivery, attempt);
-                replacement = spawn(ActorKind.SHARED, original.spawnPolicy, replacementFactory);
+                replacement = spawnInternal(ActorKind.SHARED, original.spawnPolicy,
+                        replacementFactory, false, null, null, null, delivery, attempt);
             }
             if (replacement.id().equals(original.id())
                     || replacement.generation() <= original.generation()) {
@@ -7722,6 +7723,20 @@ public final class ActorRuntime implements AutoCloseable {
             SharedCodeImageStore.CodeImage codeImage,
             ActorCodeExecutor codeExecutor,
             String codeActorType) {
+        return spawnInternal(kind, policy, behaviorFactory, trustedFactory,
+                codeImage, codeExecutor, codeActorType, null, null);
+    }
+
+    private <M> ActorRef<M> spawnInternal(
+            ActorKind kind,
+            IsolatePolicy policy,
+            BehaviorFactory<M> behaviorFactory,
+            boolean trustedFactory,
+            SharedCodeImageStore.CodeImage codeImage,
+            ActorCodeExecutor codeExecutor,
+            String codeActorType,
+            ActorSupervisorControlLane.Delivery restartDelivery,
+            RootControlEffectAttempt restartAttempt) {
         requireCallerRuntimeAffinity("spawn actors");
         requireNotActorGroupMailman("spawn actors");
         Objects.requireNonNull(kind);
@@ -7791,6 +7806,10 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         ActorCell<?> parent = currentActor.get();
+        if ((restartDelivery == null) != (restartAttempt == null)
+                || (restartDelivery != null && (parent != null || kind != ActorKind.SHARED))) {
+            throw new IllegalArgumentException("managed replacement must be an ordinary shared root");
+        }
         synchronized (runtimeLifecycleLock) {
             // After linked exit is sealed only a draining actor's own turn may spawn
             // (its child is drained in a later round); root spawns stay rejected.
@@ -7814,7 +7833,12 @@ public final class ActorRuntime implements AutoCloseable {
                     throw new IllegalStateException("actor generation sequence exhausted");
                 }
                 ActorRef<M> ref = new ActorRef<>(id, kind, generation, effectivePolicy);
-                rootSupervisionControl.reserve(id, generation);
+                if (restartDelivery == null) {
+                    rootSupervisionControl.reserve(id, generation);
+                } else {
+                    rootSupervisionControl.reserveManagedReplacement(
+                            restartDelivery, restartAttempt, id, generation);
+                }
                 rootControlReserved = true;
                 cell = new ActorCell<>(
                         ref,
