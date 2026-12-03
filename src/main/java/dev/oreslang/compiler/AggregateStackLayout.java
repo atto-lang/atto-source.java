@@ -25,8 +25,15 @@ final class AggregateStackLayout {
         return Math.addExact(n,a-1)&-a;
     }
     static Layout plan(List<Lifetime> input,int budget) {
-        List<Lifetime> values=List.copyOf(input);
-        if(budget<0||budget>MAX_BYTES||values.size()>MAX_VALUES)throw deny("inventory or budget");
+        if(input==null)throw deny("null inventory");
+        if(budget<0||budget>MAX_BYTES||input.size()>MAX_VALUES)throw deny("inventory or budget");
+        final List<Lifetime> values;
+        try {
+            values=List.copyOf(input);
+        } catch(NullPointerException invalid) {
+            throw deny("null inventory entry");
+        }
+        if(values.size()>MAX_VALUES)throw deny("inventory or budget");
         var order=new ArrayList<Integer>();
         int maxAlign=1;
         for(int i=0;i<values.size();i++){
