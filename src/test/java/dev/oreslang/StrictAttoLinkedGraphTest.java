@@ -113,6 +113,46 @@ final class StrictAttoLinkedGraphTest {
     }
 
     @Test
+    void resolvedDependencyEditsInvalidateStrictGraphWithoutPublishingFailedBuild() {
+        var files = new LinkedHashMap<String, String>();
+        files.put("src/main.atto", """
+                import fnc {answer} from "package.helper";
+                pub fnc main(): bool { return answer(); }
+                """);
+        files.put("src/helper.atto", "pub fnc answer(): bool { return true; }");
+        var resolver = Map.of("src/main.atto",
+                Map.of("package.helper", "src/helper.atto"));
+        var compiler = new IncrementalCompiler();
+        var first = compiler.compileStrictAtto(files, resolver);
+        assertEquals(2, first.rebuiltUnits().size());
+        assertEquals(java.util.Set.of("src/helper.atto"),
+                first.units().get("src/main.atto").dependencies());
+        var reused = compiler.compileStrictAtto(files, resolver);
+        assertEquals(2, reused.reusedUnits().size());
+
+        var edited = new LinkedHashMap<>(files);
+        edited.put("src/helper.atto", "pub fnc answer(): String { return \"wrong\"; }");
+        var failure = assertThrows(SourceUnitDiagnosticException.class,
+                () -> compiler.compileStrictAtto(edited, resolver));
+        assertEquals("src/main.atto", failure.unitId());
+        assertTrue(failure.detail().contains("return value has type STRING but expected BOOL"),
+                failure::getMessage);
+
+        // A failed dependent type-check must leave the last valid snapshot
+        // available for exact reuse, not publish the edited dependency alone.
+        var restored = compiler.compileStrictAtto(files, resolver);
+        assertEquals(2, restored.reusedUnits().size());
+        assertTrue(restored.rebuiltUnits().isEmpty());
+        assertEquals(first.units(), restored.units());
+
+        // Changing only the dependency implementation retains its ABI.
+        edited.put("src/helper.atto", "pub fnc answer(): bool { return false; }");
+        var validEdit = compiler.compileStrictAtto(edited, resolver);
+        assertEquals(java.util.Set.of("src/helper.atto"), validEdit.rebuiltUnits());
+        assertEquals(java.util.Set.of("src/main.atto"), validEdit.reusedUnits());
+    }
+
+    @Test
     void twoSourceImportCycleStillHasSingleInitializationBarrier() {
         var files = Map.of(
                 "src/a.atto", """
