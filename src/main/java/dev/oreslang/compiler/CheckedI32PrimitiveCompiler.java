@@ -67,8 +67,9 @@ public final class CheckedI32PrimitiveCompiler {
                 if (locals.putIfAbsent(p.name(),p.type().name().equals("bool")?Range.BOOL:Range.FULL)!=null)
                     throw deny("duplicate parameter");
             }
-            Range result=statements(fn.body(),locals,0);
-            if (result==null) throw deny("missing return summary");
+            Flow flow=statements(fn.body(),locals,0);
+            Range result=flow.returns();
+            if (result==null || flow.fallsThrough()) throw deny("missing return summary");
             // Publish only after all syntactic returns have been checked.
             summaries.put(sig,result);
             return result;
@@ -81,34 +82,62 @@ public final class CheckedI32PrimitiveCompiler {
         return a==null?b:b==null?a:a.union(b);
     }
 
-    private Range statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
+    private record Flow(Range returns, boolean fallsThrough) {}
+
+    // Only names visible before the conditional may survive its lexical join.
+    private static Map<String,Range> joinLive(Map<String,Range> accumulated,
+            Map<String,Range> incoming, Set<String> visible) {
+        Map<String,Range> joined=new HashMap<>();
+        for (String name:visible) {
+            Range range=incoming.get(name);
+            joined.put(name,accumulated==null?range:accumulated.get(name).union(range));
+        }
+        return joined;
+    }
+
+    private Flow statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
         if (depth > 64) throw deny("control flow too deep");
         Range returns=null;
+        boolean fallsThrough=true;
         for (Ast.Stmt s : body) {
+            if (!fallsThrough) throw deny("statement after guaranteed return");
             if (s instanceof Ast.ReturnStmt r) {
                 returns=joinReturns(returns,expression(r.value(), locals, depth + 1));
+                fallsThrough=false;
             } else if (s instanceof Ast.BindingStmt b) {
                 Range range = expression(b.initializer(), locals, depth + 1);
                 if (locals.putIfAbsent(b.name(), range) != null)
                     throw deny("shadowing is not supported");
             } else if (s instanceof Ast.IfStmt branch) {
+                Set<String> visible=Set.copyOf(locals.keySet());
                 Map<String,Range> remaining = new HashMap<>(locals);
+                Map<String,Range> live=null;
                 for (Ast.IfBranch arm : branch.branches()) {
                     expression(arm.condition(), remaining, depth + 1);
-                    returns=joinReturns(returns,statements(arm.body(), refine(arm.condition(), remaining, true), depth + 1));
+                    Map<String,Range> selected=refine(arm.condition(), remaining, true);
+                    Flow flow=statements(arm.body(),selected,depth+1);
+                    returns=joinReturns(returns,flow.returns());
+                    if (flow.fallsThrough()) live=joinLive(live,selected,visible);
                     remaining = refine(arm.condition(), remaining, false);
                 }
-                returns=joinReturns(returns,statements(branch.elseBody(), remaining, depth + 1));
+                Flow other=statements(branch.elseBody(),remaining,depth+1);
+                returns=joinReturns(returns,other.returns());
+                if (other.fallsThrough()) live=joinLive(live,remaining,visible);
+                fallsThrough=live!=null;
+                if (fallsThrough) {
+                    locals.clear();
+                    locals.putAll(live);
+                }
             } else {
                 throw deny("unverified statement: " + s.getClass().getSimpleName());
             }
         }
-        return returns;
+        return new Flow(returns,fallsThrough);
     }
 
     /**
      * Refine one immutable local against an exact singleton operand. Facts are
-     * confined to the selected branch; no fact is exported at a join.
+     * confined to selected paths and joined only for paths that fall through.
      * Unrecognized predicates and empty intersections retain the old interval:
      * even syntactically unreachable bodies are still checked conservatively.
      */
