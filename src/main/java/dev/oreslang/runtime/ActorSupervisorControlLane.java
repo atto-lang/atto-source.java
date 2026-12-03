@@ -118,6 +118,41 @@ final class ActorSupervisorControlLane {
         replacement.predecessor = original;
     }
 
+    /** Only the admitted executor may report a preconstruction rejection. */
+    synchronized void recordManagedConstructionFailure(Delivery admittedDelivery,
+            ActorRuntime.RootControlEffectAttempt attempt,
+            ManagedRestartConstructionFailure reason) {
+        Objects.requireNonNull(admittedDelivery, "admittedDelivery");
+        Objects.requireNonNull(attempt, "attempt");
+        Slot original = admittedDelivery.slot;
+        if (!strictMode || admittedDelivery.owner != this
+                || slots.get(original.child) != original
+                || original.notice != admittedDelivery.notice
+                || original.effectAttempt != attempt
+                || attempt.kind() != ActorRuntime.RootControlEffectKind.RESTART
+                || original.successorReserved || original.predecessor != null) {
+            throw new IllegalStateException("no matching preconstruction execution");
+        }
+        attempt.managedRestart.rejectBeforeConstruction(reason);
+    }
+
+    synchronized Optional<ManagedRestartConstructionFailure> managedConstructionFailure(
+            Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
+        requiredUncertain(delivery, attempt);
+        return attempt.managedRestart.constructionFailure();
+    }
+
+    synchronized void confirmManagedConstructionFailure(
+            Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
+        Slot original = requiredUncertain(delivery, attempt);
+        attempt.managedRestart.requireConstructionFailure();
+        if (original.successorReserved)
+            throw new IllegalStateException("construction already reserved a successor");
+        // Fence this invocation permanently; reoffer its original notice.
+        original.effectAttempt = null;
+        requeue(original);
+    }
+
     synchronized boolean publish(ActorRuntime.ActorFailureNotice notice) {
         return publish(notice, null);
     }
