@@ -18,8 +18,8 @@ public final class DebugScalarTapChecks {
     }
     private static String text(byte[] b) { return new String(b, StandardCharsets.UTF_8); }
     public static void main(String[] args) throws Exception {
-        var s = new DebugScalarTap.Site("main.atto", 2, 3, "counter = counter + 1");
-        var marker = new DebugScalarTap.Site("main.atto", 3, 1, null);
+        var s = new DebugScalarRecord.Site("main.atto", 2, 3, "counter = counter + 1");
+        var marker = new DebugScalarRecord.Site("main.atto", 3, 1, null);
         var tap = new DebugScalarTap(2);
         long[] counter = {0};
         equal(1L, tap.integer(s, ++counter[0]));
@@ -44,9 +44,9 @@ public final class DebugScalarTapChecks {
         tap.revoke();
         rejects(() -> new DebugScalarTap(0));
         rejects(() -> new DebugScalarTap(257));
-        rejects(() -> new DebugScalarTap.Site("../x.atto", 1, 1, "x"));
-        rejects(() -> new DebugScalarTap.Site("x.atto", 0, 1, "x"));
-        rejects(() -> new DebugScalarTap.Site("x.atto", 1, 1, "x".repeat(8193)));
+        rejects(() -> new DebugScalarRecord.Site("../x.atto", 1, 1, "x"));
+        rejects(() -> new DebugScalarRecord.Site("x.atto", 0, 1, "x"));
+        rejects(() -> new DebugScalarRecord.Site("x.atto", 1, 1, "x".repeat(8193)));
         // Stress two producers against a revoking owner. Dropping under lock
         // contention is permitted, but no returned scalar may change.
         var concurrent = new DebugScalarTap(8);
