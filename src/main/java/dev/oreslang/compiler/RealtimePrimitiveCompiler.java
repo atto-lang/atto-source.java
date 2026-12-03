@@ -37,11 +37,12 @@ public final class RealtimePrimitiveCompiler {
     private static final int MAX_REACHABLE_CALL_DEPTH = 64;
     private static final int MAX_AST_NESTING = 64;
     private int visitedStatements;
+    private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops;
+    private final Set<Ast.AssignExpr> writes;
     private int currentNesting;
     private int matchExpressionSlots;
     private static final int MAX_MATCH_EXPRESSION_SLOTS = 64;
 
-    private RealtimePrimitiveCompiler() { }
 
     public record Budget(long maxSourceSteps, int maxCallDepth) {
         public Budget {
@@ -68,6 +69,13 @@ public final class RealtimePrimitiveCompiler {
     private final LinkedHashSet<String> reachable = new LinkedHashSet<>();
 
     private RealtimePrimitiveCompiler(Ast.Program program) {
+        this(program,Map.of(),Set.of());
+    }
+
+    private RealtimePrimitiveCompiler(Ast.Program program,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes) {
+        this.loops=loops;
+        this.writes=writes;
         if (!program.imports().isEmpty() || program.modules().size() != 1) {
             throw invalid("primitive real-time subset requires one closed module without imports");
         }
@@ -98,7 +106,13 @@ public final class RealtimePrimitiveCompiler {
     /** Emits ordinary Java 8 classfile bytecode; does not load or execute it. */
     static Artifact compile(Ast.Program checkedProgram, String entry, int arity,
                                    Budget budget, Path outputDirectory) throws IOException {
-        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram);
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,Map.of(),Set.of());
+    }
+
+    static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes) throws IOException {
+        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes);
         SourceReport report = compiler.report(entry, arity, budget);
         if (outputDirectory == null) throw invalid("output directory is required");
         Files.createDirectories(outputDirectory);
@@ -233,6 +247,31 @@ public final class RealtimePrimitiveCompiler {
             depth = Math.max(depth, other.depth());
             return new Cost(plus(tests, mostExpensiveBody), depth);
         }
+        if (stmt instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr assign) {
+            if (!writes.contains(assign) || !(assign.target() instanceof Ast.NameExpr target)
+                    || !locals.contains(target.name()))
+                throw invalid("assignment lacks checked scalar write admission");
+            return added(2,expression(assign.value(),locals));
+        }
+        if (stmt instanceof Ast.ForStmt loop) {
+            CheckedI32UnitLoop.Plan plan=loops.get(loop);
+            if (plan==null) throw invalid("loop lacks checked expansion plan");
+            validateIdentifier(plan.name());
+            if (locals.contains(plan.name()) || alwaysReturns(loop.body(),0))
+                throw invalid("invalid checked loop body scope or termination");
+            // Conservatively charge original initialization, guard checks and
+            // induction updates, in addition to every expanded body and binding.
+            long steps=plus(2,3L*(plan.trips()+1));
+            int depth=1;
+            for (int k=0;k<plan.trips();k++) {
+                Set<String> iteration=new HashSet<>(locals);
+                iteration.add(plan.name());
+                Cost body=statements(loop.body(),iteration);
+                steps=plus(steps,plus(6,body.steps()));
+                depth=Math.max(depth,body.depth());
+            }
+            return new Cost(steps,depth);
+        }
         throw invalid("unbounded or unverified statement: " + stmt.getClass().getSimpleName());
     }
 
@@ -267,6 +306,11 @@ public final class RealtimePrimitiveCompiler {
             return combined(1, expression(binary.left(), locals), expression(binary.right(), locals));
         }
         if (expr instanceof Ast.UnaryExpr unary) {
+            // Java's signed-minimum literal has a special unary-minus spelling.
+            // Do not admit the out-of-range positive magnitude independently.
+            if (unary.operator().equals("-") && unary.operand() instanceof Ast.LiteralExpr lit
+                    && lit.value() instanceof Long magnitude && magnitude == 2147483648L)
+                return new Cost(2, 1);
             if (!Set.of("-", "!", "~").contains(unary.operator())) {
                 throw invalid("unverified unary operator: " + unary.operator());
             }
@@ -494,6 +538,22 @@ public final class RealtimePrimitiveCompiler {
                     emitStatements(out, branch.elseBody(), indent + "  ");
                     out.append(indent).append("}\n");
                 }
+            } else if (stmt instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr assign) {
+                if (!writes.contains(assign) || !(assign.target() instanceof Ast.NameExpr target))
+                    throw invalid("missing checked scalar assignment");
+                out.append(indent).append(target.name()).append(" = ")
+                        .append(emitExpr(assign.value())).append(";\n");
+            } else if (stmt instanceof Ast.ForStmt loop) {
+                CheckedI32UnitLoop.Plan plan=loops.get(loop);
+                if (plan==null) throw invalid("missing checked expansion plan");
+                for (int k=0;k<plan.trips();k++) {
+                    long value=plan.value(k);
+                    out.append(indent).append("{\n");
+                    out.append(indent).append("  int ").append(plan.name())
+                            .append(" = ").append(value).append(";\n");
+                    emitStatements(out,loop.body(),indent+"  ");
+                    out.append(indent).append("}\n");
+                }
             } else {
                 throw invalid("internal error: admitted statement was not lowered");
             }
@@ -559,7 +619,12 @@ public final class RealtimePrimitiveCompiler {
             };
             return "(" + emitExpr(b.left()) + " " + operator + " " + emitExpr(b.right()) + ")";
         }
-        if (expr instanceof Ast.UnaryExpr u) return "(" + u.operator() + emitExpr(u.operand()) + ")";
+        if (expr instanceof Ast.UnaryExpr u) {
+            if (u.operator().equals("-") && u.operand() instanceof Ast.LiteralExpr lit
+                    && lit.value() instanceof Long magnitude && magnitude == 2147483648L)
+                return "(-2147483648)";
+            return "(" + u.operator() + emitExpr(u.operand()) + ")";
+        }
         if (expr instanceof Ast.MatchExpr matched) {
             if (matched.arms().size() > 2) return emitMultiArmMatchExpression(matched);
             return emitExpr(lowerPrimitiveMatch(matched));
