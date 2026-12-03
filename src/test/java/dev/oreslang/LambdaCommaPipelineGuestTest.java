@@ -379,4 +379,36 @@ final class LambdaCommaPipelineGuestTest {
             assertThrows(IllegalArgumentException.class, () -> Parser.parse(source), lambda);
         }
     }
+
+    @Test
+    void postfixResultEndsInlineStageBeforeOuterPipelineAndPreservesCommaScope() throws Exception {
+        assertEquals("11:42:17", execute("""
+                fnc increment(int n): int { return n + 1; }
+                pub fnc main(): void {
+                    stdio.stdout.write(4 |> |n| -> val int x = n + 1, x * 2 as <int>
+                        |> increment);
+                    stdio.stdout.write(":");
+                    val callback = |int n| -> n * 2 + 2 as <int>;
+                    stdio.stdout.write(callback(20));
+                    stdio.stdout.write(":");
+                    val second = |int n| -> { return n - 3; } as <int>;
+                    stdio.stdout.write(second(20));
+                    return;
+                }
+                """));
+    }
+
+    @Test
+    void postfixDoesNotAuthorizeNonLexicalCaptureOrNestedAscriptionFallback() {
+        for (String source : new String[] {
+                "fnc main(): int { val int secret = 41; val f = nlex || -> secret + 1 as <int>; return f(); }",
+                "fnc main(): int { val f = || -> (42 as <int>); return f(); }",
+                "fnc main(): int { return 42 as <int>; }",
+                "fnc main(): int { val f = || -> int { return 42; } as <int>; return f(); }"
+        }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source)), source);
+        }
+    }
+
 }
