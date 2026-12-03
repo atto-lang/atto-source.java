@@ -7828,6 +7828,43 @@ public final class Parser {
         return parseValueMatch(injectedSubject, false);
     }
 
+    private boolean startsGroupedValueArmResult() {
+        return check(LPAREN) && (checkNext(COLON) || checkNext(FAT_ARROW));
+    }
+
+    private Ast.TypeRef parseOptionalValueArmResultType() {
+        if (startsGroupedValueArmResult()) {
+            advance();
+            if (!match(COLON)) consume(FAT_ARROW, "expected ':' or '=>' in arm result");
+            Ast.TypeRef type = parseTypeRef();
+            consume(RPAREN, "expected ')' after arm result clause");
+            return type;
+        }
+        return match(COLON) ? parseTypeRef() : null;
+    }
+
+    private Ast.TypeRef parseTrailingValueArmResultType(Ast.TypeRef previousType) {
+        if (!check(AS) || !checkNext(LT)) return previousType;
+        if (previousType != null) throw error(peek(), "duplicate value arm result annotation");
+        advance();
+        consume(LT, "expected '<' before arm result type");
+        Ast.TypeRef type = parseTypeRef();
+        consume(GT, "expected '>' after arm result type");
+        if (check(AS) && checkNext(LT)) throw error(peek(), "duplicate value arm result annotation");
+        return type;
+    }
+
+    private boolean atOuterMatchGuard() {
+        if (matchGuardStartToken < 0 || current < matchGuardStartToken) return false;
+        int depth = 0;
+        for (int i = matchGuardStartToken; i < current; i++) {
+            Token.Type type = tokens.get(i).type();
+            if (type == LPAREN || type == LBRACKET || type == LBRACE) depth++;
+            else if (type == RPAREN || type == RBRACKET || type == RBRACE) depth--;
+        }
+        return depth == 0;
+    }
+
     private Ast.MatchExpr parseValueMatch(Ast.Expr injectedSubject, boolean valueSwitch) {
         // A single result type is an expression constraint, not the subject type.
         // Preserve the historical <ret=T> spelling while preferring <T>.
@@ -7922,12 +7959,7 @@ public final class Parser {
             if (discardTrapError) {
                 pattern = new Ast.ConstructorPattern("Err", List.of(new Ast.WildcardPattern()));
             }
-            if (match(COLON)) {
-                Ast.TypeRef armType = parseTypeRef();
-                if (declaredResult == null || !declaredResult.equals(armType)) {
-                    throw error(previous(), "match arm type must equal explicit match result type");
-                }
-            }
+            Ast.TypeRef armType = parseOptionalValueArmResultType();
             Ast.Expr guard = null;
             if (matchWhenKeyword()) {
                 if (defaultArm) throw error(previous(), "default match arm cannot have a guard");
@@ -7943,11 +7975,10 @@ public final class Parser {
                 guard = guard == null ? structuralGuard : new Ast.BinaryExpr("&&", structuralGuard, guard);
             }
 
-            if (match(COLON)) {
-                Ast.TypeRef armType = parseTypeRef();
-                if (declaredResult == null || !declaredResult.equals(armType)) {
-                    throw error(previous(), "match arm type must equal explicit match result type");
-                }
+            Ast.TypeRef afterGuardType = parseOptionalValueArmResultType();
+            if (afterGuardType != null) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = afterGuardType;
             }
             if (pattern instanceof Ast.WildcardPattern && guard == null) {
                 seenUnconditionalWildcard = true;
@@ -7960,8 +7991,13 @@ public final class Parser {
 
             // Both outer delimiter styles use the same expression and block
             // arms. Retain the historical arrow-less braced block spelling.
-            if (!match(ARROW) && !(braced && check(LBRACE))) {
+            if (!match(ARROW) && !(armType == null && braced && check(LBRACE))) {
                 throw error(peek(), "value match arms use the slim arrow '->'");
+            }
+            if (match(LT)) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = parseTypeRef();
+                consume(GT, "expected '>' after value arm result type");
             }
 
             if (match(DOUBLE_COLON)) {
@@ -7979,7 +8015,8 @@ public final class Parser {
                             "value match block arm v1 permits only its terminal top-level 'return value;' result");
                 }
                 valueArms.add(new Ast.MatchValueArm(
-                        pattern, guard, List.copyOf(prefix), returned.value()));
+                        pattern, guard, List.copyOf(prefix), returned.value(),
+                        parseTrailingValueArmResultType(armType)));
                 match(COMMA);
                 continue;
             }
@@ -7988,7 +8025,8 @@ public final class Parser {
                 // A block arm is independent of the outer match delimiter.
                 List<Ast.Stmt> body = parseBlock();
                 if (canonicalAttoSource) {
-                    valueArms.add(canonicalBracedValueMatchArm(pattern, guard, body));
+                    valueArms.add(canonicalBracedValueMatchArm(pattern, guard, body)
+                            .withResultType(parseTrailingValueArmResultType(armType)));
                 } else {
                     if (body.size() != 1
                             || !(body.getFirst() instanceof Ast.ReturnStmt returned)
@@ -7996,13 +8034,15 @@ public final class Parser {
                         throw error(previous(),
                                 "legacy braced value match arms require exactly one 'return expression;'");
                     }
-                    valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), returned.value()));
+                    valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), returned.value(),
+                            parseTrailingValueArmResultType(armType)));
                 }
                 match(COMMA);
                 continue;
             }
 
             Ast.Expr value = parseExpression();
+            armType = parseTrailingValueArmResultType(armType);
             // Arm delimiters are token-boundary based, never newline-sensitive.
             // Retain ';' for compatibility, but the canonical over/on/default/end
             // grammar also allows adjacent arms without redundant punctuation.
@@ -8013,7 +8053,7 @@ public final class Parser {
                     && !(check(IDENT) && peek().lexeme().equals("on"))) {
                 throw error(peek(), "value match arm requires ',', ';', 'on', 'default' or the match closing delimiter");
             }
-            valueArms.add(new Ast.MatchValueArm(pattern, guard, value));
+            valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), value, armType));
             } finally {
                 listPatternAliases.clear();
                 listPatternAliases.putAll(outerAliases);
@@ -8564,7 +8604,7 @@ public final class Parser {
             } while (check(DOT));
             // Canonical nominal enum patterns: bare `E.Case` (nullary) and
             // `E.Case(binding)`; `E.Case as (a, b)` remains accepted.
-            if (!check(AS) && !check(LPAREN)) {
+            if (!check(AS) && (!check(LPAREN) || startsGroupedValueArmResult())) {
                 return new Ast.ConstructorPattern(variant.toString(), List.of());
             }
             boolean asForm = match(AS);
@@ -8592,7 +8632,7 @@ public final class Parser {
                         IDENT,
                         "expected enum case after '.' in match pattern").lexeme();
             }
-            if (match(LPAREN)) {
+            if (!startsGroupedValueArmResult() && match(LPAREN)) {
                 List<Ast.Pattern> args = new ArrayList<>();
                 if (!check(RPAREN)) {
                     do args.add(parsePattern()); while (match(COMMA));
@@ -9418,6 +9458,9 @@ public final class Parser {
                 expr = new Ast.CaptureExpr(expr, name);
                 continue;
             }
+            // The enclosing value-arm parser owns a trailing static result clause.
+            // Other uses remain unsupported rather than becoming a checked cast.
+            if (check(AS) && checkNext(LT)) break;
             if (!suppressRefinementOperators && match(AS)) {
                 boolean optional = match(QUESTION);
                 expr = new Ast.CastExpr(expr, parseTypeRef(),
@@ -10397,6 +10440,7 @@ public final class Parser {
     /** Preserve postfix member/index behavior for typed aggregate literals. */
     private Ast.Expr parsePostfixSuffix(Ast.Expr expr) {
         while (true) {
+            if (startsGroupedValueArmResult() && atOuterMatchGuard()) break;
             // A pending standard-library factory is not a dynamic host
             // member. User-defined/shadowed nominal methods remain ordinary
             // calls so the typechecker, not this parser, resolves identity.
