@@ -10,6 +10,7 @@ on:
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/ActorContract*Test.java'
+      - 'src/test/java/dev/oreslang/DeclaredActorHeaderCompatibilityTest.java'
       - 'src/test/java/dev/oreslang/PinnedNamespaceInventoryTest.java'
       - '.github/workflows/actor-contract-signature-reference.yml'
       - 'pom.xml'
@@ -47,8 +48,8 @@ jobs:
           test "$actual" = '{"checked":4096,"accepted":1,"bodyVariants":8192,"slotPairs":16,"duplicatePairs":4,"detected":{"samePackage":1,"sameNamespace":1,"sameActorIdentity":1,"sameActorUnit":1,"actorOnlyContract":1,"publicMethod":1,"validScalarSignature":1,"sameSignature":1,"uniqueSlot":1,"supportedContractShape":1,"localRoot":1,"visibilitySafe":1}}'
           printf '%s\n' "$actual"
           rm -rf target/surefire-reports
-          mvn -B -ntp '-P!native-thread-unix' '-Dtest=ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest' -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:11 ActorContractKindTest:9 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22; do
+          mvn -B -ntp '-P!native-thread-unix' '-Dtest=DeclaredActorHeaderCompatibilityTest,ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest' -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in DeclaredActorHeaderCompatibilityTest:6 ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:11 ActorContractKindTest:9 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
