@@ -4,6 +4,7 @@ import dev.oreslang.ast.Ast;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,6 +16,10 @@ import java.util.Set;
  */
 public final class CheckedI32PrimitiveCompiler {
     private CheckedI32PrimitiveCompiler() {}
+    private record Signature(String name, int arity) {}
+    private final Map<Signature,Ast.FunctionDecl> functions = new HashMap<>();
+    private final Map<Signature,Range> summaries = new HashMap<>();
+    private final Set<Signature> active = new HashSet<>();
 
     private record Range(long lo, long hi) {
         static final Range FULL = new Range(Integer.MIN_VALUE, Integer.MAX_VALUE);
@@ -33,27 +38,55 @@ public final class CheckedI32PrimitiveCompiler {
             String source, String entry, int arity, RealtimePrimitiveCompiler.Budget budget,
             Path output) throws IOException {
         Ast.Program checked = OresCompiler.parseAndTypeCheckStrictAtto(source);
-        // All declarations are checked, including currently unreachable functions.
-        // No artifacts or output directory are created by this preflight.
-        for (Ast.ModuleDecl module : checked.modules()) {
-            for (Ast.Decl declaration : module.declarations()) {
-                if (!(declaration instanceof Ast.FunctionDecl fn))
-                    throw deny("non-function declaration");
-                Map<String, Range> locals = new HashMap<>();
-                for (Ast.Param p : fn.parameters()) {
-                    locals.put(p.name(), p.type().name().equals("bool") ? Range.BOOL : Range.FULL);
-                }
-                statements(fn.body(), locals, 0);
-            }
+        CheckedI32PrimitiveCompiler analyzer = new CheckedI32PrimitiveCompiler();
+        // One module only: name/arity must denote the same declaration as
+        // the primitive emitter, never a different namespace or overload.
+        if (checked.modules().size()!=1) throw deny("one closed module required");
+        for (Ast.Decl declaration:checked.modules().getFirst().declarations()) {
+            if (!(declaration instanceof Ast.FunctionDecl fn))
+                throw deny("non-function declaration");
+            Signature sig=new Signature(fn.name(),fn.parameters().size());
+            if (analyzer.functions.putIfAbsent(sig,fn)!=null)
+                throw deny("ambiguous function signature");
+            if (analyzer.functions.size()>128) throw deny("function limit exceeded");
         }
+        // All functions, even unreachable ones, checked at full-domain inputs.
+        for (Signature sig:analyzer.functions.keySet()) analyzer.summary(sig);
         return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output);
     }
 
-    private static void statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
+    private Range summary(Signature sig) {
+        Range cached=summaries.get(sig);
+        if (cached!=null) return cached;
+        Ast.FunctionDecl fn=functions.get(sig);
+        if (fn==null) throw deny("unknown static function: "+sig.name());
+        if (active.size()>=32 || !active.add(sig)) throw deny("recursive or deep call graph");
+        try {
+            Map<String,Range> locals=new HashMap<>();
+            for (Ast.Param p:fn.parameters()) {
+                if (locals.putIfAbsent(p.name(),p.type().name().equals("bool")?Range.BOOL:Range.FULL)!=null)
+                    throw deny("duplicate parameter");
+            }
+            Range result=statements(fn.body(),locals,0);
+            if (result==null) throw deny("missing return summary");
+            // Publish only after all syntactic returns have been checked.
+            summaries.put(sig,result);
+            return result;
+        } finally {
+            active.remove(sig);
+        }
+    }
+
+    private static Range joinReturns(Range a,Range b) {
+        return a==null?b:b==null?a:a.union(b);
+    }
+
+    private Range statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
         if (depth > 64) throw deny("control flow too deep");
+        Range returns=null;
         for (Ast.Stmt s : body) {
             if (s instanceof Ast.ReturnStmt r) {
-                expression(r.value(), locals, depth + 1);
+                returns=joinReturns(returns,expression(r.value(), locals, depth + 1));
             } else if (s instanceof Ast.BindingStmt b) {
                 Range range = expression(b.initializer(), locals, depth + 1);
                 if (locals.putIfAbsent(b.name(), range) != null)
@@ -62,14 +95,15 @@ public final class CheckedI32PrimitiveCompiler {
                 Map<String,Range> remaining = new HashMap<>(locals);
                 for (Ast.IfBranch arm : branch.branches()) {
                     expression(arm.condition(), remaining, depth + 1);
-                    statements(arm.body(), refine(arm.condition(), remaining, true), depth + 1);
+                    returns=joinReturns(returns,statements(arm.body(), refine(arm.condition(), remaining, true), depth + 1));
                     remaining = refine(arm.condition(), remaining, false);
                 }
-                statements(branch.elseBody(), remaining, depth + 1);
+                returns=joinReturns(returns,statements(branch.elseBody(), remaining, depth + 1));
             } else {
                 throw deny("unverified statement: " + s.getClass().getSimpleName());
             }
         }
+        return returns;
     }
 
     /**
@@ -154,7 +188,7 @@ public final class CheckedI32PrimitiveCompiler {
         return result;
     }
 
-    private static Range expression(Ast.Expr e, Map<String,Range> locals, int depth) {
+    private Range expression(Ast.Expr e, Map<String,Range> locals, int depth) {
         if (depth > 64 || e == null) throw deny("expression missing or too deep");
         if (e instanceof Ast.LiteralExpr lit) {
             Object value = lit.value();
@@ -209,9 +243,10 @@ public final class CheckedI32PrimitiveCompiler {
         }
         if (e instanceof Ast.CallExpr c && c.callee() instanceof Ast.NameExpr) {
             for (Ast.Expr arg:c.arguments()) expression(arg,locals,depth+1);
-            // Every function body is separately checked with full-domain inputs.
-            // Unknown return range stays full: no assumed interprocedural facts.
-            return Range.FULL;
+            if (c.typeArgumentsPresent() || !c.typeArguments().isEmpty())
+                throw deny("generic call is not admitted");
+            Ast.NameExpr name=(Ast.NameExpr)c.callee();
+            return summary(new Signature(name.name(),c.arguments().size()));
         }
         throw deny("unverified expression: "+e.getClass().getSimpleName());
     }
