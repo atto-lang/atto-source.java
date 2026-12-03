@@ -1,0 +1,62 @@
+name: Strict import cache lifecycle
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'src/test/java/dev/oreslang/Strict*Graph*Test.java'
+      - 'src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java'
+      - 'src/test/java/dev/oreslang/ProjectManifestImportTest.java'
+      - 'formal/CacheLifecycleIdentityReference.js'
+      - 'pom.xml'
+      - '.github/workflows/strict-import-cache-lifecycle.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  compiler-refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ github.token }}
+      - name: Actual strict graph qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object src/test/java/dev/oreslang/StrictImportGraphRefinementTest.java)" = 9d1807048a4497ec2ed2ee38c658c982caa4856f
+          test "$(git hash-object src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java)" = 91729ec1aacdf85bfd5866b6e8e7ae08b8d0662f
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          actual="$(node formal/CacheLifecycleIdentityReference.js)"
+          test "$actual" = 'CACHE_LIFECYCLE_REFERENCE_PASS {"checks":177155,"failed":32210,"clears":16105,"witnesses":{"retainRemoved":40740,"reuseAcrossProfiles":26128,"failedEvicts":17460,"clearOne":8730}}'
+          printf '%s\n' "$actual"
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=StrictAttoLinkedGraphTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest,ProjectManifestImportTest -DfailIfNoTests=true test
+          for item in StrictAttoLinkedGraphTest:9 StrictImportGraphRefinementTest:3 StrictImportCacheLifecycleTest:2 IncrementalPackageLayoutIsolationTest:10 ProjectManifestImportTest:14; do
+            report="target/surefire-reports/TEST-dev.oreslang.${item%:*}.xml"
+            test -s "$report"
+            grep -F "tests=\"${item#*:}\"" "$report"
+            grep -F 'failures="0"' "$report"
+            grep -F 'errors="0"' "$report"
+            grep -F 'skipped="0"' "$report"
+          done
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

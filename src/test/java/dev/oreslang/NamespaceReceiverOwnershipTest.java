@@ -71,26 +71,6 @@ final class NamespaceReceiverOwnershipTest {
         assertTrue(error.contains("[alpha, zeta]"), error);
     }
 
-    @Test void canonicalSelfReceiverBindsOnlyLocalActor() {
-        var bound = bind(Map.of("a.atto", unit("bar", ACTOR),
-                "b.atto", unit("bar", "pub mtd (Worker self) ping(): void { return; }")));
-        assertEquals(1, bound.size());
-        assertEquals("self", bound.values().iterator().next().nominalBinding().method().receiverName());
-    }
-    @Test void legacyNameFirstSelfCannotAttachAcrossNamespaces() {
-        String error = rejection(Map.of("a.atto", unit("foo", ACTOR),
-                "b.atto", unit("bar", "define mtd ping(Worker self)(): void { return; }")));
-        assertTrue(error.contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error);
-    }
-    @Test void repeatedNamespaceHeaderRejected() {
-        for (String header : java.util.List.of("use namespace bar;", "namespace bar;",
-                "use default namespace(1);")) {
-            var error = assertThrows(IllegalArgumentException.class, () ->
-                    Parser.parse("use namespace foo;\n" + ACTOR + "\n" + header));
-            assertTrue(error.getMessage().contains("namespace header must occur once"), error.getMessage());
-        }
-    }
-
     /** Independent three-kind projection of the finite model onto real parsed source sets.
      * A successful binder result is static metadata, not runtime method authority. */
     @Test void finiteModelAgreesWithRealParserAndBinder() {
@@ -157,5 +137,153 @@ final class NamespaceReceiverOwnershipTest {
         var error = assertThrows(IllegalArgumentException.class,
                 () -> ActorReceiverBinder.bindSourceSet("caller@1", caller));
         assertTrue(error.getMessage().contains("has no nominal actor"), error.getMessage());
+    }
+
+    @Test void canonicalSelfReceiverBindsOnlyLocalActor() {
+        var bound = bind(Map.of("a.atto", unit("bar", ACTOR),
+                "b.atto", unit("bar", "pub mtd (Worker self) ping(): void { return; }")));
+        assertEquals(1, bound.size());
+        assertEquals("self", bound.values().iterator().next().nominalBinding().method().receiverName());
+    }
+    @Test void legacyNameFirstSelfCannotAttachAcrossNamespaces() {
+        String error = rejection(Map.of("a.atto", unit("foo", ACTOR),
+                "b.atto", unit("bar", "define mtd ping(Worker self)(): void { return; }")));
+        assertTrue(error.contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error);
+    }
+    @Test void repeatedNamespaceHeaderRejected() {
+        for (String header : java.util.List.of("use namespace bar;", "namespace bar;",
+                "use default namespace(1);")) {
+            var error = assertThrows(IllegalArgumentException.class, () ->
+                    Parser.parse("use namespace foo;\n" + ACTOR + "\n" + header));
+            assertTrue(error.getMessage().contains("namespace header must occur once"), error.getMessage());
+        }
+    }
+
+    @Test void unresolvedDerivedNamespaceCannotGrantReceiverOwnership() {
+        var units = Map.of("src/foo/actor.atto", Parser.parse("use default namespace(1); " + ACTOR),
+                "src/bar/method.atto", Parser.parse("use default namespace(1); " + METHOD));
+        String error = rejection(units);
+        assertTrue(error.contains("UNRESOLVED_RECEIVER_NAMESPACE"), error);
+    }
+
+    @Test void resolvedDerivedNamespaceBindsOnlyWithinItsFolder() {
+        var layout = new dev.oreslang.compiler.PackageLayout(Map.of("src", "pkg"));
+        String actorId = "src/foo/actor.atto";
+        String methodId = "src/foo/method.atto";
+        var actor = layout.withEffectiveNamespace(actorId, Parser.parse("use default namespace(1); " + ACTOR));
+        var method = layout.withEffectiveNamespace(methodId, Parser.parse("use default namespace(1); " + METHOD));
+        var bound = ActorReceiverBinder.bindSourceSet(layout.packageId(actorId), Map.of(actorId, actor, methodId, method));
+        assertEquals(1, bound.size());
+        assertEquals("foo", bound.keySet().iterator().next().namespace());
+        String foreign = "src/bar/method.atto";
+        var foreignMethod = layout.withEffectiveNamespace(foreign, Parser.parse("use default namespace(1); " + METHOD));
+        String error = rejection(Map.of(actorId, actor, foreign, foreignMethod));
+        assertTrue(error.contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error);
+    }
+
+    @Test void incrementalPackageRejectsForeignReceiverBeforePerUnitLowering() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        var layout = new dev.oreslang.compiler.PackageLayout(Map.of("src", "pkg"));
+        var error = assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of(
+                "src/foo/actor.atto", "use default namespace(1); pub define actor Worker as end",
+                "src/bar/method.atto", "use default namespace(1); " + METHOD), Map.of(), layout));
+        assertTrue(error.getMessage().contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error.getMessage());
+    }
+
+    @Test void pinnedPackageIdsCannotLendForeignReceiverAuthority() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        var layout = dev.oreslang.compiler.PackageLayout.pinned(Map.of(
+                "one/actor.atto", "p_" + "a".repeat(64),
+                "two/method.atto", "p_" + "b".repeat(64)));
+        var error = assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of(
+                "one/actor.atto", "use namespace same; pub define actor Worker as end",
+                "two/method.atto", "use namespace same; " + METHOD), Map.of(), layout));
+        assertTrue(error.getMessage().contains("has no nominal actor"), error.getMessage());
+        assertFalse(error.getMessage().contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error.getMessage());
+    }
+
+    @Test void removingOwnerFromSnapshotRevokesStaticBinding() {
+        var units = new LinkedHashMap<String, Ast.Program>();
+        units.put("owner.atto", unit("bar", ACTOR));
+        units.put("method.atto", unit("bar", METHOD));
+        assertEquals(1, bind(units).size());
+        units.remove("owner.atto");
+        String error = rejection(units);
+        assertTrue(error.contains("has no nominal actor"), error);
+    }
+
+    @Test void validPackageMetadataDoesNotEnableExecutableExternalMethod() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        var layout = new dev.oreslang.compiler.PackageLayout(Map.of("src", "pkg"));
+        var error = assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of(
+                "src/bar/actor.atto", "use namespace bar; pub define actor Worker as end " + METHOD),
+                Map.of(), layout));
+        assertTrue(error.getMessage().contains("EXTERNAL_ACTOR_RECEIVER_LOWERING_UNSUPPORTED"), error.getMessage());
+    }
+
+    @Test void physicalPinnedUnitsUseExactPackageIdentityNotPathSpelling() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        String owner = "/workspace/provider/foo/actor.atto";
+        String caller = "/workspace/provider/bar/method.atto";
+        String pkg = "p_" + "a".repeat(64);
+        var layout = dev.oreslang.compiler.PackageLayout.pinned(Map.of(owner, pkg, caller, pkg));
+        var error = assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of(
+                owner, "use namespace foo; pub define actor Worker as end",
+                caller, "use namespace bar; " + METHOD), Map.of(), layout));
+        assertTrue(error.getMessage().contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error.getMessage());
+    }
+
+    @Test void physicalAndLogicalPinnedIdsCannotAlias() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        String physical = "/workspace/foo/actor.atto";
+        String logical = "workspace/foo/actor.atto";
+        String method = "/workspace/foo/method.atto";
+        String pkg = "p_" + "a".repeat(64);
+        var layout = dev.oreslang.compiler.PackageLayout.pinned(Map.of(physical, pkg, logical, pkg, method, pkg));
+        var error = assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of(
+                physical, "use namespace foo; pub define actor Worker as end",
+                logical, "use namespace foo; define class Worker as end",
+                method, "use namespace foo; " + METHOD), Map.of(), layout));
+        assertTrue(error.getMessage().contains("duplicate") || error.getMessage().contains("collision")
+                || error.getMessage().contains("ambiguous"), error.getMessage());
+        assertFalse(error.getMessage().contains("invalid package-relative source unit ID"), error.getMessage());
+    }
+
+    @Test void receiverPreflightRejectionsPreserveCommittedCacheAndMatchCleanBuild() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        var layout = new dev.oreslang.compiler.PackageLayout(Map.of("src", "pkg"));
+        String stable = "src/stable.atto";
+        var committed = Map.of(stable, "pub fnc answer(): int { return 42; }");
+        var first = compiler.compile(committed, Map.of(), layout);
+        var bad = new LinkedHashMap<String, String>();
+        bad.put(stable, "pub fnc answer(): int { return 99; }");
+        bad.put("src/foo/actor.atto", "use namespace foo; pub define actor Worker as end");
+        bad.put("src/bar/method.atto", "use namespace bar; " + METHOD);
+        for (int edit = 0; edit < 2; edit++) {
+            String expected = edit == 0 ? "EXTERNAL_RECEIVER_NAMESPACE_MISMATCH" : "has no nominal actor";
+            if (edit == 1) bad.remove("src/foo/actor.atto");
+            var cleanError = assertThrows(IllegalArgumentException.class,
+                    () -> new dev.oreslang.compiler.IncrementalCompiler().compile(bad, Map.of(), layout));
+            var warmError = assertThrows(IllegalArgumentException.class,
+                    () -> compiler.compile(bad, Map.of(), layout));
+            assertTrue(warmError.getMessage().contains(expected), warmError.getMessage());
+            assertEquals(cleanError.getMessage(), warmError.getMessage());
+            var recovered = compiler.compile(committed, Map.of(), layout);
+            assertTrue(recovered.reparsedUnits().isEmpty());
+            assertTrue(recovered.rebuiltUnits().isEmpty());
+            assertSame(first.units().get(stable), recovered.units().get(stable));
+        }
+    }
+
+    @Test void omittedPinnedNamespaceNeverObtainsReceiverAuthority() {
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        String owner = "/workspace/actor.atto";
+        String method = "/workspace/method.atto";
+        String pkg = "p_" + "a".repeat(64);
+        var layout = dev.oreslang.compiler.PackageLayout.pinned(Map.of(owner, pkg, method, pkg));
+        var error = assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of(
+                owner, "use namespace foo; pub define actor Worker as end",
+                method, METHOD), Map.of(), layout));
+        assertTrue(error.getMessage().contains("UNRESOLVED_RECEIVER_NAMESPACE"), error.getMessage());
     }
 }

@@ -74,9 +74,8 @@ final class SequenceIndexGuestTest {
     }
 
     @Test
-    void directFixedArrayProjectionFormattingRemainsFailClosed() {
-        var failure = assertThrows(IllegalArgumentException.class, () ->
-                OresCompiler.parseAndTypeCheck("""
+    void directHomogeneousFixedProjectionFormatting() throws Exception {
+        assertEquals("22\n", execute("""
                 fnc selector(): int { return 1; }
                 pub fnc main(): void {
                     let mut slots: FixedArray[int, int] = [11, 22];
@@ -85,9 +84,17 @@ final class SequenceIndexGuestTest {
                     return;
                 }
                 """));
-        assertTrue(failure.getMessage().contains(
-                "projected borrow index requires a statically typed Array/List"),
-                failure::getMessage);
+        // Dynamic heterogeneous projections remain conservatively rejected.
+        assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheck("""
+                fnc selector(): int { return 1; }
+                pub fnc main(): void {
+                    let mut slots: FixedArray[int, string] = [11, "twenty-two"];
+                    val int index = selector();
+                    stdio.println(slots[index]);
+                    return;
+                }
+                """));
     }
 
     @Test
