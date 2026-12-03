@@ -31,7 +31,7 @@ public final class LinkedScalarGuestC {
 
     /** Returns complete C only after every source unit and function is admitted. */
     public static String emit(Map<String,String> sources, String entry) {
-        return emit(sources, entry, "main", 0, false);
+        return emit(sources, entry, "main", 0, false, false);
     }
 
     /**
@@ -42,11 +42,22 @@ public final class LinkedScalarGuestC {
     public static String emitFunction(Map<String,String> sources, String entry,
                                       String function, int arity) {
         if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
-        return emit(sources, entry, function, arity, true);
+        return emit(sources, entry, function, arity, true, false);
+    }
+
+    /**
+     * Experimental opt-in call-free single-function source-to-block C ABI.
+     * Returns a status and writes the result through the caller-owned output.
+     * The existing linked emitter remains the default, with no fallback.
+     */
+    public static String emitStackFunction(Map<String,String> sources, String entry,
+                                           String function, int arity) {
+        if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
+        return emit(sources, entry, function, arity, true, true);
     }
 
     private static String emit(Map<String,String> sources, String entry,
-                               String function, int arity, boolean library) {
+                               String function, int arity, boolean library, boolean stack) {
         if (sources == null || sources.isEmpty() || sources.size() > 32 || entry == null)
             throw deny("bounded source inventory required");
         var input = new TreeMap<String,String>();
@@ -164,6 +175,11 @@ public final class LinkedScalarGuestC {
                             new LinkedScalarMir.Branch(compare,left,right,yes,no)));
                 } else throw deny("terminal return or two-way returning branch required");
             }
+        }
+        if (stack) {
+            LinkedScalarMir.verify(bodies,start.id,arity);
+            if (bodies.size()!=1) throw deny("stack profile requires a single function");
+            return ScalarBlockSourceBridge.emit(bodies.get(start.id));
         }
         return LinkedScalarMir.emitVerified(bodies,start.id,arity,library);
     }
