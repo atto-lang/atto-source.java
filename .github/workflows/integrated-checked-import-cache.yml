@@ -6,10 +6,23 @@ on:
       - 'src/main/java/dev/oreslang/runtime/CheckedLinkedImportAdmission.java'
       - 'src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java'
       - 'src/main/java/dev/oreslang/OresLanguage.java'
+      - 'src/main/java/dev/oreslang/types/**'
       - 'src/test/java/dev/oreslang/StrictImport*Test.java'
+      - 'src/test/java/dev/oreslang/StrictAttoLinkedGraphTest.java'
+      - 'src/test/java/dev/oreslang/CheckedLinkedImportAdmissionTest.java'
+      - 'src/test/java/dev/oreslang/ProjectManifestImportTest.java'
+      - 'src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java'
+      - 'src/test/java/dev/oreslang/*PrecheckedProgramLeaseTest.java'
+      - 'src/test/java/dev/oreslang/IncrementalPackageLayoutIsolationTest.java'
+      - 'pom.xml'
       - '.github/workflows/integrated-checked-import-cache.yml'
   push:
-    branches: ['test/2577-import-cache-integrated-regression-20261203']
+    branches: ['main', 'ci/integrated-import-gate-completeness-20261203']
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/**'
+      - 'pom.xml'
+      - '.github/workflows/integrated-checked-import-cache.yml'
 permissions:
   contents: read
 jobs:
@@ -35,11 +48,24 @@ jobs:
           test "$(git hash-object src/test/java/dev/oreslang/StrictImportGraphRefinementTest.java)" = 9d1807048a4497ec2ed2ee38c658c982caa4856f
           test "$(git hash-object src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java)" = 91729ec1aacdf85bfd5866b6e8e7ae08b8d0662f
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedLinkedImportAdmissionTest,ProjectManifestImportTest#nativeAttoExtensionResolvesRelativeAndExtensionlessImports+attoManifestBareImportsLinkAndExecuteAsGuest+explicitAttoSuffixIsNotRewrittenToLegacyOres,StrictAttoLinkedGraphTest,AttoCheckedI64ProfileTest,OresLanguagePrecheckedProgramLeaseTest,PrecheckedProgramLeaseTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest' test | tee "$RUNNER_TEMP/focused.log"
+          mvn -B -ntp -Dores.runtime.carriers=native -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true '-Dtest=CheckedLinkedImportAdmissionTest,ProjectManifestImportTest#nativeAttoExtensionResolvesRelativeAndExtensionlessImports+attoManifestBareImportsLinkAndExecuteAsGuest+explicitAttoSuffixIsNotRewrittenToLegacyOres,StrictAttoLinkedGraphTest,AttoCheckedI64ProfileTest,OresLanguagePrecheckedProgramLeaseTest,PrecheckedProgramLeaseTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest' test | tee "$RUNNER_TEMP/focused.log"
           grep -F 'Tests run: 382, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/focused.log"
       - name: Broad manifest regression
         if: always()
-        run: mvn -B -ntp -DfailIfNoTests=true -Dtest=ProjectManifestImportTest test
+        run: |
+          set -euo pipefail
+          set +e
+          mvn -B -ntp -Dores.runtime.carriers=native -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=ProjectManifestImportTest test
+          status=$?
+          set -e
+          report=target/surefire-reports/TEST-dev.oreslang.ProjectManifestImportTest.xml
+          test -s "$report"
+          grep -E '<testsuite |<testcase |<failure |<error |<skipped' "$report"
+          test "$status" = 0
+          grep -F 'tests="14"' "$report"
+          grep -F 'errors="0"' "$report"
+          grep -F 'failures="0"' "$report"
+          grep -F 'skipped="0"' "$report"
       - name: Verify unchanged source
         if: always()
         env:
