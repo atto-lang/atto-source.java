@@ -11,7 +11,7 @@ final class ActorAllocationModelCorrespondenceTest {
     @Test
     void privateSliceRejectionAndRetirementPreserveOtherOwners() throws Exception {
         var ceiling = IsolatePolicy.developer();
-        var policy = new IsolatePolicy(ceiling.capabilities(), 64 * 1024L,
+        var policy = new IsolatePolicy(ceiling.capabilities(), 16L * 1024 * 1024,
                 32, ceiling.maxWallTime(), false);
         try (var runtime = new ActorRuntime(ceiling)) {
             try (var shared = runtime.syncCell("independent shared value")) {
