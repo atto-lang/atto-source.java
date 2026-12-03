@@ -13,10 +13,12 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/compiler/ExceptionalSiteSkeletonV1.java" \
   "$root/tools/formal-standalone/VerifyExceptionalSites.java" \
   "$root/src/main/java/dev/oreslang/compiler/ExceptionalSiteSidecarV1.java" \
-  "$root/tools/formal-standalone/VerifyExceptionalSidecar.java"
+  "$root/tools/formal-standalone/VerifyExceptionalSidecar.java" \
+  "$root/tools/formal-standalone/VerifyCallOriginClosure.java"
 java -cp "$tmp" VerifyEffectClosure
 java -Xmx256m -cp "$tmp" VerifyExceptionRoutes
 java -Xmx256m -cp "$tmp" VerifyUnwindObligations
 java -Xmx256m -cp "$tmp" VerifyRecoveryPostconditions
 java -Xmx256m -cp "$tmp" VerifyExceptionalSites
 java -Xmx256m -cp "$tmp" VerifyExceptionalSidecar
+java -Xmx256m -cp "$tmp" VerifyCallOriginClosure
