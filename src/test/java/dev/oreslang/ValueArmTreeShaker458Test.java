@@ -62,7 +62,7 @@ final class ValueArmTreeShaker458Test {
                 pub fnc main(): void {
                     val value = match true over
                         on true (: MatchOnly) -> "m",
-                        on false -> "n"
+                        on false (=> MatchOnly) -> "n"
                     end;
                     val pending = select over default: -> "s" as <SelectOnly> end;
                     stdio.println(value);
