@@ -492,6 +492,49 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void parentStopWinningBeforeTypedDecisionReturnCannotAdmitEscalation() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var parent = runtime.<String>spawnShared(() -> new ActorRuntime.DecisionBehavior<String>() {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                    var child = context.runtime().<String>spawnShared(
+                            childContext -> (m, c) -> { throw new IllegalStateException("child"); });
+                    childRef.set(child);
+                    child.send("fail");
+                }
+                @Override public ActorRuntime.ParentControlDecision decideChildFailure(
+                        ActorRuntime.ActorFailureNotice notice) throws Exception {
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                    return ActorRuntime.ParentControlDecision.ESCALATE;
+                }
+            });
+            try {
+                parent.send("spawn");
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                parent.stop();
+                assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+            } finally {
+                release.countDown();
+            }
+            assertTrue(parent.awaitTermination(5, TimeUnit.SECONDS));
+            // A trusted host decision hook is not proven pure. Conservatively
+            // retain the unknown disposition, never mint an ESCALATE attempt.
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(childRef.get().id(), lease.notice().actor());
+                var invocation = lease.pendingEffect().orElseThrow();
+                assertEquals(ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN, invocation.kind());
+                lease.confirmApplied(invocation); // test-owned disposition
+            }
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty(),
+                    "STOP won; no new parent failure may be minted by the decision");
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
     void defaultChildFailurePolicyEscalatesWithoutRawChildThrowable() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {
             CountDownLatch spawned = new CountDownLatch(1);

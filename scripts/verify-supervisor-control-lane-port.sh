@@ -36,6 +36,15 @@ class Verify {
         for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
         if (cases.getLength()!=expected.size() || !names.equals(expected)) throw new AssertionError("wrong regression set");
       }
+      if (test.equals("ActorSupervisorControlV2Test")) {
+        var names = new HashSet<String>();
+        for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
+        var required = Set.of("typedRootDecisionDoesNotExecuteOrSettleAnEffect",
+          "typedParentDecisionAcknowledgesWithoutInvokingLegacyCallback",
+          "typedParentEscalationRetainsTypedInvocationAtRoot",
+          "parentStopWinningBeforeTypedDecisionReturnCannotAdmitEscalation");
+        if (!names.containsAll(required)) throw new AssertionError("missing typed decision integration regressions");
+      }
       System.out.println("SUPERVISOR_CONTROL_JUNIT_PASS " + test + " tests=" + cases.getLength());
     }
   }
