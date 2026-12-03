@@ -70,10 +70,12 @@ public final class VerifyUnwindObligations {
     // Caller supplies the post-unwind, inner-first handler snapshot; no claim
     // that this model authenticates dynamic context or registration lifetime.
     static Recovery verifyRecovery(VerifyExceptionRoutes.Failure origin,
-            Outcome initial, Unwind unwind, List<VerifyExceptionRoutes.Handler> handlers,
+            Outcome initial, List<Cleanup> plan, List<Event> trace,
+            List<VerifyExceptionRoutes.Handler> handlers,
             List<Step> steps, boolean complete) {
-        if (!complete || handlers.size() > LIMIT || steps.size() > LIMIT
-                || unwind.status() == Status.UNKNOWN) return Recovery.UNKNOWN;
+        if (!complete || handlers.size() > LIMIT || steps.size() > LIMIT) return Recovery.UNKNOWN;
+        Unwind unwind = verifyCleanup(initial, plan, trace, complete);
+        if (unwind.status() == Status.UNKNOWN) return Recovery.UNKNOWN;
         if (unwind.status() != Status.MODEL_VALID) return Recovery.REJECTED;
         if (!initial.equals(unwind.pending())) return Recovery.REROUTE_REQUIRED;
         if ((origin.channel() != VerifyExceptionRoutes.Channel.THROW || initial.signal() != Signal.THROW)
@@ -107,7 +109,9 @@ public final class VerifyUnwindObligations {
                 case FAIL -> {
                     if (!last || step.postcondition() != null || step.failure() == null
                             || step.failure().signal() == Signal.NORMAL
-                            || step.failure().occurrence() == initial.occurrence()) return Recovery.REJECTED;
+                            || step.failure().occurrence() == initial.occurrence()
+                            || trace.stream().anyMatch(e -> e.outcome().occurrence() == step.failure().occurrence()))
+                        return Recovery.REJECTED;
                     return Recovery.REROUTE_REQUIRED;
                 }
             }
@@ -163,21 +167,23 @@ public final class VerifyUnwindObligations {
         require(verifyCleanup(thrown, plan, List.of(new Event(key(2), thrown), trace.getLast()), true).status() == Status.REJECTED, "replayed failure occurrence");
         require(verifyCleanup(thrown, plan, List.of(new Event(key(2), outcome(5, 11))), true).status() == Status.UNKNOWN, "fatal cleanup no completion promise");
         var f = new VerifyExceptionRoutes.Failure(key(9), VerifyExceptionRoutes.Channel.THROW);
-        var valid = verifyCleanup(thrown, plan, trace, true);
         var chain = List.of(recover(2), recover(1));
         var delegate = new Step(key(2), Action.DELEGATE, null, null);
         var resolve = new Step(key(1), Action.RESOLVE, yes, null);
-        require(verifyRecovery(f, thrown, valid, chain, List.of(delegate, resolve), true) == Recovery.RESOLVED_MODEL, "delegate then resolve");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(delegate, delegate), true) == Recovery.REJECTED, "cursor replay");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(resolve), true) == Recovery.REJECTED, "skip handler");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(delegate), true) == Recovery.REJECTED, "fallthrough");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(delegate, new Step(key(1), Action.RESOLVE, unknown, null)), true) == Recovery.UNKNOWN, "unknown postcondition");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(delegate, new Step(key(1), Action.RESOLVE, no, null)), true) == Recovery.REJECTED, "false postcondition");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(new Step(key(2), Action.FAIL, null, outcome(2, 11))), true) == Recovery.REROUTE_REQUIRED, "handler failure");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(new Step(key(2), Action.FAIL, null, thrown)), true) == Recovery.REJECTED, "failure identity replay");
-        require(verifyRecovery(f, thrown, valid, chain, List.of(delegate, new Step(key(1), Action.DELEGATE, null, null)), true) == Recovery.DELEGATED_OUT, "exhausted recovery");
-        require(verifyRecovery(f, thrown, new Unwind(Status.MODEL_VALID, outcome(4, 11)), chain, List.of(), true) == Recovery.REROUTE_REQUIRED, "cancellation wins");
-        require(verifyRecovery(f, thrown, valid, List.of(new VerifyExceptionRoutes.Handler(key(3), VerifyExceptionRoutes.Kind.TRAP, yes, yes), recover(2)), List.of(delegate), true) == Recovery.REJECTED, "ordinary handler priority");
-        System.out.println("PASS " + cases + " cleanup configurations and 19 targeted controls (reference only)");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(delegate, resolve), true) == Recovery.RESOLVED_MODEL, "delegate then resolve");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(delegate, delegate), true) == Recovery.REJECTED, "cursor replay");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(resolve), true) == Recovery.REJECTED, "skip handler");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(delegate), true) == Recovery.REJECTED, "fallthrough");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(delegate, new Step(key(1), Action.RESOLVE, unknown, null)), true) == Recovery.UNKNOWN, "unknown postcondition");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(delegate, new Step(key(1), Action.RESOLVE, no, null)), true) == Recovery.REJECTED, "false postcondition");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(new Step(key(2), Action.FAIL, null, outcome(2, 11))), true) == Recovery.REROUTE_REQUIRED, "handler failure");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(new Step(key(2), Action.FAIL, null, thrown)), true) == Recovery.REJECTED, "failure identity replay");
+        require(verifyRecovery(f, thrown, plan, trace, chain, List.of(delegate, new Step(key(1), Action.DELEGATE, null, null)), true) == Recovery.DELEGATED_OUT, "exhausted recovery");
+        require(verifyRecovery(f, thrown, plan, List.of(new Event(key(2), outcome(4, 11)), trace.getLast()), chain, List.of(), true) == Recovery.REROUTE_REQUIRED, "cancellation wins");
+        require(verifyRecovery(f, thrown, plan, trace, List.of(new VerifyExceptionRoutes.Handler(key(3), VerifyExceptionRoutes.Kind.TRAP, yes, yes), recover(2)), List.of(delegate), true) == Recovery.REJECTED, "ordinary handler priority");
+        require(verifyRecovery(f, thrown, plan, trace.subList(0, 1), chain, List.of(delegate, resolve), true) == Recovery.REJECTED, "recovery cannot bypass missing cleanup");
+        require(verifyRecovery(f, thrown, plan, List.of(new Event(key(2), outcome(1, 11)), trace.getLast()), chain,
+                List.of(new Step(key(2), Action.FAIL, null, outcome(2, 11))), true) == Recovery.REJECTED, "cleanup occurrence replay");
+        System.out.println("PASS " + cases + " cleanup configurations and 21 targeted controls (reference only)");
     }
 }
