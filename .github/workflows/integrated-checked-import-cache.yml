@@ -1,0 +1,51 @@
+name: Integrated checked imports and cache lifecycle
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/runtime/CheckedLinkedImportAdmission.java'
+      - 'src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java'
+      - 'src/main/java/dev/oreslang/OresLanguage.java'
+      - 'src/test/java/dev/oreslang/StrictImport*Test.java'
+      - '.github/workflows/integrated-checked-import-cache.yml'
+  push:
+    branches: ['test/2577-import-cache-integrated-regression-20261203']
+permissions:
+  contents: read
+jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Exact integrated focused qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/test/java/dev/oreslang/StrictImportGraphRefinementTest.java)" = 9d1807048a4497ec2ed2ee38c658c982caa4856f
+          test "$(git hash-object src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java)" = 91729ec1aacdf85bfd5866b6e8e7ae08b8d0662f
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedLinkedImportAdmissionTest,ProjectManifestImportTest#nativeAttoExtensionResolvesRelativeAndExtensionlessImports+attoManifestBareImportsLinkAndExecuteAsGuest+explicitAttoSuffixIsNotRewrittenToLegacyOres,StrictAttoLinkedGraphTest,AttoCheckedI64ProfileTest,OresLanguagePrecheckedProgramLeaseTest,PrecheckedProgramLeaseTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest' test | tee "$RUNNER_TEMP/focused.log"
+          grep -F 'Tests run: 381, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/focused.log"
+      - name: Broad manifest regression
+        if: always()
+        run: mvn -B -ntp -DfailIfNoTests=true -Dtest=ProjectManifestImportTest test
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
