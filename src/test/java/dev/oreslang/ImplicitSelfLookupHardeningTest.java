@@ -337,14 +337,14 @@ final class ImplicitSelfLookupHardeningTest {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
-                          pub receive(ActorMail<String> mail): void { return; }
+                          receive(ActorMail<String> mail): void { return; }
                           pub run(): void {
                             receive();
                             return;
                           }
                         end
                         """)));
-        assertTrue(failure.getMessage().contains("lifecycle"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("runtime-only and cannot be called directly"), failure.getMessage());
     }
 
     @Test
@@ -358,16 +358,15 @@ final class ImplicitSelfLookupHardeningTest {
                           }
                         end
                         """)));
+        String sealed = """
+                define actor Worker as
+                  state { let int generation = 1; }
+                  pub run(): void { return; }
+                end
+                """;
+        var parsed = assertDoesNotThrow(() -> Parser.parse(sealed));
         IllegalArgumentException gated = assertThrows(IllegalArgumentException.class,
-                () -> Parser.parse("""
-                        define actor Worker as
-                          state { generation: int = 1; }
-                          pub run(): void {
-                            handle_state();
-                            return;
-                          }
-                        end
-                        """));
+                () -> TypeChecker.check(parsed));
         assertTrue(gated.getMessage().contains("state ownership and handle_state lowering"),
                 gated.getMessage());
     }

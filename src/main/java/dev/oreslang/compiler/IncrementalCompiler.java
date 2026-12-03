@@ -171,6 +171,14 @@ public final class IncrementalCompiler {
             abiHashes.put(id, unit.abiDigest());
         }
 
+        // Revalidate the complete current package snapshot before any cache
+        // reuse or per-file type checking. Metadata only: no executable slots.
+        if (!layout.equals(PackageLayout.NONE)) {
+            Map<String, Ast.Program> rawUnits = new LinkedHashMap<>();
+            stagedParsed.forEach((id, unit) -> rawUnits.put(id, unit.rawProgram()));
+            PackageReceiverPreflight.validate(layout, rawUnits);
+        }
+
         if (strictAtto) {
             for (Map.Entry<String, Ast.Program> entry : parsed.entrySet()) {
                 String unitId = entry.getKey();

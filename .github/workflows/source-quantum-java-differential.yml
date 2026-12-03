@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java'
       - 'tests/SourceQuantumTransitionProbe.java'
+      - 'formal/QuantumCadence.smt2'
       - '.github/workflows/source-quantum-java-differential.yml'
 permissions:
   contents: read
@@ -27,11 +28,12 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java)" = 17ddda06161aeb887f38316829829341b569fe52
           test "$(git hash-object tests/SourceQuantumTransitionProbe.java)" = a579ffe7cc90dd8e49b34d1c624e607d881465b7
-          : "${JAVA_HOME_21_X64:?JDK 21 is required on the runner}"
+          : "${JAVA_HOME_21_X64:?hosted JDK 21 is required}"
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
           javac -version
+          test "$(javac -version 2>&1 | cut -d' ' -f2 | cut -d. -f1)" = 21
           mkdir -p "$RUNNER_TEMP/quantum"
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/quantum" src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java tests/SourceQuantumTransitionProbe.java
           for mode in default interpreter; do
@@ -42,5 +44,18 @@ jobs:
             printf '%s %s\n' "$mode" "$actual"
           done
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+      - name: Prove committed-edge cadence independent of dispatch partition
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/QuantumCadence.smt2)" = 897b2a997e3543c79eeac391114662190594c7a2
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(timeout 30s z3 -smt2 formal/QuantumCadence.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

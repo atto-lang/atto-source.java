@@ -1,0 +1,59 @@
+name: Identity return origin reference
+on:
+  pull_request:
+    paths:
+      - 'pom.xml'
+      - 'src/main/java/dev/oreslang/**'
+      - 'formal/IdentityReturnOriginReference.smt2'
+      - '.github/workflows/identity-return-origin-reference.yml'
+      - 'src/test/java/dev/oreslang/StaticObjectModelRecoveryTest.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Execute exact reference obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/IdentityReturnOriginReference.smt2)" = 6d335b69aed60fdc9862b1cb11ae274f9ca2a0e2
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/IdentityReturnOriginReference.smt2 | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'IDENTITY_ORIGIN_REFERENCE_PASS unsat=5 sat=3 implementation_refinement=false'
+      - name: Execute actual static shape regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/test/java/dev/oreslang/StaticObjectModelRecoveryTest.java)" = f359e39c0d39542a787a8a50f25b7d418eece907
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=StaticObjectModelRecoveryTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          report=target/surefire-reports/TEST-dev.oreslang.StaticObjectModelRecoveryTest.xml
+          test -s "$report"
+          grep -F 'tests="3"' "$report"
+          grep -F 'skipped="0"' "$report"
+          grep -F 'errors="0"' "$report"
+          grep -F 'failures="0"' "$report"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

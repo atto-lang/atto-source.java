@@ -1,0 +1,32 @@
+name: QPU explicit placement finite reference
+on:
+  pull_request:
+    paths:
+      - 'formal/quantum-placement-reference.cjs'
+      - '.github/workflows/quantum-placement-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute finite reference and verify controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/quantum-placement-reference.cjs)" = fc513fa0d7a3838aa7a69dffbd8dc0947f96998c
+          node --version
+          node formal/quantum-placement-reference.cjs > "$RUNNER_TEMP/qpu.actual"
+          printf '%s\n' '{"graphs":13824,"accepted":6912,"rejected":6912,"dispatchCases":40,"permitted":3,"mutationControls":5,"witnesses":[{"labels":[0,0,2],"edges":64},{"labels":[0,1,2],"edges":128}],"dispatchWitnesses":[{"target":"qpu","backend":"none","ready":false},{"target":"qpu","backend":"sim","ready":true},{"target":"cpu","backend":"cpu","ready":false}]}' > "$RUNNER_TEMP/qpu.expected"
+          diff -u "$RUNNER_TEMP/qpu.expected" "$RUNNER_TEMP/qpu.actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          echo 'QPU_PLACEMENT_REFERENCE_PASS graphs=13824 mutations=5 implementation_refinement=false'

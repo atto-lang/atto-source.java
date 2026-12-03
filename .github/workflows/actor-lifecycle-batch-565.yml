@@ -30,8 +30,7 @@ jobs:
           node --version
           node verification/actor-local-cell-model-565.js | tee "$RUNNER_TEMP/cell-model.json"
           node -e 'const a=require(process.argv[1]); const e={states:13,transitions:884,accepted:76,rejected:808,upgrades:16,emptyUpgrades:8,crossDomainRejects:384,staleRejects:256,exhaustedRejects:8,migrations:884}; if(JSON.stringify(a)!==JSON.stringify(e))process.exit(1)' "$RUNNER_TEMP/cell-model.json"
-          : "${JAVA_HOME_21_X64:?JDK 21 is required on the runner}"
-          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
           javac -version
