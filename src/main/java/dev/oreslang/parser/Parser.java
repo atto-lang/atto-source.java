@@ -8118,7 +8118,17 @@ public final class Parser {
             if (seenDefault) throw error(peek(), "value switch default must be last");
             Ast.Pattern pattern;
             if (matchContextualKeyword("case")) {
-                Ast.Expr label = parseExpression();
+                // Reuse the existing outer guard delimiter protection for
+                // a scalar label followed by a grouped result clause. Ordinary
+                // grouped label expressions retain their existing grammar.
+                int previousGuardStart = matchGuardStartToken;
+                Ast.Expr label;
+                matchGuardStartToken = current;
+                try {
+                    label = parseExpression();
+                } finally {
+                    matchGuardStartToken = previousGuardStart;
+                }
                 Long value = colonSwitchInteger(label);
                 if (value == null) {
                     throw error(previous(), "value switch requires a scalar integer literal case");
@@ -8131,20 +8141,23 @@ public final class Parser {
             } else {
                 throw error(peek(), "value switch requires case/default arms");
             }
-            if (match(COLON)) {
-                Ast.TypeRef armType = parseTypeRef();
-                if (resultType == null || !resultType.equals(armType)) {
-                    throw error(previous(), "value switch arm type must equal explicit result type");
-                }
-            }
+            Ast.TypeRef armType = parseOptionalValueArmResultType();
             consume(ARROW, "value switch requires '->' result arms");
+            if (match(LT)) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = parseTypeRef();
+                consume(GT, "expected '>' after switch arm result type");
+            }
             if (check(LBRACE)) {
                 List<Ast.Stmt> body = parseBlock();
                 // Use the same lexical prefix/result validation as value match.
                 // In particular, reject nested early transfers before CFG support.
-                arms.add(canonicalBracedValueMatchArm(pattern, null, body));
+                arms.add(canonicalBracedValueMatchArm(pattern, null, body)
+                        .withResultType(parseTrailingValueArmResultType(armType)));
             } else {
-                arms.add(new Ast.MatchValueArm(pattern, null, parseExpression()));
+                Ast.Expr value = parseExpression();
+                arms.add(new Ast.MatchValueArm(pattern, null, List.of(), value,
+                        parseTrailingValueArmResultType(armType)));
             }
             if (!match(COMMA)) match(SEMICOLON);
         }
