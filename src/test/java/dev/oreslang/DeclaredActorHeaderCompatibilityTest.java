@@ -30,7 +30,7 @@ final class DeclaredActorHeaderCompatibilityTest {
     }
     @Test void legacyBodyFreeDefineIsStrictlyRejectedButLegacyParserRetained() {
         for (String source : List.of("define actor Worker;", "pub define actor Worker implements WorkerApi;",
-                "define actor Worker as self;")) {
+                "define actor Worker as worker;")) {
             var err = assertThrows(IllegalArgumentException.class, () -> strict(source), source);
             assertTrue(err.getMessage().contains("ACTOR_BODY_FREE_USE_DECLARE"), err::getMessage);
             assertInstanceOf(Ast.StandaloneActorDecl.class, first(Parser.parse(source)));
