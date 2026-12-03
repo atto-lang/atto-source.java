@@ -1,0 +1,56 @@
+name: Scalar block MIR native differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/ScalarBlock*.java'
+      - 'tools/formal-standalone/ScalarBlock*Harness.java'
+      - '.github/workflows/scalar-block-mir-native.yml'
+  push:
+    branches: ['feat/2674-scalar-block-native-c-20261203']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Verify exact head and execute standalone native gate
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/ScalarBlockMir.java)" = ebae81d31fc35d86206b3df8a98a766d279ebf6b
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/ScalarBlockC.java)" = ff6f998df0810f6cc6612ed646cf587d632a942f
+          test "$(git hash-object tools/formal-standalone/ScalarBlockMirHarness.java)" = e94d6fd2e9f0226924d86a9a7978bf4752d722e9
+          test "$(git hash-object tools/formal-standalone/ScalarBlockCHarness.java)" = 2d7f667e34acf18db80c77620e4e4892f4379b90
+          gcc --version
+          clang --version
+          mkdir -p "$RUNNER_TEMP/block-native/classes"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/block-native/classes" src/main/java/dev/oreslang/compiler/ScalarBlockMir.java src/main/java/dev/oreslang/compiler/ScalarBlockC.java tools/formal-standalone/ScalarBlockMirHarness.java tools/formal-standalone/ScalarBlockCHarness.java
+          cd "$RUNNER_TEMP/block-native"
+          java -cp classes dev.oreslang.compiler.ScalarBlockMirHarness | tee verifier.log
+          java -cp classes dev.oreslang.compiler.ScalarBlockCHarness | tee native.log
+          grep -Fx 'SCALAR_BLOCK_MIR_PASS accepted=1280 rejected=3088 total=4368 negative=10 diamond=1' verifier.log
+          grep -Fx 'BLOCK_C_REJECT_PASS 5/5' native.log
+          grep -Fx 'BLOCK_C_NATIVE_PASS gcc accepted=339 rejected=147 avoided=39 total=486' native.log
+          grep -Fx 'BLOCK_C_NATIVE_PASS clang accepted=339 rejected=147 avoided=39 total=486' native.log
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
