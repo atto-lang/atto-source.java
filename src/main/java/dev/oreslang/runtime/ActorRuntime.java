@@ -1416,6 +1416,20 @@ public final class ActorRuntime implements AutoCloseable {
             return notice;
         }
 
+        /**
+         * True if a preceding supervisor's policy callback was admitted but
+         * no authoritative settlement was observed before transfer. The
+         * notice remains an observation, not permission to repeat a lifecycle
+         * effect. Retry redelivers the same uncertainty, not execution authority.
+         */
+        public boolean requiresReconciliation() {
+            requireSupervisorContext("inspect root CONTROL disposition");
+            return delivery.requiresReconciliation();
+        }
+
+        // Legacy host acknowledgement settles observation delivery only.
+        // It is not evidence of a committed STOP/restart/escalation; no
+        // remote execution or acknowledgement adapter may infer it as such.
         public void ack() {
             requireSupervisorContext("ack root supervisor CONTROL");
             if (!settled.compareAndSet(false, true)) {

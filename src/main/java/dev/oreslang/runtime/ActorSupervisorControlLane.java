@@ -39,6 +39,7 @@ final class ActorSupervisorControlLane {
         boolean inFlight;
         long deliveryTicket;
         Delivery activeDelivery;
+        boolean reconciliationRequired;
 
         Slot(ActorRuntime.ActorId child, long generation) {
             this.child = child;
@@ -86,6 +87,10 @@ final class ActorSupervisorControlLane {
     }
 
     synchronized boolean publish(ActorRuntime.ActorFailureNotice notice) {
+        return publish(notice, false);
+    }
+
+    private boolean publish(ActorRuntime.ActorFailureNotice notice, boolean reconciliationRequired) {
         Objects.requireNonNull(notice, "notice");
         Slot slot = required(notice.actor(), notice.generation());
         if (slot.notice != null) {
@@ -93,6 +98,7 @@ final class ActorSupervisorControlLane {
             return false;
         }
         slot.notice = notice;
+        slot.reconciliationRequired = reconciliationRequired;
         enqueue(slot);
         published = saturatingIncrement(published);
         return true;
@@ -108,16 +114,22 @@ final class ActorSupervisorControlLane {
         private final Slot slot;
         private final long ticket;
         private final ActorRuntime.ActorFailureNotice notice;
+        private final boolean reconciliationRequired;
 
         private Delivery(ActorSupervisorControlLane owner, Slot slot, long ticket) {
             this.owner = owner;
             this.slot = slot;
             this.ticket = ticket;
             this.notice = slot.notice;
+            this.reconciliationRequired = slot.reconciliationRequired;
         }
 
         ActorRuntime.ActorFailureNotice notice() {
             return notice;
+        }
+
+        boolean requiresReconciliation() {
+            return reconciliationRequired;
         }
     }
 
@@ -234,7 +246,10 @@ final class ActorSupervisorControlLane {
                 for (var iterator = slots.values().iterator(); iterator.hasNext();) {
                     Slot slot = iterator.next();
                     if (slot.inFlight) {
-                        root.publish(slot.notice);
+                        // A source policy turn may have started or committed an
+                        // effect. Transfer is not proof of nonexecution; preserve
+                        // the immutable notice but mark its delivery as uncertain.
+                        root.publish(slot.notice, true);
                         iterator.remove();
                         slot.inFlight = false;
                         slot.deliveryTicket = 0L;
@@ -249,7 +264,7 @@ final class ActorSupervisorControlLane {
 
             while (head != null) {
                 Slot slot = head;
-                root.publish(slot.notice);
+                root.publish(slot.notice, slot.reconciliationRequired);
                 head = slot.next;
                 slot.next = null;
                 slot.queued = false;

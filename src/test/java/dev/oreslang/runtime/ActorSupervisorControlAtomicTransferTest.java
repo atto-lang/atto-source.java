@@ -44,10 +44,46 @@ final class ActorSupervisorControlAtomicTransferTest {
         for (var id : new ActorRuntime.ActorId[]{first, second, third}) {
             var delivery = root.poll().orElseThrow();
             assertEquals(id, delivery.notice().actor());
+            assertEquals(id.equals(first), delivery.requiresReconciliation());
             root.ack(delivery);
         }
         assertTrue(root.poll().isEmpty());
         assertEquals(0, root.snapshot().reserved());
+    }
+
+    @Test
+    void uncertainTransferSurvivesRetryAndFurtherTransferWithoutChangingNotice() {
+        var source = new ActorSupervisorControlLane(2);
+        var root = new ActorSupervisorControlLane(2);
+        var fallback = new ActorSupervisorControlLane(2);
+        var child = ActorRuntime.ActorId.create();
+        var sibling = ActorRuntime.ActorId.create();
+        for (var lane : new ActorSupervisorControlLane[]{source, root, fallback}) {
+            lane.reserve(child, 1);
+            lane.reserve(sibling, 1);
+        }
+        var original = notice(child, 1, 11);
+        source.publish(original);
+        source.publish(notice(sibling, 1, 12));
+        var stale = source.poll().orElseThrow();
+        assertFalse(stale.requiresReconciliation());
+        source.transferPublishedTo(root);
+        assertThrows(IllegalStateException.class, () -> source.ack(stale));
+        var uncertain = root.poll().orElseThrow();
+        assertSame(original, uncertain.notice());
+        assertTrue(uncertain.requiresReconciliation());
+        root.retry(uncertain);
+        assertThrows(IllegalStateException.class, () -> root.ack(uncertain));
+        root.transferPublishedTo(fallback);
+        var ordinary = fallback.poll().orElseThrow();
+        assertEquals(sibling, ordinary.notice().actor());
+        assertFalse(ordinary.requiresReconciliation());
+        fallback.ack(ordinary);
+        var retained = fallback.poll().orElseThrow();
+        assertSame(original, retained.notice());
+        assertTrue(retained.requiresReconciliation());
+        fallback.ack(retained);
+        assertEquals(0, fallback.snapshot().reserved());
     }
 
     @Test
