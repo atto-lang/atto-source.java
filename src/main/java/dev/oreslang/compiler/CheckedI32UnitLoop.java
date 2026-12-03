@@ -7,7 +7,7 @@ import java.util.List;
 final class CheckedI32UnitLoop {
     private CheckedI32UnitLoop() {}
     static final int MAX_TRIPS=64;
-    record Shape(String name,Ast.Expr start,Ast.Expr end) {}
+    record Shape(String name,Ast.Expr start,Ast.Expr end,Ast.Expr stride) {}
     record Plan(String name,int start,int trips) {}
 
     static Shape shape(Ast.ForStmt loop) {
@@ -30,11 +30,11 @@ final class CheckedI32UnitLoop {
                 || !add.operator().equals("+")
                 || !(add.left() instanceof Ast.NameExpr previous)
                 || !previous.name().equals(init.name())
-                || !(add.right() instanceof Ast.LiteralExpr one)
-                || !(one.value() instanceof Long n && n==1L))
+                || !scalarEndpoint(add.right())
+                || (add.right() instanceof Ast.NameExpr step && step.name().equals(init.name())))
             throw deny("unsupported loop shape");
         checkBody(loop.body(),0);
-        return new Shape(init.name(),init.initializer(),cond.right());
+        return new Shape(init.name(),init.initializer(),cond.right(),add.right());
     }
 
     static Plan plan(Shape shape,long start,long end) {
