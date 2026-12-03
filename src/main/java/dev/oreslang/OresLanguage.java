@@ -13,6 +13,7 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.nodes.OresEvalRootNode;
 import dev.oreslang.runtime.AttoCheckedI64Profile;
+import dev.oreslang.runtime.CheckedLinkedImportAdmission;
 import dev.oreslang.nodes.OresInteropRootNode;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
@@ -51,15 +52,17 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         private final String codeUnitId;
         private final String sourceText;
         private final Ast.Program program;
+        private final boolean verifiedLinkedImports;
         private boolean consumed;
 
         private PrecheckedProgramLease(
                 String codeUnitId,
                 String sourceText,
-                Ast.Program program) {
+                Ast.Program program, boolean verifiedLinkedImports) {
             this.codeUnitId = codeUnitId;
             this.sourceText = sourceText;
             this.program = program;
+            this.verifiedLinkedImports = verifiedLinkedImports;
         }
     }
 
@@ -97,6 +100,18 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
             String codeUnitId,
             String sourceText,
             Ast.Program program) {
+        return openPrecheckedProgram(codeUnitId, sourceText, program, false);
+    }
+
+    /** Only the resolved host linker can mint this evidence; a raw AST lease is insufficient. */
+    public static PrecheckedProgramScope openCheckedLinkedProgram(CheckedLinkedImportAdmission admission) {
+        java.util.Objects.requireNonNull(admission, "checked linked admission");
+        var unit = admission.unit();
+        return openPrecheckedProgram(unit.unitId(), unit.sourceText(), unit.program(), true);
+    }
+
+    private static PrecheckedProgramScope openPrecheckedProgram(
+            String codeUnitId, String sourceText, Ast.Program program, boolean verifiedLinkedImports) {
         java.util.Objects.requireNonNull(codeUnitId, "code unit id");
         java.util.Objects.requireNonNull(sourceText, "source text");
         java.util.Objects.requireNonNull(program, "prechecked program");
@@ -108,7 +123,7 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
                     "nested prechecked Oreslang program leases are not supported");
         }
         PrecheckedProgramLease lease = new PrecheckedProgramLease(
-                codeUnitId, sourceText, program);
+                codeUnitId, sourceText, program, verifiedLinkedImports);
         PRECHECKED_PROGRAM.set(lease);
         return new PrecheckedProgramScope(lease);
     }
@@ -206,6 +221,8 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         // a host may not quietly ignore a malformed or duplicated directive.
         boolean checkedI64 = AttoCheckedI64Profile.select(text, codeUnitId);
         Ast.Program program = consumePrecheckedProgram(codeUnitId, text);
+        // Only a successfully consumed exact identity/text lease may authorize a resolved graph.
+        boolean verifiedLinkedImports = program != null && PRECHECKED_PROGRAM.get().verifiedLinkedImports;
         if (program == null) {
             program = OresCompiler.parseAndTypeCheckNumericProfile(text, checkedI64);
         }
@@ -217,7 +234,7 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         // Compiler-owned core/alloc/std units and explicit .atto files are
         // themselves checked-i64 .atto units, so the call graph stays in one
         // profile; anything else (legacy .ores, Java, packages) still fails.
-        if (checkedI64 && program.imports().stream().anyMatch(imported ->
+        if (checkedI64 && !verifiedLinkedImports && program.imports().stream().anyMatch(imported ->
                 !dev.oreslang.stdlib.CoreLibrarySources.isCompilerOwnedAttoImport(imported.path())
                         && !imported.path().endsWith(".atto"))) {
             throw new IllegalArgumentException(
