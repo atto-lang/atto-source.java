@@ -1,0 +1,62 @@
+package dev.oreslang.compiler;
+
+import org.junit.jupiter.api.Test;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+import static dev.oreslang.compiler.ExceptionalSiteInventoryV1.Profile.*;
+import static dev.oreslang.compiler.ExceptionalSiteSkeletonV1.Kind.*;
+
+final class ExceptionalSiteInventoryV1Test {
+    @Test
+    void strictSourceCannotPublishLegacyExceptionalEvidence() {
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
+                "fnc f(): int { throw! new Error(); }", STRICT));
+        var result = ExceptionalSiteInventoryV1.analyze("fnc main(): int { return 42; }", STRICT);
+        assertFalse(result.complete());
+        assertFalse(result.proofAvailable());
+        assertTrue(result.functions().stream().allMatch(f -> f.projection().origins().isEmpty()));
+    }
+
+    @Test
+    void nestedCompatibilityCatchIsNeverItsOwnCandidate() {
+        var result = ExceptionalSiteInventoryV1.analyze("""
+                fnc probe(): void {
+                    try {
+                        try { throw! new Error(); }
+                        catch (err) { throw! new Error(); }
+                    } catch (outer) { return; }
+                }
+                """, COMPATIBILITY);
+        var function = result.functions().stream().filter(f -> f.name().equals("probe")).findFirst().orElseThrow();
+        var origins = function.projection().origins();
+        assertEquals(2, origins.size());
+        assertEquals(THROW, origins.get(0).channel());
+        assertEquals(THROW, origins.get(1).channel());
+        assertEquals(2, origins.get(0).lexicalCatchCandidates().size());
+        assertEquals(List.of(origins.get(0).lexicalCatchCandidates().getLast()),
+                origins.get(1).lexicalCatchCandidates());
+        assertFalse(result.complete());
+        assertFalse(result.proofAvailable());
+    }
+
+    @Test
+    void invalidOperandsAndMalformedSourceNeverEmitAReport() {
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
+                "fnc f(): void { throw! 1; }", COMPATIBILITY));
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
+                "fnc f(", COMPATIBILITY));
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
+                "x".repeat(262145), STRICT));
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.analyze(
+                "fnc f(): void {} // " + (char) 0xd800, STRICT));
+    }
+
+    @Test
+    void digestBindsExactSourceEvenWhenProjectionIsUnchanged() {
+        var a = ExceptionalSiteInventoryV1.analyze("fnc f(): int { return 42; }", STRICT);
+        var b = ExceptionalSiteInventoryV1.analyze("fnc f(): int { return 42; }\n", STRICT);
+        assertNotEquals(a.sourceSha256(), b.sourceSha256());
+        assertEquals(a.functions(), b.functions());
+        assertFalse(a.proofAvailable());
+    }
+}
