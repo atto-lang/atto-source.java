@@ -886,7 +886,8 @@ public final class IncrementalCompiler {
                 for (Ast.ProtectedStateField state : klass.sealedStateFields()) {
                     abi.append(" sealed-state=")
                             .append(state.name()).append(':')
-                            .append(typeRef(state.type())).append('\n');
+                            .append(typeRef(state.type())).append(':')
+                            .append(state.bindingKind()).append('\n');
                 }
             }
             // Computed class indexing is checked against the complete instance-field
