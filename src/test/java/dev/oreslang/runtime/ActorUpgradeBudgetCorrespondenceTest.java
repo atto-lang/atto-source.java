@@ -24,8 +24,9 @@ final class ActorUpgradeBudgetCorrespondenceTest {
                 initial.complete(null);
                 return (message, context) -> observed.complete(oldRegion.readLong(0));
             });
-            initial.get(10, TimeUnit.SECONDS);
+            // ready() schedules an otherwise unstarted actor and surfaces factory errors.
             ref.ready().get(10, TimeUnit.SECONDS);
+            initial.get(10, TimeUnit.SECONDS);
             assertEquals(10L * MIB, runtime.actorMemoryBytes());
 
             var refused = ref.upgrade(ActorUpgrade.<String>migrating((previous, oldHeap, newHeap, context) -> {
