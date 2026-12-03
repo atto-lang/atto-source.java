@@ -105,4 +105,50 @@ final class PinnedNamespaceInventoryTest {
         assertNotEquals(before.snapshotIdentity(),after.snapshotIdentity());
         assertEquals(before.manifestSha256(),after.manifestSha256());
     }
+
+    private static final Map<String,String> CONTRACT_ACTORS=Map.of(
+            "src/a.ores","namespace billing; pub define actor Worker implements WorkerApi;",
+            "src/b.ores","namespace billing; pub mtd (Worker self) ping(int y): int { return y; }",
+            "src/c.ores","namespace billing; define pub contract WorkerApi for actor as mtd ping(int x): int; end");
+    private static PinnedNamespaceInventory.ContractAudit contractAudit(Map<String,String> sources)throws Exception{
+        return PinnedNamespaceInventory.auditActorContracts(selector("billing"),consumer(sources),MANIFEST,sources);
+    }
+    @Test void pinnedContractWitnessRetainsAllThreeOrigins()throws Exception{
+        var receipt=contractAudit(CONTRACT_ACTORS);
+        assertEquals(hash(MANIFEST),receipt.manifestSha256());
+        assertEquals(1,receipt.signatures().actors().size());
+        var key=receipt.signatures().actors().keySet().iterator().next();
+        assertEquals(receipt.snapshotIdentity(),key.packageIdentity());
+        var proof=receipt.signatures().actors().get(key).getFirst();
+        assertEquals("src/a.ores",proof.actorUnit());
+        assertEquals("src/b.ores",proof.methodUnit());
+        assertEquals("src/c.ores",proof.contractUnit());
+        assertEquals(receipt.snapshotIdentity(),contractAudit(new TreeMap<>(CONTRACT_ACTORS)).snapshotIdentity());
+        assertThrows(IllegalArgumentException.class,()->audit(CONTRACT_ACTORS));
+    }
+    @Test void staleContractPinFailsBeforeSignatureValidation()throws Exception{
+        var edited=new HashMap<>(CONTRACT_ACTORS);
+        edited.put("src/c.ores",CONTRACT_ACTORS.get("src/c.ores").replace("int x","bool x"));
+        var stale=assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.auditActorContracts(
+                selector("billing"),consumer(CONTRACT_ACTORS),MANIFEST,edited));
+        assertTrue(stale.getMessage().contains("source pin mismatch"),stale.getMessage());
+        var fresh=assertThrows(IllegalArgumentException.class,()->contractAudit(edited));
+        assertTrue(fresh.getMessage().contains("signature mismatch"),fresh.getMessage());
+    }
+    @Test void foreignAndUnnamedPinnedContractsCannotWitnessActor()throws Exception{
+        for(String ns:List.of("namespace foreign; ","")){
+            var edited=new HashMap<>(CONTRACT_ACTORS);
+            edited.put("src/c.ores",CONTRACT_ACTORS.get("src/c.ores").replace("namespace billing; ",ns));
+            var ex=assertThrows(IllegalArgumentException.class,()->contractAudit(edited));
+            assertTrue(ex.getMessage().contains("missing local actor-only contract")
+                    || ex.getMessage().contains("requires explicit namespace"),ex.getMessage());
+        }
+    }
+    @Test void deletedPinnedContractRevokesWitness()throws Exception{
+        var edited=new HashMap<>(CONTRACT_ACTORS);
+        edited.put("src/c.ores","namespace billing; pub fnc unrelated(): int { return 1; }");
+        var ex=assertThrows(IllegalArgumentException.class,()->contractAudit(edited));
+        assertTrue(ex.getMessage().contains("missing local actor-only contract"),ex.getMessage());
+        assertEquals(1,contractAudit(CONTRACT_ACTORS).signatures().actors().size());
+    }
 }
