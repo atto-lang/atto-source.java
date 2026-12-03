@@ -79,4 +79,22 @@ final class ActorContractSignatureWitnessTest {
     @Test void consumingScalarParameterStillRequiresOwnershipProof() {
         reject(CONTRACT.replace("int x","take! int x"),METHOD,"unsupported scalar parameter");
     }
+
+    @Test void zeroAritySignatureMatches() {
+        var units = sources(ACTOR, CONTRACT.replace("int x", ""),
+                METHOD.replace("int y", "").replace("return y;", "return 7;"));
+        var methods = ActorContractSignatureWitness.verify("pkg", units).actors()
+                .get(new ActorContractSignatureWitness.ActorKey("pkg", "billing", "Worker"));
+        assertEquals(1, methods.size());
+        assertEquals(0, methods.getFirst().arity());
+    }
+    @Test void everyOrderedParameterMustMatch() {
+        String contract = CONTRACT.replace("int x", "int x, bool flag, int mut z");
+        String method = METHOD.replace("int y", "int y, bool enabled, int mut w");
+        assertEquals(1, ActorContractSignatureWitness.verify("pkg", sources(ACTOR, contract, method)).actors().size());
+        reject(contract, method.replace("int mut w", "int w"), "signature mismatch");
+        reject(contract, method.replace("bool enabled", "int enabled"), "signature mismatch");
+        reject(contract, method.replace("int y, bool enabled", "bool enabled, int y"), "signature mismatch");
+        reject(contract, method.replace(", int mut w", ""), "missing actor contract implementation");
+    }
 }
