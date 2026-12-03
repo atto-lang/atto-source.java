@@ -1,0 +1,79 @@
+name: Checked i32 consolidated exact gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/test/java/dev/oreslang/CheckedI32*Test.java'
+      - 'formal/CheckedI32*'
+      - '.github/workflows/checked-i32-compound-exact.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Exact compiler and formal qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/CheckedI32BranchRefinement.smt2)" = cd8b0fdca613ba52ff502eb80a50214e9d780e3c
+          test "$(git hash-object formal/CheckedI32ContextSummary.smt2)" = c292eb0b033cc799ee7b2cc58388c37a332f1a1d
+          test "$(git hash-object formal/CheckedI32PredicateComposition.smt2)" = 85ec32ca3e95cccb3f383e4b7d84466a24ed68ed
+          test "$(git hash-object formal/CheckedI32ReturnFlow.smt2)" = 4345290730db03f360b7e45202507a0b5fe93e1c
+          test "$(git hash-object formal/CheckedI32UnitStrideLoop.smt2)" = 2fa32b730bda8f1299d39dbfea35473fc7631c23
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = 4930bdbcd3a2216b32d78f4a47704c394174246f
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = b4d221ff12458b5f0f3dbb572f57e7b66f1ef4e8
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32BranchRefinementTest.java)" = 2653ed1863f69a662c1960a0b3def1cf0562758a
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CallSummaryTest.java)" = 7528dc795577220447d5179a8c5c1c4e0c19540b
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CompoundRefinementTest.java)" = 7082f5e76092f6324a5ac9c704114cc4ddb6239a
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32ContextSummaryTest.java)" = 9c308fd6fe855b047c2c5cf82636d2a2a4d4b8ca
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32PrimitiveCompilerTest.java)" = 0fe14616dbcd0b779431ba3bd1df572de0c70021
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32ReturnFlowTest.java)" = 19274226fa85923f6cb7f68b5d5fa8c17a22c9a2
+          test "$(git hash-object formal/CheckedI32CompoundFiniteReference.mjs)" = 40903e1741739cd6ca6c70807d86ba7acfadaf3f
+          test "$(git hash-object formal/CheckedI32ProductBounds.smt2)" = 8b7dc974a0f111665e3e14c5d24f3059938ffcc5
+          test "$(git hash-object formal/CheckedI32CallHeightReference.mjs)" = c960baa0d65f060c91de2fa8b504752f9433398a
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 60 z3 formal/CheckedI32BranchRefinement.smt2 | paste -sd ' ' -)"
+          printf '%s\n' 'BranchRefinement:' "$actual"
+          test "$actual" = 'unsat unsat unsat unsat sat sat sat'
+          actual="$(timeout 60 z3 formal/CheckedI32PredicateComposition.smt2 | paste -sd ' ' -)"
+          printf '%s\n' 'PredicateComposition:' "$actual"
+          test "$actual" = 'unsat sat unsat unsat unsat unsat sat'
+          actual="$(timeout 60 z3 formal/CheckedI32ProductBounds.smt2 | paste -sd ' ' -)"
+          printf '%s\n' 'ProductBounds:' "$actual"
+          test "$actual" = 'unsat unsat unsat unsat unsat sat sat'
+          actual="$(timeout 60 z3 formal/CheckedI32ContextSummary.smt2 | paste -sd ' ' -)"
+          printf '%s\n' 'ContextSummary:' "$actual"
+          test "$actual" = 'unsat unsat unsat sat sat'
+          actual="$(timeout 60 z3 formal/CheckedI32ReturnFlow.smt2 | paste -sd ' ' -)"
+          printf '%s\n' 'ReturnFlow:' "$actual"
+          test "$actual" = 'unsat unsat unsat unsat sat sat'
+          actual="$(timeout 60 z3 formal/CheckedI32UnitStrideLoop.smt2 | paste -sd ' ' -)"
+          printf '%s\n' 'UnitStrideLoop:' "$actual"
+          test "$actual" = 'unsat unsat unsat unsat unsat sat sat sat sat'
+          actual="$(node formal/CheckedI32CompoundFiniteReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"configs":2099520,"witnesses":3849120,"mutants":{"noFlip":129476,"strictTooFar":45272,"intersectAlternatives":259968}}'
+          actual="$(node formal/CheckedI32CallHeightReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"cases":614400,"mutantMismatch":102037,"chain33Rejected":true,"cycleRejected":true}'
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true '-Dtest=CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest' test
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
