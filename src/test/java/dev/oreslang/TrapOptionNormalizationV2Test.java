@@ -84,6 +84,43 @@ final class TrapOptionNormalizationV2Test {
         assertEquals("Dtrue", run(source));
     }
 
+    @Test void declarationAndFunctionValueShareTheNormalizedSignature() throws Exception {
+        String source = """
+                trap fnc optional(bool present): Option<int> {
+                  stdio.stdout.write("E");
+                  if present then return Some(42); fi
+                  return None;
+                }
+                pub fnc main(): void {
+                  val Fnc<bool, Result<int, Error>> callback = optional;
+                  val Result<int, Error> a = optional(true);
+                  val Result<int, Error> b = callback(false);
+                  stdio.stdout.write(a.unwrap());
+                  stdio.stdout.write(":");
+                  stdio.stdout.write(b.is_err());
+                  return;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        assertEquals("EE42:true", run(source));
+    }
+
+    @Test void declarationReturningExistingResultPreservesNestedOption() throws Exception {
+        String source = """
+                trap fnc nested(): Result<Option<int>, Error> {
+                  val Option<int> missing = None;
+                  return Ok(missing);
+                }
+                pub fnc main(): void {
+                  val Result<Option<int>, Error> r = nested();
+                  stdio.stdout.write(r.unwrap().is_none());
+                  return;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        assertEquals("true", run(source));
+    }
+
     private static String run(String program) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(OresLanguage.ID, program, "trap-v2.ores")
