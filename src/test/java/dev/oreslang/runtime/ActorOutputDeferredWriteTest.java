@@ -21,7 +21,7 @@ final class ActorOutputDeferredWriteTest {
             held.set(Thread.holdsLock(authority));
             callbacks.incrementAndGet();
         });
-        var publication = new ChannelRuntime.DeferredWrite();
+        var publication = new ChannelRuntime.DeferredCommit();
         try (publication) {
             synchronized (authority) {
                 assertTrue(channel.tryWriteDeferred(42, publication));
@@ -43,15 +43,15 @@ final class ActorOutputDeferredWriteTest {
     @Test
     void fullAndClosedResultsAreNotAcceptedAndLeaveNoRegistration() {
         var channel = new ChannelRuntime.Channel<Integer>(1);
-        try (var publication = new ChannelRuntime.DeferredWrite()) {
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
             assertTrue(channel.tryWriteDeferred(11, publication));
         }
-        try (var publication = new ChannelRuntime.DeferredWrite()) {
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
             assertFalse(channel.tryWriteDeferred(22, publication));
         }
         assertEquals(0, channel.pendingRegistrations());
         channel.close();
-        try (var publication = new ChannelRuntime.DeferredWrite()) {
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
             assertThrows(CompletionException.class, () -> channel.tryWriteDeferred(33, publication));
         }
         assertEquals(11, channel.tryRead().orElseThrow());
@@ -64,11 +64,69 @@ final class ActorOutputDeferredWriteTest {
         var channel = new ChannelRuntime.Channel<Integer>(1);
         var cancelled = channel.readAsync();
         assertTrue(cancelled.cancel(false));
-        try (var publication = new ChannelRuntime.DeferredWrite()) {
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
             assertTrue(channel.tryWriteDeferred(17, publication));
         }
         assertTrue(cancelled.isCancelled());
         assertEquals(17, channel.readAsync().get(5, TimeUnit.SECONDS));
+        assertEquals(0, channel.size());
+    }
+
+    @Test
+    void deferredReadCommitsBeforeWriterNotificationAndReleasesCallerMonitor() throws Exception {
+        var channel = new ChannelRuntime.Channel<Integer>(0);
+        var writer = channel.writeAsync(29);
+        Object authority = new Object();
+        var callbacks = new AtomicInteger();
+        var held = new AtomicReference<Boolean>();
+        writer.whenCompleteRuntime((value, failure) -> {
+            held.set(Thread.holdsLock(authority));
+            callbacks.incrementAndGet();
+        });
+        var publication = new ChannelRuntime.DeferredCommit();
+        try (publication) {
+            synchronized (authority) {
+                assertEquals(29, channel.tryReadDeferred(publication).orElseThrow());
+                assertEquals(0, channel.pendingRegistrations());
+                assertFalse(writer.isDone());
+                assertFalse(writer.cancel(false));
+                assertEquals(0, callbacks.get());
+            }
+        }
+        writer.get(5, TimeUnit.SECONDS);
+        assertEquals(Boolean.FALSE, held.get());
+        assertEquals(1, callbacks.get());
+        publication.close();
+        assertEquals(1, callbacks.get());
+        assertThrows(IllegalStateException.class, () -> channel.tryReadDeferred(publication));
+    }
+
+    @Test
+    void deferredReadPreservesBufferedOrderAndClosedFailure() throws Exception {
+        var channel = new ChannelRuntime.Channel<Integer>(1);
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
+            assertTrue(channel.tryReadDeferred(publication).isEmpty());
+        }
+        assertTrue(channel.tryWrite(11));
+        var writer = channel.writeAsync(22);
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
+            assertEquals(11, channel.tryReadDeferred(publication).orElseThrow());
+            assertFalse(writer.isDone());
+            assertFalse(writer.cancel(false));
+        }
+        writer.get(5, TimeUnit.SECONDS);
+        var failure = new IllegalArgumentException("terminal");
+        channel.close(failure);
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
+            assertEquals(22, channel.tryReadDeferred(publication).orElseThrow());
+        }
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
+            var observed = assertThrows(CompletionException.class,
+                    () -> channel.tryReadDeferred(publication));
+            assertInstanceOf(ChannelRuntime.ChannelClosedException.class, observed.getCause());
+            assertSame(failure, observed.getCause().getCause());
+        }
+        assertEquals(0, channel.pendingRegistrations());
         assertEquals(0, channel.size());
     }
 }
