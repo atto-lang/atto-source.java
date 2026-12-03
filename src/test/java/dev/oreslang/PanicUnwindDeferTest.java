@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * a panic bypasses catch and trap but still runs every registered defer
  * exactly once, innermost frame first, on the panicking logical stack.
  * Source raise/panic statements are not yet enabled in the Java parser, so
- * these use runtime-originated panics (Option::unwrap on None).
+ * these use explicit runtime panics (Option::expect on None); unwrap is ordinary.
  */
 @Timeout(30)
 final class PanicUnwindDeferTest {
@@ -25,7 +25,8 @@ final class PanicUnwindDeferTest {
         PolyglotException failure = assertThrows(PolyglotException.class, () -> run("""
                 fnc inner(): void {
                   defer stdio.stdout.write("inner|");
-                  None.unwrap();
+                  val Option<int> absent = None;
+                  absent.expect("explicit unwind panic");
                   return;
                 }
                 fnc outer(): void {
@@ -40,7 +41,7 @@ final class PanicUnwindDeferTest {
                   return;
                 }
                 """, output));
-        assertTrue(failure.getMessage().contains("Option::unwrap"), failure::getMessage);
+        assertTrue(failure.getMessage().contains("explicit unwind panic"), failure::getMessage);
         assertEquals("inner|outer|main", output.toString(StandardCharsets.UTF_8));
     }
 
@@ -51,7 +52,8 @@ final class PanicUnwindDeferTest {
                 define actor Panicker as
                   receive(ActorMail<int> mail): void {
                     defer stdio.stdout.write("actor-cleanup|");
-                    None.unwrap();
+                    val Option<int> absent = None;
+                  absent.expect("explicit unwind panic");
                     self.end();
                     return;
                   }
