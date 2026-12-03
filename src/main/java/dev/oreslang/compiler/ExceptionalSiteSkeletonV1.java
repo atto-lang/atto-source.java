@@ -8,7 +8,7 @@ import java.util.Objects;
 public final class ExceptionalSiteSkeletonV1 {
     private ExceptionalSiteSkeletonV1() {}
     public static final int MAX_NODES = 4096, MAX_DEPTH = 64;
-    public enum Kind { ROOT, BLOCK, TRY, PROTECTED, CATCH, FINALLY, BRANCH, THROW, RAISE, PANIC, GAP }
+    public enum Kind { ROOT, BLOCK, TRY, PROTECTED, CATCH, FINALLY, BRANCH, THROW, RAISE, PANIC, GAP, CALL_GAP, TRAP_GAP, RECOVER_GAP, AWAIT_GAP, TASK_GAP, DEFER_GAP }
     public record Node(int parent, Kind kind) {
         public Node { Objects.requireNonNull(kind); }
     }
@@ -63,6 +63,8 @@ public final class ExceptionalSiteSkeletonV1 {
         return new Projection(origins, false);
     }
     private static boolean isLeaf(Kind k) {
-        return k == Kind.THROW || k == Kind.RAISE || k == Kind.PANIC || k == Kind.GAP;
+        return k == Kind.THROW || k == Kind.RAISE || k == Kind.PANIC || k == Kind.GAP || k == Kind.CALL_GAP
+                || k == Kind.TRAP_GAP || k == Kind.RECOVER_GAP || k == Kind.AWAIT_GAP
+                || k == Kind.TASK_GAP || k == Kind.DEFER_GAP;
     }
 }
