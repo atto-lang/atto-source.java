@@ -3708,6 +3708,15 @@ public final class TypeChecker {
             }
             if (recursiveLambda && declaredAhead instanceof Function) env.replace(binding.name(), declared, binding.kind());
             else env.define(binding.name(), declared, binding.kind(), missingExplicitFields);
+            // This witness belongs to the new immutable lexical binding, not
+            // its spelling or its potentially width-erased resolved type.
+            if (binding.kind() == Ast.BindingKind.CONST && !binding.mutableReferent()
+                    && binding.declaredType() == null && !namedInference
+                    && binding.initializer() instanceof Ast.LambdaExpr lambda
+                    && actual instanceof Function) {
+                env.lookup(binding.name()).closedCallableSource =
+                        closedPureLambdaSignature(lambda, generics);
+            }
             if (exactAggregate) env.lookup(binding.name()).setExactAggregate(true);
             env.lookup(binding.name()).strictRecordWidths = Map.copyOf(recordWidths);
             env.lookup(binding.name()).strictTupleWidths = Map.copyOf(tupleWidths);
@@ -4677,6 +4686,25 @@ public final class TypeChecker {
                                 || t.inferArguments()
                                 || !Set.of("int", "bool", "string", "void").contains(t.name()))) {
                     throw new IllegalArgumentException("E_PREFIX_CONVERSION_TARGET: requires a closed scalar callable signature");
+                }
+                if (cast.value() instanceof Ast.NameExpr name) {
+                    // First variable profile: only a same-scope inferred const
+                    // with an independently proven capture-free source signature.
+                    Env.Binding binding = env.bindings.get(name.name());
+                    if (binding == null || binding.kind() != Ast.BindingKind.CONST
+                            || binding.closedCallableSource == null) {
+                        throw new IllegalArgumentException("E_PREFIX_CONVERSION_OPERAND: requires a proven immutable local callable");
+                    }
+                    if (!ref.equals(binding.closedCallableSource)) {
+                        throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: source signature mismatch");
+                    }
+                    Type source = typeOf(name, env, generics, self);
+                    Type target = resolve(ref, generics, self);
+                    if (!(source instanceof Function actual) || !(target instanceof Function expected)
+                            || containsUnknown(actual) || !actual.equals(expected)) {
+                        throw new IllegalArgumentException("E_PREFIX_CONVERSION_SIGNATURE: incompatible callable contract");
+                    }
+                    return source;
                 }
                 if (!(cast.value() instanceof Ast.LambdaExpr lambda) || lambda.discardsRest()) {
                     throw new IllegalArgumentException("E_PREFIX_CONVERSION_OPERAND: requires a fresh explicitly typed lambda");
@@ -8280,6 +8308,46 @@ public final class TypeChecker {
             return new Function(parameters, result);
         }
         return Unknown.INSTANCE;
+    }
+
+    // A deliberately closed source witness: only explicit scalar parameter
+    // types, a capture-free expression, and no width-changing annotation.
+    // The caller has already type-checked the initializer. Never infer a
+    // source width from Primitive.INT or a binding's declared target type.
+    private static Ast.TypeRef closedPureLambdaSignature(Ast.LambdaExpr lambda, Set<String> generics) {
+        if (lambda.discardsRest() || lambda.nonLexical() || lambda.expressionBody() == null) return null;
+        Map<String, Ast.TypeRef> params = new HashMap<>();
+        List<Ast.TypeRef> ordered = new ArrayList<>();
+        for (Ast.Param p : lambda.parameters()) {
+            Ast.TypeRef type = p.type();
+            if (p.mutable() || p.structural() || generics.contains(type.name())
+                    || !Set.of("int", "bool", "string").contains(type.name())
+                    || !type.equals(Ast.TypeRef.simple(type.name()))
+                    || params.putIfAbsent(p.name(), type) != null) return null;
+            ordered.add(type);
+        }
+        Ast.TypeRef result = closedPureScalarSource(lambda.expressionBody(), params, 0);
+        if (result == null || generics.contains(result.name())
+                || (lambda.declaredReturnType() != null && !result.equals(lambda.declaredReturnType()))) return null;
+        return Ast.TypeRef.functionType(ordered, result);
+    }
+
+    private static Ast.TypeRef closedPureScalarSource(Ast.Expr expr, Map<String, Ast.TypeRef> params, int depth) {
+        if (depth > 64) return null;
+        if (expr instanceof Ast.NameExpr name) return params.get(name.name());
+        if (expr instanceof Ast.LiteralExpr literal) {
+            if (literal.value() instanceof Long) return Ast.TypeRef.simple("int");
+            if (literal.value() instanceof Boolean) return Ast.TypeRef.simple("bool");
+            if (literal.value() instanceof String) return Ast.TypeRef.simple("string");
+            return null;
+        }
+        if (expr instanceof Ast.BinaryExpr binary && Set.of("+", "-", "*").contains(binary.operator())) {
+            Ast.TypeRef left = closedPureScalarSource(binary.left(), params, depth + 1);
+            Ast.TypeRef right = closedPureScalarSource(binary.right(), params, depth + 1);
+            Ast.TypeRef integer = Ast.TypeRef.simple("int");
+            return integer.equals(left) && integer.equals(right) ? integer : null;
+        }
+        return null;
     }
 
     private boolean isChannelType(Type type) {
@@ -16901,6 +16969,7 @@ public final class TypeChecker {
             private final Ast.BindingKind kind;
             private final Set<String> uninitializedFields;
             private boolean exactAggregate;
+            private Ast.TypeRef closedCallableSource;
             private Map<String, String> strictRecordWidths = Map.of();
             private Map<Integer, String> strictTupleWidths = Map.of();
 
