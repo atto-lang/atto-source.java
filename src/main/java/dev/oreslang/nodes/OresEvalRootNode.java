@@ -118,14 +118,32 @@ public final class OresEvalRootNode extends RootNode {
     public Object execute(VirtualFrame frame) {
         try {
             return executeBoundary(OresContext.get(this), frame.getArguments());
-        } catch (SequenceIndexDenial denial) {
-            // Convert only our direct, unwrapped range-denial marker at the
-            // polyglot boundary. Never hide a cleanup/host fault attached to it.
-            if (denial.getCause() != null || denial.getSuppressed().length != 0) {
-                throw denial;
-            }
-            throw new SequenceIndexGuestException(denial.getMessage());
+        } catch (RuntimeException failure) {
+            // The root scheduler reports a failed Future through one
+            // CompletionException. Source-call diagnostics add stackless
+            // SourceBoundaryTrace markers. Neither is a host fault by itself.
+            // Do not traverse arbitrary cause chains or discard cleanup errors.
+            SequenceIndexDenial denial = classifiedSequenceDenial(failure);
+            if (denial == null) throw failure;
+            var guest = new SequenceIndexGuestException(denial.getMessage());
+            for (Throwable trace : denial.getSuppressed()) guest.addSuppressed(trace);
+            throw guest;
         }
+    }
+
+    private static SequenceIndexDenial classifiedSequenceDenial(RuntimeException failure) {
+        Throwable candidate = failure;
+        if (failure.getClass() == java.util.concurrent.CompletionException.class) {
+            if (failure.getSuppressed().length != 0) return null;
+            candidate = failure.getCause();
+        }
+        if (!(candidate instanceof SequenceIndexDenial denial) || denial.getCause() != null) {
+            return null;
+        }
+        for (Throwable trace : denial.getSuppressed()) {
+            if (!(trace instanceof dev.oreslang.runtime.SourceBoundaryTrace)) return null;
+        }
+        return denial;
     }
 
     /** Ordinary internal range denial; existing evaluator catch/trap policy is preserved. */
