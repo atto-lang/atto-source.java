@@ -9,8 +9,11 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/tools/formal-standalone/VerifyEffectClosure.java" \
   "$root/tools/formal-standalone/VerifyExceptionRoutes.java" \
   "$root/tools/formal-standalone/VerifyUnwindObligations.java" \
-  "$root/tools/formal-standalone/VerifyRecoveryPostconditions.java"
+  "$root/tools/formal-standalone/VerifyRecoveryPostconditions.java" \
+  "$root/src/main/java/dev/oreslang/compiler/ExceptionalSiteSkeletonV1.java" \
+  "$root/tools/formal-standalone/VerifyExceptionalSites.java"
 java -cp "$tmp" VerifyEffectClosure
 java -Xmx256m -cp "$tmp" VerifyExceptionRoutes
 java -Xmx256m -cp "$tmp" VerifyUnwindObligations
 java -Xmx256m -cp "$tmp" VerifyRecoveryPostconditions
+java -Xmx256m -cp "$tmp" VerifyExceptionalSites
