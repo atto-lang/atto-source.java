@@ -235,4 +235,68 @@ final class RefinementSyntaxGateTest {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(
                 "type Normal = string; pub fnc main(): void { return; }"));
     }
+
+    @Test void stringPolicyProjectionPreservesMetadataAndDeniesLegacyDescriptor() {
+        var name = alias("type ASCIIName = string with min_length 2 and max_length 20 and chars ascii_letters;");
+        assertTrue(name.refinement().bounds().contains(new Ast.RefinementBound("chars", "eq", 1)));
+        var p = dev.oreslang.types.ZordeStringProjection.from(name.target(), name.refinement());
+        assertEquals(2L, p.minimum());
+        assertEquals(20L, p.maximum());
+        assertEquals(1, p.policy());
+        for (String s : List.of("Az", "A".repeat(20))) assertTrue(p.accepts(s), s);
+        for (String s : List.of("", "A", "A".repeat(21), "A1", "A_", "Aé", "Ａb", "é😀",
+                String.valueOf((char)0xd800), String.valueOf((char)0xdc00)))
+            assertFalse(p.accepts(s), s);
+        assertFalse(p.accepts(42L));
+        assertThrows(IllegalArgumentException.class, () ->
+                RefinementRules.descriptor(null, name.target(), name.refinement()));
+        assertThrows(IllegalArgumentException.class, () ->
+                dev.oreslang.types.StaticZordeSchema.fromRefinement(name.target(), name.refinement()));
+        assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheck("type ASCIIName = string with chars ascii_letters;"));
+    }
+
+    @Test void stringProjectionReusesExistingBoundsAndConservativeEntailment() {
+        var z = alias("type Z = string with length < 4 and length > 1;");
+        var p = dev.oreslang.types.ZordeStringProjection.from(z.target(), z.refinement());
+        assertEquals(2L, p.minimum());
+        assertEquals(3L, p.maximum());
+        assertTrue(p.accepts("é😀"));
+        assertTrue(p.accepts("e\u0301"));
+        assertTrue(p.accepts("🇵🇪"));
+        assertFalse(p.accepts("😀"));
+        assertFalse(p.accepts("four"));
+        var u = alias("type Username = string with min_length 3 and max_length 32;");
+        assertEquals(new dev.oreslang.types.ZordeStringProjection(3, 32, 0),
+                dev.oreslang.types.ZordeStringProjection.from(u.target(), u.refinement()));
+        var upper = new dev.oreslang.types.ZordeStringProjection(3, 10, 2);
+        var letters = new dev.oreslang.types.ZordeStringProjection(2, 20, 1);
+        var any = new dev.oreslang.types.ZordeStringProjection(0, 32, 0);
+        assertTrue(upper.entails(letters));
+        assertTrue(letters.entails(any));
+        assertFalse(letters.entails(upper));
+        assertFalse(any.entails(letters));
+    }
+
+    @Test void stringProjectionRejectsUnsupportedOrLossyPredicates() {
+        for (String s : List.of(
+                "type X = string with chars han;",
+                "type X = string with chars uppercase;",
+                "type X = string with chars ascii_letters and chars ascii_letters;",
+                "type X = int with chars ascii_letters;",
+                "type X = int with min_length 2;",
+                "type X = string with min_length -1;",
+                "type X = string with max_length -1;",
+                "type X = string with min_length 4 and max_length 3;",
+                "type X = string with chars ascii_letters and length ne 2;",
+                "type X = string with chars ascii_letters and length > 9223372036854775807;",
+                "define newtype X(string) with chars ascii_letters;"))
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(s), s);
+        var hole = alias("type X = string with length ne 2;");
+        assertThrows(IllegalArgumentException.class, () ->
+                dev.oreslang.types.ZordeStringProjection.from(hole.target(), hole.refinement()));
+        assertThrows(IllegalArgumentException.class, () ->
+                new dev.oreslang.types.ZordeStringProjection(0, 4, 6));
+    }
+
 }
