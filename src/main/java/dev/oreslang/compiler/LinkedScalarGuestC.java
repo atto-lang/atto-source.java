@@ -110,7 +110,7 @@ public final class LinkedScalarGuestC {
                 var out=new StringBuilder(signature(f)).append(" {\n");
                 var env=new HashMap<String,String>();
                 for (int i=0;i<f.decl.parameters().size();i++)
-                    env.put(f.decl.parameters().get(i).name(),"p"+i);
+                    { env.put(f.decl.parameters().get(i).name(),"p"+i); out.append("  (void)p").append(i).append(";\n"); }
                 var lower=new Lower(units,unit,env,out);
                 String result=lower.expr(((Ast.ReturnStmt)f.decl.body().getFirst()).value(),0);
                 out.append("  return ").append(result).append(";\n}\n");
@@ -124,7 +124,7 @@ public final class LinkedScalarGuestC {
                 #include <inttypes.h>
                 #include <stdio.h>
                 #include <stdlib.h>
-                static void atto_overflow(void) {
+                void atto_overflow(void) {
                   fputs("ORES_I64_OVERFLOW\\n", stderr);
                   exit(70);
                 }
