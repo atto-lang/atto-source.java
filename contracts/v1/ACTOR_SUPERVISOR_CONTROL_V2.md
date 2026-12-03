@@ -86,3 +86,7 @@ The shared conformance suite should eventually include:
 - source suspension/continuation interaction;
 - stable metrics and monotonic notice sequence;
 - Java/LLVM parity for the same event trace.
+
+## Local delivery identity versus remote receipt counters
+
+JVM-local CONTROL settlement uses the exact active opaque Delivery object, owning lane and reservation Slot identity, with the immutable notice retained. A reachable stale Java reference cannot alias a newly allocated object; no numeric delivery counter is necessary for local settlement. Removing the redundant signed-long ticket eliminates an otherwise permanent local dequeue failure at counter exhaustion. A retry or transfer invalidates the old object before a fresh delivery can be admitted. This does not widen runtime event sequences, change generation admission, or authorize remote receipt reuse. Authenticated remote profiles still require separately allocated nonwrapping attempt identifiers, immutable origin/recipient binding and authoritative nonexecution or commit evidence. Existing local callback/transfer semantics are not evidence of remote effect fencing.

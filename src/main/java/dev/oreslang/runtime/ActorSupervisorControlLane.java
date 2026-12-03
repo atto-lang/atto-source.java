@@ -37,7 +37,6 @@ final class ActorSupervisorControlLane {
         Slot next;
         boolean queued;
         boolean inFlight;
-        long deliveryTicket;
         Delivery activeDelivery;
 
         Slot(ActorRuntime.ActorId child, long generation) {
@@ -54,7 +53,6 @@ final class ActorSupervisorControlLane {
     private Slot tail;
     private int pending;
     private int inFlight;
-    private long nextDeliveryTicket;
     private long published;
     private long acknowledged;
     private long retried;
@@ -100,19 +98,19 @@ final class ActorSupervisorControlLane {
 
     /**
      * Opaque single-attempt settlement authority. Identity is the exact
-     * source lane, Slot object and monotonic poll ticket; never an actor ID
-     * or guest-manufacturable generation alone.
+     * source lane, Slot object and active Delivery object; never an actor ID
+     * or guest-manufacturable generation alone. JVM reference identity cannot
+     * wrap or be reused while an old receipt remains reachable. This is local
+     * authority only; it must never be serialized as a remote receipt.
      */
     static final class Delivery {
         private final ActorSupervisorControlLane owner;
         private final Slot slot;
-        private final long ticket;
         private final ActorRuntime.ActorFailureNotice notice;
 
-        private Delivery(ActorSupervisorControlLane owner, Slot slot, long ticket) {
+        private Delivery(ActorSupervisorControlLane owner, Slot slot) {
             this.owner = owner;
             this.slot = slot;
-            this.ticket = ticket;
             this.notice = slot.notice;
         }
 
@@ -131,22 +129,17 @@ final class ActorSupervisorControlLane {
             throw new IllegalStateException("overlapping supervisor CONTROL admissions");
         }
         if (head == null) return Optional.empty();
-        // Overflow rejects before removing anything from the queue. Reusing
-        // a ticket after wraparound would recreate a stale ACK authority.
-        long ticket = Math.addExact(nextDeliveryTicket, 1L);
         Slot slot = head;
         // Allocate both the opaque delivery lease and its Optional wrapper
         // before removing the notice from the queue. An allocation failure
         // must leave the original CONTROL notice reachable and retryable.
-        Delivery delivery = new Delivery(this, slot, ticket);
+        Delivery delivery = new Delivery(this, slot);
         Optional<T> ready = Optional.of(receipt.apply(delivery));
-        nextDeliveryTicket = ticket;
         head = slot.next;
         if (head == null) tail = null;
         slot.next = null;
         slot.queued = false;
         slot.inFlight = true;
-        slot.deliveryTicket = ticket;
         slot.activeDelivery = delivery;
         inFlight = 1;
         pending--;
@@ -157,7 +150,6 @@ final class ActorSupervisorControlLane {
         Slot slot = requiredDelivery(delivery);
         slots.remove(slot.child);
         slot.inFlight = false;
-        slot.deliveryTicket = 0L;
         slot.activeDelivery = null;
         slot.notice = null;
         inFlight = 0;
@@ -167,7 +159,6 @@ final class ActorSupervisorControlLane {
     synchronized void retry(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
         slot.inFlight = false;
-        slot.deliveryTicket = 0L;
         slot.activeDelivery = null;
         inFlight = 0;
         retried = saturatingIncrement(retried);
@@ -178,7 +169,7 @@ final class ActorSupervisorControlLane {
         Objects.requireNonNull(delivery, "delivery");
         Slot slot = delivery.slot;
         if (delivery.owner != this || slots.get(slot.child) != slot
-                || !slot.inFlight || slot.activeDelivery != delivery || slot.deliveryTicket != delivery.ticket
+                || !slot.inFlight || slot.activeDelivery != delivery
                 || slot.notice != delivery.notice) {
             throw new IllegalStateException(
                     "stale, foreign or already-settled supervisor CONTROL delivery");
@@ -237,7 +228,6 @@ final class ActorSupervisorControlLane {
                         root.publish(slot.notice);
                         iterator.remove();
                         slot.inFlight = false;
-                        slot.deliveryTicket = 0L;
                         slot.activeDelivery = null;
                         slot.notice = null;
                         inFlight = 0;
