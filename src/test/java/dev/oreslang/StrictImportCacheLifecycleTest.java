@@ -29,7 +29,7 @@ final class StrictImportCacheLifecycleTest {
         var failure = assertThrows(SourceUnitDiagnosticException.class,
                 () -> compiler.compileStrictAtto(missing));
         assertEquals(B, failure.unitId());
-        assertTrue(failure.detail().contains("ATTO_STRICT_IMPORT_GRAPH_UNVERIFIED"),
+        assertTrue(failure.detail().contains("relative import './a.atto' from 'src/b.atto' does not resolve to a supplied Oreslang/mixed source unit"),
                 failure::getMessage);
         var restored = compiler.compileStrictAtto(GRAPH);
         assertEquals(Set.of(A,B,C), restored.reusedUnits());
