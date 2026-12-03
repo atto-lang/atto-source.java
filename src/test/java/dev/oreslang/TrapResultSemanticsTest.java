@@ -700,14 +700,14 @@ final class TrapResultSemanticsTest {
                   val Result<int, Error> bad = trap! missing.unwrap();
                   val Result<int, Error> nested = trap! (trap! missing.unwrap());
                   val Result<int, Error> good = trap! present.unwrap();
-                  val Result<Option<int>, Error> ordinary = trap! missing;
+                  val Result<int, Error> ordinary = trap! missing;
                   stdio.stdout.write(bad.is_err());
                   stdio.stdout.write(":");
                   stdio.stdout.write(nested.is_err());
                   stdio.stdout.write(":");
                   stdio.stdout.write(good.unwrap());
                   stdio.stdout.write(":");
-                  stdio.stdout.write(ordinary.unwrap().is_none());
+                  stdio.stdout.write(ordinary.is_err());
                   return;
                 }
                 """;
