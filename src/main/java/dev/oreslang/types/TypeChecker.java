@@ -3333,6 +3333,15 @@ public final class TypeChecker {
                     "spread expressions are only valid as arguments to a variadic callable");
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+                var site = dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+                if (site.expression() == null) return Primitive.VOID;
+                Type operand = typeOf(runtime.arguments().getFirst(), env, generics, self);
+                if (operand != Primitive.INT && operand != Primitive.BOOL) {
+                    throw new IllegalArgumentException("DBG_PILOT_UNSUPPORTED: expected exact int or bool");
+                }
+                return operand;
+            }
             if (runtime.operation().equals("spawn")) {
                 if (runtime.arguments().size() != 1
                         || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
