@@ -5559,6 +5559,10 @@ public final class OresEvalRootNode extends RootNode {
                                     return;
                                 }
                                 try {
+                                    if (cast.mode() == Ast.CastMode.STATIC_CALLABLE) {
+                                        continuation.accept(t, value, null);
+                                        return;
+                                    }
                                     boolean matches =
                                             oresTypeMatches(
                                                     value,
@@ -7209,13 +7213,14 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("array/list index must be an integer");
             }
             long raw = ((Number) value).longValue();
-            try {
-                return Math.toIntExact(raw);
-            } catch (ArithmeticException overflow) {
+            // Index admission is an ordinary range denial, not checked guest
+            // arithmetic overflow. Do not attach an internal ArithmeticException:
+            // the catch/trap classifier must keep actual arithmetic faults terminal.
+            if (raw < Integer.MIN_VALUE || raw > Integer.MAX_VALUE) {
                 throw new IllegalArgumentException(
-                        "array/list index outside supported signed 32-bit range: " + raw,
-                        overflow);
+                        "array/list index outside supported signed 32-bit range: " + raw);
             }
+            return (int) raw;
         }
 
         private static int checkedSequenceIndex(Object value, int length) {
@@ -10300,6 +10305,7 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.CastExpr cast) {
                 Object value = eval(cast.value(), env);
+                if (cast.mode() == Ast.CastMode.STATIC_CALLABLE) return value;
                 boolean matches = oresTypeMatches(value, cast.targetType());
                 if (cast.mode() == Ast.CastMode.OPTIONAL) {
                     return new OptionValue(matches, matches ? value : null);

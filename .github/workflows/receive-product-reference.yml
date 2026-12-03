@@ -1,0 +1,34 @@
+name: Receive product reference
+on:
+  pull_request:
+    paths:
+      - 'verification/receive-lifecycle/ReceiveProductReference.mjs'
+      - '.github/workflows/receive-product-reference.yml'
+  push:
+    paths:
+      - 'verification/receive-lifecycle/ReceiveProductReference.mjs'
+      - '.github/workflows/receive-product-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and reference result
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          node --version
+          git hash-object verification/receive-lifecycle/ReceiveProductReference.mjs
+          actual="$(node verification/receive-lifecycle/ReceiveProductReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"states":1092,"edges":24060,"denied":12030,"killed":{"duplicateComplete":2005,"releaseOnSuspend":2005,"doubleRetire":2005,"foreignRetire":6680,"denialMutates":12030}}'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
