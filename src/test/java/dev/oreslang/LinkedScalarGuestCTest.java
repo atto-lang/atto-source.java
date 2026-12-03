@@ -110,10 +110,18 @@ final class LinkedScalarGuestCTest {
         nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 2+3; return 7; }"),0,"7\n");
     }
     @Test void unusedLocalInitializersStillTrap() throws Exception {
-        nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"),70,"ORES_I64_OVERFLOW\n");
+        var rejection = assertThrows(dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedScalarGuestC.emit(Map.of(ENTRY,
+                        "pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"), ENTRY));
+        assertTrue(rejection.detail().contains("E_CONST_OVERFLOW"), rejection::getMessage);
+        assertEquals(ENTRY, rejection.unitId());
+        String runtime = "pub fnc evaluate(int x): int { const int ignored = x+1; return 7; } ";
+        nativeOutcome(Map.of(ENTRY,runtime+"pub fnc main(): int { return evaluate(9223372036854775807); }"),70,"ORES_I64_OVERFLOW\n");
+        nativeOutcome(Map.of(ENTRY,runtime+"pub fnc main(): int { return evaluate(1); }"),0,"7\n");
         nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
-                ENTRY,"import fnc {twice} from \"./helper.atto\"; pub fnc main(): int { "
-                +"const int ignored = twice(9223372036854775807); return 7; }"),70,"ORES_I64_OVERFLOW\n");
+                ENTRY,"import fnc {twice} from \"./helper.atto\"; "
+                +"pub fnc evaluate(int x): int { const int ignored = twice(x); return 7; } "
+                +"pub fnc main(): int { return evaluate(9223372036854775807); }"),70,"ORES_I64_OVERFLOW\n");
     }
     @Test void localsRejectUnsupportedBindings() {
         for(String source:List.of(
