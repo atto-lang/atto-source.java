@@ -7700,16 +7700,45 @@ public final class TypeChecker {
                     currentTypeScope = armEnv;
                     Type actual;
                     try {
+                        Type armDeclared = arm.resultType() == null ? null
+                                : resolve(arm.resultType(), generics, self);
+                        if (armDeclared == Primitive.VOID || armDeclared == Unknown.INSTANCE
+                                || armDeclared instanceof Borrow) {
+                            throw new IllegalArgumentException(
+                                    "value match arm result must be a known, non-void, non-borrowed value type");
+                        }
+                        if (armDeclared != null && declaredResult != null) {
+                            requireReadonlyCapabilityPreserved(armDeclared, declaredResult, "value match arm annotation");
+                            requireAssignable(armDeclared, declaredResult, "value match arm annotation");
+                            requireAssignable(declaredResult, armDeclared, "value match arm annotation");
+                            String armNumeric = strictNumericName(arm.resultType());
+                            String matchNumeric = strictNumericName(valueMatch.resultType());
+                            if (armNumeric != null && matchNumeric != null
+                                    && !armNumeric.equals(matchNumeric)) {
+                                throw new IllegalArgumentException(
+                                        "value match arm annotation conflicts with explicit match result width");
+                            }
+                        }
+                        Type expected = armDeclared != null ? armDeclared : declaredResult;
                         checkStatementsInExistingScope(
                                 arm.prefixStatements(),
                                 armEnv,
                                 generics,
                                 Primitive.VOID,
                                 self);
-                        actual = declaredResult == null
+                        actual = expected == null
                                 ? typeOf(arm.value(), armEnv, generics, self)
                                 : typeOfAgainstExpected(
-                                        arm.value(), declaredResult, armEnv, generics, self);
+                                        arm.value(), expected, armEnv, generics, self);
+                        if (armDeclared != null) {
+                            requireStrictNumericSourceAssignment(arm.resultType(), arm.value(),
+                                    armEnv, "value match arm annotation");
+                            if (actual == Primitive.VOID || actual == Unknown.INSTANCE) {
+                                throw new IllegalArgumentException("value match arm must produce a known non-void value");
+                            }
+                            requireReadonlyCapabilityPreserved(actual, armDeclared, "value match arm result");
+                            requireAssignable(actual, armDeclared, "value match arm result");
+                        }
                         if (allExactInt) {
                             // Do not infer from the erased actual type or a result annotation.
                             // A direct explicitly typed arm-local binding has passed its
@@ -7725,8 +7754,13 @@ public final class TypeChecker {
                                             && local.name().equals(name.name())
                                             && local.kind() == Ast.BindingKind.VAL
                                             && "int".equals(strictNumericName(local.declaredType()))));
-                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv));
+                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv))
+                                    && (arm.resultType() == null
+                                        || "int".equals(strictNumericName(arm.resultType())));
                         }
+                        // The arm contributes its checked declared type to the
+                        // join, not the pre-ascription expression type.
+                        if (armDeclared != null) actual = armDeclared;
                     } finally {
                         currentTypeScope = previousTypeScope;
                         loopDepth = previousLoopDepth;
@@ -7796,10 +7830,35 @@ public final class TypeChecker {
                         armEnv.define(arm.bindingName(), bound, arm.bindingKind());
                     }
                 }
-                Type actual = typeOf(valueSelect.armValues().get(i), armEnv, generics, self);
-                if (actual == Primitive.VOID) {
+                Ast.TypeRef annotation = valueSelect.armResultTypes().get(i).orElse(null);
+                Type expected = annotation == null ? null : resolve(annotation, generics, self);
+                if (expected == Primitive.VOID || expected == Unknown.INSTANCE || expected instanceof Borrow) {
+                    throw new IllegalArgumentException(
+                            "select arm result must be a known, non-void, non-borrowed payload type");
+                }
+                Ast.Expr armValue = valueSelect.armValues().get(i);
+                Type actual = expected == null
+                        ? typeOf(armValue, armEnv, generics, self)
+                        : typeOfAgainstExpected(armValue, expected, armEnv, generics, self);
+                if (actual == Primitive.VOID || (expected != null && actual == Unknown.INSTANCE)) {
                     throw new IllegalArgumentException(
                             "value select arm must produce a value; use 'do select { ... }' for effects only");
+                }
+                if (expected != null) {
+                    // Existing braced select lowering checks its declared lambda
+                    // return statements; a direct expression needs its own
+                    // strict scalar provenance check.
+                    if (!(armValue instanceof Ast.CallExpr call
+                            && call.callee() instanceof Ast.LambdaExpr lambda
+                            && annotation.equals(lambda.declaredReturnType())
+                            && call.arguments().isEmpty() && lambda.parameters().isEmpty()
+                            && lambda.blockBody() != null)) {
+                        requireStrictNumericSourceAssignment(annotation, armValue, armEnv,
+                                "select arm annotation");
+                    }
+                    requireReadonlyCapabilityPreserved(actual, expected, "select arm result");
+                    requireAssignable(actual, expected, "select arm result");
+                    actual = expected;
                 }
                 if (result == null) {
                     result = actual;
@@ -9260,7 +9319,9 @@ public final class TypeChecker {
                     ? null : resolve(lambda.declaredReturnType(), generics, self);
             Type result;
             if (lambda.expressionBody() != null) {
-                result = typeOf(lambda.expressionBody(), bodyEnv, generics, self);
+                result = declaredResult == null
+                        ? typeOf(lambda.expressionBody(), bodyEnv, generics, self)
+                        : typeOfAgainstExpected(lambda.expressionBody(), declaredResult, bodyEnv, generics, self);
             } else if (declaredResult != null) {
                 checkCallableBlock(lambda.blockBody(), bodyEnv, generics, declaredResult, self);
                 if (declaredResult != Primitive.VOID && !definitelyReturns(lambda.blockBody())) {
@@ -13014,6 +13075,12 @@ public final class TypeChecker {
                     };
                     width = strictNumericName(payload);
                 } else return null;
+                // Do not manufacture a width witness from an annotation
+                // whose checked contextual literal representation differs.
+                if (arm.resultType() != null
+                        && !java.util.Objects.equals(width, strictNumericName(arm.resultType()))) {
+                    return null;
+                }
                 if (width == null || (common != null && !common.equals(width))) return null;
                 common = width;
             }
