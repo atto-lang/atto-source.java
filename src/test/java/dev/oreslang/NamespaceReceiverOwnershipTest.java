@@ -71,6 +71,74 @@ final class NamespaceReceiverOwnershipTest {
         assertTrue(error.contains("[alpha, zeta]"), error);
     }
 
+    /** Independent three-kind projection of the finite model onto real parsed source sets.
+     * A successful binder result is static metadata, not runtime method authority. */
+    @Test void finiteModelAgreesWithRealParserAndBinder() {
+        String[] namespaces = {"alpha", "beta"};
+        String[] types = {"Worker", "Other"};
+        String[] aliases = {"worker", "other"};
+        int checks = 0;
+        for (int encoded = 0; encoded < 81; encoded++) {
+            int remaining = encoded;
+            int[][] kind = new int[2][2];
+            for (int n = 0; n < 2; n++) for (int t = 0; t < 2; t++) {
+                kind[n][t] = remaining % 3;
+                remaining /= 3;
+            }
+            for (int qn = 0; qn < 2; qn++) for (int qt = 0; qt < 2; qt++) {
+                // Parse actual Atto declarations, rather than synthesizing binder outputs.
+                Map<String, Ast.Program> units = new LinkedHashMap<>();
+                for (int n = 0; n < 2; n++) for (int t = 0; t < 2; t++) {
+                    String declaration = switch (kind[n][t]) {
+                        case 0 -> null;
+                        case 1 -> "pub define actor " + types[t] + " as " + aliases[t] + ";";
+                        case 2 -> "define class " + types[t] + " as end";
+                        default -> throw new AssertionError("bad kind");
+                    };
+                    if (declaration != null) {
+                        units.put("decl" + n + t + ".atto", unit(namespaces[n], declaration));
+                    }
+                }
+                units.put("method.atto", unit(namespaces[qn],
+                        "define pub mtd (" + types[qt] + " w) ping(): void { return; }"));
+                int local = kind[qn][qt];
+                boolean foreignOnly = local == 0 && kind[1-qn][qt] != 0;
+                String context = "case=" + encoded + " namespace=" + qn + " type=" + qt;
+                for (String pkg : new String[]{"test@1", "other@1"}) {
+                    if (local == 1) {
+                        var actual = ActorReceiverBinder.bindSourceSet(pkg, units);
+                        assertEquals(1, actual.size(), context);
+                        var slot = new ActorReceiverBinder.SourceSlot(
+                                pkg, namespaces[qn], types[qt], "ping", 0);
+                        var binding = actual.get(slot);
+                        assertNotNull(binding, context);
+                        assertEquals("decl" + qn + qt + ".atto", binding.actorUnit(), context);
+                        assertEquals("method.atto", binding.methodUnit(), context);
+                    } else {
+                        var error = assertThrows(IllegalArgumentException.class,
+                                () -> ActorReceiverBinder.bindSourceSet(pkg, units), context);
+                        assertEquals(foreignOnly,
+                                error.getMessage().contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"),
+                                context + ": " + error.getMessage());
+                        if (!foreignOnly) assertTrue(
+                                error.getMessage().contains("has no nominal actor"), context);
+                    }
+                    checks++;
+                }
+            }
+        }
+        assertEquals(648, checks);
+    }
+
+    @Test void separatePackageCannotSupplyReceiverAuthority() {
+        var owner = Map.of("owner.atto", unit("bar", ACTOR));
+        var caller = Map.of("method.atto", unit("bar", METHOD));
+        assertTrue(ActorReceiverBinder.bindSourceSet("owner@1", owner).isEmpty());
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> ActorReceiverBinder.bindSourceSet("caller@1", caller));
+        assertTrue(error.getMessage().contains("has no nominal actor"), error.getMessage());
+    }
+
     @Test void canonicalSelfReceiverBindsOnlyLocalActor() {
         var bound = bind(Map.of("a.atto", unit("bar", ACTOR),
                 "b.atto", unit("bar", "pub mtd (Worker self) ping(): void { return; }")));
