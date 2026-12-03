@@ -81,7 +81,7 @@ public final class LinkedScalarGuestC {
                         || !f.genericParameters().isEmpty() || !f.genericSpecs().isEmpty()
                         || !f.effects().isEmpty() || !integer(f.returnType())
                         || f.parameters().size()>8 || f.body().isEmpty() || f.body().size()>65
-                        || !(f.body().getLast() instanceof Ast.ReturnStmt ret) || ret.value()==null)
+                        || !(f.body().getLast() instanceof Ast.ReturnStmt || f.body().getLast() instanceof Ast.IfStmt))
                     throw deny("unsupported function shape");
                 var parameters = new HashSet<String>();
                 for (var p : f.parameters()) {
@@ -140,8 +140,29 @@ public final class LinkedScalarGuestC {
                     var value=lower.expr(b.initializer(),0);
                     env.put(b.name(),value);
                 }
-                var result=lower.expr(((Ast.ReturnStmt)statements.getLast()).value(),0);
-                bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,result));
+                Ast.Stmt terminal=statements.getLast();
+                if(terminal instanceof Ast.ReturnStmt ret && ret.value()!=null) {
+                    var result=lower.expr(ret.value(),0);
+                    bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,result));
+                } else if(terminal instanceof Ast.IfStmt conditional && conditional.branches().size()==1) {
+                    var arm=conditional.branches().getFirst();
+                    if(!(arm.condition() instanceof Ast.BinaryExpr test))throw deny("signed comparison required");
+                    var compare=switch(test.operator()) {
+                        case "eq" -> LinkedScalarMir.Compare.EQ;
+                        case "neq" -> LinkedScalarMir.Compare.NE;
+                        case "<" -> LinkedScalarMir.Compare.LT;
+                        case "<=" -> LinkedScalarMir.Compare.LE;
+                        case ">" -> LinkedScalarMir.Compare.GT;
+                        case ">=" -> LinkedScalarMir.Compare.GE;
+                        default -> throw deny("unsupported branch comparison");
+                    };
+                    var left=lower.expr(test.left(),0);
+                    var right=lower.expr(test.right(),0);
+                    var yes=lower.arm(arm.body());
+                    var no=lower.arm(conditional.elseBody());
+                    bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,null,
+                            new LinkedScalarMir.Branch(compare,left,right,yes,no)));
+                } else throw deny("terminal return or two-way returning branch required");
             }
         }
         return LinkedScalarMir.emitVerified(bodies,start.id,arity,library);
@@ -155,6 +176,16 @@ public final class LinkedScalarGuestC {
         int count;
         Lower(Map<String,Unit> units,Unit unit,Map<String,LinkedScalarMir.Value> env) {
             this.units=units;this.unit=unit;this.env=env;
+        }
+        LinkedScalarMir.Region arm(List<Ast.Stmt> statements) {
+            if(statements.size()!=1 || !(statements.getFirst() instanceof Ast.ReturnStmt ret) || ret.value()==null)
+                throw deny("each terminal branch arm must contain exactly one return");
+            var arm=new Lower(units,unit,new HashMap<>(env));
+            arm.instructions.addAll(instructions);
+            arm.count=count;
+            var result=arm.expr(ret.value(),0);
+            int prefix=instructions.size();
+            return new LinkedScalarMir.Region(arm.instructions.subList(prefix,arm.instructions.size()),result);
         }
         LinkedScalarMir.Value append(LinkedScalarMir.Instruction ins) {
             var result=new LinkedScalarMir.Temporary(instructions.size());
