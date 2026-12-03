@@ -1,0 +1,55 @@
+; Abstract signed i64 to signed i32 sequence index refinement.
+; Models integral inputs only; host type admission and call-site coverage are separate.
+(set-logic QF_BV)
+(declare-const raw (_ BitVec 64))
+(declare-const len (_ BitVec 32))
+(define-fun narrowed () (_ BitVec 32) ((_ extract 31 0) raw))
+(define-fun roundtrip () (_ BitVec 64) ((_ sign_extend 32) narrowed))
+(define-fun representable () Bool (and (bvsge raw #xffffffff80000000) (bvsle raw #x000000007fffffff)))
+(define-fun admitted () Bool (and representable (bvsge narrowed #x00000000) (bvslt narrowed len)))
+(define-fun ideal () Bool (and (bvsge raw #x0000000000000000) (bvslt raw ((_ sign_extend 32) len))))
+(assert (bvsge len #x00000000))
+; Math.toIntExact representability equals signed round-trip equality.
+(push)
+(assert (distinct representable (= raw roundtrip)))
+(check-sat)
+(pop)
+; Checked narrowing and bounds is equivalent to the wide-domain predicate.
+(push)
+(assert (distinct admitted ideal))
+(check-sat)
+(pop)
+; Accepted index denotes exactly the original value.
+(push)
+(assert admitted)
+(assert (distinct raw roundtrip))
+(check-sat)
+(pop)
+; Empty collection cannot admit an index.
+(push)
+(assert (= len #x00000000))
+(assert admitted)
+(check-sat)
+(pop)
+; Mutant: truncation alone aliases a high positive index to zero.
+(push)
+(assert (= raw #x0000000100000000))
+(assert (= len #x00000001))
+(assert (and (bvsge narrowed #x00000000) (bvslt narrowed len) (not ideal)))
+(check-sat)
+(pop)
+; Mutant: unsigned interpretation would admit a negative signed input with a large unsigned bound.
+; Here keep legal length, demonstrate negative raw truncating to a valid low slot instead.
+(push)
+(assert (= raw #xffffffff00000000))
+(assert (= len #x00000001))
+(assert (and (bvsge narrowed #x00000000) (bvslt narrowed len) (not ideal)))
+(check-sat)
+(pop)
+; Positive maximum legal index witness (length = INT_MAX).
+(push)
+(assert (= len #x7fffffff))
+(assert (= raw #x000000007ffffffe))
+(assert admitted)
+(check-sat)
+(pop)
