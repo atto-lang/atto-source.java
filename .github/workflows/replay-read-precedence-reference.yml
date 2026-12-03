@@ -1,0 +1,34 @@
+name: Replay read finite reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayReadPrecedenceReference.mjs'
+      - 'stdlib/replay_stream.atto'
+      - '.github/workflows/replay-read-precedence-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute finite model and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ReplayReadPrecedenceReference.mjs)" = '562cd98fef43d461ed1e9aae9c0f96afa387a1fd'
+          test "$(git hash-object stdlib/replay_stream.atto)" = 'd223d1ac27c0684214173a8d87429f5aae5484ec'
+          actual="$(timeout 60s node formal/ReplayReadPrecedenceReference.mjs)"
+          test "$actual" = '{"states":198,"checks":45738,"accepted":3120,"rejected":42618,"mutants":{"sizeBeforeGeneration":13068,"offsetBeforeSize":1854,"expiredAsEmpty":2472,"futureAsEmpty":3120,"relativeRingIndex":796,"ignoreReadMaximum":684,"emptyTailAsError":792}}'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'FINITE_REFERENCE_ONLY; guest_executed=0'
