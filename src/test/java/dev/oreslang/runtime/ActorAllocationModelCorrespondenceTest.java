@@ -73,4 +73,47 @@ final class ActorAllocationModelCorrespondenceTest {
             assertEquals(0L, runtime.actorMemoryBytes());
         }
     }
+
+    @Test
+    void privateSliceNativeHeapAndSnapshotCompeteForOneQuota() throws Exception {
+        long mib = 1024L * 1024;
+        var parent = IsolatePolicy.developer();
+        var policy = new IsolatePolicy(parent.capabilities(), 16 * mib,
+                32, parent.maxWallTime(), false);
+        try (var runtime = new ActorRuntime(parent)) {
+            var checked = new CompletableFuture<Void>();
+            var ref = runtime.<String>spawnPrivateTrusted(policy, factory ->
+                    (message, turn) -> {
+                        try {
+                            var slice = turn.privateMemory().orElseThrow();
+                            try (var region = turn.heap().region(8 * 1024 * 1024)) {
+                                assertEquals(8 * mib, region.capacity());
+                                long before = slice.usedBytes();
+                                assertThrows(IllegalStateException.class,
+                                        () -> slice.reserveHeap(9 * mib));
+                                assertEquals(before, slice.usedBytes());
+                            }
+                            try (var reservation = slice.reserveHeap(9 * mib)) {
+                                assertEquals(9 * mib, reservation.bytes());
+                                assertThrows(IllegalStateException.class,
+                                        () -> runtime.reserveActorShardSnapshot(1024 * 1024));
+                            }
+                            try (var snapshot = runtime.reserveActorShardSnapshot(1024 * 1024)) {
+                                assertNotNull(snapshot);
+                                assertThrows(IllegalStateException.class,
+                                        () -> slice.reserveHeap(9 * mib));
+                            }
+                            checked.complete(null);
+                        } catch (Throwable failure) {
+                            checked.completeExceptionally(failure);
+                        }
+                    });
+            ref.send("check");
+            checked.get(10, TimeUnit.SECONDS);
+            ref.stop();
+            assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+            assertTrue(ref.failure().isEmpty());
+            assertEquals(0L, runtime.actorMemoryBytes());
+        }
+    }
 }
