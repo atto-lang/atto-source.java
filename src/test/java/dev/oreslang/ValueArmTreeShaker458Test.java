@@ -29,11 +29,26 @@ final class ValueArmTreeShaker458Test {
         assertRetained("""
                 pub fnc classify(int x): int {
                     return match first x over
-                        on n when n > 0 (: int) -> n,
+                        on n when n > 0 (: int) -> 42,
                         on _ -> { return 0; } as <int>
                     end;
                 }
                 """, true);
+    }
+
+    @Test
+    void strictWidthStillRejectsUnprovenPatternResult() {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheckStrictAtto("""
+                        pub fnc classify(int x): int {
+                            return match first x over
+                                on n when n > 0 (: int) -> n,
+                                on _ -> { return 0; } as <int>
+                            end;
+                        }
+                        """));
+        assertTrue(failure.getMessage().contains("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH"),
+                failure::getMessage);
     }
 
     private static void assertRetained(String source, boolean first) {
