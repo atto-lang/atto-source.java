@@ -65,7 +65,7 @@ public final class Parser {
     }
 
     private static Parser sourceParser(String source) {
-        Lexer lexer = new Lexer(source, true);
+        Lexer lexer = new Lexer(source, source != null && source.contains("dbg"));
         List<Token> scanned = lexer.scan();
         return new Parser(scanned, lexer.sourceSpans());
     }
@@ -91,8 +91,9 @@ public final class Parser {
      * which would otherwise be reparsed outside the selected source profile.
      */
     public static Ast.Program parseStrictAtto(String source) {
-        Parser parser = sourceParser(source);
-        for (Token token : parser.tokens) {
+        Lexer lexer = new Lexer(source, source != null && source.contains("dbg"));
+        List<Token> scanned = lexer.scan();
+        for (Token token : scanned) {
             if (token.type() == EQUAL_EQUAL || token.type() == BANG_EQUAL) {
                 throw new IllegalArgumentException("ATTO_STRICT_INVALID_EQUALITY_TOKEN at "
                         + token.line() + ":" + token.column() + ": use eq / neq / !eq");
@@ -103,7 +104,7 @@ public final class Parser {
                         + ": template interpolation requires profile-preserving typed lowering");
             }
         }
-        return parser.parseProgram();
+        return new Parser(scanned, lexer.sourceSpans()).parseProgram();
     }
 
 
@@ -1069,6 +1070,10 @@ public final class Parser {
     }
 
     private List<Ast.MacroArgument> parseMacroInvocationArguments() {
+        return parseMacroInvocationArguments(false);
+    }
+
+    private List<Ast.MacroArgument> parseMacroInvocationArguments(boolean captureOperandSpan) {
         List<Ast.MacroArgument> arguments = new ArrayList<>();
         if (check(RPAREN)) return List.of();
         do {
@@ -1090,7 +1095,7 @@ public final class Parser {
             }
             if (isContextualIdentifier("syntax")) {
                 advance();
-                arguments.add(parseMacroSyntaxArgument());
+                arguments.add(parseMacroSyntaxArgument(captureOperandSpan));
                 continue;
             }
             throw error(peek(),
@@ -1100,12 +1105,13 @@ public final class Parser {
         return List.copyOf(arguments);
     }
 
-    private Ast.MacroArgument parseMacroSyntaxArgument() {
+    private Ast.MacroArgument parseMacroSyntaxArgument(boolean captureOperandSpan) {
         if (isContextualIdentifier("expr")) {
             advance();
             int first = current;
             Ast.Expr expression = parseExpression();
-            return new Ast.MacroSyntaxExprArgument(expression, span(first, current - 1));
+            return new Ast.MacroSyntaxExprArgument(expression,
+                    captureOperandSpan ? span(first, current - 1) : null);
         }
         if (match(TYPE)) {
             return new Ast.MacroSyntaxTypeArgument(parseTypeRef());
@@ -6103,10 +6109,15 @@ public final class Parser {
                         "expected statically qualified macro name").lexeme());
             }
             consume(LPAREN, "expected '(' after expand! macro name");
-            List<Ast.MacroArgument> arguments = parseMacroInvocationArguments();
+            String macroName = name.toString();
+            // Capture only candidate debug invocations; this is not macro binding
+            // or permission admission. A user macro may have the same spelling.
+            boolean captureDebug = macroName.equals("dbg") || macroName.equals("core.dbg");
+            List<Ast.MacroArgument> arguments = parseMacroInvocationArguments(captureDebug);
             consume(RPAREN, "expected ')' after expand! macro arguments");
-            return new Ast.MacroInvocationExpr(name.toString(), arguments,
-                    new Ast.SourceSite(site.line(), site.column()), span(invocationStart, current - 1));
+            return new Ast.MacroInvocationExpr(macroName, arguments,
+                    new Ast.SourceSite(site.line(), site.column()),
+                    captureDebug ? span(invocationStart, current - 1) : null);
         }
         if (match(MATCH)) return parseValueMatch();
         if (match(INT)) return new Ast.LiteralExpr(parseSignedI64(previous()));
