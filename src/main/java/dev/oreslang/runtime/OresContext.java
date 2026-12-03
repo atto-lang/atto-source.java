@@ -239,15 +239,15 @@ public final class OresContext implements AutoCloseable {
         return debugRootPort.enable(debugRootCallerAllowed(), capacity);
     }
 
-    long debugRootInteger(DebugScalarTap.Site site, long value) {
+    long debugRootInteger(DebugScalarRecord.Site site, long value) {
         return debugRootPort.integer(debugRootCallerAllowed(), site, value);
     }
 
-    boolean debugRootBool(DebugScalarTap.Site site, boolean value) {
+    boolean debugRootBool(DebugScalarRecord.Site site, boolean value) {
         return debugRootPort.bool(debugRootCallerAllowed(), site, value);
     }
 
-    void debugRootLocation(DebugScalarTap.Site site) {
+    void debugRootLocation(DebugScalarRecord.Site site) {
         debugRootPort.location(debugRootCallerAllowed(), site);
     }
 
@@ -259,7 +259,7 @@ public final class OresContext implements AutoCloseable {
     public Object applyDebugScalarPilot(Ast.RuntimeCallExpr operation, Object value) {
         var metadata = dev.oreslang.compiler.DebugMacroPilot.requireSite(operation);
         if (!debugRootCallerAllowed()) return value;
-        var site = new DebugScalarTap.Site(metadata.path(), metadata.line(), metadata.column(), metadata.expression());
+        var site = metadata.recordSite();
         if (metadata.expression() == null) {
             if (value != null) throw new IllegalStateException("invalid debug marker value");
             debugRootLocation(site);
