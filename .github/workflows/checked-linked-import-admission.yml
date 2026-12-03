@@ -1,0 +1,38 @@
+name: Checked resolved application imports
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/OresLanguage.java'
+      - 'src/main/java/dev/oreslang/runtime/CheckedLinkedImportAdmission.java'
+      - 'src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java'
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - 'src/test/java/dev/oreslang/CheckedLinkedImportAdmissionTest.java'
+      - 'src/test/java/dev/oreslang/ProjectManifestImportTest.java'
+      - '.github/workflows/checked-linked-import-admission.yml'
+permissions:
+  contents: read
+jobs:
+  checked-imports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Exact checked import tests and existing lease regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedLinkedImportAdmissionTest,ProjectManifestImportTest#nativeAttoExtensionResolvesRelativeAndExtensionlessImports+attoManifestBareImportsLinkAndExecuteAsGuest+explicitAttoSuffixIsNotRewrittenToLegacyOres,StrictAttoLinkedGraphTest,AttoCheckedI64ProfileTest,OresLanguagePrecheckedProgramLeaseTest,PrecheckedProgramLeaseTest' test
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
