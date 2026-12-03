@@ -68,8 +68,7 @@ final class ActorContractKindTest {
 
     @Test void actorContractCannotCompleteOrdinaryForwardDeclaration() {
         var error = assertThrows(IllegalArgumentException.class,
-                () -> Parser.parse("declare pub contract WorkerApi; " + CONTRACT));
-        assertTrue(error.getMessage().contains("actor-only contracts")
-                || error.getMessage().contains("forward"), error.getMessage());
+                () -> Parser.parse("declare pub interface WorkerApi; " + CONTRACT));
+        assertTrue(error.getMessage().contains("actor-only contracts"), error.getMessage());
     }
 }
