@@ -387,4 +387,63 @@ final class CallableAggregatePatternTest {
         source.append("return; }\n");
         execute(source.toString(), expected.toString());
     }
+
+    // Boundary witnesses from the shared checked-tuple-stage reference
+    // (atto-platform-conformance#912). These call a parameterized guest
+    // function; a future host argument adapter must exercise runtime inputs
+    // without embedding them in main. Do not claim dynamic-input parity here.
+    private static String checkedBoundaryLiteral(long value) {
+        return value == Long.MIN_VALUE ? "(-9223372036854775807 - 1)" : Long.toString(value);
+    }
+
+    @org.junit.jupiter.api.TestFactory
+    java.util.stream.Stream<org.junit.jupiter.api.DynamicTest> checkedTupleStagePreservesIntermediateOverflow() {
+        long lo = Long.MIN_VALUE, hi = Long.MAX_VALUE;
+        long[][] pairs = {
+            {4, 2}, {2, 2}, {-4, 2}, {0, lo}, {0, hi},
+            {hi / 10, 7}, {lo / 10, -8}, {hi / 10, 8}, {lo / 10, -9},
+            {hi / 10 + 1, -3}, {lo / 10 - 1, 2}, {hi, 0}, {lo, 0}
+        };
+        java.math.BigInteger min = java.math.BigInteger.valueOf(lo);
+        java.math.BigInteger max = java.math.BigInteger.valueOf(hi);
+        java.util.List<org.junit.jupiter.api.DynamicTest> tests = new java.util.ArrayList<>();
+        int values = 0, multiplyOverflow = 0, addOverflow = 0;
+        for (long[] pair : pairs) {
+            long a = pair[0], b = pair[1];
+            java.math.BigInteger product = java.math.BigInteger.valueOf(a).multiply(java.math.BigInteger.TEN);
+            java.math.BigInteger sum = product.add(java.math.BigInteger.valueOf(b));
+            boolean productFits = product.compareTo(min) >= 0 && product.compareTo(max) <= 0;
+            boolean sumFits = sum.compareTo(min) >= 0 && sum.compareTo(max) <= 0;
+            if (!productFits) multiplyOverflow++;
+            else if (!sumFits) addOverflow++;
+            else values++;
+            String label = a + " * 10 + " + b;
+            for (String expression : java.util.List.of("a * 10 + b", "(a, b) |> |(x, y)| -> x * 10 + y")) {
+                String guest = "fnc stage(int a, int b): int { return " + expression + "; }\n"
+                        + "pub fnc main(): int { return stage(" + checkedBoundaryLiteral(a)
+                        + ", " + checkedBoundaryLiteral(b) + "); }\n";
+                tests.add(org.junit.jupiter.api.DynamicTest.dynamicTest(expression + ": " + label, () -> {
+                    Source source = Source.newBuilder(OresLanguage.ID, guest, "checked-tuple-stage.atto")
+                            .mimeType(OresLanguage.MIME_TYPE).build();
+                    try (Context context = Context.newBuilder(OresLanguage.ID)
+                            .allowAllAccess(false).option("engine.WarnInterpreterOnly", "false").build()) {
+                        if (productFits && sumFits) {
+                            var actual = context.eval(source);
+                            assertTrue(actual.fitsInLong(), label);
+                            assertEquals(sum.longValueExact(), actual.asLong(), label);
+                        } else {
+                            var failure = assertThrows(org.graalvm.polyglot.PolyglotException.class,
+                                    () -> context.eval(source), label);
+                            assertTrue(failure.getMessage().contains("ORES_I64_OVERFLOW"), failure::getMessage);
+                        }
+                    }
+                }));
+            }
+        }
+        assertEquals(7, values);
+        assertEquals(4, multiplyOverflow);
+        assertEquals(2, addOverflow);
+        assertEquals(26, tests.size());
+        return tests.stream();
+    }
 }
