@@ -15,7 +15,7 @@ import java.util.List;
  * sized by page count, not object count. Guest references are 4-byte
  * {@code int} words on every JVM, independent of compressed oops:
  * <ul>
- *   <li><b>Offset32</b> = {@code offset / 8 + 1} (the cross-backend word): no
+ *   <li><b>Scaled8-plus1 Ref32 (historically Offset32)</b> = {@code offset / 8 + 1} (the cross-backend word): no
  *   per-object metadata, for compiler-proven actor-local lifetimes. Rejects
  *   null, interior, unallocated and freed words, not ABA or foreign heap
  *   identity. Raw free cannot release a Handle32-owned allocation.</li>
@@ -331,12 +331,20 @@ public final class ActorSlabHeap implements AutoCloseable {
         return pack(Status.OK, encode(offset));
     }
 
+    /** Scaled8-plus1 geometry only: -1 means invalid. Not allocation authority.
+     * The theoretical encoding span is distinct from the direct-buffer limit.
+     */
+    static long checkedRegionOffset(int word, long regionBytes, long accessBytes) {
+        if (word == 0 || regionBytes < 0 || regionBytes > 0xffffffffL * 8L || accessBytes <= 0) return -1;
+        long offset = (Integer.toUnsignedLong(word) - 1L) * 8L;
+        return offset < regionBytes && accessBytes <= regionBytes - offset ? offset : -1;
+    }
+
     /** Usable bytes, or a negative status ordinal; never allocates a location array. */
     private int locate(int word) {
         if (retired) return -Status.RETIRED.ordinal();
-        if (word == 0) return -Status.INVALID_REF.ordinal();
-        long offset = (Integer.toUnsignedLong(word) - 1) * 8;
-        if (offset >= reserve) return -Status.INVALID_REF.ordinal();
+        long offset = checkedRegionOffset(word, reserve, 1);
+        if (offset < 0) return -Status.INVALID_REF.ordinal();
         int index = (int) (offset / PAGE_BYTES);
         int within = (int) (offset % PAGE_BYTES);
         if (index >= highWater || within < HEADER_BYTES) return -Status.INVALID_REF.ordinal();
