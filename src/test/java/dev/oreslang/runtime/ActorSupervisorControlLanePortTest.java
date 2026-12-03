@@ -175,6 +175,99 @@ final class ActorSupervisorControlLanePortTest {
                 "two immutable notices must remain exactly once");
     }
     @Test
+    void stoppedParentDefersInFlightTransferAndPreservesUncertaintyAcrossRetry() {
+        var parent = new ActorSupervisorControlLane(2);
+        var root = new ActorSupervisorControlLane(2);
+        var active = ActorRuntime.ActorId.create();
+        var sibling = ActorRuntime.ActorId.create();
+        for (var id : new ActorRuntime.ActorId[]{active, sibling}) {
+            parent.reserve(id, 1);
+            root.reserve(id, 1);
+        }
+        var original = notice(active, 1, 1);
+        parent.publish(original);
+        parent.publish(notice(sibling, 1, 2));
+        var old = parent.poll().orElseThrow();
+        parent.transferPublishedTo(root, false, true);
+        assertEquals(1, parent.snapshot().inFlight());
+        assertEquals(1, parent.snapshot().reserved());
+        var queued = root.poll().orElseThrow();
+        assertEquals(sibling, queued.notice().actor());
+        assertFalse(root.priorCallbackUncertain(queued));
+        root.ack(queued);
+        assertTrue(root.poll().isEmpty());
+
+        // Local callback exited without ACK: preserve the original notice
+        // and its unknown outcome, not a clean retry authorization.
+        parent.transferPublishedTo(root, true, true);
+        assertEquals(0, parent.snapshot().reserved());
+        assertThrows(IllegalStateException.class, () -> parent.ack(old));
+        var first = root.poll().orElseThrow();
+        assertSame(original, first.notice());
+        assertTrue(root.priorCallbackUncertain(first));
+        root.retry(first);
+        var second = root.poll().orElseThrow();
+        assertTrue(root.priorCallbackUncertain(second));
+        assertThrows(IllegalStateException.class, () -> root.clearPriorCallbackUncertainty(first));
+        root.clearPriorCallbackUncertainty(second);
+        assertFalse(root.priorCallbackUncertain(second));
+        root.ack(second);
+        assertEquals(0, root.snapshot().reserved());
+    }
+
+    @Test
+    void strictRootSettlementCannotDiscardUncertainPriorOutcome() {
+        var source = new ActorSupervisorControlLane(2);
+        var root = new ActorSupervisorControlLane(2);
+        var a = ActorRuntime.ActorId.create();
+        var b = ActorRuntime.ActorId.create();
+        for (var id : new ActorRuntime.ActorId[]{a, b}) {
+            source.reserve(id, 1);
+            root.reserve(id, 1);
+        }
+        assertTrue(root.pollStrictMapped(d -> d).isEmpty());
+        assertThrows(IllegalStateException.class, root::poll);
+        source.publish(notice(a, 1, 1));
+        var original = source.poll().orElseThrow();
+        source.transferPublishedTo(root, true, true);
+        source.publish(notice(b, 1, 2));
+        source.transferPublishedTo(root, true, false);
+        var first = root.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(original.notice(), first.notice());
+        assertTrue(root.priorCallbackUncertain(first));
+        var before = root.snapshot();
+        assertThrows(IllegalStateException.class, () -> root.ack(first));
+        assertThrows(IllegalStateException.class, () -> root.clearPriorCallbackUncertainty(first));
+        assertThrows(IllegalStateException.class, () -> root.transferPublishedTo(source));
+        assertEquals(before, root.snapshot());
+        root.retry(first);
+        var sibling = root.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(b, sibling.notice().actor());
+        root.ack(sibling);
+        var second = root.pollStrictMapped(d -> d).orElseThrow();
+        assertTrue(root.priorCallbackUncertain(second));
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorApplied(first));
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorFencedNotApplied(first));
+        root.confirmPriorFencedNotApplied(second);
+        var fresh = root.pollStrictMapped(d -> d).orElseThrow();
+        assertFalse(root.priorCallbackUncertain(fresh));
+        assertThrows(IllegalStateException.class, () -> root.ack(second));
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorApplied(fresh));
+        root.ack(fresh);
+        assertEquals(0, root.snapshot().reserved());
+
+        source.reserve(a, 2);
+        root.reserve(a, 2);
+        source.publish(notice(a, 2, 3));
+        source.poll().orElseThrow();
+        source.transferPublishedTo(root, true, true);
+        var applied = root.pollStrictMapped(d -> d).orElseThrow();
+        root.confirmPriorApplied(applied);
+        assertEquals(0, root.snapshot().reserved());
+        assertThrows(IllegalStateException.class, () -> root.confirmPriorApplied(applied));
+    }
+
+    @Test
     void staleAndForeignSettlementLeasesCannotAckANewerDelivery() {
         var parent = new ActorSupervisorControlLane(1);
         var root = new ActorSupervisorControlLane(1);
@@ -207,35 +300,51 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
-    void deliveryTicketOverflowDoesNotDequeueOrLoseTheControlNotice()
-            throws Exception {
+    void localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter() {
         var lane = new ActorSupervisorControlLane(1);
         var child = ActorRuntime.ActorId.create();
         lane.reserve(child, 47);
-        assertTrue(lane.publish(notice(child, 47, 100)));
+        var original = notice(child, 47, 100);
+        assertTrue(lane.publish(original));
 
-        // Force an exceptional poll attempt before the delivery lease is
-        // allocated. Ticket overflow must leave the notice in the original
-        // queue; the same rule applies to failed receipt allocation.
-        var ticketField = ActorSupervisorControlLane.class
-                .getDeclaredField("nextDeliveryTicket");
-        ticketField.setAccessible(true);
-        ticketField.setLong(lane, Long.MAX_VALUE);
+        // Retain every prior receipt to exercise nonreuse even while JVM
+        // allocation/collection may recycle unrelated objects.
+        var retired = new java.util.ArrayList<ActorSupervisorControlLane.Delivery>();
+        for (int i = 0; i < 1024; i++) {
+            var current = lane.poll().orElseThrow();
+            assertSame(original, current.notice());
+            for (var previous : retired) {
+                assertNotSame(previous, current);
+            }
+            if (!retired.isEmpty()) {
+                var previous = retired.get(retired.size() - 1);
+                assertThrows(IllegalStateException.class, () -> lane.ack(previous));
+                assertThrows(IllegalStateException.class, () -> lane.retry(previous));
+            }
+            lane.retry(current);
+            retired.add(current);
+            assertEquals(1, lane.snapshot().pending());
+            assertEquals(1, lane.snapshot().reserved());
+        }
 
-        var before = lane.snapshot();
-        assertThrows(ArithmeticException.class, lane::poll);
-        var after = lane.snapshot();
-        assertEquals(before.pending(), after.pending());
-        assertEquals(before.reserved(), after.reserved());
-        assertEquals(before.inFlight(), after.inFlight());
-        assertEquals(before.published(), after.published());
-
-        ticketField.setLong(lane, 0L);
-        var delivery = lane.poll().orElseThrow();
-        assertEquals(child, delivery.notice().actor());
-        assertEquals(100, delivery.notice().sequence());
-        lane.ack(delivery);
+        var finalDelivery = lane.poll().orElseThrow();
+        lane.ack(finalDelivery);
         assertEquals(0, lane.snapshot().reserved());
+
+        // Even an identical key and notice in a fresh slot cannot resurrect
+        // authority from the old slot. Runtime generation admission is separate.
+        lane.reserve(child, 47);
+        assertTrue(lane.publish(original));
+        var replacement = lane.poll().orElseThrow();
+        for (var previous : retired) {
+            assertThrows(IllegalStateException.class, () -> lane.ack(previous));
+            assertThrows(IllegalStateException.class, () -> lane.retry(previous));
+        }
+        assertThrows(IllegalStateException.class, () -> lane.ack(finalDelivery));
+        assertEquals(1, lane.snapshot().inFlight());
+        lane.ack(replacement);
+        assertEquals(0, lane.snapshot().reserved());
+        assertEquals(2, lane.snapshot().acknowledged());
     }
 
     @Test
