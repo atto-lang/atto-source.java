@@ -17,7 +17,12 @@ import java.util.Map;
  */
 public final class DebugMacroPilot {
     public static final String OP = "$debug_scalar_pilot_v1";
-    public record Site(String path, int line, int column, String expression, String sourceSha256) { }
+    public record Site(dev.oreslang.runtime.DebugScalarRecord.Site recordSite, String sourceSha256) {
+        public String path() { return recordSite.path(); }
+        public int line() { return recordSite.line(); }
+        public int column() { return recordSite.column(); }
+        public String expression() { return recordSite.approvedExpression(); }
+    }
 
     private static final ReferenceQueue<Ast.RuntimeCallExpr> DEAD = new ReferenceQueue<>();
     private static final Map<Key, Site> SITES = new HashMap<>();
@@ -40,7 +45,8 @@ public final class DebugMacroPilot {
     private static synchronized Ast.RuntimeCallExpr register(List<Ast.Expr> operands, DebugSourceGrant.Site s) {
         expunge();
         var expr = new Ast.RuntimeCallExpr(OP, operands);
-        SITES.put(new Key(expr, DEAD), new Site(s.path(), s.line(), s.column(), s.expression(), s.sourceSha256()));
+        SITES.put(new Key(expr, DEAD), new Site(new dev.oreslang.runtime.DebugScalarRecord.Site(
+                s.path(), s.line(), s.column(), s.expression()), s.sourceSha256()));
         return expr;
     }
     /** AST identity, never a structurally equal clone or source-visible opcode. */
