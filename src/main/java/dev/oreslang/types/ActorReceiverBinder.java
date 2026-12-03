@@ -153,6 +153,10 @@ public final class ActorReceiverBinder {
                 throw new IllegalArgumentException(
                         "cross-file actor methods require an explicit source namespace: " + sourceId);
             }
+            if (namespace.startsWith(Parser.DERIVED_NAMESPACE_PREFIX)) {
+                throw new IllegalArgumentException(
+                        "UNRESOLVED_RECEIVER_NAMESPACE: resolve source namespace before binding: " + sourceId);
+            }
             for (Ast.ModuleDecl module : program.modules()) {
                 if (!Parser.ROOT_MODULE.equals(module.name())) {
                     if (module.declarations().stream()
