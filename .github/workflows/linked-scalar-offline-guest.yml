@@ -9,11 +9,12 @@ on:
       - 'tools/formal-standalone/MirHarness.java'
       - 'scripts/verify-linked-scalar-mir-standalone.sh'
       - 'formal/ScalarMirBranchCostReference.mjs'
+      - 'formal/ScalarMirBudgetCutoffReference.mjs'
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['integration/2672-mir-budget-branch-stack-20261203']
+    branches: ['integration/2672-mir-budget-branch-stack-20261203', 'fix/2691-const-overflow-phase-20261203']
 permissions:
   contents: read
 jobs:
@@ -38,7 +39,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 7a8f1a1edbce1ec106a8e9012fa547d9b958375a
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = a23a41cb915ad67d0ca7c92c56a6793b289f1505
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 2a7f2ca8cea23e926b18791fe56e0e6ae57842f9
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
@@ -76,6 +77,12 @@ jobs:
           test "$(git hash-object formal/ScalarMirBranchCostReference.mjs)" = f60a4d1ce1e79c76feac050465348f6322bcfc01
           node formal/ScalarMirBranchCostReference.mjs | tee "$RUNNER_TEMP/branch-cost.log"
           grep -Fx '{"checked":4096,"paths":32768,"mutants":{"sumArms":3096,"omitBranch":4096,"collapseCalls":3071,"omitDepth":3584}}' "$RUNNER_TEMP/branch-cost.log"
+      - name: Independent budget cutoff algebra
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/ScalarMirBudgetCutoffReference.mjs)" = 346c20e7e5317df80c77b573f1a84f39d4d44232
+          node formal/ScalarMirBudgetCutoffReference.mjs | tee "$RUNNER_TEMP/cutoff.log"
+          grep -Fx '{"addition":531205,"branch":143577,"depth":4913,"mutants":{"strictCutoff":65861,"omitBranch":4942,"sumArms":12672,"minArms":43900,"omitCallDepth":528}}' "$RUNNER_TEMP/cutoff.log"
       - name: Verify unchanged source
         if: always()
         env:
