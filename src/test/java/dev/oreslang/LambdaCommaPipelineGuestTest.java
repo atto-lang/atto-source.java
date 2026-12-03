@@ -77,6 +77,58 @@ final class LambdaCommaPipelineGuestTest {
     }
 
     @Test
+    void groupedColonFatAndPlainColonResultsHaveSameGuestBehavior() throws Exception {
+        assertEquals("42:17:29:65:42", execute("""
+                pub fnc main(): void {
+                    val a = |int x| (: int) -> x + 1;
+                    val b = |x: int| (=> int) -> x - 3;
+                    val c = |int x| : int -> x * 2 + 3;
+                    val d = || (: int) -> { return (3 + 2) * 13; };
+                    val e = || (=> int) -> { return 42; };
+                    stdio.stdout.write(a(41));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(b(20));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(c(13));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(d());
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(e());
+                    return;
+                }
+                """));
+    }
+
+    @Test
+    void groupedResultClausesFailClosedOnMalformedOrDuplicateAnnotations() {
+        for (String invalid : new String[] {
+                "|| (: ) -> 42",
+                "|| (=> ) -> 42",
+                "|| (: int -> 42",
+                "|| (: int) => int -> 42",
+                "|| : int (: int) -> 42",
+                "|| (=> int) : int -> 42"
+        }) {
+            String source = "fnc main(): void { val callback = " + invalid + "; return; }";
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(source), invalid);
+        }
+    }
+
+    @Test
+    void groupedResultClausesDoNotCastOrPermitNonvoidFallthrough() {
+        for (String invalid : new String[] {
+                "|| (: int) -> true",
+                "|| (=> bool) -> 42",
+                "|| (: int) -> { val int x = 42; }",
+                "|| (=> int) -> { return true; }"
+        }) {
+            String source = "fnc main(): void { val callback = " + invalid + "; return; }";
+            assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source)), invalid);
+        }
+    }
+
+    @Test
     void bothTypedAndInferredSameLineCommaLocalsExecute() throws Exception {
         assertEquals("8:8:42", execute("""
                 pub fnc main(): void {
