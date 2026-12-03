@@ -2,9 +2,9 @@ package dev.oreslang.runtime;
 
 import java.util.function.LongConsumer;
 
-/** Shared-actor logical charges; callbacks may only acquire the runtime budget lock. */
+/** Per-actor logical charges; callbacks may only acquire the runtime budget lock. */
 final class ActorChargeLedger {
-    enum Kind { HEAP, MAILBOX, OUTPUT }
+    enum Kind { HEAP, MAILBOX, OUTPUT, SLICE, SHARD }
     private final long limit;
     private final long[] used = new long[Kind.values().length];
     private long total;
