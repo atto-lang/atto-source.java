@@ -363,4 +363,55 @@ final class ZordeSchemaGeneratorTest {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(source));
     }
 
+
+    private static Ast.CallExpr checkedCall(String expression) {
+        var program = Parser.parse("fnc probe() -> int { return " + expression + "; }");
+        var function = assertInstanceOf(Ast.FunctionDecl.class,
+                program.modules().getFirst().declarations().getFirst());
+        var ret = assertInstanceOf(Ast.ReturnStmt.class, function.body().getFirst());
+        return assertInstanceOf(Ast.CallExpr.class, ret.value());
+    }
+
+    @Test void resolvedStringCallSeparatesLiteralSuccessFailureAndDynamicWork() {
+        var plan = ZordeSchemaGenerator.planSourceWithStringPolicies(
+                "namespace app; type Name = string with min_length 2 and max_length 20 and chars ascii_letters;");
+        for (String s : List.of("Name.try_from(\"Az\")", "Name.try_from(\"AB\")")) {
+            var call = checkedCall(s);
+            var lowering = plan.planResolvedStringPolicyCall("app.Name", call);
+            assertEquals(ZordeSchemaGenerator.StringConstructionDecision.LITERAL_OK, lowering.decision());
+            assertEquals("app.Name", lowering.qualifiedTypeName());
+            assertSame(plan.stringPolicy("app.Name"), lowering.projection());
+            assertSame(call.arguments().getFirst(), lowering.argument());
+        }
+        for (String s : List.of("Name.try_from(\"A\")", "Name.try_from(\"A1\")", "Name.try_from(\"é😀\")"))
+            assertEquals(ZordeSchemaGenerator.StringConstructionDecision.LITERAL_ERR,
+                    plan.planResolvedStringPolicyCall("app.Name", checkedCall(s)).decision());
+        assertEquals(ZordeSchemaGenerator.StringConstructionDecision.WRONG_LITERAL_TYPE,
+                plan.planResolvedStringPolicyCall("app.Name", checkedCall("Name.try_from(42)")).decision());
+        var dynamic = checkedCall("Name.try_from(load())");
+        var lowering = plan.planResolvedStringPolicyCall("app.Name", dynamic);
+        assertEquals(ZordeSchemaGenerator.StringConstructionDecision.REQUIRES_TYPECHECK_AND_VALIDATION,
+                lowering.decision());
+        assertSame(dynamic.arguments().getFirst(), lowering.argument());
+        assertInstanceOf(Ast.CallExpr.class, lowering.argument());
+    }
+
+    @Test void checkedCallAnalysisRejectsUnsupportedShapesAndCannotEnableGuestAdmission() {
+        String source = "namespace app; type Name = string with chars ascii_letters;";
+        var plan = ZordeSchemaGenerator.planSourceWithStringPolicies(source);
+        for (String s : List.of("Other.try_from(\"Az\")", "Name.from(\"Az\")",
+                "Name.try_from()", "Name.try_from(\"Az\", \"Bz\")", "try_from(\"Az\")",
+                "getName().try_from(\"Az\")"))
+            assertThrows(IllegalArgumentException.class,
+                    () -> plan.planResolvedStringPolicyCall("app.Name", checkedCall(s)), s);
+        var explicitGeneric = new Ast.CallExpr(new Ast.MemberExpr(new Ast.NameExpr("Name"), "try_from"),
+                List.of(Ast.TypeRef.simple("string")), List.of(new Ast.LiteralExpr("Az")));
+        assertThrows(IllegalArgumentException.class,
+                () -> plan.planResolvedStringPolicyCall("app.Name", explicitGeneric));
+        assertThrows(IllegalArgumentException.class,
+                () -> plan.planResolvedStringPolicyCall("other.Name", checkedCall("Name.try_from(\"Az\")")));
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(source + " fnc probe() -> int { return Name.try_from(\"Az\"); }"));
+    }
+
 }
