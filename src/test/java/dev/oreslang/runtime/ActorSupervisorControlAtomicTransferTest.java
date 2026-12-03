@@ -153,6 +153,42 @@ final class ActorSupervisorControlAtomicTransferTest {
     }
 
     @Test
+    void concurrentStrictEffectAdmissionOnlyOneWinner() throws Exception {
+        var root = new ActorSupervisorControlLane(1);
+        var child = ActorRuntime.ActorId.create();
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            for (int i = 1; i <= 1000; i++) {
+                root.reserve(child, 1);
+                root.publish(notice(child, 1, i));
+                var delivery = root.pollStrictMapped(d -> d).orElseThrow();
+                var start = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.Callable<Boolean> contender = () -> {
+                    start.await();
+                    try {
+                        root.beginEffect(delivery);
+                        return true;
+                    } catch (IllegalStateException rejected) {
+                        return false;
+                    }
+                };
+                var first = pool.submit(contender);
+                var second = pool.submit(contender);
+                start.countDown();
+                assertNotEquals(first.get(5, java.util.concurrent.TimeUnit.SECONDS),
+                        second.get(5, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(root.requiresReconciliation(delivery));
+                assertThrows(IllegalStateException.class, () -> root.ack(delivery));
+                root.retry(delivery);
+                var recovery = root.pollStrictMapped(d -> d).orElseThrow();
+                assertTrue(root.requiresReconciliation(recovery));
+                assertThrows(IllegalStateException.class, () -> root.confirmApplied(delivery));
+                root.confirmApplied(recovery);
+                assertEquals(0, root.snapshot().reserved());
+            }
+        }
+    }
+
+    @Test
     void duplicateLaterNoticeCannotPartiallyPublishEarlierNotice() {
         var source = new ActorSupervisorControlLane(2);
         var root = new ActorSupervisorControlLane(2);
