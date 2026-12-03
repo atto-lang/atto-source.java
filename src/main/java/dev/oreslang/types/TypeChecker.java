@@ -7715,17 +7715,8 @@ public final class TypeChecker {
                             // A direct explicitly typed arm-local binding has passed its
                             // own strict initializer check in this exact lexical scope.
                             Ast.Expr value = arm.value();
-                            boolean eligible = contextualIntegerLiteral(value) != null
-                                    || (value instanceof Ast.MatchExpr nested
-                                        && checkedIntMatchScopes.get(nested) == armEnv)
-                                    || (value instanceof Ast.NameExpr name
-                                        && armEnv.bindings.containsKey(name.name())
-                                        && arm.prefixStatements().stream().anyMatch(stmt ->
-                                            stmt instanceof Ast.BindingStmt local
-                                            && local.name().equals(name.name())
-                                            && local.kind() == Ast.BindingKind.VAL
-                                            && "int".equals(strictNumericName(local.declaredType()))));
-                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv));
+                            allExactInt = checkedIntMatchArmSource(value, arm, armEnv, 0)
+                                    && "int".equals(strictNumericSource(value, armEnv));
                         }
                     } finally {
                         currentTypeScope = previousTypeScope;
@@ -12949,6 +12940,30 @@ public final class TypeChecker {
             }
         }
         return null;
+    }
+
+    // Extend the arm-local width witness only through checked arithmetic
+    // whose leaves independently qualify in this exact arm environment.
+    // Erased INT, a result annotation, outer names, calls and narrow locals
+    // are not evidence. Bound recursion independently of parser budgets.
+    private boolean checkedIntMatchArmSource(
+            Ast.Expr value, Ast.MatchValueArm arm, Env armEnv, int depth) {
+        if (depth > 64) return false;
+        if (value instanceof Ast.BinaryExpr arithmetic
+                && Set.of("+", "-", "*").contains(arithmetic.operator())) {
+            return checkedIntMatchArmSource(arithmetic.left(), arm, armEnv, depth + 1)
+                    && checkedIntMatchArmSource(arithmetic.right(), arm, armEnv, depth + 1);
+        }
+        return contextualIntegerLiteral(value) != null
+                || (value instanceof Ast.MatchExpr nested
+                    && checkedIntMatchScopes.get(nested) == armEnv)
+                || (value instanceof Ast.NameExpr name
+                    && armEnv.bindings.containsKey(name.name())
+                    && arm.prefixStatements().stream().anyMatch(stmt ->
+                        stmt instanceof Ast.BindingStmt local
+                        && local.name().equals(name.name())
+                        && local.kind() == Ast.BindingKind.VAL
+                        && "int".equals(strictNumericName(local.declaredType()))));
     }
 
     private String strictNumericSource(Ast.Expr expr, Env env) {
