@@ -113,6 +113,25 @@ final class StrictAttoNumericReturnTest {
     }
 
     @Test
+    void lexicalMethodCannotBorrowSameNamedFreeFunctionWidth() {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc width(): int { return 7; }
+                fnc good(): int { return width(); }
+                """));
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto("""
+                        fnc width(): int { return 7; }
+                        define class Box as
+                          pub width(): i8 { return 7; }
+                          pub bad(): int { return width(); }
+                        end
+                        """));
+        assertTrue(failure.getMessage().contains("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH")
+                || failure.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                failure::getMessage);
+    }
+
+    @Test
     void typedLocalAliasPreservesReturnWidth() {
         rejects("""
                 pub fnc bad(i32 value): i64 {
