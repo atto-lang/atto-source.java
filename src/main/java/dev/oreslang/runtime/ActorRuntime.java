@@ -2965,7 +2965,8 @@ public final class ActorRuntime implements AutoCloseable {
                         envelope.close();
                     }
                 } finally {
-                    if (isDone()) actorOutputStreams.remove(this);
+                    // Logical shutdown is not physical drain: teardown still owns buffered envelopes.
+                    if (physicallyDrained()) actorOutputStreams.remove(this);
                 }
             }
         }
@@ -3448,46 +3449,51 @@ public final class ActorRuntime implements AutoCloseable {
 
         ActorOutputEnvelope envelope = null;
         boolean admitted = false;
-        try {
-            synchronized (cell.lifecycleLock) {
-                if (!cell.acceptsActorOutputLocked()) {
-                    throw terminated(cell.ref);
-                }
-                if (cell.forceKillFenced) {
-                    throw new IllegalStateException(
-                            "actor " + cell.ref.id()
-                                    + " is fenced while force cancellation is pending");
-                }
+        // Publication must outlive the authority critical section. A committed
+        // reader may need runtimeLifecycleLock, which host sends take before
+        // the actor lock. The resource also preserves a primary failure.
+        try (var publication = new ChannelRuntime.DeferredWrite()) {
+            try {
+                synchronized (cell.lifecycleLock) {
+                    if (!cell.acceptsActorOutputLocked()) {
+                        throw terminated(cell.ref);
+                    }
+                    if (cell.forceKillFenced) {
+                        throw new IllegalStateException(
+                                "actor " + cell.ref.id()
+                                        + " is fenced while force cancellation is pending");
+                    }
 
-                long sequence = cell.nextOutputSequence;
-                long nextSequence;
-                try {
-                    nextSequence = Math.addExact(sequence, 1L);
-                } catch (ArithmeticException exhausted) {
-                    throw new IllegalStateException(
-                            "actor output sequence exhausted for "
-                                    + cell.ref.id(),
-                            exhausted);
-                }
+                    long sequence = cell.nextOutputSequence;
+                    long nextSequence;
+                    try {
+                        nextSequence = Math.addExact(sequence, 1L);
+                    } catch (ArithmeticException exhausted) {
+                        throw new IllegalStateException(
+                                "actor output sequence exhausted for "
+                                        + cell.ref.id(),
+                                exhausted);
+                    }
 
-                envelope = new ActorOutputEnvelope(
-                        new ActorOutput<>(
-                                cell.ref.id(),
-                                sequence,
-                                prepared),
-                        () -> cell.releaseOutput(bytes));
-                if (!cell.outputChannel.tryWrite(envelope)) {
-                    throw new IllegalStateException(
-                            "actor output stream limit exceeded for "
-                                    + cell.ref.id());
+                    envelope = new ActorOutputEnvelope(
+                            new ActorOutput<>(
+                                    cell.ref.id(),
+                                    sequence,
+                                    prepared),
+                            () -> cell.releaseOutput(bytes));
+                    if (!cell.outputChannel.tryWriteDeferred(envelope, publication)) {
+                        throw new IllegalStateException(
+                                "actor output stream limit exceeded for "
+                                        + cell.ref.id());
+                    }
+                    cell.nextOutputSequence = nextSequence;
+                    admitted = true;
                 }
-                cell.nextOutputSequence = nextSequence;
-                admitted = true;
-            }
-        } finally {
-            if (!admitted) {
-                if (envelope != null) envelope.close();
-                else cell.releaseOutput(bytes);
+            } finally {
+                if (!admitted) {
+                    if (envelope != null) envelope.close();
+                    else cell.releaseOutput(bytes);
+                }
             }
         }
     }

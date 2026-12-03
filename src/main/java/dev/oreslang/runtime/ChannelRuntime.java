@@ -47,6 +47,30 @@ public final class ChannelRuntime {
     private static int activeArmRegistrations;
     private static long nextTicket;
 
+    /** Runtime-only, single-operation, thread-confined publication owner.
+     * Commit under the caller's authority lock; close outside that lock.
+     * The receipt records the commit outcome before any notification runs.
+     */
+    static final class DeferredWrite implements AutoCloseable {
+        private final ArrayList<Runnable> completions = new ArrayList<>();
+        private boolean started;
+        private boolean published;
+        private boolean accepted;
+        private Throwable failure;
+
+        private void begin() {
+            if (started || published) throw new IllegalStateException("deferred write already used");
+            started = true;
+        }
+
+        @Override public void close() {
+            if (published) return;
+            published = true;
+            try { runCompletions(completions); }
+            finally { completions.clear(); }
+        }
+    }
+
     public enum SelectPolicy {
         /** Deterministic rotating fairness on a reusable SelectSet. */
         FAIR,
@@ -466,6 +490,22 @@ public final class ChannelRuntime {
             return SelectSet.of(write(this, value))
                     .trySelect(SelectPolicy.PRIORITY)
                     .isPresent();
+        }
+
+        /** Commit one normal channel write, leaving notification ownership with the caller. */
+        boolean tryWriteDeferred(T value, DeferredWrite publication) {
+            requireValue(value);
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred write requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(write(this, value)), SelectPolicy.PRIORITY);
+            registration.deferredWrite = publication;
+            registration.commitStart(true, publication.completions);
+            if (publication.failure != null) {
+                throw new java.util.concurrent.CompletionException(publication.failure);
+            }
+            return publication.accepted;
         }
 
         /**
@@ -1245,6 +1285,7 @@ public final class ChannelRuntime {
         private final Runnable beforeLateWaiterDetachedForTesting;
         private boolean decided;
         private boolean registered;
+        private DeferredWrite deferredWrite;
         /** Registrations that can still return after a selection was committed. */
         private int attachingFutureWaiters;
         /** Completion publication is held until in-flight listener attachments detach. */
@@ -1292,8 +1333,7 @@ public final class ChannelRuntime {
             }
         }
 
-        private void start(boolean immediateOnly) {
-            ArrayList<Runnable> completions = new ArrayList<>();
+        private void commitStart(boolean immediateOnly, ArrayList<Runnable> completions) {
             COORDINATOR.lock();
             try {
                 // Even when the retained-waiter quota is full, a ready
@@ -1345,6 +1385,11 @@ public final class ChannelRuntime {
             } finally {
                 COORDINATOR.unlock();
             }
+        }
+
+        private void start(boolean immediateOnly) {
+            ArrayList<Runnable> completions = new ArrayList<>();
+            commitStart(immediateOnly, completions);
             Throwable publicationFailure = null;
             try {
                 runCompletions(completions);
@@ -1861,6 +1906,7 @@ public final class ChannelRuntime {
 
         reader.selection.decided = true;
         writer.selection.decided = true;
+        if (writer.selection.deferredWrite != null) writer.selection.deferredWrite.accepted = true;
         reader.selection.set.selected(reader.index, reader.selection.policy);
         writer.selection.set.selected(writer.index, writer.selection.policy);
         unregisterLocked(reader.selection, completions);
@@ -1889,6 +1935,7 @@ public final class ChannelRuntime {
         if (selection.decided) return;
 
         selection.decided = true;
+        if (selection.deferredWrite != null) selection.deferredWrite.accepted = true;
         selection.set.selected(result.index(), selection.policy);
         unregisterLocked(selection, completions);
         completions.add(() -> selection.publishAfterAttachment(
@@ -1906,6 +1953,7 @@ public final class ChannelRuntime {
         // past it exactly as it does after a successful read/write; otherwise a
         // permanently closed arm can monopolize a reusable SelectSet forever.
         selection.decided = true;
+        if (selection.deferredWrite != null) selection.deferredWrite.failure = failure;
         selection.set.selected(registration.index, selection.policy);
         unregisterLocked(selection, completions);
         completions.add(() -> selection.publishAfterAttachment(
