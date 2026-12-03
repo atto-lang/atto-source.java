@@ -5500,7 +5500,37 @@ public final class Parser {
         }
     }
 
+    // Leading result annotations are recognized only at expression start.
+    // A bounded, side-effect-free scan for the bullet leaves ordinary
+    // comparisons, calls and qualified names untouched.
+    private boolean looksLikeBulletLambdaResult() {
+        if (!check(IDENT) && !check(VOID)) return false;
+        int depth = 0;
+        for (int i = current + 1; i < tokens.size() && i - current <= 128; i++) {
+            Token.Type t = tokens.get(i).type();
+            if (t == SIGNATURE_BULLET) return depth == 0;
+            if (t == LT) depth++;
+            else if (t == GT) {
+                if (depth == 0) return false;
+                depth--;
+            } else if (t == DOT && depth == 0) {
+                if (i + 1 >= tokens.size() || tokens.get(i + 1).type() != IDENT) return false;
+                i++;
+            } else if (depth == 0 || (t != IDENT && t != VOID && t != COMMA && t != DOT)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     private Ast.Expr parsePrimary() {
+        if (check(LT) || looksLikeBulletLambdaResult()) {
+            boolean angle = match(LT);
+            Ast.TypeRef result = parseTypeRef();
+            consume(angle ? GT : SIGNATURE_BULLET,
+                    angle ? "expected '>' after leading lambda result" : "expected '•' after leading lambda result");
+            return parsePipeLambda(false, false, result);
+        }
         // One semantic constructor path: reuse the old array/tuple AST.
         // Explicit typed value constructors and other aggregate families
         // remain unavailable until their runtime/type-witness reviews.
@@ -5809,6 +5839,11 @@ public final class Parser {
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage) {
+        return parsePipeLambda(nonLexical, inlinePipelineStage, null);
+    }
+
+    private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage,
+            Ast.TypeRef leadingResult) {
         consume(PIPE, "expected '|'");
         List<Ast.Param> params = new ArrayList<>();
         if (!check(PIPE)) {
@@ -5831,6 +5866,16 @@ public final class Parser {
             } while (match(COMMA));
         }
         consume(PIPE, "expected closing '|' after lambda parameters");
+        if (leadingResult != null) {
+            consume(ARROW, "leading-result lambda requires '->' after its pipe head");
+            if (check(LT)) throw error(peek(), "duplicate lambda result annotation");
+            if (check(LBRACE)) {
+                List<Ast.Stmt> body = parseBlock();
+                return new Ast.LambdaExpr(params, null, body, nonLexical,
+                        parseTrailingLambdaResult(leadingResult));
+            }
+            return parseInlineCommaLambda(params, nonLexical, inlinePipelineStage, leadingResult);
+        }
         return parseLambdaHeader(params, nonLexical, inlinePipelineStage, true);
     }
 
