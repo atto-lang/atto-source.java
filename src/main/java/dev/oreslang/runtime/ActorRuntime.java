@@ -1397,6 +1397,23 @@ public final class ActorRuntime implements AutoCloseable {
     public DispatcherConfig dispatcherConfig() { return dispatcherConfig; }
     public int maxActors() { return dispatcherConfig.maxActors(); }
 
+    /** Typed local lifecycle invocation kind; unknown legacy policy is recovery-only. */
+    public enum RootControlEffectKind { STOP, RESTART, ESCALATE, LEGACY_POLICY_UNKNOWN }
+
+    /**
+     * Opaque process-local invocation identity retained across observation retries.
+     * Neither a transport token nor evidence of execution. Never guest-visible.
+     */
+    public static final class RootControlEffectAttempt {
+        private final RootControlEffectKind kind;
+
+        RootControlEffectAttempt(RootControlEffectKind kind) {
+            this.kind = Objects.requireNonNull(kind, "kind");
+        }
+
+        public RootControlEffectKind kind() { return kind; }
+    }
+
     /**
      * Host-owned root CONTROL lease. Polling never acknowledges implicitly:
      * the supervisor must durably handle then ack, or retry. Closing an
@@ -1416,6 +1433,69 @@ public final class ActorRuntime implements AutoCloseable {
             return notice;
         }
 
+        /**
+         * True if a preceding supervisor's policy callback was admitted but
+         * no authoritative settlement was observed before transfer. The
+         * notice remains an observation, not permission to repeat a lifecycle
+         * effect. Retry redelivers the same uncertainty, not execution authority.
+         */
+        public boolean requiresReconciliation() {
+            requireSupervisorContext("inspect root CONTROL disposition");
+            return rootSupervisionControl.requiresReconciliation(delivery);
+        }
+
+        /**
+         * Strict host-only admission before invoking any lifecycle effect.
+         * A duplicate call or unresolved prior effect is rejected. This
+         * records uncertainty, not physical execution or a durable receipt.
+         */
+        public RootControlEffectAttempt beginEffect(RootControlEffectKind kind) {
+            requireSupervisorContext("begin root supervisor CONTROL effect");
+            return rootSupervisionControl.beginEffect(delivery, kind);
+        }
+
+        /** Exact original invocation identity, including after observation reoffer. */
+        public Optional<RootControlEffectAttempt> pendingEffect() {
+            requireSupervisorContext("inspect root CONTROL effect");
+            return rootSupervisionControl.pendingEffect(delivery);
+        }
+
+        /**
+         * Trusted host asserts authoritative applied disposition of this
+         * exact notice and recovery attempt. Not a network ACK API.
+         */
+        public void confirmApplied(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("confirm applied root CONTROL effect");
+            settleReconciliation(attempt, true);
+        }
+
+        /**
+         * Trusted host asserts nonapplication AND that the old invocation
+         * cannot execute or commit later. Timeout is not a fence. The next
+         * offer gets a fresh attempt; no physical fencing is implemented here.
+         */
+        public void confirmFencedNotApplied(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("confirm fenced nonapplication of root CONTROL effect");
+            settleReconciliation(attempt, false);
+        }
+
+        private void settleReconciliation(RootControlEffectAttempt attempt, boolean applied) {
+            if (!settled.compareAndSet(false, true)) {
+                throw new IllegalStateException("root CONTROL lease already settled");
+            }
+            try {
+                if (applied) rootSupervisionControl.confirmApplied(delivery, attempt);
+                else rootSupervisionControl.confirmFencedNotApplied(delivery, attempt);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
+        // Legacy host acknowledgement settles observation delivery only.
+        // Strict mode additionally rejects ACK of unresolved effects.
+        // It is not evidence of a committed STOP/restart/escalation; no
+        // remote execution or acknowledgement adapter may infer it as such.
         public void ack() {
             requireSupervisorContext("ack root supervisor CONTROL");
             if (!settled.compareAndSet(false, true)) {
@@ -1453,6 +1533,18 @@ public final class ActorRuntime implements AutoCloseable {
     public Optional<RootControlLease> pollRootSupervisionControl() {
         requireSupervisorContext("poll root supervisor CONTROL events");
         return rootSupervisionControl.pollMapped(RootControlLease::new);
+    }
+
+    /**
+     * Irreversibly enable strict root settlement on this runtime, even if the
+     * ledger is empty. Existing legacy leases must settle before switching.
+     * A strict lease must beginEffect before external lifecycle execution;
+     * after uncertainty, only explicit trusted reconciliation can clear it.
+     * Legacy polling is rejected after the switch.
+     */
+    public Optional<RootControlLease> pollRootSupervisionControlStrict() {
+        requireSupervisorContext("poll strict root supervisor CONTROL events");
+        return rootSupervisionControl.pollStrictMapped(RootControlLease::new);
     }
 
     public ActorControlStats rootSupervisionStats() {
@@ -11580,7 +11672,13 @@ public final class ActorRuntime implements AutoCloseable {
                                     + ": activeTurns=" + activeTurns);
                 }
                 activeTurns = 0;
-                if (stopped.get()) finalizeStopLocked();
+                if (stopped.get()) {
+                    // A local callback can no longer execute on this turn.
+                    // External effects may still be outstanding; preserve the
+                    // original invocation as unresolved if it was not settled.
+                    childControl.transferPublishedTo(rootSupervisionControl, true);
+                    finalizeStopLocked();
+                }
                 lifecycleLock.notifyAll();
             }
         }
@@ -12443,14 +12541,16 @@ public final class ActorRuntime implements AutoCloseable {
                             behavior.onChildFailure(controlNotice, context);
                         }
                         synchronized (lifecycleLock) {
-                            if (!stopped.get()) {
-                                childControl.ack(controlDelivery);
-                                rootSupervisionControl.retireGracefully(
-                                        controlNotice.actor(),
-                                        controlNotice.generation());
-                                if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
-                                    consecutiveSupervisorControls++;
-                                }
+                            // STOP retains this local delivery while the turn
+                            // owns it. A normal synchronous callback return is
+                            // the existing local policy disposition, not a
+                            // receipt for any asynchronous external effect.
+                            childControl.ack(controlDelivery);
+                            rootSupervisionControl.retireGracefully(
+                                    controlNotice.actor(),
+                                    controlNotice.generation());
+                            if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
+                                consecutiveSupervisorControls++;
                             }
                         }
                         processed++;
@@ -12832,10 +12932,10 @@ public final class ActorRuntime implements AutoCloseable {
                                 this::sourceTaskCleanupQuiesced);
                 Throwable asyncSendFailure = cause == null ? terminated(ref) : cause;
                 failAsyncSendWaiters = sealAsyncSendAdmission(asyncSendFailure);
-                // Once a parent is stopping, it cannot safely invoke another
-                // child-failure callback. Move every already-published event
-                // into its independently pre-reserved root fallback slot.
-                childControl.transferPublishedTo(rootSupervisionControl);
+                // STOP closes new CONTROL admission. Queued notices can move
+                // now; an admitted local callback retains its original lease
+                // until endTurn. No root consumer may race that callback.
+                childControl.transferPublishedTo(rootSupervisionControl, activeTurns == 0);
                 // Detach pending observers under the actor monitor. Settling an
                 // OresFuture invokes runtime callbacks inline, so never settle
                 // one while holding lifecycleLock.

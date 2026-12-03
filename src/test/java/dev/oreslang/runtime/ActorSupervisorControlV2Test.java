@@ -121,6 +121,42 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void strictRootLeaseRetainsUncertainEffectAcrossCloseAndRejectsLegacyPoll() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 1)) {
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+            var failed = runtime.<String>spawnShared(
+                    () -> (message, context) -> { throw new IllegalStateException("boom"); });
+            failed.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> failed.done().get(5, TimeUnit.SECONDS));
+            ActorRuntime.RootControlLease old;
+            ActorRuntime.RootControlEffectAttempt effect;
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                old = lease;
+                assertFalse(lease.requiresReconciliation());
+                effect = lease.beginEffect(ActorRuntime.RootControlEffectKind.STOP);
+                assertTrue(lease.requiresReconciliation());
+                assertThrows(IllegalStateException.class, lease::ack);
+                assertThrows(IllegalStateException.class, () -> lease.beginEffect(ActorRuntime.RootControlEffectKind.STOP));
+                // No outcome evidence: close only reoffers the observation.
+            }
+            assertEquals(1, runtime.rootSupervisionStats().reserved());
+            assertThrows(IllegalStateException.class, runtime::pollRootSupervisionControl);
+            try (var recovered = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertTrue(recovered.requiresReconciliation());
+                assertEquals(old.notice(), recovered.notice());
+                assertThrows(IllegalStateException.class, () -> old.confirmApplied(effect));
+                assertThrows(IllegalStateException.class, recovered::ack);
+                assertThrows(IllegalStateException.class, () -> recovered.beginEffect(ActorRuntime.RootControlEffectKind.RESTART));
+                assertSame(effect, recovered.pendingEffect().orElseThrow());
+                recovered.confirmApplied(effect); // test-owned authoritative outcome assertion
+            }
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+        }
+    }
+
+    @Test
     void rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
             var failed = runtime.<String>spawnShared(
@@ -239,6 +275,8 @@ final class ActorSupervisorControlV2Test {
             assertTrue(userSeen.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("CONTROL", "user"), order);
 
+            // Callback observation precedes scheduler completion accounting.
+            parent.drain().get(5, TimeUnit.SECONDS);
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(1, stats.published());
             assertEquals(1, stats.acknowledged());
@@ -253,6 +291,110 @@ final class ActorSupervisorControlV2Test {
             parent.stop();
             assertTrue(parent.awaitTermination(5, TimeUnit.SECONDS));
             assertTrue(runtime.pollRootSupervisionControl().isEmpty());
+        }
+    }
+
+    @Test
+    void stopCannotPublishActiveParentCallbackToRootBeforeLocalReturn() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var spawned = new CountDownLatch(1);
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var parent = runtime.<String>spawnShared(() -> new ActorRuntime.Behavior<String>() {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                    var child = context.runtime().<String>spawnShared(
+                            childContext -> (m, c) -> { throw new IllegalStateException("child"); });
+                    childRef.set(child);
+                    spawned.countDown();
+                    child.send("fail");
+                }
+                @Override public void onChildFailure(ActorRuntime.ActorFailureNotice failure,
+                        ActorRuntime.ActorContext<String> context) throws Exception {
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                }
+            });
+            try {
+                parent.send("spawn");
+                assertTrue(spawned.await(5, TimeUnit.SECONDS));
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                // Host stop synchronously waits for finalization; the held callback
+                // must retain its receipt through the explicit stop deadline.
+                var blocked = assertThrows(IllegalStateException.class, parent::stop);
+                assertTrue(blocked.getMessage().contains("did not finalize within the stop deadline"),
+                        blocked::getMessage);
+                assertEquals(ActorRuntime.ActorLifecycleState.STOPPING,
+                        runtime.actorDiagnostics(parent).lifecycle());
+                assertTrue(runtime.pollRootSupervisionControl().isEmpty(),
+                        "running parent callback must retain its original receipt");
+            } finally {
+                release.countDown();
+            }
+            assertTrue(parent.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(runtime.pollRootSupervisionControl().isEmpty(),
+                    "normal callback completion settles rather than replays");
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
+    void stoppedParentThrowTransfersUnknownInvocationOnlyAfterCallbackExit() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var parent = runtime.<String>spawnShared(() -> new ActorRuntime.Behavior<String>() {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                    var child = context.runtime().<String>spawnShared(
+                            childContext -> (m, c) -> { throw new IllegalStateException("child"); });
+                    childRef.set(child);
+                    child.send("fail");
+                }
+                @Override public void onChildFailure(ActorRuntime.ActorFailureNotice failure,
+                        ActorRuntime.ActorContext<String> context) throws Exception {
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+                    throw new IllegalStateException("ambiguous policy");
+                }
+            });
+            try {
+                parent.send("spawn");
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var blocked = assertThrows(IllegalStateException.class, parent::stop);
+                assertTrue(blocked.getMessage().contains("did not finalize within the stop deadline"),
+                        blocked::getMessage);
+                assertEquals(ActorRuntime.ActorLifecycleState.STOPPING,
+                        runtime.actorDiagnostics(parent).lifecycle());
+                assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty(),
+                        "active callback must not be handed to root");
+            } finally {
+                release.countDown();
+            }
+            assertThrows(ExecutionException.class, () -> parent.done().get(5, TimeUnit.SECONDS));
+            boolean sawChild = false;
+            for (int i = 0; i < 2; i++) {
+                try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                    if (lease.notice().actor().equals(childRef.get().id())) {
+                        sawChild = true;
+                        var invocation = lease.pendingEffect().orElseThrow();
+                        assertEquals(ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN,
+                                invocation.kind());
+                        assertThrows(IllegalStateException.class, lease::ack);
+                        assertThrows(IllegalStateException.class,
+                                () -> lease.beginEffect(ActorRuntime.RootControlEffectKind.RESTART));
+                        lease.confirmApplied(invocation); // simulated trusted outcome
+                    } else {
+                        assertEquals(parent.id(), lease.notice().actor());
+                        assertFalse(lease.requiresReconciliation());
+                        lease.ack();
+                    }
+                }
+            }
+            assertTrue(sawChild);
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
         }
     }
 
@@ -284,7 +426,10 @@ final class ActorSupervisorControlV2Test {
             for (int i = 0; i < 2; ++i) {
                 try (var lease = runtime.pollRootSupervisionControl().orElseThrow()) {
                     root.add(lease.notice());
-                    lease.ack();
+                    assertEquals(lease.notice().actor().equals(childRef.get().id()),
+                            lease.requiresReconciliation(),
+                            "only transferred in-flight child policy needs reconciliation");
+                    lease.ack(); // observation settlement, not an effect receipt
                 }
             }
             assertTrue(root.stream().anyMatch(n -> n.actor().equals(childRef.get().id())));
@@ -446,9 +591,16 @@ final class ActorSupervisorControlV2Test {
                     "exactly one healthy turn must run after the bounded 64-CONTROL burst");
             assertEquals(children + 1, order.size());
 
+            // Await actual settlement, not merely the last callback's latch.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             var stats = runtime.supervisionStatsFor(parent);
+            while (stats.acknowledged() < children && System.nanoTime() - deadline < 0) {
+                Thread.sleep(1);
+                stats = runtime.supervisionStatsFor(parent);
+            }
             assertEquals(children, stats.published());
             assertEquals(children, stats.acknowledged());
+            assertEquals(0, stats.pending());
             assertEquals(1, stats.fairnessYields());
 
             parent.stop();

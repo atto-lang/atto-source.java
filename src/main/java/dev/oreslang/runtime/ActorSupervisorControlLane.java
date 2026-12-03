@@ -39,6 +39,7 @@ final class ActorSupervisorControlLane {
         boolean inFlight;
         long deliveryTicket;
         Delivery activeDelivery;
+        ActorRuntime.RootControlEffectAttempt effectAttempt;
 
         Slot(ActorRuntime.ActorId child, long generation) {
             this.child = child;
@@ -55,6 +56,8 @@ final class ActorSupervisorControlLane {
     private int pending;
     private int inFlight;
     private long nextDeliveryTicket;
+    // Once selected, strict settlement is irreversible for this lane.
+    private boolean strictMode;
     private long published;
     private long acknowledged;
     private long retried;
@@ -86,6 +89,11 @@ final class ActorSupervisorControlLane {
     }
 
     synchronized boolean publish(ActorRuntime.ActorFailureNotice notice) {
+        return publish(notice, null);
+    }
+
+    private boolean publish(ActorRuntime.ActorFailureNotice notice,
+            ActorRuntime.RootControlEffectAttempt effectAttempt) {
         Objects.requireNonNull(notice, "notice");
         Slot slot = required(notice.actor(), notice.generation());
         if (slot.notice != null) {
@@ -93,6 +101,7 @@ final class ActorSupervisorControlLane {
             return false;
         }
         slot.notice = notice;
+        slot.effectAttempt = effectAttempt;
         enqueue(slot);
         published = saturatingIncrement(published);
         return true;
@@ -108,16 +117,25 @@ final class ActorSupervisorControlLane {
         private final Slot slot;
         private final long ticket;
         private final ActorRuntime.ActorFailureNotice notice;
+        private final boolean reconciliationRequired;
+        private final ActorRuntime.RootControlEffectAttempt legacyAttempt;
 
         private Delivery(ActorSupervisorControlLane owner, Slot slot, long ticket) {
             this.owner = owner;
             this.slot = slot;
             this.ticket = ticket;
             this.notice = slot.notice;
+            this.reconciliationRequired = slot.effectAttempt != null;
+            this.legacyAttempt = new ActorRuntime.RootControlEffectAttempt(
+                    ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN);
         }
 
         ActorRuntime.ActorFailureNotice notice() {
             return notice;
+        }
+
+        boolean requiresReconciliation() {
+            return reconciliationRequired;
         }
     }
 
@@ -127,10 +145,23 @@ final class ActorSupervisorControlLane {
 
     // Trusted internal receipt factory only. Construct outward receipt before dequeue.
     synchronized <T> Optional<T> pollMapped(java.util.function.Function<Delivery, T> receipt) {
+        if (strictMode) throw new IllegalStateException("strict CONTROL lane cannot downgrade");
+        return pollMappedLocked(receipt, false);
+    }
+
+    synchronized <T> Optional<T> pollStrictMapped(java.util.function.Function<Delivery, T> receipt) {
+        return pollMappedLocked(receipt, true);
+    }
+
+    private <T> Optional<T> pollMappedLocked(java.util.function.Function<Delivery, T> receipt,
+            boolean strict) {
         if (inFlight != 0) {
             throw new IllegalStateException("overlapping supervisor CONTROL admissions");
         }
-        if (head == null) return Optional.empty();
+        if (head == null) {
+            if (strict) strictMode = true;
+            return Optional.empty();
+        }
         // Overflow rejects before removing anything from the queue. Reusing
         // a ticket after wraparound would recreate a stale ACK authority.
         long ticket = Math.addExact(nextDeliveryTicket, 1L);
@@ -140,6 +171,7 @@ final class ActorSupervisorControlLane {
         // must leave the original CONTROL notice reachable and retryable.
         Delivery delivery = new Delivery(this, slot, ticket);
         Optional<T> ready = Optional.of(receipt.apply(delivery));
+        if (strict) strictMode = true;
         nextDeliveryTicket = ticket;
         head = slot.next;
         if (head == null) tail = null;
@@ -153,8 +185,61 @@ final class ActorSupervisorControlLane {
         return ready;
     }
 
+    synchronized boolean requiresReconciliation(Delivery delivery) {
+        return requiredDelivery(delivery).effectAttempt != null;
+    }
+
+    // Mark uncertainty BEFORE calling an effectful host. Neither polling
+    // nor a transport receipt constitutes effect admission or commitment.
+    synchronized Optional<ActorRuntime.RootControlEffectAttempt> pendingEffect(Delivery delivery) {
+        return Optional.ofNullable(requiredDelivery(delivery).effectAttempt);
+    }
+
+    synchronized ActorRuntime.RootControlEffectAttempt beginEffect(Delivery delivery,
+            ActorRuntime.RootControlEffectKind kind) {
+        Slot slot = requiredDelivery(delivery);
+        Objects.requireNonNull(kind, "kind");
+        if (!strictMode || slot.effectAttempt != null
+                || kind == ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN) {
+            throw new IllegalStateException("CONTROL effect is not eligible to start");
+        }
+        // Allocate before mutation. Observation reoffers retain this identity.
+        var attempt = new ActorRuntime.RootControlEffectAttempt(kind);
+        slot.effectAttempt = attempt;
+        return attempt;
+    }
+
     synchronized void ack(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
+        if (strictMode && slot.effectAttempt != null) {
+            throw new IllegalStateException("uncertain CONTROL requires authoritative reconciliation");
+        }
+        settle(slot);
+    }
+
+    synchronized void confirmApplied(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
+        Slot slot = requiredUncertain(delivery, attempt);
+        settle(slot);
+    }
+
+    synchronized void confirmFencedNotApplied(Delivery delivery,
+            ActorRuntime.RootControlEffectAttempt attempt) {
+        Slot slot = requiredUncertain(delivery, attempt);
+        // Caller must have proved nonapplication AND fenced prior execution.
+        // Retire the old receipt; only a fresh offer may start an effect.
+        slot.effectAttempt = null;
+        requeue(slot);
+    }
+
+    private Slot requiredUncertain(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
+        Slot slot = requiredDelivery(delivery);
+        if (!strictMode || attempt == null || slot.effectAttempt != attempt) {
+            throw new IllegalStateException("no strict uncertain CONTROL effect");
+        }
+        return slot;
+    }
+
+    private void settle(Slot slot) {
         slots.remove(slot.child);
         slot.inFlight = false;
         slot.deliveryTicket = 0L;
@@ -165,7 +250,12 @@ final class ActorSupervisorControlLane {
     }
 
     synchronized void retry(Delivery delivery) {
-        Slot slot = requiredDelivery(delivery);
+        requeue(requiredDelivery(delivery));
+    }
+
+    private void requeue(Slot slot) {
+        // In strict mode a retry of uncertainty is observation-only; it
+        // preserves the marker and cannot authorize another effect.
         slot.inFlight = false;
         slot.deliveryTicket = 0L;
         slot.activeDelivery = null;
@@ -204,21 +294,30 @@ final class ActorSupervisorControlLane {
      * validation and commit so root poll/ack cannot observe a partial batch.
      */
     void transferPublishedTo(ActorSupervisorControlLane root) {
+        transferPublishedTo(root, true);
+    }
+
+    // Caller holds actor lifecycle authority. False transfers queued notices
+    // only; true requires local callback exit or no active callback.
+    void transferPublishedTo(ActorSupervisorControlLane root, boolean includeInFlight) {
         Objects.requireNonNull(root, "root");
         if (root == this) {
             throw new IllegalArgumentException("cannot transfer CONTROL to its own lane");
         }
         synchronized (TRANSFER_COORDINATOR) {
             synchronized (this) {
-                transferLocked(root);
+                transferLocked(root, includeInFlight);
             }
         }
     }
 
-    private void transferLocked(ActorSupervisorControlLane root) {
-        if (inFlight == 0 && head == null) return;
+    private void transferLocked(ActorSupervisorControlLane root, boolean includeInFlight) {
+        // Strict mode is the root recovery boundary, never a source of
+        // transfers to a less strict ledger.
+        if (strictMode) throw new IllegalStateException("strict root CONTROL cannot transfer");
+        if ((!includeInFlight || inFlight == 0) && head == null) return;
         synchronized (root) {
-            if (inFlight != 0) {
+            if (includeInFlight && inFlight != 0) {
                 for (Slot slot : slots.values()) {
                     if (slot.inFlight) {
                         validateTarget(root, slot);
@@ -230,11 +329,15 @@ final class ActorSupervisorControlLane {
                 validateTarget(root, slot);
             }
 
-            if (inFlight != 0) {
+            if (includeInFlight && inFlight != 0) {
                 for (var iterator = slots.values().iterator(); iterator.hasNext();) {
                     Slot slot = iterator.next();
                     if (slot.inFlight) {
-                        root.publish(slot.notice);
+                        // A source policy turn may have started or committed an
+                        // effect. Transfer is not proof of nonexecution; preserve
+                        // the immutable notice but mark its delivery as uncertain.
+                        root.publish(slot.notice, slot.effectAttempt != null
+                                ? slot.effectAttempt : slot.activeDelivery.legacyAttempt);
                         iterator.remove();
                         slot.inFlight = false;
                         slot.deliveryTicket = 0L;
@@ -249,7 +352,7 @@ final class ActorSupervisorControlLane {
 
             while (head != null) {
                 Slot slot = head;
-                root.publish(slot.notice);
+                root.publish(slot.notice, slot.effectAttempt);
                 head = slot.next;
                 slot.next = null;
                 slot.queued = false;
