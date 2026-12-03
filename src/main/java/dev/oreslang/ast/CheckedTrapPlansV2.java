@@ -16,7 +16,28 @@ import java.util.Objects;
 public final class CheckedTrapPlansV2 {
     private CheckedTrapPlansV2() { }
 
-    public enum Shape { WRAP_VALUE, PRESERVE_RESULT, NORMALIZE_OPTION }
+    public enum Shape { WRAP_VALUE, PRESERVE_RESULT, NORMALIZE_OPTION, OPTION_STATUS_OK, OPTION_STATUS_ERR }
+
+    /** Return the exact checked trap child; never infer a plan from runtime values. */
+    public static Ast.TrapExpr statusOperand(Ast.CallExpr call, Shape shape) {
+        String member = switch (shape) {
+            case OPTION_STATUS_OK -> "is_ok";
+            case OPTION_STATUS_ERR -> "is_err";
+            default -> throw new AssertionError("not a status projection plan");
+        };
+        if (call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent()
+                || !call.typeArguments().isEmpty() || !call.arguments().isEmpty()
+                || !(call.callee() instanceof Ast.MemberExpr access)
+                || !access.member().equals(member)
+                || !(access.receiver() instanceof Ast.TrapExpr trap)
+                || !(trap.expression() instanceof Ast.NameExpr))
+            throw new AssertionError("invalid checked trap status projection");
+        return trap;
+    }
+
+    public static boolean isStatus(Shape shape) {
+        return shape == Shape.OPTION_STATUS_OK || shape == Shape.OPTION_STATUS_ERR;
+    }
 
     private static final ReferenceQueue<Ast.Program> CLEARED = new ReferenceQueue<>();
     private static final Map<Key, Map<Object, Shape>> PROGRAMS = new HashMap<>();
@@ -44,11 +65,23 @@ public final class CheckedTrapPlansV2 {
     public static synchronized void publish(Ast.Program program, Map<Object, Shape> plans) {
         IdentityHashMap<Object, Shape> copy = new IdentityHashMap<>();
         plans.forEach((node, shape) -> {
-            if (!(node instanceof Ast.TrapExpr)
+            Objects.requireNonNull(shape);
+            if (isStatus(shape)) {
+                if (!(node instanceof Ast.CallExpr call))
+                    throw new IllegalArgumentException("status plan requires a call");
+                statusOperand(call, shape);
+            } else if (!(node instanceof Ast.TrapExpr)
                     && !(node instanceof Ast.FunctionDecl fn && fn.trapped()))
                 throw new IllegalArgumentException("invalid checked trap plan owner");
-            copy.put(node, Objects.requireNonNull(shape));
+            copy.put(node, shape);
         });
+        for (var entry : copy.entrySet()) {
+            if (isStatus(entry.getValue())) {
+                Ast.TrapExpr trap = statusOperand((Ast.CallExpr) entry.getKey(), entry.getValue());
+                if (copy.get(trap) != Shape.NORMALIZE_OPTION)
+                    throw new IllegalArgumentException("status plan lacks exact checked Option trap child");
+            }
+        }
         expunge();
         Key key = new Key(program, CLEARED);
         Map<Object, Shape> previous = PROGRAMS.get(key);
