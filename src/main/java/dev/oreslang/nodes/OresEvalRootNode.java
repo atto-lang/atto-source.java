@@ -5337,6 +5337,16 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.RuntimeCallExpr runtime,
                 Env env,
                 SourceValueCont continuation) {
+            if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+                // The pilot admits only closed, nonsuspending scalar expressions.
+                // Use the same synchronous evaluator, not a second operand evaluation.
+                try {
+                    continuation.accept(task, eval(runtime, env), null);
+                } catch (RuntimeException | Error failure) {
+                    continuation.accept(task, null, failure);
+                }
+                return;
+            }
             if (runtime.operation().equals("cooperate")) {
                 if (!runtime.arguments().isEmpty()) {
                     continuation.accept(
