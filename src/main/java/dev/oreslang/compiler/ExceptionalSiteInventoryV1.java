@@ -112,6 +112,23 @@ public final class ExceptionalSiteInventoryV1 {
                 ExceptionalSiteSidecarV1.Profile.valueOf(profile.name()), functions);
     }
 
+    /** Both streams derive from one checked AST and the same structural inventory. */
+    public static ExceptionalCallSidecarV1.Bundle emitCallBundle(String source, String unit, Profile profile) {
+        if (!ExceptionalSiteSidecarV1.validUnit(unit))
+            throw new IllegalArgumentException("E_ERROR_SITE_UNIT");
+        Report report = analyze(source, profile);
+        var functions = report.functions().stream().map(f ->
+                new ExceptionalSiteSidecarV1.Function(f.moduleOrdinal(), f.declarationOrdinal(),
+                        f.arity(), f.name(), f.nodes())).toList();
+        var links = report.checkedTargets().stream().map(t ->
+                new ExceptionalCallSidecarV1.Link(
+                        new ExceptionalCallSidecarV1.Decl(t.caller().module(), t.caller().declaration()),
+                        t.node(), new ExceptionalCallSidecarV1.Decl(t.target().module(), t.target().declaration()),
+                        ExceptionalCallSidecarV1.Boundary.valueOf(t.boundary().name()))).toList();
+        return ExceptionalCallSidecarV1.encode(unit, report.sourceSha256(),
+                ExceptionalSiteSidecarV1.Profile.valueOf(profile.name()), functions, links);
+    }
+
     private static final class Walker {
         final int limit;
         final List<Node> nodes = new ArrayList<>();
