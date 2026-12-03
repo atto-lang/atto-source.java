@@ -83,4 +83,18 @@ final class CheckedI32BranchRefinementTest {
             do if x neq zero then return x + one; fi return x;
             """);
     }
+    @Test
+    void signedMinimumIsAdmittedOnlyInRepresentableContexts() throws Exception {
+        check("min-literal","return -2147483648;",x->Integer.MIN_VALUE);
+        reject("min-negation","""
+            const i32 min = -2147483648;
+            return -min;
+            """);
+        Path output=root.resolve("positive-magnitude");
+        assertThrows(IllegalArgumentException.class,()->
+                CheckedI32PrimitiveCompiler.compile(
+                        "pub fnc main(i32 x): i32 { return 2147483648; }",
+                        "main",1,BUDGET,output));
+        assertFalse(Files.exists(output));
+    }
 }
