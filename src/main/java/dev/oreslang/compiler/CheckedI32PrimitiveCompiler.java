@@ -157,6 +157,11 @@ public final class CheckedI32PrimitiveCompiler {
             };
         }
         if (e instanceof Ast.UnaryExpr u) {
+            // The strict frontend admits the signed minimum as unary minus
+            // over its positive literal magnitude, not as a positive i32 value.
+            if (u.operator().equals("-") && u.operand() instanceof Ast.LiteralExpr lit
+                    && lit.value() instanceof Long magnitude && magnitude == 2147483648L)
+                return Range.checked(Integer.MIN_VALUE,Integer.MIN_VALUE);
             Range r=expression(u.operand(),locals,depth+1);
             return switch(u.operator()) {
                 case "-" -> Range.checked(-r.hi,-r.lo);
