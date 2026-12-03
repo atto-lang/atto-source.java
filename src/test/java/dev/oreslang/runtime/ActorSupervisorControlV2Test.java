@@ -157,6 +157,33 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void typedRootDecisionDoesNotExecuteOrSettleAnEffect() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 1)) {
+            var failed = runtime.<String>spawnShared(
+                    () -> (message, context) -> { throw new IllegalStateException("boom"); });
+            failed.send("fail");
+            assertThrows(ExecutionException.class, () -> failed.done().get(5, TimeUnit.SECONDS));
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                // Policy computes a value; ledger reserves but never executes it.
+                var decision = ActorRuntime.RootControlDecision.RESTART;
+                var invocation = lease.submitDecision(decision).orElseThrow();
+                assertEquals(ActorRuntime.RootControlEffectKind.RESTART, invocation.kind());
+                assertSame(invocation, lease.pendingEffect().orElseThrow());
+                assertEquals(1, runtime.rootSupervisionStats().reserved());
+                assertThrows(IllegalStateException.class, () -> lease.submitDecision(
+                        ActorRuntime.RootControlDecision.ACKNOWLEDGE));
+                assertThrows(IllegalStateException.class, () -> lease.submitDecision(decision));
+                lease.confirmFencedNotApplied(invocation); // test-owned evidence
+            }
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertFalse(lease.requiresReconciliation());
+                assertTrue(lease.submitDecision(ActorRuntime.RootControlDecision.ACKNOWLEDGE).isEmpty());
+            }
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
     void rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
             var failed = runtime.<String>spawnShared(

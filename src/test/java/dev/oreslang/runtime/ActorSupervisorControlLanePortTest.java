@@ -305,6 +305,55 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
+    void typedDecisionAdmissionIsStrictAndCannotResolvePriorInvocation() {
+        var lane = new ActorSupervisorControlLane(1);
+        var id = ActorRuntime.ActorId.create();
+        lane.reserve(id, 1);
+        var original = notice(id, 1, 1);
+        lane.publish(original);
+        var legacy = lane.poll().orElseThrow();
+        var before = lane.snapshot();
+        for (var decision : ActorRuntime.RootControlDecision.values()) {
+            assertThrows(IllegalStateException.class, () -> lane.submitDecision(legacy, decision));
+        }
+        assertEquals(before, lane.snapshot());
+        lane.retry(legacy);
+        for (var decision : ActorRuntime.RootControlDecision.values()) {
+            var current = lane.pollStrictMapped(d -> d).orElseThrow();
+            assertThrows(NullPointerException.class, () -> lane.submitDecision(current, null));
+            var result = lane.submitDecision(current, decision);
+            if (decision == ActorRuntime.RootControlDecision.ACKNOWLEDGE) {
+                assertTrue(result.isEmpty());
+                assertEquals(0, lane.snapshot().reserved());
+                lane.reserve(id, 1);
+                lane.publish(original);
+                continue;
+            }
+            var attempt = result.orElseThrow();
+            assertEquals(decision.name(), attempt.kind().name());
+            assertSame(attempt, lane.pendingEffect(current).orElseThrow());
+            var uncertain = lane.snapshot();
+            for (var other : ActorRuntime.RootControlDecision.values()) {
+                assertThrows(IllegalStateException.class, () -> lane.submitDecision(current, other));
+            }
+            assertEquals(uncertain, lane.snapshot());
+            lane.retry(current);
+            var recovery = lane.pollStrictMapped(d -> d).orElseThrow();
+            assertSame(attempt, lane.pendingEffect(recovery).orElseThrow());
+            assertThrows(IllegalStateException.class,
+                    () -> lane.submitDecision(recovery, ActorRuntime.RootControlDecision.ACKNOWLEDGE));
+            lane.confirmFencedNotApplied(recovery, attempt);
+            var fresh = lane.pollStrictMapped(d -> d).orElseThrow();
+            assertFalse(lane.requiresReconciliation(fresh));
+            assertThrows(IllegalStateException.class, () -> lane.confirmApplied(fresh, attempt));
+            lane.retry(fresh);
+        }
+        lane.submitDecision(lane.pollStrictMapped(d -> d).orElseThrow(),
+                ActorRuntime.RootControlDecision.ACKNOWLEDGE);
+        assertEquals(0, lane.snapshot().reserved());
+    }
+
+    @Test
     void failedReceiptConstructionPreservesPendingNotice() {
         var lane = new ActorSupervisorControlLane(1);
         var child = ActorRuntime.ActorId.create();

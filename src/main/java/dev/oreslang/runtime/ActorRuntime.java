@@ -1400,6 +1400,9 @@ public final class ActorRuntime implements AutoCloseable {
     /** Typed local lifecycle invocation kind; unknown legacy policy is recovery-only. */
     public enum RootControlEffectKind { STOP, RESTART, ESCALATE, LEGACY_POLICY_UNKNOWN }
 
+    /** A policy value, not authority to execute a lifecycle operation. */
+    public enum RootControlDecision { ACKNOWLEDGE, STOP, RESTART, ESCALATE }
+
     /**
      * Opaque process-local invocation identity retained across observation retries.
      * Neither a transport token nor evidence of execution. Never guest-visible.
@@ -1452,6 +1455,29 @@ public final class ActorRuntime implements AutoCloseable {
         public RootControlEffectAttempt beginEffect(RootControlEffectKind kind) {
             requireSupervisorContext("begin root supervisor CONTROL effect");
             return rootSupervisionControl.beginEffect(delivery, kind);
+        }
+
+        /**
+         * Submit a decision computed outside the ledger. Strict mode only.
+         * ACKNOWLEDGE settles the observation; other decisions return a
+         * reserved invocation for a trusted executor, without executing it.
+         * A decision cannot resolve an earlier uncertain invocation.
+         */
+        public Optional<RootControlEffectAttempt> submitDecision(RootControlDecision decision) {
+            requireSupervisorContext("submit root supervisor CONTROL decision");
+            Objects.requireNonNull(decision, "decision");
+            if (decision != RootControlDecision.ACKNOWLEDGE) {
+                return rootSupervisionControl.submitDecision(delivery, decision);
+            }
+            if (!settled.compareAndSet(false, true)) {
+                throw new IllegalStateException("root CONTROL lease already settled");
+            }
+            try {
+                return rootSupervisionControl.submitDecision(delivery, decision);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
         }
 
         /** Exact original invocation identity, including after observation reoffer. */

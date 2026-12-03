@@ -201,6 +201,35 @@ final class ActorSupervisorControlLane {
         return attempt;
     }
 
+    /**
+     * Consume a typed policy decision, not a callback. The ledger performs
+     * no lifecycle I/O under its monitor. A non-ACK decision reserves an
+     * invocation and returns it to the trusted effect executor.
+     */
+    synchronized Optional<ActorRuntime.RootControlEffectAttempt> submitDecision(
+            Delivery delivery, ActorRuntime.RootControlDecision decision) {
+        Slot slot = requiredDelivery(delivery);
+        Objects.requireNonNull(decision, "decision");
+        if (!strictMode || slot.effectAttempt != null) {
+            throw new IllegalStateException("CONTROL decision is not eligible");
+        }
+        if (decision == ActorRuntime.RootControlDecision.ACKNOWLEDGE) {
+            settle(slot);
+            return Optional.empty();
+        }
+        var kind = switch (decision) {
+            case STOP -> ActorRuntime.RootControlEffectKind.STOP;
+            case RESTART -> ActorRuntime.RootControlEffectKind.RESTART;
+            case ESCALATE -> ActorRuntime.RootControlEffectKind.ESCALATE;
+            case ACKNOWLEDGE -> throw new AssertionError("handled above");
+        };
+        // Materialize the outward result before mutating the slot.
+        var attempt = new ActorRuntime.RootControlEffectAttempt(kind);
+        var result = Optional.of(attempt);
+        slot.effectAttempt = attempt;
+        return result;
+    }
+
     synchronized void ack(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
         if (strictMode && slot.effectAttempt != null) {
