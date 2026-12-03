@@ -11,9 +11,11 @@ on:
       - 'formal/ScalarMirBranchCostReference.mjs'
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
+      - 'tools/formal-standalone/ScalarBlockMirHarness.java'
+      - 'formal/ScalarBlockEdgeBindingReference.mjs'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['integration/2672-mir-budget-branch-stack-20261203']
+    branches: ['integration/2672-mir-budget-branch-stack-20261203', 'integration/2673-block-mir-edge-binding-20261203']
 permissions:
   contents: read
 jobs:
@@ -76,6 +78,18 @@ jobs:
           test "$(git hash-object formal/ScalarMirBranchCostReference.mjs)" = f60a4d1ce1e79c76feac050465348f6322bcfc01
           node formal/ScalarMirBranchCostReference.mjs | tee "$RUNNER_TEMP/branch-cost.log"
           grep -Fx '{"checked":4096,"paths":32768,"mutants":{"sumArms":3096,"omitBranch":4096,"collapseCalls":3071,"omitDepth":3584}}' "$RUNNER_TEMP/branch-cost.log"
+      - name: Standalone block verifier and simultaneous edge-binding reference
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/ScalarBlockMir.java)" = ebae81d31fc35d86206b3df8a98a766d279ebf6b
+          test "$(git hash-object tools/formal-standalone/ScalarBlockMirHarness.java)" = e94d6fd2e9f0226924d86a9a7978bf4752d722e9
+          test "$(git hash-object formal/ScalarBlockEdgeBindingReference.mjs)" = 8d79282e7ec47e02c4f99a88db2725627d7e4da2
+          mkdir -p "$RUNNER_TEMP/scalar-block-mir"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/scalar-block-mir" src/main/java/dev/oreslang/compiler/ScalarBlockMir.java tools/formal-standalone/ScalarBlockMirHarness.java
+          java -cp "$RUNNER_TEMP/scalar-block-mir" dev.oreslang.compiler.ScalarBlockMirHarness | tee "$RUNNER_TEMP/block-mir.log"
+          grep -Fx 'SCALAR_BLOCK_MIR_PASS accepted=1280 rejected=3088 total=4368 negative=10 diamond=1' "$RUNNER_TEMP/block-mir.log"
+          node formal/ScalarBlockEdgeBindingReference.mjs | tee "$RUNNER_TEMP/block-edge.log"
+          grep -Fx '{"cases":1053,"swaps":27,"mutantMismatch":294}' "$RUNNER_TEMP/block-edge.log"
       - name: Verify unchanged source
         if: always()
         env:
