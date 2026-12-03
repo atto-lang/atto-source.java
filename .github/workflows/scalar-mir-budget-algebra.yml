@@ -1,0 +1,38 @@
+name: Scalar MIR budget algebra
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarMirBudgetAlgebra.smt2'
+      - 'src/main/java/dev/oreslang/compiler/LinkedScalarMir.java'
+      - '.github/workflows/scalar-mir-budget-algebra.yml'
+  push:
+    branches: ['formal/scalar-mir-budget-algebra-20261203']
+permissions:
+  contents: read
+jobs:
+  algebra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Prove budget algebra and require counterexamples
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ScalarMirBudgetAlgebra.smt2)" = c14dd65c87785a1b9005db0b85efeab8ba3f445f
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 formal/ScalarMirBudgetAlgebra.smt2 | tee "$RUNNER_TEMP/budget-algebra.log"
+          printf '%s\n' unsat unsat unsat sat unsat sat sat sat > "$RUNNER_TEMP/expected.log"
+          diff -u "$RUNNER_TEMP/expected.log" "$RUNNER_TEMP/budget-algebra.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
