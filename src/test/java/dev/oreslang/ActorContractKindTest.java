@@ -35,7 +35,7 @@ final class ActorContractKindTest {
     }
     @Test void actorContractClaimStillRequiresCheckedWitness() {
         var error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(CONTRACT
-                + " pub define actor Worker implements WorkerApi;")));
+                + " declare pub actor Worker implements WorkerApi;")));
         assertTrue(error.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), error.getMessage());
     }
     @Test void actorContractRejectsDuplicateSelectors() {
@@ -64,6 +64,29 @@ final class ActorContractKindTest {
         var after = compiler.compile(sources);
         assertSame(before.units().get("main.atto"),after.units().get("main.atto"));
         assertTrue(after.rebuiltUnits().isEmpty());
+    }
+
+    @Test void canonicalDeclaredActorRetainsContractIdentityWithoutRuntimeDefinition() {
+        var program = Parser.parse("declare pub actor Worker implements WorkerApi;");
+        var actor = assertInstanceOf(Ast.StandaloneActorDecl.class,
+                program.modules().getFirst().declarations().getFirst());
+        assertEquals("Worker", actor.name());
+        assertEquals(Ast.Visibility.PUBLIC, actor.visibility());
+        assertEquals("WorkerApi", actor.implementedContracts().getFirst().name());
+        var legacy = assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                "pub define actor Worker implements WorkerApi;"));
+        assertTrue(legacy.getMessage().contains("ACTOR_BODY_FREE_USE_DECLARE"),legacy.getMessage());
+        assertInstanceOf(Ast.StandaloneActorDecl.class, Parser.parse(
+                "declare actor Worker;").modules().getFirst().declarations().getFirst());
+    }
+
+    @Test void canonicalDeclaredActorRejectsBodiesInheritanceAndWidenedVisibility() {
+        for (String source : java.util.List.of(
+                "declare actor Worker as end", "declare actor Worker extends Parent;",
+                "declare actor Worker<T>;", "pub declare actor Worker;",
+                "declare pub[pkg] actor Worker;")) {
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(source), source);
+        }
     }
 
     @Test void actorContractCannotCompleteOrdinaryForwardDeclaration() {

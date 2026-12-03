@@ -107,7 +107,7 @@ final class PinnedNamespaceInventoryTest {
     }
 
     private static final Map<String,String> CONTRACT_ACTORS=Map.of(
-            "src/a.ores","namespace billing; pub define actor Worker implements WorkerApi;",
+            "src/a.ores","namespace billing; declare pub actor Worker implements WorkerApi;",
             "src/b.ores","namespace billing; pub mtd (Worker self) ping(int y): int { return y; }",
             "src/c.ores","namespace billing; define pub contract WorkerApi for actor as mtd ping(int x): int; end");
     private static PinnedNamespaceInventory.ContractAudit contractAudit(Map<String,String> sources)throws Exception{
