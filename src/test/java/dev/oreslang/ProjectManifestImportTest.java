@@ -148,30 +148,39 @@ final class ProjectManifestImportTest {
                 }
                 """);
 
-        PolyglotException routineFailure = assertThrows(
-                PolyglotException.class,
-                () -> LinkedProgramRunner.run(
-                        routineMain,
-                        IsolatePolicy.developer(),
-                        ExecutionProfile.serverJit(),
-                        Set.of(),
-                        Map.of(),
-                        new ByteArrayOutputStream(),
-                        new ByteArrayOutputStream()));
-        assertTrue(routineFailure.getMessage().contains("direct-call-only"));
+        var routineFailure = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(routineMain));
+        assertTrue(routineFailure.detail().contains("routine 'external.direct_only'"),
+                routineFailure::getMessage);
+        assertTrue(routineFailure.detail().contains("direct-call-only"),
+                routineFailure::getMessage);
 
-        PolyglotException actorFailure = assertThrows(
-                PolyglotException.class,
-                () -> LinkedProgramRunner.run(
-                        actorMain,
-                        IsolatePolicy.developer(),
-                        ExecutionProfile.serverJit(),
-                        Set.of(),
-                        Map.of(),
-                        new ByteArrayOutputStream(),
-                        new ByteArrayOutputStream()));
-        assertTrue(actorFailure.getMessage().contains("scheduler-dispatched"));
-        assertTrue(actorFailure.getMessage().contains("cannot be extracted"));
+        var actorFailure = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(actorMain));
+        assertTrue(actorFailure.detail().contains("actor callable 'external.actor_only'"),
+                actorFailure::getMessage);
+        assertTrue(actorFailure.detail().contains("scheduler-dispatched"),
+                actorFailure::getMessage);
+        assertTrue(actorFailure.detail().contains("cannot be extracted"),
+                actorFailure::getMessage);
+
+        // A mixed namespace's ordinary public function is still callable.
+        Files.writeString(child, Files.readString(child) +
+                "\npub fnc ordinary(): int { return 42; }\n");
+        Path positiveMain = app.resolve("positive-main.ores");
+        Files.writeString(positiveMain, """
+                import * as external from "./child.ores";
+                pub routine main(): void {
+                  stdio.stdout.write(external.ordinary());
+                  return;
+                }
+                """);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LinkedProgramRunner.run(positiveMain, IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(), Set.of(), Map.of(), out, new ByteArrayOutputStream());
+        assertEquals("42", out.toString(StandardCharsets.UTF_8));
     }
 
     @Test

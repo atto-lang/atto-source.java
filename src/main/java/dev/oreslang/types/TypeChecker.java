@@ -123,6 +123,8 @@ public final class TypeChecker {
     private final Set<String> importedValues = new HashSet<>();
     /** Imported module aliases whose concrete public functions are typed. */
     private final Set<String> partiallyLinkedModules = new HashSet<>();
+    // Linker-proven public direct-only names are denial metadata, never callable slots.
+    private final Map<String, String> linkedDirectOnlyValueDiagnostics = new HashMap<>();
     /** Explicit local import fnc aliases only, never wildcard imports. */
     private final Map<String, Ast.ImportDecl> importedFunctions = new HashMap<>();
     // import fnc bindings whose checked signature is linked; imports::f(...)
@@ -800,6 +802,24 @@ public final class TypeChecker {
                     if (declaration instanceof Ast.FunctionDecl fn
                             && fn.visibility() == Ast.Visibility.PUBLIC) {
                         publicArity.merge(fn.name(), 1, Integer::sum);
+                    }
+                }
+                for (Ast.Decl declaration : module.declarations()) {
+                    if (declaration instanceof Ast.FunctionDecl fn
+                            && fn.visibility() == Ast.Visibility.PUBLIC
+                            && publicArity.get(fn.name()) == 1) {
+                        // Rejection-only metadata: never register a callable slot
+                        // for a routine or scheduler-dispatched actor entry point.
+                        String qualified = alias + "." + fn.name();
+                        if (fn.actorKind() != Ast.ActorKind.NONE) {
+                            checker.linkedDirectOnlyValueDiagnostics.put(qualified,
+                                    "actor callable '" + qualified
+                                            + "' is scheduler-dispatched and cannot be extracted as a function value");
+                        } else if (fn.kind() == Ast.CallableKind.ROUTINE) {
+                            checker.linkedDirectOnlyValueDiagnostics.put(qualified,
+                                    "routine '" + qualified
+                                            + "' is direct-call-only and cannot be used as a first-class callable value");
+                        }
                     }
                 }
                 for (Ast.Decl declaration : module.declarations()) {
@@ -6737,6 +6757,12 @@ public final class TypeChecker {
                     // A nullary case value has its enum type, so `let l = E.A; l = E.B;` is valid.
                     return new Named(enumCase.owner(), List.of());
                 }
+            }
+            if (member.receiver() instanceof Ast.NameExpr importedNamespace
+                    && env.lookup(importedNamespace.name()) == null) {
+                String diagnostic = linkedDirectOnlyValueDiagnostics.get(
+                        importedNamespace.name() + "." + member.member());
+                if (diagnostic != null) throw new IllegalArgumentException(diagnostic);
             }
             if (member.receiver() instanceof Ast.NameExpr namespace
                     && (namespace.name().equals(Parser.PKG_ROOT_NAMESPACE)
