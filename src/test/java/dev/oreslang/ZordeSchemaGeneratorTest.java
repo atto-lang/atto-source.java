@@ -310,4 +310,57 @@ final class ZordeSchemaGeneratorTest {
         }
     }
 
+
+    @Test void hostCheckedStringRetainsOnlyTheValidatedImmutablePayload() {
+        var plan = ZordeSchemaGenerator.planSourceWithStringPolicies(
+                "namespace app; type Name = string with min_length 2 and max_length 20 and chars ascii_letters;");
+        String raw = new String("Az");
+        var success = plan.tryFromStringPolicy("app.Name", raw);
+        assertTrue(success.ok());
+        assertSame(raw, success.value().intoInner());
+        assertEquals("app.Name", success.value().qualifiedTypeName());
+        assertEquals(plan.stringPolicy("app.Name").candidateFingerprint(), success.value().candidateFingerprint());
+        assertThrows(IllegalStateException.class, success::error);
+        for (Object invalid : new Object[]{null, 42L, new StringBuilder("Az"), "", "A1", "é😀",
+                String.valueOf((char)0xd800), String.valueOf((char)0xdc00), "A".repeat(21)}) {
+            var failure = plan.tryFromStringPolicy("app.Name", invalid);
+            assertFalse(failure.ok());
+            assertEquals("constraint_violation", failure.error().code());
+            assertEquals(success.value().candidateFingerprint(), failure.error().schemaFingerprint());
+            assertThrows(IllegalStateException.class, failure::value);
+        }
+        assertThrows(IllegalArgumentException.class, () -> plan.tryFromStringPolicy("other.Name", raw));
+        assertThrows(IllegalArgumentException.class, () -> plan.tryFrom("app.Name", raw));
+        assertTrue(java.util.Arrays.stream(ZordeSchemaGenerator.CheckedString.class.getDeclaredConstructors())
+                .allMatch(c -> java.lang.reflect.Modifier.isPrivate(c.getModifiers())));
+    }
+
+    @Test void hostWideningRequiresSamePlanAndStructuralEntailment() {
+        String source = "namespace app; "
+                + "type Upper = string with min_length 3 and max_length 10 and chars ascii_uppercase; "
+                + "type Name = string with min_length 2 and max_length 20 and chars ascii_letters; "
+                + "type Lower = string with min_length 2 and max_length 20 and chars ascii_lowercase; "
+                + "type Any = string with chars any; "
+                + "type Legacy = string with length >= 1;";
+        var plan = ZordeSchemaGenerator.planSourceWithStringPolicies(source);
+        var raw = new String("ABC");
+        var upper = plan.tryFromStringPolicy("app.Upper", raw).value();
+        var name = plan.widenStringPolicy(upper, "app.Name");
+        var any = plan.widenStringPolicy(name, "app.Any");
+        assertSame(raw, name.intoInner());
+        assertSame(raw, any.intoInner());
+        assertEquals("app.Any", any.qualifiedTypeName());
+        assertNotEquals(upper.candidateFingerprint(), name.candidateFingerprint());
+        assertThrows(IllegalArgumentException.class, () -> plan.widenStringPolicy(name, "app.Upper"));
+        assertThrows(IllegalArgumentException.class, () -> plan.widenStringPolicy(upper, "app.Lower"));
+        assertThrows(IllegalArgumentException.class, () -> plan.widenStringPolicy(upper, "app.Legacy"));
+        assertThrows(IllegalArgumentException.class, () -> plan.widenStringPolicy(upper, "other.Name"));
+        var other = ZordeSchemaGenerator.planSourceWithStringPolicies(source);
+        assertEquals(plan.stringPolicy("app.Upper").candidateFingerprint(),
+                other.stringPolicy("app.Upper").candidateFingerprint());
+        assertThrows(IllegalArgumentException.class, () -> other.widenStringPolicy(upper, "app.Name"));
+        assertTrue(other.tryFromStringPolicy("app.Name", raw).ok());
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(source));
+    }
+
 }
