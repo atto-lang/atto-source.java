@@ -333,9 +333,9 @@ public final class TreeShaker {
                             arm.pattern(),
                             substitute(arm.guard(), substitutions, armLocals),
                             List.of(),
-                            substitute(arm.value(), substitutions, armLocals)));
+                            substitute(arm.value(), substitutions, armLocals), arm.resultType()));
                 }
-                return new Ast.MatchExpr(subject, arms, matched.resultType());
+                return new Ast.MatchExpr(subject, arms, matched.resultType(), matched.first());
             }
             if (expression instanceof Ast.TypeTestExpr test) {
                 return new Ast.TypeTestExpr(
@@ -933,9 +933,9 @@ public final class TreeShaker {
                             arm.prefixStatements(), module, armLocals);
                     Ast.Expr result = rewriteExpression(arm.value(), module, armLocals);
                     arms.add(new Ast.MatchValueArm(
-                            arm.pattern(), guard, prefix, result));
+                            arm.pattern(), guard, prefix, result, arm.resultType()));
                 }
-                return new Ast.MatchExpr(subject, arms, matched.resultType());
+                return new Ast.MatchExpr(subject, arms, matched.resultType(), matched.first());
             }
             if (expression instanceof Ast.TypeTestExpr test) {
                 return new Ast.TypeTestExpr(
@@ -1084,7 +1084,7 @@ public final class TreeShaker {
                     values.add(rewriteExpression(selected.armValues().get(i), module, armLocals));
                 }
                 return new Ast.SelectExpr(new Ast.SelectStmt(selected.select().mode(),
-                        selected.select().policy(), arms, false), values);
+                        selected.select().policy(), arms, false), values, selected.armResultTypes());
             }
             if (expression instanceof Ast.ListExpr list) {
                 List<Ast.Expr> elements = new ArrayList<>();
