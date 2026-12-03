@@ -1,88 +1,90 @@
 package dev.oreslang.runtime;
 
+import java.util.Arrays;
 import java.util.concurrent.locks.ReentrantLock;
 
-/** Host-owned scalar diagnostic boundary. Not a guest capability or compiler lowering. */
+/** Host-owned, preallocated scalar queue. No guest address or reference is stored. */
 final class DebugScalarTap {
     static final int MAX_RECORDS = 256;
+    private static final byte INTEGER = 1, BOOL = 2, LOCATION = 3;
     private final ReentrantLock lock = new ReentrantLock();
-    private final byte[][] ring;
+    // Separate primitive payloads from immutable compiler-owned host metadata.
+    private final long[] values;
+    private final byte[] kinds;
+    private final DebugScalarRecord.Site[] sites;
     private int head;
     private int size;
     private boolean revoked;
 
-    // Only a trusted runtime may construct a buffer after policy admission.
     DebugScalarTap(int capacity) {
         if (capacity < 1 || capacity > MAX_RECORDS) throw new IllegalArgumentException("invalid diagnostic capacity");
-        ring = new byte[capacity][];
+        values = new long[capacity];
+        kinds = new byte[capacity];
+        sites = new DebugScalarRecord.Site[capacity];
     }
 
-    /** Metadata must originate from checked source and privacy admission. */
-    record Site(String path, int line, int column, String approvedExpression) {
-        Site {
-            if (approvedExpression != null && approvedExpression.length() > 8192)
-                throw new IllegalArgumentException("debug metadata exceeds source budget");
-            if (approvedExpression == null) DebugScalarRecord.location(path, line, column);
-            else DebugScalarRecord.integer(path, line, column, approvedExpression, 0);
-        }
-    }
-
-    // Java evaluates the primitive argument before entering this function. No
-    // supplier/callback can be repeated or evaluated on a diagnostic worker.
-    long integer(Site site, long value) {
-        if (lock.tryLock()) {
-            try {
-                if (!revoked && size < ring.length && site.approvedExpression() != null)
-                    append(DebugScalarRecord.integer(site.path(), site.line(), site.column(), site.approvedExpression(), value));
-            } finally { lock.unlock(); }
-        }
+    long integer(DebugScalarRecord.Site site, long value) {
+        if (site.approvedExpression() != null) offer(site, INTEGER, value);
         return value;
     }
 
-    boolean bool(Site site, boolean value) {
-        if (lock.tryLock()) {
-            try {
-                if (!revoked && size < ring.length && site.approvedExpression() != null)
-                    append(DebugScalarRecord.bool(site.path(), site.line(), site.column(), site.approvedExpression(), value));
-            } finally { lock.unlock(); }
-        }
+    boolean bool(DebugScalarRecord.Site site, boolean value) {
+        if (site.approvedExpression() != null) offer(site, BOOL, value ? 1 : 0);
         return value;
     }
 
-    void location(Site site) {
-        if (lock.tryLock()) {
-            try {
-                if (!revoked && size < ring.length && site.approvedExpression() == null)
-                    append(DebugScalarRecord.location(site.path(), site.line(), site.column()));
-            } finally { lock.unlock(); }
-        }
+    void location(DebugScalarRecord.Site site) {
+        if (site.approvedExpression() == null) offer(site, LOCATION, 0);
     }
 
-    private void append(byte[] record) {
-        ring[(head + size) % ring.length] = record;
-        size++;
-    }
-
-    // Host drain only. Returned bytes are detached, and no guest reference is retained.
-    byte[] poll() {
-        lock.lock();
+    // No explicit allocation, rendering, callback, guest read, or blocking
+    // lock acquisition on this producer path. Not a JVM-wide zero-GC proof.
+    private void offer(DebugScalarRecord.Site site, byte kind, long value) {
+        if (!lock.tryLock()) return;
         try {
-            if (revoked || size == 0) return null;
-            byte[] record = ring[head];
-            ring[head] = null;
-            head = (head + 1) % ring.length;
-            size--;
-            return record;
+            if (revoked || size == sites.length) return;
+            int index = (head + size) % sites.length;
+            sites[index] = site;
+            kinds[index] = kind;
+            values[index] = value;
+            size++;
         } finally { lock.unlock(); }
     }
 
-    // Host control only; revocation prevents new admission and discards queued
-    // records. It cannot recall bytes already transferred to the host consumer.
+    // Host drain only: detach primitives and compiler metadata under lock,
+    // clear the slot, then render outside the producer lock. The record is
+    // transferred at removal; revocation cannot recall already detached data.
+    byte[] poll() {
+        DebugScalarRecord.Site site;
+        byte kind;
+        long value;
+        lock.lock();
+        try {
+            if (revoked || size == 0) return null;
+            site = sites[head];
+            kind = kinds[head];
+            value = values[head];
+            sites[head] = null;
+            kinds[head] = 0;
+            values[head] = 0;
+            head = (head + 1) % sites.length;
+            size--;
+        } finally { lock.unlock(); }
+        return switch (kind) {
+            case INTEGER -> DebugScalarRecord.integer(site.path(), site.line(), site.column(), site.approvedExpression(), value);
+            case BOOL -> DebugScalarRecord.bool(site.path(), site.line(), site.column(), site.approvedExpression(), value != 0);
+            case LOCATION -> DebugScalarRecord.location(site.path(), site.line(), site.column());
+            default -> throw new IllegalStateException("invalid diagnostic slot kind");
+        };
+    }
+
     void revoke() {
         lock.lock();
         try {
             revoked = true;
-            java.util.Arrays.fill(ring, null);
+            Arrays.fill(sites, null);
+            Arrays.fill(kinds, (byte) 0);
+            Arrays.fill(values, 0L);
             size = 0;
             head = 0;
         } finally { lock.unlock(); }
