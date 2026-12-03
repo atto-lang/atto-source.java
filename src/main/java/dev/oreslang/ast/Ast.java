@@ -376,6 +376,20 @@ public final class Ast {
         }
     }
 
+    /**
+     * Compiler-only source range: UTF-16 offsets into the original compilation
+     * unit, half-open, plus the 1-based Unicode code-point start coordinate.
+     * This is diagnostic metadata, not authority or proof of source identity.
+     * No original source text is retained in the AST.
+     */
+    public record SourceTextSpan(int startOffset, int endOffset, int line, int column) {
+        public SourceTextSpan {
+            if (startOffset < 0 || endOffset <= startOffset || line < 1 || column < 1) {
+                throw new IllegalArgumentException("invalid compiler source text span");
+            }
+        }
+    }
+
     /** Compiler-only macro invocation arguments; never runtime values or ABI types. */
     public sealed interface MacroArgument permits MacroTypeArgument, MacroConstArgument,
             MacroIdentifierArgument, MacroSyntaxExprArgument, MacroSyntaxStmtArgument,
@@ -407,7 +421,8 @@ public final class Ast {
         }
     }
 
-    public record MacroSyntaxExprArgument(Expr expression) implements MacroArgument {
+    public record MacroSyntaxExprArgument(Expr expression, SourceTextSpan sourceSpan) implements MacroArgument {
+        public MacroSyntaxExprArgument(Expr expression) { this(expression, null); }
         public MacroSyntaxExprArgument { java.util.Objects.requireNonNull(expression, "macro Syntax<Expr> argument"); }
     }
 
@@ -1768,7 +1783,11 @@ public final class Ast {
     public record MacroInvocationExpr(
             String name,
             List<MacroArgument> arguments,
-            SourceSite site) implements Expr {
+            SourceSite site, SourceTextSpan sourceSpan) implements Expr {
+        public MacroInvocationExpr(String name, List<MacroArgument> arguments, SourceSite site) {
+            this(name, arguments, site, null);
+        }
+
         public MacroInvocationExpr {
             if (name == null || name.isBlank()) throw new IllegalArgumentException("macro invocation name cannot be blank");
             arguments = List.copyOf(arguments);
