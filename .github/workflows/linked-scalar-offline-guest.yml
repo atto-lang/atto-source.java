@@ -41,28 +41,8 @@ jobs:
           clang --version
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarMirTest,LinkedScalarRuntimeInputTest,LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
           grep -F 'Tests run: 29, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
-          grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=gcc accepted=[0-9]+ rejected=[0-9]+ total=5824
-      - name: Verify unchanged source
-        if: always()
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          git diff --exit-code HEAD --
-          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
- "$RUNNER_TEMP/guest.log"
-          grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=clang accepted=[0-9]+ rejected=[0-9]+ total=5824
-      - name: Verify unchanged source
-        if: always()
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          git diff --exit-code HEAD --
-          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
- "$RUNNER_TEMP/guest.log"
+          grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=gcc accepted=[0-9]+ rejected=[0-9]+ total=5824$' "$RUNNER_TEMP/guest.log"
+          grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=clang accepted=[0-9]+ rejected=[0-9]+ total=5824$' "$RUNNER_TEMP/guest.log"
       - name: Verify unchanged source
         if: always()
         env:
