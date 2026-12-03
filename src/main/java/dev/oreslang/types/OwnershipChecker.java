@@ -5324,6 +5324,25 @@ public final class OwnershipChecker {
                     throw error(E_UNSUPPORTED, "projected borrow index requires a known owned element type");
                 return new BorrowPlace(receiver.owner(), element);
             }
+            // Formatting may conservatively lease the entire known owner of
+            // a finite homogeneous scalar collection. This does not admit
+            // explicit projected borrows, repeated shapes or heterogeneous
+            // dynamic projections, and never relaxes the whole-owner loan.
+            if (wholeOwnerForUnlinked
+                    && (type.name().equals("FixedArray") || type.name().equals("FixedList"))
+                    && findClass(type.name()) == null && !hasLocalTypeAliasNamed(type.name())
+                    && !type.inferArguments() && type.arguments().size() == 1
+                    && type.arguments().getFirst().isSequenceShape()) {
+                List<Ast.TypeRef> slots = type.arguments().getFirst().arguments();
+                if (!slots.isEmpty()) {
+                    Ast.TypeRef element = slots.getFirst();
+                    if (isPrimitiveCopyType(element) && isCopyType(element)
+                            && !element.inferArguments()
+                            && slots.stream().allMatch(element::equals)) {
+                        return new BorrowPlace(receiver.owner(), element);
+                    }
+                }
+            }
             if (!((type.name().equals("Array") || type.name().equals("List"))
                     && type.arguments().size() == 1)) {
                 throw error(E_UNSUPPORTED, "projected borrow index requires a statically typed Array/List");
