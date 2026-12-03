@@ -288,12 +288,13 @@ final class ProjectManifestImportTest {
                   return value;
                 }
 
-                define module exported
-                pub define class GenericTools as
-                  pub static fnc identity<T>(T value): T {
-                    return value;
-                  }
-                end
+                define module exported as
+                  pub define class GenericTools as
+                    pub static fnc identity<T>(T value): T {
+                      return value;
+                    }
+                    pub static fnc marker(): int { return 42; }
+                  end
                 end
                 """);
 
@@ -333,18 +334,44 @@ final class ProjectManifestImportTest {
                 }
                 """);
 
-        PolyglotException classFailure = assertThrows(
-                PolyglotException.class,
-                () -> LinkedProgramRunner.run(
-                        classMain,
-                        IsolatePolicy.developer(),
-                        ExecutionProfile.serverJit(),
-                        Set.of(),
-                        Map.of(),
-                        new ByteArrayOutputStream(),
-                        new ByteArrayOutputStream()));
-        assertTrue(classFailure.getMessage().contains("generic static fnc"));
-        assertTrue(classFailure.getMessage().contains("polymorphic function values are not supported yet"));
+        // A file-root wildcard is not a flattening import of nested module
+        // classes. Keep that boundary distinct from callable reification.
+        var missingClass = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(classMain));
+        assertTrue(missingClass.detail().contains("unknown structural member 'GenericTools'"),
+                missingClass::getMessage);
+
+        Path visibleClassMain = app.resolve("visible-class-main.ores");
+        Files.writeString(visibleClassMain, """
+                import module exported as external from "./child.ores";
+                pub routine main(): void {
+                  stdio.stdout.write(external.GenericTools.marker());
+                  return;
+                }
+                """);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LinkedProgramRunner.run(visibleClassMain, IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(), Set.of(), Map.of(), out, new ByteArrayOutputStream());
+        assertEquals("42", out.toString(StandardCharsets.UTF_8),
+                "resolve the same class before testing generic extraction");
+
+        Files.writeString(classMain, """
+                import module exported as external from "./child.ores";
+                pub routine main(): void {
+                  val callback = external.GenericTools.identity;
+                  return;
+                }
+                """);
+        var classFailure = assertThrows(
+                dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(classMain));
+        assertTrue(classFailure.detail().contains("generic static function"),
+                classFailure::getMessage);
+        assertTrue(classFailure.detail().contains("GenericTools.identity"),
+                classFailure::getMessage);
+        assertTrue(classFailure.detail().contains("polymorphic function values are not supported yet"),
+                classFailure::getMessage);
     }
 
     @Test
