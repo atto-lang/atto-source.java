@@ -30,16 +30,16 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true test
-          python3 - <<'PY'
-          import pathlib, xml.etree.ElementTree as ET
-          expected = {"PinnedNamespaceInventoryTest": 14, "NamespaceReceiverOwnershipTest": 22, "ActorReceiverBinderTest": 29, "ActorContractKindTest": 9, "ActorContractSignatureWitnessTest": 11}
-          for suite, count in expected.items():
-              root = ET.parse(pathlib.Path("target/surefire-reports") / ("TEST-dev.oreslang." + suite + ".xml")).getroot()
-              assert int(root.attrib["tests"]) == count == len(root.findall("testcase")), suite
-              assert all(int(root.attrib[k]) == 0 for k in ("errors", "failures", "skipped")), suite
-              print(suite, count, "PASS")
-          PY
+          rm -rf target/surefire-reports
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest,ForwardTypeDeclarationHardeningTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:11 ActorContractSignatureWitnessTest:11 ForwardTypeDeclarationHardeningTest:17; do
+            cls="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$cls.xml"
+            test -s "$report"
+            grep -E '^<testsuite ' "$report" | grep -F " tests=\"$count\"" | grep -F ' skipped="0"' | grep -F ' errors="0"' | grep -F ' failures="0"'
+            test "$(grep -c '<testcase ' "$report")" = "$count"
+          done
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
