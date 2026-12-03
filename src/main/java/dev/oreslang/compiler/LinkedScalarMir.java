@@ -2,6 +2,7 @@ package dev.oreslang.compiler;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,7 +32,13 @@ final class LinkedScalarMir {
         if (v instanceof Temporary t && t.index>=0 && t.index<limit) return;
         throw deny("undefined value");
     }
-    static void verify(Map<Integer,Body> bodies,int entry,int arity) {
+    // Logical work units: one per invocation plus one per executed MIR
+    // instruction, including each call instruction. Not elapsed time or bytes.
+    static final long MAX_WORK = 65_536;
+    static final int MAX_DEPTH = 16;
+    record Cost(long work, int depth) {}
+
+    static Cost verify(Map<Integer,Body> bodies,int entry,int arity) {
         if(bodies.isEmpty() || bodies.size()>64 || !bodies.containsKey(entry)
                 || bodies.get(entry).arity!=arity) throw deny("entry inventory");
         for(int id=0;id<bodies.size();id++) {
@@ -53,6 +60,32 @@ final class LinkedScalarMir {
         }
         Set<Integer> active=new HashSet<>(),done=new HashSet<>();
         for(int id:bodies.keySet()) visit(id,bodies,active,done);
+        // Every emitted body can be invoked; reject an excessive unreachable
+        // body too. Count each call site, not only unique graph edges.
+        var costs = new HashMap<Integer,Cost>();
+        for(int id=0;id<bodies.size();id++) cost(id,bodies,costs);
+        return costs.get(entry);
+    }
+
+    private static Cost cost(int id,Map<Integer,Body> bodies,Map<Integer,Cost> memo) {
+        Cost known=memo.get(id);
+        if(known!=null)return known;
+        Body body=bodies.get(id);
+        long work=1L+body.instructions.size();
+        int depth=1;
+        for(Instruction ins:body.instructions) {
+            if(ins instanceof Call call) {
+                Cost callee=cost(call.target,bodies,memo);
+                // Check before addition. All memoized costs are within bounds.
+                if(callee.work>MAX_WORK-work)throw deny("execution work budget");
+                work+=callee.work;
+                depth=Math.max(depth,1+callee.depth);
+                if(depth>MAX_DEPTH)throw deny("call depth budget");
+            }
+        }
+        Cost result=new Cost(work,depth);
+        memo.put(id,result);
+        return result;
     }
     private static void visit(int id,Map<Integer,Body> bodies,Set<Integer> active,Set<Integer> done) {
         if(done.contains(id))return;
