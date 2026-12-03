@@ -1,0 +1,40 @@
+name: Scalar block edge prefix induction
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarBlockEdgePrefix.smt2'
+      - 'src/main/java/dev/oreslang/compiler/ScalarBlockMir.java'
+      - 'src/main/java/dev/oreslang/compiler/ScalarBlockC.java'
+      - '.github/workflows/scalar-block-edge-prefix.yml'
+  push:
+    branches: ['formal/2717-block-edge-prefix-20261203']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact prefix-induction obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ScalarBlockEdgePrefix.smt2)" = 44c75bc9ba37fd6406935c0ab61084a74589d140
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/ScalarBlockMir.java)" = ebae81d31fc35d86206b3df8a98a766d279ebf6b
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/ScalarBlockC.java)" = ff6f998df0810f6cc6612ed646cf587d632a942f
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 formal/ScalarBlockEdgePrefix.smt2 | tee "$RUNNER_TEMP/prefix.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected.log"
+          diff -u "$RUNNER_TEMP/expected.log" "$RUNNER_TEMP/prefix.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
