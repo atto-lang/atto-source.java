@@ -69,4 +69,14 @@ final class ActorContractSignatureWitnessTest {
         assertEquals(1,ActorContractSignatureWitness.verify("pkg",units).actors().size());
         assertThrows(IllegalArgumentException.class,()->ActorReceiverBinder.bindSourceSet("pkg",units));
     }
+
+    @Test void scalarParameterMutabilityMustMatchExactly() {
+        reject(CONTRACT.replace("int x","int mut x"),METHOD,"signature mismatch");
+        var mutable = sources(ACTOR,CONTRACT.replace("int x","int mut x"),
+                METHOD.replace("int y","int mut y"));
+        assertEquals(1,ActorContractSignatureWitness.verify("pkg",mutable).actors().size());
+    }
+    @Test void consumingScalarParameterStillRequiresOwnershipProof() {
+        reject(CONTRACT.replace("int x","take! int x"),METHOD,"unsupported scalar parameter");
+    }
 }
