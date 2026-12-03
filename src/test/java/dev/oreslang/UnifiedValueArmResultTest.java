@@ -72,6 +72,25 @@ final class UnifiedValueArmResultTest {
     }
 
     @Test
+    void namedWildcardRetainsSubjectAndResultAnnotation() {
+        var parsed = Parser.parse("""
+                fnc f(string x): string {
+                    return match x over
+                        on "foo" (: string) -> "bar",
+                        on _ as y (=> string) -> y
+                    end;
+                }
+                """);
+        var fn = (Ast.FunctionDecl) parsed.modules().getFirst().declarations().getFirst();
+        var match = assertInstanceOf(Ast.MatchExpr.class,
+                ((Ast.ReturnStmt) fn.body().getFirst()).value());
+        var binding = assertInstanceOf(Ast.BindingPattern.class, match.arms().getLast().pattern());
+        assertEquals("y", binding.name());
+        assertEquals("string", match.arms().getLast().resultType().name());
+        assertDoesNotThrow(() -> TypeChecker.check(parsed));
+    }
+
+    @Test
     void invalidResultContractsFailAtTypeBoundaryNotParser() {
         for (String arm : new String[]{
                 "on _ (: int) -> true",
