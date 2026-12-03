@@ -297,6 +297,7 @@ public final class OresEvalRootNode extends RootNode {
                 java.util.Collections.synchronizedMap(new IdentityHashMap<>());
         /** Immutable, AST-identity-indexed proof snapshot; no global lock in guest call hot paths. */
         private final Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans;
+        private final Map<Ast.TrapExpr, dev.oreslang.ast.CheckedTrapPlansV2.Mode> checkedTrapPlans;
 
         private int checkedOptionDepth(Ast.CallExpr call) {
             synchronized (optionDepthCache) {
@@ -419,6 +420,7 @@ public final class OresEvalRootNode extends RootNode {
             indexDeclarations();
             indexCallableSlots();
             this.checkedDispatchPlans = verifyCheckedDispatchPlans();
+            this.checkedTrapPlans = dev.oreslang.ast.CheckedTrapPlansV2.forProgram(program);
         }
 
         /**
@@ -426,6 +428,33 @@ public final class OresEvalRootNode extends RootNode {
          * publication. Foreign/imported declarations and mismatched slots
          * receive no fast-path authority, preserving virtual fallback.
          */
+        private dev.oreslang.ast.CheckedTrapPlansV2.Mode requireTrapPlan(Ast.TrapExpr expression) {
+            var mode = checkedTrapPlans.get(expression);
+            if (mode == null)
+                throw new IllegalStateException("missing exact checked trap plan");
+            return mode;
+        }
+
+        private Object trapCheckedSuccess(Ast.TrapExpr expression, Object value) {
+            var mode = requireTrapPlan(expression);
+            if (mode == dev.oreslang.ast.CheckedTrapPlansV2.Mode.LEGACY
+                    || mode == dev.oreslang.ast.CheckedTrapPlansV2.Mode.PRESERVE_INT_OPTION) return trapOk(value);
+            Object payload = value;
+            if (mode == dev.oreslang.ast.CheckedTrapPlansV2.Mode.RESULT_OPTION_INT) {
+                if (!(value instanceof ResultValue result))
+                    throw new IllegalStateException("checked trap expected Result");
+                if (!result.ok()) return result;
+                payload = result.value();
+            }
+            if (!(payload instanceof OptionValue option))
+                throw new IllegalStateException("checked trap expected Option");
+            if (!option.present())
+                return new ResultValue(false, dev.oreslang.runtime.GuestErrorValue.noneError());
+            if (!(option.value() instanceof Long))
+                throw new IllegalStateException("checked trap expected int payload");
+            return new ResultValue(true, option.value());
+        }
+
         private Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> verifyCheckedDispatchPlans() {
             Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> source =
                     CheckedDispatchPlansV1.forProgram(program);
@@ -5323,10 +5352,18 @@ public final class OresEvalRootNode extends RootNode {
                 }
 
                 if (expr instanceof Ast.TrapExpr trapped) {
+                    requireTrapPlan(trapped);
                     evalSuspendableExpr(task, trapped.expression(), env,
                             (t, value, failure) -> {
                                 if (failure == null) {
-                                    continuation.accept(t, trapOk(value), null);
+                                    Object normalized;
+                                    try {
+                                        normalized = trapCheckedSuccess(trapped, value);
+                                    } catch (RuntimeException | Error invalid) {
+                                        continuation.accept(t, null, invalid);
+                                        return;
+                                    }
+                                    continuation.accept(t, normalized, null);
                                 } else if (failure instanceof RuntimeException ordinary
                                         && isTrappableFailure(ordinary)) {
                                     continuation.accept(t, trapErr(ordinary), null);
@@ -10244,10 +10281,12 @@ public final class OresEvalRootNode extends RootNode {
                         : eval(conditional.whenFalse(), env);
             }
             if (expr instanceof Ast.TrapExpr trapped) {
+                requireTrapPlan(trapped);
+                Object completed;
                 try {
                     activeCatchers.get()[0]++;
                     try {
-                        return trapOk(eval(trapped.expression(), env));
+                        completed = eval(trapped.expression(), env);
                     } finally {
                         activeCatchers.get()[0]--;
                     }
@@ -10255,6 +10294,8 @@ public final class OresEvalRootNode extends RootNode {
                     if (!isTrappableFailure(failure)) throw failure;
                     return trapErr(failure);
                 }
+                // Normalization runs after operand cleanup and outside the ordinary catch boundary.
+                return trapCheckedSuccess(trapped, completed);
             }
             if (expr instanceof Ast.UnaryExpr unary) {
                 Object value = eval(unary.operand(), env);
