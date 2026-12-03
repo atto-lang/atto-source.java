@@ -4648,6 +4648,33 @@ public final class TypeChecker {
                         "type_of<T>() requires compiler-backed guest AOT lowering; "
                         + "static descriptor query admission is not guest execution");
             }
+            // A bounded nonescaping status query: keep normal trap admission
+            // and mint a separate identity-indexed call plan. No expected-type
+            // selection, generic or mutable binding, or actor/suspension lane.
+            if (currentFunction != null && !currentMaySuspend && !currentGenerator
+                    && currentActorKind == Ast.ActorKind.NONE && generics.isEmpty()
+                    && call.origin() == Ast.CallOrigin.DIRECT && !call.typeArgumentsPresent()
+                    && call.typeArguments().isEmpty() && call.arguments().isEmpty()
+                    && call.callee() instanceof Ast.MemberExpr status
+                    && (status.member().equals("is_ok") || status.member().equals("is_err"))
+                    && status.receiver() instanceof Ast.TrapExpr trap
+                    && trap.expression() instanceof Ast.NameExpr name) {
+                Env.Binding binding = env.lookup(name.name());
+                if (binding != null && binding.kind() != Ast.BindingKind.LET
+                        && binding.type().equals(new Named("Option", List.of(Primitive.INT)))) {
+                    Type checked = typeOf(trap, env, generics, self);
+                    if (checked.equals(new Named("Result", List.of(Primitive.INT, TRAP_ERROR)))
+                            && checkedTrapPlans.get(trap) == CheckedTrapPlansV2.Shape.NORMALIZE_OPTION) {
+                        var shape = status.member().equals("is_ok")
+                                ? CheckedTrapPlansV2.Shape.OPTION_STATUS_OK
+                                : CheckedTrapPlansV2.Shape.OPTION_STATUS_ERR;
+                        var previous = checkedTrapPlans.putIfAbsent(call, shape);
+                        if (previous != null && previous != shape)
+                            throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: conflicting status plan");
+                        return Primitive.BOOL;
+                    }
+                }
+            }
             // Native .atto collection functions back these direct member calls.
             // Never fabricate an Unknown-valued polymorphic method signature.
             if (call.callee() instanceof Ast.MemberExpr collectionMethod
