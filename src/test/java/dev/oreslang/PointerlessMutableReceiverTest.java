@@ -87,7 +87,8 @@ final class PointerlessMutableReceiverTest {
                           return counter.bump();
                         }
                         """)));
-        assertTrue(error.getMessage().contains("immutable"), error.getMessage());
+        assertTrue(error.getMessage().contains("E_MUTABILITY")
+                && error.getMessage().contains("read-only binding"), error.getMessage());
         assertFalse(error.getMessage().contains("&mut"), error.getMessage());
     }
 
