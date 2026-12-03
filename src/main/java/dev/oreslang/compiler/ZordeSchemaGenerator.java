@@ -62,6 +62,11 @@ public final class ZordeSchemaGenerator {
             return projection;
         }
 
+        /** Analysis only: does not manufacture a checked scalar. */
+        public boolean acceptsStringPolicyLiteral(String qualifiedName, Object raw) {
+            return stringPolicy(qualifiedName).accepts(raw);
+        }
+
         /** This type projection must eventually be installed into TypeChecker. */
         public InferredScalarType inferType(String qualifiedName) {
             InferredScalarType result = inferredTypes.get(qualifiedName);
@@ -212,7 +217,9 @@ public final class ZordeSchemaGenerator {
      * variables, arbitrary function calls, reflection or runtime evaluation.
      * This is analysis-only; the ordinary TypeChecker still fails closed.
      */
-    private static StaticZordeSchema evaluateStaticExpression(Ast.Expr expr) {
+    private static StaticZordeSchema evaluateStaticExpression(Ast.Expr expr, int depth) {
+        if (depth >= 256)
+            throw new IllegalArgumentException("static schema builder depth limit");
         if (!(expr instanceof Ast.CallExpr call)
                 || call.typeArgumentsPresent()
                 || !(call.callee() instanceof Ast.MemberExpr member)) {
@@ -228,6 +235,18 @@ public final class ZordeSchemaGenerator {
                 case "string" -> StaticZordeSchema.string();
                 default -> throw new IllegalArgumentException(
                         "unsupported Zorde schema constructor " + member.member());
+            };
+        }
+        if (Set.of("asciiLetters", "asciiUppercase", "asciiLowercase", "anyCharacters").contains(member.member())) {
+            if (!call.arguments().isEmpty())
+                throw new IllegalArgumentException("character-policy builder takes no arguments");
+            var base = evaluateStaticExpression(member.receiver(), depth + 1);
+            return switch (member.member()) {
+                case "asciiLetters" -> base.asciiLetters();
+                case "asciiUppercase" -> base.asciiUppercase();
+                case "asciiLowercase" -> base.asciiLowercase();
+                case "anyCharacters" -> base.anyCharacters();
+                default -> throw new IllegalArgumentException("unsupported character policy");
             };
         }
         if (call.arguments().size() != 1)
@@ -246,7 +265,7 @@ public final class ZordeSchemaGenerator {
             throw new IllegalArgumentException(
                     "Zorde inferred bounds must be compile-time signed int64 literals");
         }
-        StaticZordeSchema base = evaluateStaticExpression(member.receiver());
+        StaticZordeSchema base = evaluateStaticExpression(member.receiver(), depth + 1);
         return switch (member.member()) {
             case "min" -> base.min(number);
             case "max" -> base.max(number);
@@ -288,7 +307,7 @@ public final class ZordeSchemaGenerator {
             throw new IllegalArgumentException(
                     "Zorde.infer only accepts immutable const schema definitions");
         }
-        return evaluateStaticExpression(field.initializer());
+        return evaluateStaticExpression(field.initializer(), 0);
     }
 
     /**
@@ -392,6 +411,12 @@ public final class ZordeSchemaGenerator {
                 StaticZordeSchema staticSchema = inferredFromSource
                         ? schemaOfSourceAlias(alias, schemaBindings)
                         : StaticZordeSchema.fromRefinement(alias.target(), alias.refinement());
+                if (staticSchema.hasCharacterPolicy()) {
+                    if (!allowStringPolicies || nominal)
+                        throw new IllegalArgumentException("character policy requires explicit structural projection plan");
+                    stringPolicies.put(qualifiedName, staticSchema.stringProjection());
+                    continue;
+                }
                 insertSchema(collected, inferred, qualifiedName, staticSchema, nominal);
             }
         }
