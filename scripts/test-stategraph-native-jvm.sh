@@ -67,35 +67,41 @@ git ls-files --error-unmatch -- "$superstep" >/dev/null
   { echo 'SG_JAVA_SHARED_SUPERSTEP_SOURCE_DRIFT' >&2; exit 1; }
 [[ "$(git rev-parse "HEAD:$superstep")" = "$expected_superstep_blob" ]] ||
   { echo 'SG_JAVA_SHARED_SUPERSTEP_HEAD_DRIFT' >&2; exit 1; }
-timeout --kill-after=3s 80s python3 contracts/v1/java_probe.py "$superstep" ||
-  { echo 'SG_JAVA_SHARED_SUPERSTEP_CHECK_NOT_ACCEPTED' >&2; exit 1; }
-guest_out="$(mktemp)"
-guest_err="$(mktemp)"
-set +e
-timeout --kill-after=3s 80s python3 contracts/v1/java_probe.py "$superstep" --execute > "$guest_out" 2> "$guest_err"
-superstep_status=$?
-set -e
-# The immutable cross-backend fixture uses deprecated conditional "do".
-# Accept only the exact observed source diagnostics for its pinned bytes.
-# No blanket stderr suppression: unexpected, extra, reordered or duplicate
-# diagnostics fail; stdout and guest exit status remain mandatory.
-expected_warnings="$(mktemp)"
-for pos in 20:18 23:31 38:19 39:20 40:27 41:27 42:28 45:20 47:35 48:22; do
-  printf "%s/%s:%s: warning: conditional 'do' is deprecated; use 'then'\n" \
-    "$(pwd -P)" "$superstep" "$pos"
-done > "$expected_warnings"
-if [[ "$superstep_status" -ne 42 || -s "$guest_out" ]] ||
-   { [[ -s "$guest_err" ]] && ! cmp -s "$expected_warnings" "$guest_err"; }; then
-  cat "$guest_err" >&2
-  rm -f "$guest_out" "$guest_err" "$expected_warnings"
-  echo "SG_JAVA_SHARED_SUPERSTEP_GUEST_NOT_ACCEPTED status=$superstep_status" >&2
-  exit 1
-fi
-if [[ -s "$guest_err" ]]; then
-  cat "$guest_err" >&2
-  echo 'SG_JAVA_SHARED_SUPERSTEP_PINNED_LEGACY_WARNINGS' >&2
-fi
-rm -f "$guest_out" "$guest_err" "$expected_warnings"
+# Check and execute independently: neither phase may hide unexpected output.
+# Only the exact known warning transcript for this immutable fixture is allowed.
+(
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  for pos in 20:18 23:31 38:19 39:20 40:27 41:27 42:28 45:20 47:35 48:22; do
+    printf "%s/%s:%s: warning: conditional 'do' is deprecated; use 'then'\n" \
+      "$(pwd -P)" "$superstep" "$pos"
+  done > "$work/expected"
+
+  run_superstep_phase() {
+    local phase="$1" expected_status="$2" actual_status
+    shift 2
+    if timeout --kill-after=3s 80s python3 contracts/v1/java_probe.py "$superstep" "$@" \
+        > "$work/stdout" 2> "$work/stderr"; then
+      actual_status=0
+    else
+      actual_status=$?
+    fi
+    if [[ "$actual_status" -ne "$expected_status" || -s "$work/stdout" ]] ||
+       { [[ -s "$work/stderr" ]] && ! cmp -s "$work/expected" "$work/stderr"; }; then
+      cat "$work/stdout" "$work/stderr" >&2
+      printf 'SG_JAVA_SHARED_SUPERSTEP_NOT_ACCEPTED phase=%s status=%s\n' \
+        "$phase" "$actual_status" >&2
+      return 1
+    fi
+    if [[ -s "$work/stderr" ]]; then
+      cat "$work/stderr" >&2
+      printf 'SG_JAVA_SHARED_SUPERSTEP_PINNED_LEGACY_WARNINGS phase=%s\n' "$phase" >&2
+    fi
+  }
+
+  run_superstep_phase check 0
+  run_superstep_phase execute 42 --execute
+)
 printf 'SG_JAVA_SHARED_SUPERSTEP_NATIVE_PASS blob=%s guest_exit=42\n' "$expected_superstep_blob"
 
 
