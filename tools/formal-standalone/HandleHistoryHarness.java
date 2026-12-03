@@ -17,7 +17,8 @@ final class HandleHistoryHarness {
     }
     // Independent oracle stores issuance count and active words, not allocator table entries.
     private static void history(int[] ops,boolean exhaust) {
-        try(var heap=new ActorSlabHeap(16384,16384,4096,2,2)){
+        var heap=new ActorSlabHeap(16384,16384,4096,2,2);
+        try{
             check(heap.handleSlotBits()==2 && heap.handleMaxGeneration()==3,"profile");
             var queue=new ArrayDeque<Integer>();queue.add(1);queue.add(2);
             var active=new ArrayList<Integer>();
@@ -70,7 +71,7 @@ final class HandleHistoryHarness {
                 check(heap.liveObjects()==(retired?0:active.size()),"live object accounting");
             }
             if(exhaust)check(heap.quarantinedHandles()==2&&heap.liveObjects()==0,"permanent quarantine");
-        }
+        } finally { heap.close(); }
     }
     public static void main(String[] args){
         for(int n=0;n<7776;n++){
