@@ -2965,7 +2965,8 @@ public final class ActorRuntime implements AutoCloseable {
                         envelope.close();
                     }
                 } finally {
-                    if (isDone()) actorOutputStreams.remove(this);
+                    // Logical shutdown is not physical drain: teardown still owns buffered envelopes.
+                    if (physicallyDrained()) actorOutputStreams.remove(this);
                 }
             }
         }

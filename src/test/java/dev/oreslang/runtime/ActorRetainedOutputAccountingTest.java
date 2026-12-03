@@ -64,4 +64,63 @@ final class ActorRetainedOutputAccountingTest {
             assertEquals(0L, runtime.actorMemoryBytes());
         }
     }
+
+    @Test
+    void sealedPollKeepsUnreadEnvelopesRegisteredUntilPhysicalTeardown() throws Exception {
+        var runtime = new ActorRuntime();
+        try {
+            var ref = retired(runtime, "sealed-", 2);
+            var stream = ref.outputs();
+            long charge = runtime.actorMemoryBytes();
+            assertTrue(charge > 0L);
+            var registryField = ActorRuntime.class.getDeclaredField("actorOutputStreams");
+            registryField.setAccessible(true);
+            var registry = (java.util.Set<?>) registryField.get(runtime);
+            var drained = stream.getClass().getDeclaredMethod("physicallyDrained");
+            drained.setAccessible(true);
+
+            runtime.sealShutdownAdmission();
+            assertTrue(stream.isDone());
+            assertTrue(stream.tryNext().isEmpty(), "shutdown seals logical observation");
+            assertTrue(stream.next().get(5, TimeUnit.SECONDS).done());
+            assertFalse((boolean) drained.invoke(stream), "unread envelopes still exist");
+            assertTrue(registry.contains(stream), "sealed poll must retain physical teardown ownership");
+            assertEquals(charge, runtime.actorMemoryBytes());
+
+            runtime.close();
+            assertTrue((boolean) drained.invoke(stream), "teardown must physically drain the channel");
+            assertFalse(registry.contains(stream));
+            assertEquals(0L, runtime.actorMemoryBytes());
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void cancelledPendingReadDoesNotConsumeLaterOutputCharge() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
+                turn.runtime().emitCurrentActorOutput("after-cancel");
+                turn.runtime().endCurrentActor();
+            });
+            ref.ready().get(10, TimeUnit.SECONDS);
+            var pending = ref.outputs().next();
+            assertTrue(pending.cancel(false));
+            assertTrue(pending.isCancelled());
+            ref.send("emit");
+            ref.done().get(10, TimeUnit.SECONDS);
+            assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+            assertTrue(ref.failure().isEmpty());
+            long retained = runtime.actorMemoryBytes();
+            assertTrue(retained > 0L, "cancelled reader must not refund an unread output");
+            assertTrue(pending.isCancelled());
+            var item = ref.outputs().tryNext().orElseThrow();
+            assertEquals(ref.id(), item.actorId());
+            assertEquals(0L, item.sequence());
+            assertEquals("after-cancel", item.value());
+            assertEquals(0L, runtime.actorMemoryBytes());
+            assertTrue(ref.outputs().tryNext().isEmpty());
+            assertEquals(0L, runtime.actorMemoryBytes());
+        }
+    }
 }
