@@ -4767,6 +4767,13 @@ public final class TypeChecker {
             if (inner instanceof Borrow)
                 throw new IllegalArgumentException(
                         "trap cannot wrap a borrowed value without a proven Result loan lifetime");
+            // The current evaluator preserves optional success. Until a
+            // checked static normalization plan reaches every evaluator and
+            // AOT path, do not emit that old behavior for a v2 default trap.
+            if (!trapped.preserveOptionalSuccess() && trapHasOptionalSuccess(inner)) {
+                throw new IllegalArgumentException(
+                        "E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED: use trap!? for explicit preservation; checked default normalization is not lowered");
+            }
             return trapResultType(inner);
         }
         if (expr instanceof Ast.UnaryExpr unary) {
@@ -14369,6 +14376,14 @@ public final class TypeChecker {
     }
 
     private static final Named TRAP_ERROR = new Named("Error", List.of());
+
+    private boolean trapHasOptionalSuccess(Type inner) {
+        Type success = inner;
+        if (inner instanceof Named result && result.name().equals("Result")
+                && result.arguments().size() == 2) success = result.arguments().getFirst();
+        return success instanceof Named option && option.name().equals("Option")
+                && option.arguments().size() == 1;
+    }
 
     private Type trapResultType(Type inner) {
         if (inner instanceof Named named && named.name().equals("Result")

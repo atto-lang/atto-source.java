@@ -4462,6 +4462,8 @@ public final class Parser {
                 nonLexicalSeen = true;
                 nonLexical = true;
             } else if (match(TRAP)) {
+                if ("trap!?".equals(previous().lexeme()))
+                    throw error(previous(), "trap!? is a caller-side expression, not a declaration modifier");
                 if (trapSeen) throw error(previous(), "duplicate 'trap' modifier");
                 trapSeen = true;
                 trapped = true;
@@ -9868,7 +9870,10 @@ public final class Parser {
             return new Ast.TaskExpr(domain, parseBlock(), false);
         }
 
-        if (match(TRAP)) return new Ast.TrapExpr(parseUnary());
+        if (match(TRAP)) {
+            boolean preserve = "trap!?".equals(previous().lexeme());
+            return new Ast.TrapExpr(parseUnary(), preserve);
+        }
         if (match(RT)) return parseRuntimeExpression();
 
         if (match(NB)) {
