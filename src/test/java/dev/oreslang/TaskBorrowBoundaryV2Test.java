@@ -87,18 +87,52 @@ final class TaskBorrowBoundaryV2Test {
     }
 
     @Test
-    void legacyMutableBorrowOrderingIsRejected() {
-        var failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> Parser.parse("""
-                        pub fnc main(): void {
-                          let Box owner = new Box();
-                          val loan = rt borrow mut owner;
-                          return;
-                        }
-                        """));
-        assertTrue(failure.getMessage().contains("rt mut borrow"),
-                failure::getMessage);
+    void mutableBorrowMigrationAliasesLowerToCanonicalExclusiveLoan() {
+        // The parser intentionally accepts both historical orders. Neither
+        // may downgrade the exclusive loan or bypass the ownership checker.
+        for (String spelling : java.util.List.of("borrow! mut", "rt mut borrow", "rt borrow mut")) {
+            var program = Parser.parse("""
+                    pub fnc main(): void {
+                      let Box owner = new Box();
+                      val loan = %s owner;
+                      return;
+                    }
+                    """.formatted(spelling));
+            var fn = assertInstanceOf(dev.oreslang.ast.Ast.FunctionDecl.class,
+                    program.modules().getFirst().declarations().getFirst());
+            var binding = assertInstanceOf(dev.oreslang.ast.Ast.BindingStmt.class,
+                    fn.body().get(1));
+            assertEquals(new dev.oreslang.ast.Ast.UnaryExpr("&mut",
+                            new dev.oreslang.ast.Ast.NameExpr("owner")),
+                    binding.initializer(), spelling);
+
+            rejectsWith("""
+                    pub async fnc main(): void {
+                      let Box owner = new Box();
+                      val loan = %s owner;
+                      let Future<int> child = cpu task { return loan.value; };
+                      await child;
+                      return;
+                    }
+                    """.formatted(spelling), "borrow", "mutable");
+        }
+    }
+
+    @Test
+    void duplicateMutableBorrowQualifiersAreRejected() {
+        for (String spelling : java.util.List.of(
+                "borrow! mut mut", "rt mut borrow mut", "rt borrow mut mut")) {
+            var failure = assertThrows(IllegalArgumentException.class,
+                    () -> Parser.parse("""
+                            pub fnc main(): void {
+                              let Box owner = new Box();
+                              val loan = %s owner;
+                              return;
+                            }
+                            """.formatted(spelling)));
+            assertTrue(failure.getMessage().contains("duplicate mutable borrow qualifier"),
+                    failure::getMessage);
+        }
     }
 
     @Test
