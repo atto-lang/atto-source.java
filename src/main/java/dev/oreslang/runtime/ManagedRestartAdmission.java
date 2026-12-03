@@ -26,6 +26,11 @@ final class ManagedRestartAdmission<T> {
             throw new IllegalStateException("restart is not proven deferred");
     }
 
+    synchronized void requireAdmittedUnrecorded() {
+        if (!admitted || replacement != null)
+            throw new IllegalStateException("restart has no unrecorded execution admission");
+    }
+
     synchronized void record(T value) {
         Objects.requireNonNull(value, "replacement");
         if (!admitted || replacement != null)
