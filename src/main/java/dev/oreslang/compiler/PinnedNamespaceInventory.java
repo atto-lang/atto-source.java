@@ -106,4 +106,77 @@ public final class PinnedNamespaceInventory {
         if(chosen.isEmpty())throw deny("namespace not present in pinned package");
         return new Prepared(new Selection(alias,ns,selector.namespace(),chosen),new Memo(providerManifest,next),parsed,reused);
     }
+
+    /**
+     * Static audit of receiver ownership in the complete pin-verified provider
+     * snapshot. Reuses the exact manifest and source membership admission,
+     * not caller-supplied ASTs or only the selected namespace's files.
+     * The consumer manifest is a trusted host input, not a signed identity.
+     * No filesystem origin, contract implementation, or runtime authority.
+     */
+    public record ReceiverAudit(String manifestSha256, String sourceInventorySha256,
+            String snapshotIdentity, Map<dev.oreslang.types.ActorReceiverBinder.SourceSlot,
+                    dev.oreslang.types.ActorReceiverBinder.SourceBinding> bindings) {
+        public ReceiverAudit { bindings = Map.copyOf(bindings); }
+    }
+
+    public static ReceiverAudit auditActorReceivers(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot);
+        var bindings = dev.oreslang.types.ActorReceiverBinder.bindSourceSet(snapshot.identity(), snapshot.named());
+        return new ReceiverAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), bindings);
+    }
+
+    /** Pin-verified static signatures only; not body, state or runtime admission. */
+    public record ContractAudit(String manifestSha256, String sourceInventorySha256,
+            String snapshotIdentity, dev.oreslang.types.ActorContractSignatureWitness.Result signatures) { }
+
+    public static ContractAudit auditActorContracts(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot);
+        var signatures = dev.oreslang.types.ActorContractSignatureWitness.verify(snapshot.identity(), snapshot.named());
+        return new ContractAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), signatures);
+    }
+
+    private record ActorAuditSnapshot(String manifestSha, String sourceSha, String identity,
+                                      Map<String,Ast.Program> named) {
+        private ActorAuditSnapshot { named = Map.copyOf(named); }
+    }
+
+    private static ActorAuditSnapshot actorAuditSnapshot(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        Prepared verified = prepare(selector, consumerManifest, providerManifest, sourceSnapshot, null);
+        String manifestSha = digest(bytes(providerManifest, 65536));
+        // Derive receipt from the verified immutable parsed inventory, not a
+        // second read of mutable caller input. Include every listed file.
+        var inventory = new TreeMap<>(verified.memo().entries);
+        var serialized = new StringBuilder();
+        var named = new TreeMap<String,Ast.Program>();
+        for (var e : inventory.entrySet()) {
+            serialized.append(e.getKey()).append('\n')
+                    .append(digest(bytes(e.getValue().source(),65536))).append('\n');
+            Ast.Program program = e.getValue().program();
+            boolean actorConstituent = program.modules().stream()
+                    .flatMap(m -> m.declarations().stream())
+                    .anyMatch(d -> d instanceof Ast.StandaloneActorDecl
+                            || d instanceof Ast.ExternalActorMethodDecl
+                            || d instanceof Ast.ClassDecl c && c.actorKind() != Ast.ActorKind.NONE
+                            || d instanceof Ast.InterfaceDecl i && i.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT);
+            if (program.namespace() == null || program.namespace().isBlank()) {
+                if (actorConstituent) throw deny("actor receiver audit requires explicit namespace: " + e.getKey());
+                continue;
+            }
+            if (program.namespace().startsWith(Parser.DERIVED_NAMESPACE_PREFIX))
+                throw deny("derived namespace is not admitted by pinned receiver audit: " + e.getKey());
+            // This narrow static profile does not resolve imported witnesses.
+            if (!program.imports().isEmpty())
+                throw deny("actor receiver audit does not admit imported constituents: " + e.getKey());
+            named.put(e.getKey(),program);
+        }
+        String sourceSha = digest(bytes(serialized.toString(),128*1024));
+        String identity = "snapshot:" + digest(bytes(
+                digest(bytes(consumerManifest,65536)) + ":" + verified.selection().packageAlias()
+                        + ":" + manifestSha + ":" + sourceSha, 65536));
+        return new ActorAuditSnapshot(manifestSha,sourceSha,identity,named);
+    }
 }

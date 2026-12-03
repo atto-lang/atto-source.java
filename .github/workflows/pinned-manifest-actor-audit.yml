@@ -1,0 +1,46 @@
+name: Pinned manifest actor receiver audit
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/PinnedNamespaceInventoryTest.java'
+      - 'src/test/java/dev/oreslang/ActorContract*Test.java'
+      - '.github/workflows/pinned-manifest-actor-audit.yml'
+      - 'pom.xml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Verify actual pinned inventory and binder tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rm -rf target/surefire-reports
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true test
+          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:9 ActorContractSignatureWitnessTest:11; do
+            suite="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test -s "$report"
+            grep -Fq "tests=\"$count\"" "$report"
+            test "$(grep -c '<testcase ' "$report")" -eq "$count"
+            ! grep -Eq '(failures|errors|skipped)="[1-9]' "$report"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
