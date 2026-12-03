@@ -6,6 +6,7 @@ import dev.oreslang.imports.ImportRules;
 import dev.oreslang.compiler.LinkedFunctionContract;
 import dev.oreslang.ast.CallableSelector;
 import dev.oreslang.ast.CheckedDispatchPlansV1;
+import dev.oreslang.ast.CheckedTrapPlansV2;
 import dev.oreslang.compiler.AotDispatchPlannerV1;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.Types.Function;
@@ -157,6 +158,8 @@ public final class TypeChecker {
     /** Identity-indexed call proofs, published only on successful type checking. */
     private final IdentityHashMap<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans =
             new IdentityHashMap<>();
+
+    private final IdentityHashMap<Ast.TrapExpr, CheckedTrapPlansV2.Shape> checkedTrapPlans = new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -444,6 +447,7 @@ public final class TypeChecker {
         checker.collect(program);
         checker.validate(program);
         CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+        CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
 
@@ -912,6 +916,7 @@ public final class TypeChecker {
         }
         checker.validate(program);
         CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+        CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
 
@@ -4384,7 +4389,30 @@ public final class TypeChecker {
             if (inner instanceof Borrow)
                 throw new IllegalArgumentException(
                         "trap cannot wrap a borrowed value without a proven Result loan lifetime");
-            return trapResultType(inner);
+            // The static shape, not the runtime carrier, determines the trap result.
+            // Restrict new Option admission to closed scalar/nested Option payloads
+            // until generic specialization and Result loan provenance are verified.
+            if (inner == Unknown.INSTANCE || inner instanceof Generic || containsUnknown(inner)) {
+                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: unresolved trap operand type");
+            }
+            CheckedTrapPlansV2.Shape shape = CheckedTrapPlansV2.Shape.WRAP_VALUE;
+            Type result = trapResultType(inner);
+            if (inner instanceof Named named && named.name().equals("Option")
+                    && named.arguments().size() == 1) {
+                Type payload = named.arguments().getFirst();
+                if (!closedTrapOptionPayload(payload)) {
+                    throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: Option payload needs verified lowering and ownership");
+                }
+                shape = CheckedTrapPlansV2.Shape.NORMALIZE_OPTION;
+                result = new Named("Result", List.of(payload, TRAP_ERROR));
+            } else if (inner instanceof Named named && named.name().equals("Result")
+                    && named.arguments().size() == 2) {
+                shape = CheckedTrapPlansV2.Shape.PRESERVE_RESULT;
+            }
+            CheckedTrapPlansV2.Shape previous = checkedTrapPlans.putIfAbsent(trapped, shape);
+            if (previous != null && previous != shape)
+                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: conflicting trap specialization");
+            return result;
         }
         if (expr instanceof Ast.UnaryExpr unary) {
             Type operand = typeOf(unary.operand(), env, generics, self);
@@ -12682,6 +12710,13 @@ public final class TypeChecker {
     }
 
     private static final Named TRAP_ERROR = new Named("Error", List.of());
+
+    private static boolean closedTrapOptionPayload(Type type) {
+        if (type == Primitive.INT || type == Primitive.BOOL || type == Primitive.STRING) return true;
+        return type instanceof Named named && named.name().equals("Option")
+                && named.arguments().size() == 1
+                && closedTrapOptionPayload(named.arguments().getFirst());
+    }
 
     private Type trapResultType(Type inner) {
         if (inner instanceof Named named && named.name().equals("Result")
