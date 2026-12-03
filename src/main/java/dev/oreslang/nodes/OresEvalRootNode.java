@@ -9767,6 +9767,22 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.CallExpr call) {
                 rejectUnloweredNamedArguments(call.arguments(), "synchronous call");
+                CheckedTrapPlansV2.Shape status = checkedTrapPlans.get(call);
+                if (CheckedTrapPlansV2.isStatus(status)) {
+                    Ast.TrapExpr trap = CheckedTrapPlansV2.statusOperand(call, status);
+                    if (requireTrapShape(trap) != CheckedTrapPlansV2.Shape.NORMALIZE_OPTION)
+                        throw new AssertionError("missing checked Option projection child");
+                    boolean wantsOk = status == CheckedTrapPlansV2.Shape.OPTION_STATUS_OK;
+                    try {
+                        return trapOptionStatus(eval(trap.expression(), env), wantsOk);
+                    } catch (RuntimeException failure) {
+                        if (!isTrappableFailure(failure)) throw failure;
+                        // Preserve existing ordinary-failure sanitation on the
+                        // exceptional path; successful local reads allocate no wrapper.
+                        ResultValue result = (ResultValue) trapErr(failure);
+                        return result.ok() == wantsOk;
+                    }
+                }
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));
             }
@@ -14846,9 +14862,18 @@ public final class OresEvalRootNode extends RootNode {
         }
         @Override public String toString() { return "Error(" + type + ": " + message + ")"; }
     }
-    /** Expression-only typed success; absence is data, not an exception. */
+    /** Checked direct status projection: no intermediate Result or Error object. */
+    private static boolean trapOptionStatus(Object value, boolean wantsOk) {
+        if (!(value instanceof OptionValue option))
+            throw new AssertionError("checked Option trap carrier mismatch");
+        return option.present() == wantsOk;
+    }
+
+    /** Typed success; absence is data, not an exception. */
     private static Object trapExpressionOk(CheckedTrapPlansV2.Shape shape, Object value) {
         return switch (shape) {
+            case OPTION_STATUS_OK, OPTION_STATUS_ERR ->
+                    throw new AssertionError("status plan used as a trap value");
             case WRAP_VALUE -> new ResultValue(true, value);
             case PRESERVE_RESULT -> {
                 if (!(value instanceof ResultValue result))
