@@ -36,7 +36,7 @@ jobs:
           test "$(git hash-object src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java)" = 91729ec1aacdf85bfd5866b6e8e7ae08b8d0662f
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedLinkedImportAdmissionTest,ProjectManifestImportTest#nativeAttoExtensionResolvesRelativeAndExtensionlessImports+attoManifestBareImportsLinkAndExecuteAsGuest+explicitAttoSuffixIsNotRewrittenToLegacyOres,StrictAttoLinkedGraphTest,AttoCheckedI64ProfileTest,OresLanguagePrecheckedProgramLeaseTest,PrecheckedProgramLeaseTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest' test | tee "$RUNNER_TEMP/focused.log"
-          grep -F 'Tests run: 381, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/focused.log"
+          grep -F 'Tests run: 382, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/focused.log"
       - name: Broad manifest regression
         if: always()
         run: mvn -B -ntp -DfailIfNoTests=true -Dtest=ProjectManifestImportTest test
