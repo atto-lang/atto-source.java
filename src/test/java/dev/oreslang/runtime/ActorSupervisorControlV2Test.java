@@ -287,6 +287,10 @@ final class ActorSupervisorControlV2Test {
             assertTrue(userSeen.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("CONTROL", "user"), order);
 
+            // The behavior's latch signals callback entry/observation, not
+            // completion of the scheduler's post-callback sequence accounting.
+            // Wait for the accepted-message barrier before reading that state.
+            parent.drain().get(5, TimeUnit.SECONDS);
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(1, stats.published());
             assertEquals(1, stats.acknowledged());
