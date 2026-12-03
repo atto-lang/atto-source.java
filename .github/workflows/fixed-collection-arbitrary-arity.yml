@@ -1,0 +1,35 @@
+name: Arbitrary arity fixed collection reference
+on:
+  pull_request:
+    paths:
+      - 'formal/FixedCollectionArbitraryArity.smt2'
+      - '.github/workflows/fixed-collection-arbitrary-arity.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact reference transcript
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/FixedCollectionArbitraryArity.smt2)" = 9016edcddb20a75ca82267f8635424be8bcac895
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 120s z3 -smt2 formal/FixedCollectionArbitraryArity.smt2 > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'ARBITRARY_ARITY_REFERENCE_PASS unsat=4 sat=3 implementation_refinement=false'
