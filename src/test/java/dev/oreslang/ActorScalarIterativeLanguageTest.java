@@ -39,9 +39,9 @@ final class ActorScalarIterativeLanguageTest {
         String helpers = code.substring(0, actor).replaceFirst("(?m)^fnc " + entry + "[(]", "pub fnc " + entry + "(");
         assertTrue(helpers.contains("pub fnc " + entry + "("), "missing exported entry");
         Path root = Files.createDirectory(temp.resolve("linked"));
-        Files.writeString(root.resolve("scalar-helpers.atto"), helpers);
-        Path main = root.resolve("main.atto");
-        Files.writeString(main, "import fnc " + entry + " from \"./scalar-helpers.atto\";\n\n" + code.substring(actor));
+        Files.writeString(root.resolve("scalar-helpers.ores"), helpers);
+        Path main = root.resolve("main.ores");
+        Files.writeString(main, "import fnc " + entry + " from \"./scalar-helpers.ores\";\n\n" + code.substring(actor));
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         LinkedProgramRunner.run(main, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
                 Set.of(), Map.of(), output, new ByteArrayOutputStream());
