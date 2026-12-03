@@ -80,8 +80,8 @@ public final class LinkedScalarGuestC {
                         || f.nonLexical() || f.trapped() || !f.annotations().isEmpty()
                         || !f.genericParameters().isEmpty() || !f.genericSpecs().isEmpty()
                         || !f.effects().isEmpty() || !integer(f.returnType())
-                        || f.parameters().size()>8 || f.body().size()!=1
-                        || !(f.body().getFirst() instanceof Ast.ReturnStmt ret) || ret.value()==null)
+                        || f.parameters().size()>8 || f.body().isEmpty() || f.body().size()>65
+                        || !(f.body().getLast() instanceof Ast.ReturnStmt ret) || ret.value()==null)
                     throw deny("unsupported function shape");
                 var parameters = new HashSet<String>();
                 for (var p : f.parameters()) {
@@ -126,7 +126,21 @@ public final class LinkedScalarGuestC {
                 for(int j=0;j<f.decl.parameters().size();j++)
                     env.put(f.decl.parameters().get(j).name(),new LinkedScalarMir.Parameter(j));
                 var lower=new Lower(units,unit,env);
-                var result=lower.expr(((Ast.ReturnStmt)f.decl.body().getFirst()).value(),0);
+                // Locals are immutable SSA aliases, not new mutable storage.
+                // Lower each initializer in source order even if its binding is unused:
+                // checked arithmetic and calls can trap.
+                var statements=f.decl.body();
+                for(int j=0;j<statements.size()-1;j++) {
+                    if(!(statements.get(j) instanceof Ast.BindingStmt b)
+                            || b.kind()!=Ast.BindingKind.CONST || b.mutableReferent()
+                            || b.inferredTypeName()!=null || !integer(b.declaredType())
+                            || b.initializer()==null || env.containsKey(b.name())
+                            || unit.names.containsKey(b.name()))
+                        throw deny("explicit immutable int local without shadowing required");
+                    var value=lower.expr(b.initializer(),0);
+                    env.put(b.name(),value);
+                }
+                var result=lower.expr(((Ast.ReturnStmt)statements.getLast()).value(),0);
                 bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,result));
             }
         }
