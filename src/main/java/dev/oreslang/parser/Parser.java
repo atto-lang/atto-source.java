@@ -901,7 +901,14 @@ public final class Parser {
             }
 
             if (isContextualIdentifier("declare")) {
-                rootForwards.add(parseForwardType(annotations, modifiers));
+                // Canonical file-level declaration-only actors have no body.
+                // Body-free define-actor syntax is rejected in parseActorClass.
+                if (checkNext(ACTOR) || ((checkNext(PUB) || checkNext(PRIVATE))
+                        && current + 2 < tokens.size() && tokens.get(current + 2).type() == ACTOR)) {
+                    rootDeclarations.add(parseDeclaredActor(annotations, modifiers));
+                } else {
+                    rootForwards.add(parseForwardType(annotations, modifiers));
+                }
                 continue;
             }
 
@@ -2984,19 +2991,11 @@ public final class Parser {
         }
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
 
-        // A nominal, semicolon-terminated actor may name contract obligations
-        // without defining an implicit runtime actor, empty class or alias.
-        // Actual actor-contract conformance remains a separate checked gate.
+        // A definition must not be silently treated as a body-free nominal
+        // declaration. Use the explicit, static-only declare actor grammar.
         if (check(SEMICOLON)) {
-            if (!generics.isEmpty() || !parents.isEmpty()
-                    || actorKind != Ast.ActorKind.SHARED
-                    || prefix.transport() != Ast.ActorTransport.GENERIC || prefix.serial()) {
-                throw error(peek(), "semicolon actor declarations require a plain "
-                        + "non-generic actor without transport or inheritance modifiers");
-            }
-            advance();
-            return new Ast.StandaloneActorDecl(
-                    name, null, visibility, actorKind, interfaces);
+            throw error(peek(), "ACTOR_BODY_FREE_USE_DECLARE: use 'declare actor' "
+                    + "for a body-free actor header");
         }
 
         // Standalone actor declaration: retain the receiver-binding name in
@@ -3070,9 +3069,12 @@ public final class Parser {
                 while (!check(RBRACE) && !check(EOF)) {
                     if (sealedStateFields.size() >= 64)
                         throw error(peek(), "sealed actor state exceeds 64-field bound");
-                    consume(LET, "sealed actor state requires private 'let' fields");
+                    Ast.BindingKind binding;
+                    if (match(LET)) binding = Ast.BindingKind.LET;
+                    else if (match(VAL)) binding = Ast.BindingKind.VAL;
+                    else throw error(peek(), "sealed actor state requires private 'let' or 'val' fields");
                     Ast.TypeRef type = parseTypeRef();
-                    if (!type.arguments().isEmpty()
+                    if (type.inferArguments() || !type.arguments().isEmpty()
                             || (!type.name().equals("int") && !type.name().equals("bool")))
                         throw error(previous(), "sealed actor state v1 requires scalar int/bool fields");
                     String fieldName = consume(IDENT, "expected sealed actor state field name").lexeme();
@@ -3093,7 +3095,7 @@ public final class Parser {
                         throw error(previous(), "sealed actor state initializer type must match "
                                 + type.name());
                     consume(SEMICOLON, "sealed actor state field requires ';'");
-                    sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer));
+                    sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer, binding));
                 }
                 consume(RBRACE, "unterminated sealed actor state container");
                 if (sealedStateFields.isEmpty() && !inspectMachines)
@@ -3347,8 +3349,47 @@ public final class Parser {
     }
 
     private Ast.InterfaceDecl parseContract(Ast.Visibility visibility) {
+        if (check(IDENT) && checkNext(FOR)) return parseActorContract(visibility);
         Ast.InterfaceDecl iface = parseInterface(visibility, true);
         return new Ast.InterfaceDecl(iface.name(), iface.visibility(), iface.genericParameters(), iface.parents(), iface.members(), true);
+    }
+
+    // Actor-only requirements retain a separate lexical identity. They are
+    // never ordinary interface defaults or module-level actor requirements.
+    private Ast.InterfaceDecl parseActorContract(Ast.Visibility visibility) {
+        String name = consumeTypeDeclarationName("expected actor contract name");
+        rejectForgedCompilerProtocol(name);
+        consume(FOR, "expected 'for' in actor contract");
+        consume(ACTOR, "expected 'actor' as contract target");
+        consume(AS, "expected 'as' before actor contract signatures");
+        List<Ast.InterfaceMember> members = new ArrayList<>();
+        java.util.Set<String> slots = new java.util.HashSet<>();
+        while (!check(END) && !check(EOF)) {
+            if (!isContextualIdentifier("mtd"))
+                throw error(peek(), "actor contracts accept only mtd signatures");
+            advance();
+            String method = consumeCallableName("expected actor contract method name");
+            if (java.util.Set.of("init", "receive", "send", "end", "endWithCleanup",
+                    "tear_down", "handle_state", "on_panic", "on_throw", "on_throws",
+                    "on_raise", "on_recover", "on_start", "on_stop", "on_restart").contains(method))
+                throw error(previous(), "actor contract cannot expose runtime-owned hook: " + method);
+            consume(LPAREN, "expected '(' before actor contract parameters");
+            List<Ast.Param> params = parseParametersUntil(RPAREN);
+            consume(RPAREN, "expected ')' after actor contract parameters");
+            if (params.stream().anyMatch(Ast.Param::structural))
+                throw error(previous(), "structural actor contract parameters require ownership proof");
+            if (!match(COLON, FAT_ARROW))
+                throw error(peek(), "actor contract requires explicit return type");
+            Ast.TypeRef returns = parseTypeRef();
+            consume(SEMICOLON, "actor contract method must be a signature ending with ';'");
+            if (!slots.add(method + "/" + params.size()))
+                throw error(previous(), "duplicate actor contract method slot: " + method);
+            members.add(new Ast.InterfaceFunctionDecl(method, false, List.of(), params, returns));
+        }
+        consume(END, "expected 'end' after actor contract");
+        if (members.isEmpty()) throw error(previous(), "actor contract requires at least one method");
+        return new Ast.InterfaceDecl(name, visibility, List.of(), List.of(), members,
+                false, Ast.InterfaceKind.ACTOR_CONTRACT);
     }
 
     private Ast.InterfaceDecl parseDefinedInterface(Ast.Visibility visibility, Token.Type kind) {
@@ -3904,6 +3945,22 @@ public final class Parser {
         return name.lexeme();
     }
 
+    private Ast.StandaloneActorDecl parseDeclaredActor(List<Ast.Annotation> annotations, Modifiers before) {
+        Token start = advance(); // contextual declare
+        if (!annotations.isEmpty() || before.visibilitySeen || before.async || before.suspends
+                || before.generator || before.structural || before.nonLexical || before.trapped
+                || before.isStatic || before.isAbstract || before.shared || before.untrusted) {
+            throw error(start, "actor declarations must start with 'declare'; visibility follows it");
+        }
+        Modifiers after = parseModifiers();
+        validateOnlyVisibilityModifiers(after, "declared actors");
+        consume(ACTOR, "expected actor after declare");
+        String name = consumeTypeDeclarationName("expected declared actor name");
+        List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
+        consume(SEMICOLON, "declared actor must end with ';' and cannot supply a body");
+        return new Ast.StandaloneActorDecl(name, null, after.visibility, Ast.ActorKind.SHARED, interfaces);
+    }
+
     private ForwardType parseForwardType(List<Ast.Annotation> annotations, Modifiers before) {
         Token start = advance(); // contextual 'declare'; do not reserve it globally
         if (!annotations.isEmpty() || before.visibilitySeen || before.async || before.suspends
@@ -3977,6 +4034,8 @@ public final class Parser {
                     case CONTRACT -> CONTRACT;
                     case TRAIT -> TRAIT;
                     case INTERFACE -> INTERFACE;
+                    case ACTOR_CONTRACT -> throw new IllegalArgumentException(
+                            "actor-only contracts cannot complete ordinary forward declarations: " + iface.name());
                 };
                 generics = iface.genericParameters();
                 visibility = iface.visibility();
@@ -4653,11 +4712,11 @@ public final class Parser {
             String name = consume(IDENT, "expected generic parameter name").lexeme();
             // All declaration families must reserve inference-only '_' consistently.
             // Functions already enforce this through parseGenericParameterSpecs.
-            if (name.equals("_") || name.startsWith("$")) {
-                throw error(previous(), "invalid generic parameter name '" + name + "'");
-            }
             if ("_".equals(name)) {
                 throw error(previous(), "'_' is a generic argument inference hole, not a declaration parameter name");
+            }
+            if (name.startsWith("$")) {
+                throw error(previous(), "invalid generic parameter name '" + name + "'");
             }
             if (!seen.add(name)) {
                 throw error(previous(), "duplicate generic parameter name '" + name + "'");

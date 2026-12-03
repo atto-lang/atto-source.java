@@ -12,6 +12,7 @@ on:
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
       - 'tools/formal-standalone/ScalarBlockMirHarness.java'
+      - 'formal/ScalarBlockMirFiveBlockReference.mjs'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
     branches: ['integration/2673-block-mir-qualification-20261203']
@@ -39,8 +40,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 7a8f1a1edbce1ec106a8e9012fa547d9b958375a
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = a23a41cb915ad67d0ca7c92c56a6793b289f1505
-          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = ba47994ab69534aa03aa49e7d3a6d0cfac38b34e
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 74f74ae79d54ba987ee312b2579f086b866bd790
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
           test "$(git hash-object src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java)" = c6429ad3fb79ebc8aad7636e2d3cd9195918162f
@@ -87,6 +88,12 @@ jobs:
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/scalar-block-mir" src/main/java/dev/oreslang/compiler/ScalarBlockMir.java tools/formal-standalone/ScalarBlockMirHarness.java
           java -cp "$RUNNER_TEMP/scalar-block-mir" dev.oreslang.compiler.ScalarBlockMirHarness | tee "$RUNNER_TEMP/scalar-block-mir.log"
           grep -Fx 'SCALAR_BLOCK_MIR_PASS accepted=1280 rejected=3088 total=4368 negative=10 diamond=1' "$RUNNER_TEMP/scalar-block-mir.log"
+      - name: Independent five-block reference
+        if: always()
+        run: |
+          set -euo pipefail
+          node formal/ScalarBlockMirFiveBlockReference.mjs | tee "$RUNNER_TEMP/block-reference.log"
+          grep -Fx '{"configurations":183456,"accepted":30464,"rejected":152992,"paths":515904,"mutants":{"sum":30432,"omitTerminator":30464,"omitInvocation":30464,"ignoreUnreachable":152992}}' "$RUNNER_TEMP/block-reference.log"
       - name: Verify unchanged source
         if: always()
         env:
