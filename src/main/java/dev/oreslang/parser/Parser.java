@@ -6360,7 +6360,11 @@ public final class Parser {
      * This parser never speculatively consumes an event while checking types.
      */
     private SelectReadBinding parseSelectReadBinding() {
-        if (check(LBRACE) || check(ARROW)) {
+        return parseSelectReadBinding(false);
+    }
+
+    private SelectReadBinding parseSelectReadBinding(boolean valueArm) {
+        if (check(LBRACE) || check(ARROW) || (valueArm && startsGroupedValueArmResult())) {
             // A typed operation can return void; it has no value to bind.
             return new SelectReadBinding(null, null, null, false);
         }
@@ -6369,14 +6373,17 @@ public final class Parser {
         if (isBindingKind(peek().type())) {
             kind = parseBindingKind();
             mutable = parseReferentMutability(kind);
-            if (check(IDENT) && (checkNext(LBRACE) || checkNext(ARROW) || checkNext(FAT_ARROW))) {
+            if (check(IDENT) && (checkNext(LBRACE) || checkNext(ARROW) || checkNext(FAT_ARROW)
+                    || (valueArm && checkNext(LPAREN) && current + 2 < tokens.size()
+                        && (tokens.get(current + 2).type() == COLON
+                            || tokens.get(current + 2).type() == FAT_ARROW)))) {
                 String name = advance().lexeme();
                 return new SelectReadBinding(kind, name, null, mutable);
             }
         }
         Ast.TypeRef type = parseTypeRef();
         String name = consume(IDENT, "typed select arm requires a binding name").lexeme();
-        if (!check(ARROW)) {
+        if (!check(ARROW) && !(valueArm && startsGroupedValueArmResult())) {
             if (!check(LBRACE)) {
                 throw error(peek(), "select arm requires a braced body '{ ... }'");
             }
@@ -10268,6 +10275,7 @@ public final class Parser {
         if (!endDelimited) consume(LBRACE, "value select requires '{ ... }' or 'over ... end'");
         List<Ast.SelectArm> arms = new ArrayList<>();
         List<Ast.Expr> values = new ArrayList<>();
+        List<java.util.Optional<Ast.TypeRef>> resultTypes = new ArrayList<>();
         boolean seenDefault = false;
         while (!(endDelimited ? check(END) : check(RBRACE)) && !check(EOF)) {
             Ast.ChannelOperation operation;
@@ -10282,7 +10290,7 @@ public final class Parser {
                     operation = op == READCH ? Ast.ChannelOperation.READ : Ast.ChannelOperation.AWAIT;
                     channel = parseExpression();
                     consume(COLON, (op == READCH ? "readch" : "await") + " select arm requires ':'");
-                    binding = parseSelectReadBinding();
+                    binding = parseSelectReadBinding(true);
                 } else if (match(WRITECH)) {
                     operation = Ast.ChannelOperation.WRITE;
                     channel = parseExpression();
@@ -10303,7 +10311,13 @@ public final class Parser {
             if (check(FAT_ARROW)) {
                 throw error(peek(), "select arms use the slim arrow '->'; '=>' is not an arm delimiter");
             }
+            Ast.TypeRef armType = parseOptionalValueArmResultType();
             consume(ARROW, "value select arm requires '-> expression'");
+            if (match(LT)) {
+                if (armType != null) throw error(previous(), "duplicate value arm result annotation");
+                armType = parseTypeRef();
+                consume(GT, "expected '>' after select arm result type");
+            }
             if (check(LBRACE)) {
                 // Block arm `-> { ...; return v; }` (atto-spec ch. 6): the arm's
                 // return supplies the select's value, not a callable return.
@@ -10313,11 +10327,16 @@ public final class Parser {
                 Token armStart = peek();
                 List<Ast.Stmt> armBody = parseBlock();
                 if (armBody.isEmpty()) throw error(armStart, "value select block arm must return a value");
+                armType = parseTrailingValueArmResultType(armType);
+                // Preserve existing block-arm lowering; the same checked result
+                // type constrains the lambda and the enclosing select payload.
                 values.add(new Ast.CallExpr(
-                        new Ast.LambdaExpr(List.of(), null, armBody, false, null), List.of()));
+                        new Ast.LambdaExpr(List.of(), null, armBody, false, armType), List.of()));
             } else {
                 values.add(parseExpression());
+                armType = parseTrailingValueArmResultType(armType);
             }
+            resultTypes.add(java.util.Optional.ofNullable(armType));
             if (!match(COMMA)) match(SEMICOLON);
             arms.add(operation == Ast.ChannelOperation.DEFAULT
                     ? new Ast.SelectArm(operation, null, null, null, null, List.of())
@@ -10331,7 +10350,7 @@ public final class Parser {
         if (endDelimited) consume(END, "expected 'end' after select over");
         else consume(RBRACE, "expected '}' after select");
         if (arms.isEmpty()) throw error(previous(), "select requires at least one arm");
-        return new Ast.SelectExpr(new Ast.SelectStmt(mode, policy, arms, false), values);
+        return new Ast.SelectExpr(new Ast.SelectStmt(mode, policy, arms, false), values, resultTypes);
     }
 
     private Ast.Expr parsePostfix() {
