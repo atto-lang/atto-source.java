@@ -47,6 +47,22 @@ public record ZordeStringProjection(long minimum, long maximum, int policy) {
         return new ZordeStringProjection(interval.min(), interval.max(), policy);
     }
 
+    /**
+     * Host candidate identity only. This domain is deliberately distinct from
+     * oreslang.refinement.v1. It is not a serialized ABI or proof token.
+     */
+    public String candidateFingerprint() {
+        String canonical = "atto.zorde.string-projection.candidate.v1\n"
+                + "unicode-scalar\n" + minimum + "\n" + maximum + "\n" + policy;
+        try {
+            return java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+
     /** Host semantic predicate only; no resource budget or ownership proof. */
     public boolean accepts(Object raw) {
         if (!(raw instanceof String text)) return false;
