@@ -398,7 +398,7 @@ final class ProjectManifestImportTest {
 
                 define actor Worker as
                   receive(ActorMail<String> mail): void {
-                    imported_marker();
+                    imports::imported_marker();
                     self.end();
                     return;
                   }
@@ -424,6 +424,33 @@ final class ProjectManifestImportTest {
                 new ByteArrayOutputStream());
 
         assertEquals("imported", out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void actorBareImportedCallableRemainsRejectedWithoutExplicitQualifier() throws Exception {
+        Path app = temp.resolve("actor-bare-import");
+        Files.createDirectories(app);
+        Files.writeString(app.resolve("helper.ores"), """
+                pub fnc imported_marker(): void { return; }
+                """);
+        Path main = app.resolve("main.ores");
+        Files.writeString(main, """
+                import fnc imported_marker from "./helper.ores";
+
+                define actor Worker as
+                  receive(ActorMail<String> mail): void {
+                    imported_marker();
+                    self.end();
+                    return;
+                  }
+                end
+
+                pub routine main(): void { return; }
+                """);
+        var failure = assertThrows(dev.oreslang.compiler.SourceUnitDiagnosticException.class,
+                () -> LinkedProgramRunner.validate(main));
+        assertTrue(failure.getMessage().contains("unknown name 'imported_marker'"),
+                failure::getMessage);
     }
 
     @Test
