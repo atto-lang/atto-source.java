@@ -1,6 +1,8 @@
 package dev.oreslang.runtime;
 
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Links the Future returned by a source {@code task { }} block to the
@@ -71,36 +73,20 @@ public final class SourceTaskHandles {
     /** Longest accepted timeout: one day. Longer waits are almost always bugs. */
     static final long MAX_TIMEOUT_MILLIS = 86_400_000L;
 
-    private static final java.util.concurrent.ScheduledThreadPoolExecutor TIMEOUTS =
-            createTimeoutTimer();
-
-    private static java.util.concurrent.ScheduledThreadPoolExecutor createTimeoutTimer() {
-        java.util.concurrent.ScheduledThreadPoolExecutor timer =
-                new java.util.concurrent.ScheduledThreadPoolExecutor(1,
-                        runnable -> Thread.ofPlatform().daemon(true)
-                                .name("ores-task-timeout").unstarted(runnable));
-        timer.setRemoveOnCancelPolicy(true);
-        return timer;
-    }
-
     /**
      * Cancel {@code handle} with reason {@code timeout} after {@code millis},
      * unless it has finished by then. The timer callback only requests
      * cancellation; the task unwinds its defers and guards on its own
      * scheduler. Returns false when the task has already finished.
      */
-    public static boolean cancelAfter(TaskHandle<?> handle, long millis) {
+    public static boolean cancelAfter(OresTimers timers, TaskHandle<?> handle, long millis) {
         Objects.requireNonNull(handle, "handle");
         if (millis < 0 || millis > MAX_TIMEOUT_MILLIS) {
             throw new IllegalArgumentException(
                     "timeout must be between 0 and " + MAX_TIMEOUT_MILLIS + " ms");
         }
         if (handle.getDone().isDone() || handle.result().isDone()) return false;
-        java.util.concurrent.ScheduledFuture<?> timer = TIMEOUTS.schedule(
-                () -> handle.cancel("timeout"),
-                millis, java.util.concurrent.TimeUnit.MILLISECONDS);
-        // Drop the timer as soon as the task stops, so idle timers never pile up.
-        handle.result().whenCompleteRuntime((value, failure) -> timer.cancel(false));
+        armDeadline(timers, millis, handle.result(), handle::cancel);
         return true;
     }
 
@@ -145,15 +131,31 @@ public final class SourceTaskHandles {
     }
 
     /** {@code task scope deadline(ms)}: cancel the scope's children on expiry. */
-    public static java.util.concurrent.ScheduledFuture<?> cancelScopeAfter(
-            TaskScope scope, long millis) {
+    public static void cancelScopeAfter(OresTimers timers, TaskScope scope, long millis) {
         Objects.requireNonNull(scope, "scope");
         if (millis < 0 || millis > MAX_TIMEOUT_MILLIS) {
             throw new IllegalArgumentException(
                     "task scope deadline must be between 0 and " + MAX_TIMEOUT_MILLIS + " ms");
         }
-        return TIMEOUTS.schedule(() -> scope.cancel("timeout"),
-                millis, java.util.concurrent.TimeUnit.MILLISECONDS);
+        armDeadline(timers, millis, scope.getDone(), scope::cancelForDeadline);
+    }
+
+    private static void armDeadline(OresTimers timers, long millis, OresFuture<?> retired,
+                                    Consumer<String> requestCancellation) {
+        OresFuture<Void> timer = timers.afterNanos(TimeUnit.MILLISECONDS.toNanos(millis));
+        // Subscribe to retirement first. If retirement already won, the
+        // following timer observer sees only cancellation of this registration.
+        var retirement = retired.whenCompleteRuntimeCancellable(
+                (value, failure) -> timer.cancel(false));
+        timer.whenCompleteRuntime((value, failure) -> {
+            retirement.detach();
+            if (failure == null) {
+                requestCancellation.accept("timeout");
+            } else if (!timer.isCancelled()) {
+                // An admitted deadline that cannot be rearmed must fail closed.
+                requestCancellation.accept("deadline timer failed");
+            }
+        });
     }
 
     private static OresSymbol classifyFailure(Throwable failure) {

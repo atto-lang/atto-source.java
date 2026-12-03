@@ -18,11 +18,11 @@ final class AttoAsyncUdpGuestTest {
     private static final String LOOPBACK = """
             pub async routine main(): int {
               val socket = await network.bind_udp("127.0.0.1", 0);
-              val port = socket.local_port();
+              val int port = socket.local_port();
               val sent = await socket.send_to(port, [42, 0, 255]);
               val packet = await socket.recv_from(16);
               val bytes = packet.bytes();
-              val from_port = packet.source_port();
+              val int from_port = packet.source_port();
               await socket.close();
               if sent != 3 then return 1; fi
               if from_port != port then return 2; fi
@@ -101,7 +101,7 @@ final class AttoAsyncUdpGuestTest {
         String badPayload = """
                 pub async routine main(): int {
                   val socket = await network.bind_udp("127.0.0.1", 0);
-                  val port = socket.local_port();
+                  val int port = socket.local_port();
                   await socket.send_to(port, [256]);
                   await socket.close();
                   return 0;

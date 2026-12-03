@@ -56,8 +56,7 @@ public final class OresContext implements AutoCloseable {
     public AsyncNativeIo nativeIo() { return nativeIo; }
     // Guest-visible timers (process.sleep_async). Revoked before actor and
     // native I/O retirement so no clock callback outlives the context.
-    private final OresTimers guestTimers = new OresTimers();
-    public OresTimers guestTimers() { return guestTimers; }
+    public OresTimers guestTimers() { return vm.guestTimers(); }
     /** Typed intrinsic only; returns guest-owned scalar data, never host handles. */
     public OresFuture<java.util.List<Object>> submitWorkflowGuest(Object payload) {
         requireCapability(IsolatePolicy.Capability.WORKFLOW_STORAGE, "rt workflow_request");
@@ -454,10 +453,9 @@ public final class OresContext implements AutoCloseable {
     }
 
     /**
-     * Run the VM root task only through the prestarted CONTROL scheduler.
-     * Completion of an async main Future is awaited through the same resumable
-     * scheduler ABI, so the CONTROL carrier itself is never parked waiting for
-     * the terminal Future.
+     * Run the VM main task through the ROOT scheduler. Completion of an async
+     * main Future is awaited through the same resumable scheduler ABI, so the
+     * ROOT carrier is released while waiting for the terminal Future.
      */
     public Object runRootMain(Callable<?> main) {
         return runRootMain(null, main);
@@ -641,6 +639,9 @@ public final class OresContext implements AutoCloseable {
                 "scheduler_started", vm.started(),
                 "control_carriers_started", vm.controlCarrierCount(),
                 "scheduler_safepoints", schedulerSafepoints.get()));
+        descriptor.putAll(vm.readyQueueDiagnostics());
+        descriptor.put("root_parallelism", vm.rootScheduler().parallelism());
+        descriptor.put("root_carriers_started", vm.rootCarrierCount());
         descriptor.put("source_loop_cooperates", sourceLoopCooperates.get());
         return Map.copyOf(descriptor);
     }
@@ -699,7 +700,7 @@ public final class OresContext implements AutoCloseable {
         // Do not seal stdout yet: actor stop hooks and physical native-I/O
         // retirement can still emit final telemetry. The bounded record queue
         // remains live until all producer shutdown phases have completed.
-        guestTimers.close();
+        guestTimers().close();
         // Revoke workflow admission and drain callbacks before JNI teardown.
         // On timeout, retain the context rather than freeing live host state.
         try {

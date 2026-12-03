@@ -185,7 +185,17 @@ public final class TaskScope implements AutoCloseable {
         if (reason.isBlank() || reason.length() > 256) {
             throw new IllegalArgumentException("reason must contain 1..256 nonblank characters");
         }
+        return requestCancellation(reason, false);
+    }
+
+    // A deadline that races normal completion may only cancel a live scope.
+    void cancelForDeadline(String reason) {
+        requestCancellation(reason, true);
+    }
+
+    private boolean requestCancellation(String reason, boolean deadline) {
         synchronized (admissionLock) {
+            if (deadline && sealed && active == 0) return false;
             sealed = true;
         }
         try {

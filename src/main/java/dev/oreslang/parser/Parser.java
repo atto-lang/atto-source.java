@@ -3882,6 +3882,14 @@ public final class Parser {
         return consumeCallableName("expected method name (methods omit 'fnc')");
     }
 
+    private boolean symbolMethodNameAhead() {
+        return check(LBRACKET) && current + 4 < tokens.size()
+                && checkNext(IDENT) && tokens.get(current + 1).lexeme().equals("Symbol")
+                && tokens.get(current + 2).type() == DOT
+                && tokens.get(current + 3).type() == IDENT
+                && tokens.get(current + 4).type() == RBRACKET;
+    }
+
 
     /**
      * '_' is a wildcard/inference hole, not a bindable user type identity.
@@ -4336,7 +4344,7 @@ public final class Parser {
                 // A package-scoped member cannot be represented by today's
                 // two-valued PRIVATE/PUBLIC AST. Never erase [pkg] and widen
                 // access across tenant or package boundaries.
-                if (check(LBRACKET)) {
+                if (check(LBRACKET) && !symbolMethodNameAhead()) {
                     throw error(peek(), "E_PKG_VISIBILITY_UNSUPPORTED: pub[pkg] requires "
                             + "an authenticated package scope and non-widening compiler lowering");
                 }
@@ -5482,6 +5490,7 @@ public final class Parser {
         for (Ast.Stmt stmt : body) {
             if (stmt instanceof Ast.DeferStmt
                     || stmt instanceof Ast.BlockStmt
+                    || stmt instanceof Ast.CriticalStmt
                     || stmt instanceof Ast.IfStmt
                     || stmt instanceof Ast.MatchStmt
                     || stmt instanceof Ast.TryStmt
@@ -5598,6 +5607,14 @@ public final class Parser {
     private Ast.Stmt parseStatement() {
         rejectUnsupportedAcceleratorSyntax();
         if (conditionalReturnHere()) return parseConditionalReturn();
+        if (isContextualIdentifier("critical") && (checkNext(IDENT) || checkNext(LBRACE))) {
+            Token critical = advance();
+            if (check(LBRACE)) {
+                throw error(critical, "E_CRITICAL_UNLOWERED: critical requires a named gate");
+            }
+            String gate = consume(IDENT, "expected critical gate binding").lexeme();
+            return new Ast.CriticalStmt(gate, parseBlock());
+        }
         if (insideStateContainer() && isContextualIdentifier("handle_state") && checkNext(LPAREN)) {
             Object lowered = parseHandleState(true);
             match(SEMICOLON);
@@ -10681,6 +10698,11 @@ public final class Parser {
 
     private String consumeMemberName() {
         Token token = peek();
+        // SharedMutex.recover is a member call. The bare keyword still
+        // introduces the recovery construct and cannot bind a local name.
+        if (token.type() == RECOVER && reservedCallableNameFollowedByInvocation(current)) {
+            return advance().lexeme();
+        }
         if (isMemberNameToken(token.type())) {
             if (isReservedCallableName(token.type())
                     && token.type() != DONE
@@ -10866,26 +10888,24 @@ public final class Parser {
         }
         if (match(MATCH)) return parseValueMatch();
         if (canonicalAttoSource && match(IF, IFNOT, UNLESS)) return parseValueIf(previous().type());
-        // Restricted scalar value switch shares checked lexical value joins.
         if (match(SWITCH)) return parseValueMatch(null, true);
-        if (match(INT)) {
-            Token number = previous();
-            long value = parseSignedI64(number);
-            // Duration literal `100ms` / `2s` / `1min`: integer milliseconds.
-            if (check(IDENT) && adjacent(number, peek())) {
-                String unit = peek().lexeme();
-                long scale = switch (unit) { case "ms" -> 1L; case "s" -> 1000L; case "min" -> 60_000L; default -> 0L; };
-                if (scale != 0) {
-                    advance();
-                    try {
-                        return new Ast.LiteralExpr(Math.multiplyExact(value, scale));
-                    } catch (ArithmeticException overflow) {
-                        throw error(previous(), "duration literal overflows signed 64-bit milliseconds");
-                    }
+        if (match(DURATION)) {
+            Token token = previous();
+            String text = token.lexeme();
+            int suffix = text.length();
+            while (Character.isLetter(text.charAt(suffix - 1))) suffix--;
+            long scale = dev.oreslang.runtime.OresDuration.nanosPerUnit(text.substring(suffix));
+            try {
+                long value = Long.parseUnsignedLong(text.substring(0, suffix).replace("_", ""));
+                if (Long.compareUnsigned(value, Long.divideUnsigned(-1L, scale)) <= 0) {
+                    return new Ast.LiteralExpr(new dev.oreslang.runtime.OresDuration(value * scale));
                 }
+            } catch (NumberFormatException overflow) {
+                // The lexer has already checked the decimal syntax and separators.
             }
-            return new Ast.LiteralExpr(value);
+            throw error(token, "E_DURATION_RANGE: duration literal exceeds unsigned 64-bit nanoseconds");
         }
+        if (match(INT)) return new Ast.LiteralExpr(parseSignedI64(previous()));
         if (match(FLOAT)) return new Ast.LiteralExpr(Double.parseDouble(previous().lexeme().replace("_", "")));
         if (match(IMAG)) {
             String raw = previous().lexeme().substring(0, previous().lexeme().length() - 1).replace("_", "");
