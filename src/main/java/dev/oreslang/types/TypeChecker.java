@@ -9403,6 +9403,12 @@ public final class TypeChecker {
     }
 
     private String strictNumericSource(Ast.Expr expr, Env env) {
+        if (expr instanceof Ast.RuntimeCallExpr runtime
+                && runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+            var site = dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+            // Debug is transparent to strict source width, not a coercion.
+            return site.expression() == null ? null : strictNumericSource(runtime.arguments().getFirst(), env);
+        }
         if (expr instanceof Ast.LiteralExpr lit) {
             if (lit.value() instanceof Long) return "int";
             if (lit.value() instanceof Double) return "float";
