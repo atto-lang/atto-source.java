@@ -149,15 +149,15 @@ final class InferredChannelWidthTest {
 
     @Test void genericChannelInputsMustAgreeWithinOneSlot() {
         String source = """
-            fnc choose<T>(Channel<T> first, Channel<T> second): Channel<T> { return first; }
+            fnc choose<T>(Channel<T> first, Channel<T> second, T seed): Channel<T> { return first; }
             fnc compute(): int {
-                val first = Channel.new<i8>(1);
+                val first = Channel.new<int>(1);
                 val second = Channel.new<%s>(1);
-                val output = choose(first, second);
+                val output = choose(first, second, 42);
                 return 42;
             }
             """;
-        pair(source.formatted("i8"), source.formatted("int"));
+        pair(source.formatted("int"), source.formatted("i8"));
     }
 
     @Test void independentGenericChannelSlotsMayHaveDifferentWidths() {
@@ -166,7 +166,7 @@ final class InferredChannelWidthTest {
             fnc compute(): int {
                 val first = Channel.new<i8>(1);
                 val second = Channel.new<int>(1);
-                val output = choose(first, second);
+                val output = choose<i8, int>(first, second);
                 return 42;
             }
             """));
