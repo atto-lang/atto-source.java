@@ -296,7 +296,20 @@ final class TreeShakerTest {
                 .map(Ast.BindingStmt.class::cast)
                 .filter(binding -> binding.name().equals("local"))
                 .findFirst().orElseThrow();
-        assertEquals(Ast.BindingKind.CONST, local.kind());
+        // Local const mut is deliberately normalized to val by Parser.
+        // Compare the admitted AST against the optimized AST, rather than
+        // expecting TreeShaker to reconstruct a discarded source spelling.
+        Ast.FunctionDecl parsed = (Ast.FunctionDecl) dev.oreslang.parser.Parser.parse("""
+                pub routine main(): void {
+                  const mut local = struct{foo: string}{foo: "a"};
+                  local.foo = "b";
+                  return;
+                }
+                """).modules().getFirst().declarations().getFirst();
+        Ast.BindingStmt admitted = assertInstanceOf(Ast.BindingStmt.class, parsed.body().getFirst());
+        assertEquals(Ast.BindingKind.VAL, admitted.kind());
+        assertTrue(admitted.mutableReferent());
+        assertEquals(admitted.kind(), local.kind());
         assertTrue(local.mutableReferent());
 
         Ast.ForOfStmt loop = main.body().stream()
