@@ -95,4 +95,19 @@ final class ExceptionalSiteInventoryV1Test {
         assertFalse(report.proofAvailable());
     }
 
+    @Test
+    void checkedTargetBundleBindsBothStreamsAndRetainsPartialCoverage() {
+        String source = "fnc answer(): int { return 42; }\nfnc caller(): int { return answer(); }\n";
+        var bundle = ExceptionalSiteInventoryV1.emitCallBundle(source, "src/main.atto", STRICT);
+        assertEquals(ExceptionalSiteInventoryV1.emitSidecar(source, "src/main.atto", STRICT), bundle.sites());
+        assertTrue(bundle.calls().startsWith("atto-error-calls-v1\t"
+                + ExceptionalSiteSidecarV1.digest(bundle.sites()) + "\tPARTIAL\n"));
+        assertEquals(1L, bundle.calls().lines().filter(l -> l.startsWith("C\t")).count());
+        assertTrue(bundle.calls().contains("\tDIRECT\n"));
+        assertNotEquals(bundle.calls(), ExceptionalSiteInventoryV1.emitCallBundle(
+                source + "\n", "src/main.atto", STRICT).calls());
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.emitCallBundle(
+                "fnc f(): int { throw! new Error(); }", "src/f.atto", STRICT));
+    }
+
 }
