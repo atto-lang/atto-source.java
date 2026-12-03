@@ -46,7 +46,7 @@ jobs:
           test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
           printf '%s\n' "$actual"
           mvn -B -ntp -P!native-thread-unix -Dtest=SequenceWriteObservationTest,SequenceWriteFrameTest,SequenceIndexArrayGuestTest,SequenceIndexGuestTest,SequenceIndexRefinementTest,FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
-          for entry in SequenceWriteObservationTest:2 SequenceWriteFrameTest:3 SequenceIndexArrayGuestTest:4 SequenceIndexGuestTest:5 SequenceIndexRefinementTest:3 FixedCollectionWriteSafetyTest:2; do
+          for entry in SequenceWriteObservationTest:2 SequenceWriteFrameTest:3 SequenceIndexArrayGuestTest:6 SequenceIndexGuestTest:5 SequenceIndexRefinementTest:3 FixedCollectionWriteSafetyTest:2; do
             suite="${entry%:*}"
             count="${entry#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
@@ -63,7 +63,9 @@ jobs:
           grep -F 'SEQUENCE_ADMITTED_WRITE_FRAME_PASS cases=4096' "$report"
           report=target/surefire-reports/TEST-dev.oreslang.SequenceWriteFrameTest.xml
           grep -F 'SEQUENCE_WRITE_HISTORY_PASS histories=38416 transitions=153664 accepted=43904 rejected=109760 identityChecks=230496' "$report"
-          echo 'SEQUENCE_INDEX_GUEST_AND_HOST_PASS tests=19'
+          grep -F 'SEQUENCE_GUEST_REJECTED_WRITE_RECOVERY_PASS cases=5' target/surefire-reports/TEST-dev.oreslang.SequenceIndexArrayGuestTest.xml
+          grep -F 'SEQUENCE_GUEST_ACCEPTED_WRITE_RECOVERY_PASS cases=1' target/surefire-reports/TEST-dev.oreslang.SequenceIndexArrayGuestTest.xml
+          echo 'SEQUENCE_INDEX_GUEST_AND_HOST_PASS tests=21'
           echo 'SEQUENCE_INDEX_STORE_REFERENCE_PASS unsat=7 sat=4 implementation_refinement=false'
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

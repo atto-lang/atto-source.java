@@ -88,4 +88,45 @@ final class SequenceIndexArrayGuestTest {
         System.out.println("SEQUENCE_INDEX_GUEST_BOUNDARIES_PASS");
     }
 
+
+    private static String recoverWrite(String index) throws Exception {
+        return execute("""
+                fnc selector(): int { return %s; }
+                pub fnc main(): void {
+                    val Array<int> slots = [11, 22, 33];
+                    val int index = selector();
+                    try {
+                        slots[index] = 42;
+                        stdio.println("accepted");
+                    } catch (err) {
+                        stdio.println("caught");
+                    } finally {
+                        stdio.println("finally");
+                    }
+                    stdio.println(slots[0]);
+                    stdio.println(slots[1]);
+                    stdio.println(slots[2]);
+                    slots[1] = 99;
+                    stdio.println(slots[0]);
+                    stdio.println(slots[1]);
+                    stdio.println(slots[2]);
+                    return;
+                }
+                """.formatted(index));
+    }
+
+    @Test
+    void caughtRejectedWritePreservesGuestStorageAndAllowsRecovery() throws Exception {
+        for (String index : new String[]{"-1", "3", "2147483648", "4294967296", "-4294967296"}) {
+            assertEquals("caught\nfinally\n11\n22\n33\n11\n99\n33\n", recoverWrite(index), index);
+        }
+        System.out.println("SEQUENCE_GUEST_REJECTED_WRITE_RECOVERY_PASS cases=5");
+    }
+
+    @Test
+    void admittedWriteBypassesCatchAndRunsFinallyOnce() throws Exception {
+        assertEquals("accepted\nfinally\n11\n42\n33\n11\n99\n33\n", recoverWrite("1"));
+        System.out.println("SEQUENCE_GUEST_ACCEPTED_WRITE_RECOVERY_PASS cases=1");
+    }
+
 }
