@@ -51,8 +51,8 @@ jobs:
             grep -E '^<testsuite .* errors="0"' "$report"
           done
           report=target/surefire-reports/TEST-dev.oreslang.NamespaceReceiverOwnershipTest.xml
-          grep -F 'tests="12"' "$report"
-          for name in foreignActorRejected localActorWinsOverForeignHomonym foreignClassRejected localClassCannotAcquireForeignActorAuthority absentReceiverRetainsUnknownDiagnostic distinctPackageIdentitiesRemainDistinct foreignDiagnosticIsOrderIndependent finiteModelAgreesWithRealParserAndBinder separatePackageCannotSupplyReceiverAuthority canonicalSelfReceiverBindsOnlyLocalActor legacyNameFirstSelfCannotAttachAcrossNamespaces repeatedNamespaceHeaderRejected; do
+          grep -F 'tests="22"' "$report"
+          for name in foreignActorRejected localActorWinsOverForeignHomonym foreignClassRejected localClassCannotAcquireForeignActorAuthority absentReceiverRetainsUnknownDiagnostic distinctPackageIdentitiesRemainDistinct foreignDiagnosticIsOrderIndependent finiteModelAgreesWithRealParserAndBinder separatePackageCannotSupplyReceiverAuthority canonicalSelfReceiverBindsOnlyLocalActor legacyNameFirstSelfCannotAttachAcrossNamespaces repeatedNamespaceHeaderRejected unresolvedDerivedNamespaceCannotGrantReceiverOwnership resolvedDerivedNamespaceBindsOnlyWithinItsFolder incrementalPackageRejectsForeignReceiverBeforePerUnitLowering pinnedPackageIdsCannotLendForeignReceiverAuthority removingOwnerFromSnapshotRevokesStaticBinding validPackageMetadataDoesNotEnableExecutableExternalMethod physicalPinnedUnitsUseExactPackageIdentityNotPathSpelling physicalAndLogicalPinnedIdsCannotAlias receiverPreflightRejectionsPreserveCommittedCacheAndMatchCleanBuild omittedPinnedNamespaceNeverObtainsReceiverAuthority; do
             grep -F "name=\"$name\"" "$report"
           done
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
