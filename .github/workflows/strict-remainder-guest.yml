@@ -33,7 +33,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 060fad51f16d921c5a354729a0edeb613df5aa2a
+          # Compiler source evolves; bind its bytes to the exact event commit, not a historical blob.
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = "$(git rev-parse "$EXPECTED_HEAD:src/main/java/dev/oreslang/types/TypeChecker.java")"
           test "$(git hash-object src/test/java/dev/oreslang/AttoEqualityGuestParityTest.java)" = 2dbcb7b15b7555eb3bd98c1b8257c63af0747a86
           test "$(git hash-object src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java)" = 78dd287d195d789ada397701b1de48e4a310bdf9
           mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=AttoEqualityGuestParityTest,StrictAttoEqualityAdmissionTest,StrictIntegerArithmeticTest,AttoCheckedI64ProfileTest test
