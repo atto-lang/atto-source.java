@@ -67,6 +67,32 @@ public final class ZordeSchemaGenerator {
             return stringPolicy(qualifiedName).accepts(raw);
         }
 
+        /**
+         * Explicit host reference for checked construction of a structural
+         * string. No guest authority, ABI, or allocation-free claim.
+         * The exact immutable String tested is the one retained.
+         */
+        public StringConversion tryFromStringPolicy(String qualifiedName, Object raw) {
+            var projection = stringPolicy(qualifiedName);
+            if (!(raw instanceof String text) || !projection.accepts(text))
+                return new StringConversion(null, new ConstraintError(
+                        "constraint_violation", qualifiedName, projection.candidateFingerprint()));
+            return new StringConversion(new CheckedString(this, qualifiedName, text), null);
+        }
+
+        /**
+         * Reference for proof-based widening without rescanning. Evidence
+         * belongs to this exact plan, not merely an equal schema digest.
+         * Incomparable predicates must use fresh checked construction.
+         */
+        public CheckedString widenStringPolicy(CheckedString value, String targetName) {
+            Objects.requireNonNull(value);
+            var target = stringPolicy(targetName);
+            if (value.owner != this || !stringPolicy(value.qualifiedName).entails(target))
+                throw new IllegalArgumentException("no same-plan structural entailment");
+            return new CheckedString(this, targetName, value.text);
+        }
+
         /** This type projection must eventually be installed into TypeChecker. */
         public InferredScalarType inferType(String qualifiedName) {
             InferredScalarType result = inferredTypes.get(qualifiedName);
@@ -183,6 +209,46 @@ public final class ZordeSchemaGenerator {
         public String qualifiedTypeName() { return qualifiedTypeName; }
         public String schemaFingerprint() { return schemaFingerprint; }
         public Object intoInner() { return underlying; }
+    }
+
+    /** Immutable host-only checked String. Never a guest type or wire token. */
+    public static final class CheckedString {
+        private final Plan owner;
+        private final String qualifiedName;
+        private final String text;
+
+        private CheckedString(Plan owner, String qualifiedName, String text) {
+            this.owner = owner;
+            this.qualifiedName = qualifiedName;
+            this.text = text;
+        }
+
+        public String qualifiedTypeName() { return qualifiedName; }
+        public String candidateFingerprint() {
+            return owner.stringPolicy(qualifiedName).candidateFingerprint();
+        }
+        public String intoInner() { return text; }
+    }
+
+    /** Success and refusal are disjoint; neither can be constructed by clients. */
+    public static final class StringConversion {
+        private final CheckedString value;
+        private final ConstraintError error;
+
+        private StringConversion(CheckedString value, ConstraintError error) {
+            this.value = value;
+            this.error = error;
+        }
+
+        public boolean ok() { return value != null; }
+        public CheckedString value() {
+            if (value == null) throw new IllegalStateException("checked string conversion failed");
+            return value;
+        }
+        public ConstraintError error() {
+            if (error == null) throw new IllegalStateException("checked string conversion succeeded");
+            return error;
+        }
     }
 
     /** Result<T,E> substrate for the compiler, not the guest Oreslang API. */
