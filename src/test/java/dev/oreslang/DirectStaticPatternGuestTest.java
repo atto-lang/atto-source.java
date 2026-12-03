@@ -88,4 +88,37 @@ final class DirectStaticPatternGuestTest {
         }
         assertThrows(IllegalArgumentException.class,()->Parser.parse("const Pattern p = Some(); fnc f(): int { return p; }"));
     }
+
+    @Test void nestedClosedOptionPreservesInnerAndOuterIdentity() throws Exception {
+        String src = """
+            const Pattern[] ps = [Some(Some(on 42)), Some(None), Some(Some(_)), None];
+            fnc classify(Option<Option<int>> x): int {
+                return match<int> first x over
+                    ps[0] -> 42;
+                    ps[1] -> 7;
+                    ps[2] -> 3;
+                    ps[3] -> 0;
+                end;
+            }
+            pub fnc main(): void {
+                stdio.println(classify(Some(Some(42))));
+                stdio.println(classify(Some(None)));
+                stdio.println(classify(Some(Some(9))));
+                stdio.println(classify(None));
+                return;
+            }
+            """;
+        var typed=TypeChecker.check(Parser.parse(src));
+        OwnershipChecker.check(typed);
+        var out=new ByteArrayOutputStream();
+        try (Context ctx=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
+            ctx.eval(Source.newBuilder(OresLanguage.ID,src,"nested-closed-pattern.ores").mimeType(OresLanguage.MIME_TYPE).build());
+        }
+        assertEquals("42\n7\n3\n0",out.toString(StandardCharsets.UTF_8).trim().replace("\r",""));
+    }
+    @Test void nestedStoredDescriptorRejectsBinderAndDepthOverflow() {
+        assertThrows(IllegalArgumentException.class,()->Parser.parse("const Pattern p = Some(Some(n)); fnc f(): int { return 42; }"));
+        String deeplyNested="Some(".repeat(17)+"_"+")".repeat(17);
+        assertThrows(IllegalArgumentException.class,()->Parser.parse("const Pattern p = "+deeplyNested+"; fnc f(): int { return 42; }"));
+    }
 }
