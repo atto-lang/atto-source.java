@@ -9,6 +9,7 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.ast.CallableSelector;
 import dev.oreslang.ast.CheckedDispatchPlansV1;
+import dev.oreslang.ast.CheckedTrapPlansV2;
 import dev.oreslang.compiler.AotDispatchPlannerV1;
 import dev.oreslang.types.ReadonlyShapeProjectionV1;
 import dev.oreslang.parser.Parser;
@@ -290,6 +291,7 @@ public final class OresEvalRootNode extends RootNode {
                 java.util.Collections.synchronizedMap(new IdentityHashMap<>());
         /** Immutable, AST-identity-indexed proof snapshot; no global lock in guest call hot paths. */
         private final Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans;
+        private final Map<Ast.TrapExpr, CheckedTrapPlansV2.Shape> checkedTrapPlans;
 
         private int checkedOptionDepth(Ast.CallExpr call) {
             synchronized (optionDepthCache) {
@@ -408,6 +410,7 @@ public final class OresEvalRootNode extends RootNode {
             indexDeclarations();
             indexCallableSlots();
             this.checkedDispatchPlans = verifyCheckedDispatchPlans();
+            this.checkedTrapPlans = CheckedTrapPlansV2.forProgram(program);
         }
 
         /**
@@ -5020,10 +5023,11 @@ public final class OresEvalRootNode extends RootNode {
                 }
 
                 if (expr instanceof Ast.TrapExpr trapped) {
+                    CheckedTrapPlansV2.Shape shape = requireTrapShape(trapped);
                     evalSuspendableExpr(task, trapped.expression(), env,
                             (t, value, failure) -> {
                                 if (failure == null) {
-                                    continuation.accept(t, trapOk(value), null);
+                                    continuation.accept(t, trapExpressionOk(shape, value), null);
                                 } else if (failure instanceof RuntimeException ordinary
                                         && isTrappableFailure(ordinary)) {
                                     continuation.accept(t, trapErr(ordinary), null);
@@ -7535,6 +7539,14 @@ public final class OresEvalRootNode extends RootNode {
             }
         }
 
+        private CheckedTrapPlansV2.Shape requireTrapShape(Ast.TrapExpr expression) {
+            CheckedTrapPlansV2.Shape shape = checkedTrapPlans.get(expression);
+            // An unchecked/rewritten AST is a host invariant failure, not a
+            // guest ordinary throw that an enclosing trap can turn into Err.
+            if (shape == null) throw new AssertionError("missing checked trap expression shape");
+            return shape;
+        }
+
         private boolean isTrappableFailure(RuntimeException failure) {
             return dev.oreslang.runtime.TrapFailurePolicy.isTrappable(
                     failure, OresPanic.class);
@@ -9620,8 +9632,9 @@ public final class OresEvalRootNode extends RootNode {
                         : eval(conditional.whenFalse(), env);
             }
             if (expr instanceof Ast.TrapExpr trapped) {
+                CheckedTrapPlansV2.Shape shape = requireTrapShape(trapped);
                 try {
-                    return trapOk(eval(trapped.expression(), env));
+                    return trapExpressionOk(shape, eval(trapped.expression(), env));
                 } catch (RuntimeException failure) {
                     if (!isTrappableFailure(failure)) throw failure;
                     return trapErr(failure);
@@ -14831,7 +14844,26 @@ public final class OresEvalRootNode extends RootNode {
         }
         @Override public String toString() { return "Error(" + type + ": " + message + ")"; }
     }
-    /** `trap` success: a value that is already a Result is not wrapped again. */
+    /** Expression-only typed success; absence is data, not an exception. */
+    private static Object trapExpressionOk(CheckedTrapPlansV2.Shape shape, Object value) {
+        return switch (shape) {
+            case WRAP_VALUE -> new ResultValue(true, value);
+            case PRESERVE_RESULT -> {
+                if (!(value instanceof ResultValue result))
+                    throw new AssertionError("checked Result trap carrier mismatch");
+                yield result;
+            }
+            case NORMALIZE_OPTION -> {
+                if (!(value instanceof OptionValue option))
+                    throw new AssertionError("checked Option trap carrier mismatch");
+                yield option.present()
+                        ? new ResultValue(true, option.value())
+                        : new ResultValue(false, dev.oreslang.runtime.GuestErrorValue.optionAbsent());
+            }
+        };
+    }
+
+    /** Legacy trapped callable success; callable specialization is separately gated. */
     private static Object trapOk(Object value) {
         return value instanceof ResultValue result ? result : new ResultValue(true, value);
     }
