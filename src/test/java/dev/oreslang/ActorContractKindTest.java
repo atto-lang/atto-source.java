@@ -65,4 +65,11 @@ final class ActorContractKindTest {
         assertSame(before.units().get("main.atto"),after.units().get("main.atto"));
         assertTrue(after.rebuiltUnits().isEmpty());
     }
+
+    @Test void actorContractCannotCompleteOrdinaryForwardDeclaration() {
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> Parser.parse("declare pub contract WorkerApi; " + CONTRACT));
+        assertTrue(error.getMessage().contains("actor-only contracts")
+                || error.getMessage().contains("forward"), error.getMessage());
+    }
 }

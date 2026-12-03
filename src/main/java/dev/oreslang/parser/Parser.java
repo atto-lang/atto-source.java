@@ -4016,6 +4016,8 @@ public final class Parser {
                     case CONTRACT -> CONTRACT;
                     case TRAIT -> TRAIT;
                     case INTERFACE -> INTERFACE;
+                    case ACTOR_CONTRACT -> throw new IllegalArgumentException(
+                            "actor-only contracts cannot complete ordinary forward declarations: " + iface.name());
                 };
                 generics = iface.genericParameters();
                 visibility = iface.visibility();
