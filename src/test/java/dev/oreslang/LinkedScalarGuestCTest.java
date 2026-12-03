@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -121,6 +122,34 @@ final class LinkedScalarGuestCTest {
                 "pub fnc main(): int { const i32 x = 1; return 7; }",
                 "pub fnc main(): int { const int x = 1; const int x = 2; return x; }",
                 "pub fnc main(): int { const int x = y; const int y = 2; return x; }")) {
+            assertThrows(IllegalArgumentException.class,()->LinkedScalarGuestC.emit(Map.of(ENTRY,source),ENTRY),source);
+        }
+    }
+
+    private static Map<String,String> branching(String comparison,String arguments) {
+        return Map.of("src/helper.atto","pub fnc bump(int x): int { return x+1; }",
+                ENTRY,"import fnc {bump} from \"./helper.atto\"; "
+                +"pub fnc evaluate(int a,int b): int { const int x = a+0; do if x "
+                +comparison+" b then return bump(x); else return b-1; fi } "
+                +"pub fnc main(): int { return evaluate("+arguments+"); }");
+    }
+
+    @Test void terminalBranchSelectsExactlyOneReturningArm() throws Exception {
+        nativeOutcome(branching(">", "0,-9223372036854775808"),0,"1\n");
+        nativeOutcome(branching("<", "9223372036854775807,0"),0,"-1\n");
+        nativeOutcome(branching("<", "0,-9223372036854775808"),70,"ORES_I64_OVERFLOW\n");
+        nativeOutcome(branching(">", "9223372036854775807,0"),70,"ORES_I64_OVERFLOW\n");
+        for(String op:List.of("eq","neq","<","<=",">",">=")) {
+            boolean yes=Set.of("eq","<=",">=").contains(op);
+            nativeOutcome(branching(op,"7,7"),0,yes?"8\n":"6\n");
+        }
+    }
+
+    @Test void rejectUnsupportedControlFlowRatherThanInterpret() {
+        for(String source:List.of(
+                "pub fnc main(): int { do if true then return 1; else return 2; fi }",
+                "pub fnc main(): int { do if 1 eq 1 then return 1; fi return 2; }",
+                "pub fnc main(): int { do if 1 eq 1 then const int x = 1; return x; else return 2; fi }")) {
             assertThrows(IllegalArgumentException.class,()->LinkedScalarGuestC.emit(Map.of(ENTRY,source),ENTRY),source);
         }
     }
