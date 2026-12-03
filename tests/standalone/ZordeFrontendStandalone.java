@@ -77,6 +77,43 @@ public final class ZordeFrontendStandalone {
         var old = ZordeSchemaGenerator.planSource("namespace app; type Port = int with value >= 1 and value <= 65535;");
         check(old.schema("app.Port").fingerprint().equals(
                 "6162f74ca5d074640b2415eae37297ce299c6e1d1c77b6e9afb76ad686049cd2"), "legacy digest unchanged");
+        // Pinned AttoSpec #465 corpus blob 4c4d1d22f24ed28b7206ca25731e1fef07d8c8da; actual production host predicate.
+        check(new ZordeStringProjection(2, 3, 0).accepts("") == false, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("a") == false, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("ab") == true, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("hey") == true, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("four") == false, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("é😀") == true, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("😀😀😀") == true, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("🇵🇪") == true, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("é") == true, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("é") == false, "spec Z");
+        check(new ZordeStringProjection(2, 3, 0).accepts("﻿a") == true, "spec Z");
+        check(new ZordeStringProjection(3, 32, 0).accepts("ab") == false, "spec Username");
+        check(new ZordeStringProjection(3, 32, 0).accepts("abc") == true, "spec Username");
+        check(new ZordeStringProjection(3, 32, 0).accepts("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == true, "spec Username");
+        check(new ZordeStringProjection(3, 32, 0).accepts("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == false, "spec Username");
+        check(new ZordeStringProjection(2, 20, 1).accepts("Az") == true, "spec ASCIIName");
+        check(new ZordeStringProjection(2, 20, 1).accepts("A_") == false, "spec ASCIIName");
+        check(new ZordeStringProjection(2, 20, 1).accepts("A1") == false, "spec ASCIIName");
+        check(new ZordeStringProjection(2, 20, 1).accepts("Aé") == false, "spec ASCIIName");
+        check(new ZordeStringProjection(2, 20, 1).accepts("Ａb") == false, "spec ASCIIName");
+        check(new ZordeStringProjection(2, 20, 1).accepts("aaaaaaaaaaaaaaaaaaaa") == true, "spec ASCIIName");
+        check(new ZordeStringProjection(2, 20, 1).accepts("aaaaaaaaaaaaaaaaaaaaa") == false, "spec ASCIIName");
+        // Strict decoder boundary refuses malformed UTF-8 before the Java String predicate.
+        // This checks JDK decoding, not the Atto guest scanner or an integrated wire adapter.
+        for (byte[] malformed : new byte[][]{new byte[]{(byte)192,(byte)175}, new byte[]{(byte)237,(byte)160,(byte)128}, new byte[]{(byte)244,(byte)144,(byte)128,(byte)128}, new byte[]{(byte)240,(byte)159}, new byte[]{(byte)128}, new byte[]{(byte)255}}) {
+            boolean rejected = false;
+            try {
+                java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(malformed));
+            } catch (java.nio.charset.CharacterCodingException expected) {
+                rejected = true;
+            }
+            check(rejected, "strict host decode");
+        }
         System.out.println("ZORDE_FRONTEND_HOST_PASS checks=" + checks + " corpus=" + corpus.size()
                 + " java=" + System.getProperty("java.version"));
     }
