@@ -43,7 +43,7 @@ jobs:
           mvn -B -ntp -Dores.runtime.carriers=native -Dtest=NamespaceReceiverOwnershipTest,ActorReceiverBinderTest -DfailIfNoTests=true test
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
-          required = {"foreignActorRejected", "localActorWinsOverForeignHomonym", "foreignClassRejected", "localClassCannotAcquireForeignActorAuthority", "absentReceiverRetainsUnknownDiagnostic", "distinctPackageIdentitiesRemainDistinct", "foreignDiagnosticIsOrderIndependent"}
+          required = {"foreignActorRejected", "localActorWinsOverForeignHomonym", "foreignClassRejected", "localClassCannotAcquireForeignActorAuthority", "absentReceiverRetainsUnknownDiagnostic", "distinctPackageIdentitiesRemainDistinct", "foreignDiagnosticIsOrderIndependent", "canonicalSelfReceiverBindsOnlyLocalActor", "legacyNameFirstSelfCannotAttachAcrossNamespaces", "repeatedNamespaceHeaderRejected"}
           for suite in ("NamespaceReceiverOwnershipTest", "ActorReceiverBinderTest"):
               root = ET.parse(pathlib.Path("target/surefire-reports") / ("TEST-dev.oreslang." + suite + ".xml")).getroot()
               cases = root.findall("testcase")
