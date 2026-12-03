@@ -121,6 +121,54 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void uncertainRootEffectSurvivesCloseAndRequiresExactReconciliation() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 1)) {
+            var failed = runtime.<String>spawnShared(() -> (message, context) -> {
+                throw new IllegalStateException("boom");
+            });
+            failed.send("fail");
+            assertThrows(ExecutionException.class, () -> failed.done().get(5, TimeUnit.SECONDS));
+            var stop = ActorRuntime.RootControlEffect.STOP;
+            var restart = ActorRuntime.RootControlEffect.RESTART;
+            var first = runtime.pollRootSupervisionControl().orElseThrow();
+            try (first) {
+                first.beginEffect(stop);
+                assertThrows(IllegalStateException.class, () -> first.beginEffect(stop));
+                assertThrows(IllegalStateException.class, first::ack);
+                assertThrows(IllegalStateException.class, first::retry);
+                assertThrows(IllegalStateException.class, () -> first.confirmEffectApplied(restart));
+                assertThrows(IllegalStateException.class, () -> first.confirmEffectNotApplied(restart));
+            }
+            assertSame(first, runtime.pendingRootControlEffect().orElseThrow());
+            assertEquals(Optional.of(stop), first.pendingEffect());
+            assertEquals(1, runtime.rootSupervisionStats().reserved());
+            assertEquals(1, runtime.rootSupervisionStats().inFlight());
+            assertEquals(0, runtime.rootSupervisionStats().retried());
+            assertThrows(IllegalStateException.class, runtime::pollRootSupervisionControl);
+            assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                    () -> runtime.spawnShared(() -> (String message, ActorRuntime.ActorContext<String> context) -> {}));
+
+            first.confirmEffectNotApplied(stop);
+            assertTrue(runtime.pendingRootControlEffect().isEmpty());
+            assertEquals(1, runtime.rootSupervisionStats().retried());
+            var second = runtime.pollRootSupervisionControl().orElseThrow();
+            assertNotSame(first, second);
+            assertSame(first.notice(), second.notice());
+            second.beginEffect(stop);
+            assertThrows(IllegalStateException.class, () -> first.confirmEffectApplied(stop));
+            assertThrows(IllegalStateException.class, () -> first.confirmEffectNotApplied(stop));
+            assertSame(second, runtime.pendingRootControlEffect().orElseThrow());
+            second.close();
+            second.confirmEffectApplied(stop);
+            assertTrue(runtime.pendingRootControlEffect().isEmpty());
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+            assertEquals(1, runtime.rootSupervisionStats().acknowledged());
+            assertTrue(runtime.pollRootSupervisionControl().isEmpty());
+            assertThrows(IllegalStateException.class, () -> second.confirmEffectApplied(stop));
+        }
+    }
+
+    @Test
     void rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
             var failed = runtime.<String>spawnShared(

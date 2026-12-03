@@ -1184,6 +1184,9 @@ public final class ActorRuntime implements AutoCloseable {
     private final PhysicalStopDispatcher physicalStopDispatcher;
     /** Every admitted actor owns one pre-reserved root fallback generation slot. */
     private final ActorSupervisorControlLane rootSupervisionControl;
+    // One root lane delivery can be in flight; retain its uncertain host lease
+    // for recovery even when the caller exits try-with-resources.
+    private final AtomicReference<RootControlLease> uncertainRootControl = new AtomicReference<>();
     private final AtomicLong nextSupervisorControlSequence = new AtomicLong(1L);
     private volatile Consumer<Object> actorExitHook = ignored -> { };
     /** Physical native I/O operation/loan gate for the actor incarnation. */
@@ -1397,15 +1400,20 @@ public final class ActorRuntime implements AutoCloseable {
     public DispatcherConfig dispatcherConfig() { return dispatcherConfig; }
     public int maxActors() { return dispatcherConfig.maxActors(); }
 
+    /** Host policy operation, not a wire value or a guest capability. */
+    public enum RootControlEffect { STOP, RESTART, ESCALATE }
+
     /**
-     * Host-owned root CONTROL lease. Polling never acknowledges implicitly:
-     * the supervisor must durably handle then ack, or retry. Closing an
-     * unsettled lease retries by default so try-with-resources is lossless.
+     * Host-owned root CONTROL lease. Observation-only leases retry on close.
+     * A host must call beginEffect before any potentially effectful operation;
+     * close then retains the in-flight slot until explicit reconciliation.
+     * All state changes are serialized on this exact lease.
      */
     public final class RootControlLease implements AutoCloseable {
         private final ActorSupervisorControlLane.Delivery delivery;
         private final ActorFailureNotice notice;
-        private final AtomicBoolean settled = new AtomicBoolean();
+        private boolean settled;
+        private RootControlEffect uncertainEffect;
 
         private RootControlLease(ActorSupervisorControlLane.Delivery delivery) {
             this.delivery = Objects.requireNonNull(delivery, "delivery");
@@ -1416,37 +1424,90 @@ public final class ActorRuntime implements AutoCloseable {
             return notice;
         }
 
-        public void ack() {
-            requireSupervisorContext("ack root supervisor CONTROL");
-            if (!settled.compareAndSet(false, true)) {
-                throw new IllegalStateException("root CONTROL lease already settled");
+        public synchronized void beginEffect(RootControlEffect effect) {
+            requireSupervisorContext("begin root supervisor CONTROL effect");
+            Objects.requireNonNull(effect, "effect");
+            requireUnsettled();
+            if (uncertainEffect != null || !uncertainRootControl.compareAndSet(null, this)) {
+                throw new IllegalStateException("root CONTROL effect already pending");
             }
-            try {
-                rootSupervisionControl.ack(delivery);
-            } catch (RuntimeException failure) {
-                settled.set(false);
-                throw failure;
-            }
+            uncertainEffect = effect;
         }
 
-        public void retry() {
+        public synchronized Optional<RootControlEffect> pendingEffect() {
+            requireSupervisorContext("inspect root supervisor CONTROL effect");
+            return Optional.ofNullable(uncertainEffect);
+        }
+
+        public synchronized void ack() {
+            requireSupervisorContext("ack root supervisor CONTROL");
+            requireObservationOnly();
+            rootSupervisionControl.ack(delivery);
+            settled = true;
+        }
+
+        public synchronized void retry() {
             requireSupervisorContext("retry root supervisor CONTROL");
-            if (!settled.compareAndSet(false, true)) {
-                throw new IllegalStateException("root CONTROL lease already settled");
-            }
-            try {
-                rootSupervisionControl.retry(delivery);
-            } catch (RuntimeException failure) {
-                settled.set(false);
-                throw failure;
-            }
+            requireObservationOnly();
+            rootSupervisionControl.retry(delivery);
+            settled = true;
+        }
+
+        /** Trusted caller must possess authoritative applied-disposition evidence. */
+        public synchronized void confirmEffectApplied(RootControlEffect effect) {
+            requireSupervisorContext("confirm root supervisor CONTROL effect");
+            requireEffect(effect);
+            rootSupervisionControl.ack(delivery);
+            finishEffect();
+        }
+
+        /**
+         * Trusted caller must prove nonapplication AND fence the old invocation
+         * against later execution/commit. Timeout, exception or disconnect alone
+         * is insufficient. Requeue retires this receipt; a new poll creates a new one.
+         */
+        public synchronized void confirmEffectNotApplied(RootControlEffect effect) {
+            requireSupervisorContext("reconcile root supervisor CONTROL effect");
+            requireEffect(effect);
+            rootSupervisionControl.retry(delivery);
+            finishEffect();
+        }
+
+        private void requireUnsettled() {
+            if (settled) throw new IllegalStateException("root CONTROL lease already settled");
+        }
+
+        private void requireObservationOnly() {
+            requireUnsettled();
+            if (uncertainEffect != null)
+                throw new IllegalStateException("root CONTROL effect requires reconciliation");
+        }
+
+        private void requireEffect(RootControlEffect effect) {
+            requireUnsettled();
+            if (effect == null || uncertainEffect != effect || uncertainRootControl.get() != this)
+                throw new IllegalStateException("unmatched root CONTROL effect receipt");
+        }
+
+        private void finishEffect() {
+            // The lane operation succeeded. Another poll may now run, but no
+            // new effect can register until this exact quarantine is cleared.
+            settled = true;
+            uncertainEffect = null;
+            uncertainRootControl.compareAndSet(this, null);
         }
 
         @Override
-        public void close() {
-            if (settled.get()) return;
+        public synchronized void close() {
+            if (settled || uncertainEffect != null) return;
             retry();
         }
+    }
+
+    /** Host-only recovery of the exact retained lease, not proof of disposition. */
+    public Optional<RootControlLease> pendingRootControlEffect() {
+        requireSupervisorContext("recover root supervisor CONTROL effect");
+        return Optional.ofNullable(uncertainRootControl.get());
     }
 
     /** Host-only nonblocking root supervisor admission with explicit settlement. */
