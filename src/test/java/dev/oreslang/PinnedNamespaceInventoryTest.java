@@ -34,4 +34,75 @@ final class PinnedNamespaceInventoryTest {
         assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.admit(selector("billing"),consumer(changed),MANIFEST,changed));
         System.out.println("JAVA_NAMESPACE_INVENTORY|multi-provider|pins|no-implicit-namespace|duplicates-denied");
     }
+
+    private static final Map<String,String> ACTORS=Map.of(
+            "src/a.ores","namespace billing; pub define actor Worker as worker;",
+            "src/b.ores","namespace billing; pub mtd (Worker self) ping(): void { return; }",
+            "src/c.ores","namespace other; pub fnc c(): int { return 3; }");
+    private static PinnedNamespaceInventory.ReceiverAudit audit(Map<String,String> sources)throws Exception{
+        return PinnedNamespaceInventory.auditActorReceivers(selector("billing"),consumer(sources),MANIFEST,sources);
+    }
+    @Test void pinnedActorAuditPreservesExactConstituentOriginsAndReceipt()throws Exception{
+        var result=audit(ACTORS);
+        assertEquals(hash(MANIFEST),result.manifestSha256());
+        var pin=new StringBuilder();
+        for(var e:new TreeMap<>(ACTORS).entrySet())pin.append(e.getKey()).append('\n').append(hash(e.getValue())).append('\n');
+        assertEquals(hash(pin.toString()),result.sourceInventorySha256());
+        assertEquals(1,result.bindings().size());
+        var slot=result.bindings().keySet().iterator().next();
+        assertEquals(result.snapshotIdentity(),slot.packageIdentity());
+        assertEquals("billing",slot.namespace());
+        assertEquals("Worker",slot.actor());
+        assertEquals("ping",slot.name());
+        var binding=result.bindings().get(slot);
+        assertEquals("src/a.ores",binding.actorUnit());
+        assertEquals("src/b.ores",binding.methodUnit());
+        assertThrows(UnsupportedOperationException.class,()->result.bindings().clear());
+        assertEquals(result.snapshotIdentity(),audit(new TreeMap<>(ACTORS)).snapshotIdentity());
+    }
+    @Test void foreignActorInUnselectedNamespaceCannotGrantPinnedReceiverAuthority()throws Exception{
+        var changed=new HashMap<>(ACTORS);
+        changed.put("src/a.ores","namespace other; pub define actor Worker as worker;");
+        var ex=assertThrows(IllegalArgumentException.class,()->audit(changed));
+        assertTrue(ex.getMessage().contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"),ex.getMessage());
+    }
+    @Test void changedPinnedActorSourceRevokesBindingAndStalePinFailsFirst()throws Exception{
+        assertEquals(1,audit(ACTORS).bindings().size());
+        var changed=new HashMap<>(ACTORS);
+        changed.put("src/a.ores","namespace billing; pub fnc a(): int { return 1; }");
+        var stale=assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.auditActorReceivers(
+                selector("billing"),consumer(ACTORS),MANIFEST,changed));
+        assertTrue(stale.getMessage().contains("source pin mismatch"),stale.getMessage());
+        var fresh=assertThrows(IllegalArgumentException.class,()->audit(changed));
+        assertTrue(fresh.getMessage().contains("has no nominal actor"),fresh.getMessage());
+        assertEquals(1,audit(ACTORS).bindings().size());
+    }
+    @Test void unlistedAndMissingSourcesCannotContributePinnedActorProof()throws Exception{
+        var changed=new HashMap<>(ACTORS);
+        changed.remove("src/a.ores");
+        changed.put("src/rogue.ores",ACTORS.get("src/a.ores"));
+        assertThrows(IllegalArgumentException.class,()->audit(changed));
+    }
+    @Test void unnamedAndDerivedActorsCannotEnterPinnedWitness()throws Exception{
+        for(String header:List.of("","use default namespace(1); ")){
+            var changed=new HashMap<>(ACTORS);
+            changed.put("src/a.ores",header+"pub define actor Worker as worker;");
+            var error=assertThrows(IllegalArgumentException.class,()->audit(changed));
+            assertTrue(error.getMessage().contains("namespace"),error.getMessage());
+        }
+    }
+    @Test void ordinaryClassCannotImpersonatePinnedActor()throws Exception{
+        var changed=new HashMap<>(ACTORS);
+        changed.put("src/a.ores","namespace billing; define class Worker as end");
+        var error=assertThrows(IllegalArgumentException.class,()->audit(changed));
+        assertTrue(error.getMessage().contains("has no nominal actor"),error.getMessage());
+    }
+    @Test void snapshotIdentityChangesWhenVerifiedSourceChanges()throws Exception{
+        var changed=new HashMap<>(ACTORS);
+        changed.put("src/c.ores","namespace other; pub fnc c(): int { return 4; }");
+        var before=audit(ACTORS);var after=audit(changed);
+        assertNotEquals(before.sourceInventorySha256(),after.sourceInventorySha256());
+        assertNotEquals(before.snapshotIdentity(),after.snapshotIdentity());
+        assertEquals(before.manifestSha256(),after.manifestSha256());
+    }
 }
