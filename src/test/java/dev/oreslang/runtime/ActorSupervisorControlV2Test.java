@@ -284,7 +284,10 @@ final class ActorSupervisorControlV2Test {
             for (int i = 0; i < 2; ++i) {
                 try (var lease = runtime.pollRootSupervisionControl().orElseThrow()) {
                     root.add(lease.notice());
-                    lease.ack();
+                    assertEquals(lease.notice().actor().equals(childRef.get().id()),
+                            lease.requiresReconciliation(),
+                            "only transferred in-flight child policy needs reconciliation");
+                    lease.ack(); // observation settlement, not an effect receipt
                 }
             }
             assertTrue(root.stream().anyMatch(n -> n.actor().equals(childRef.get().id())));
