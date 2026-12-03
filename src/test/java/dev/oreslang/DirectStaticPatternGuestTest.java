@@ -137,4 +137,34 @@ final class DirectStaticPatternGuestTest {
             assertThrows(RuntimeException.class, () -> TypeChecker.check(Parser.parse(src)),src);
         }
     }
+    @Test void namedEqualityEnumsExecute() throws Exception {
+        for (String src : new String[]{"define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Alias -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(-7) -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(-7)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(1) -> 0; P.Exactly(4294967297) -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(4294967297)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(-9223372036854775808) -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(-9223372036854775808)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(9223372036854775807) -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(9223372036854775807)); return; }"}) {
+            var typed=TypeChecker.check(Parser.parse(src));
+            OwnershipChecker.check(typed);
+            var out=new ByteArrayOutputStream();
+            try (Context ctx=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
+                ctx.eval(Source.newBuilder(OresLanguage.ID,src,"named-pattern.ores").mimeType(OresLanguage.MIME_TYPE).build());
+            }
+            assertEquals("42",out.toString(StandardCharsets.UTF_8).trim(),src);
+        }
+    }
+    @Test void namedEqualityEnumsRejectInvalidPatterns() {
+        for (String src : new String[]{"define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42; P.Alias -> 0; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42; P.Exactly(5) -> 0; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(true) -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Exactly(x) -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Missing -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as A -> P.B B -> P.A end fnc f(): int { return 42; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five when false -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(5)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(bool x): int { return match<int> x over P.Five -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(true)); return; }",
+                "define enum P as Five -> on 5 Alias -> P.Five Exactly(int x) -> on x end fnc classify(int x): int { return match<int> x over P.Five -> 42; _ -> false; end; } pub fnc main(): void { stdio.println(classify(5)); return; }"}) {
+            assertThrows(RuntimeException.class, () -> TypeChecker.check(Parser.parse(src)),src);
+        }
+    }
 }
