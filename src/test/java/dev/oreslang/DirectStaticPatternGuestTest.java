@@ -39,4 +39,53 @@ final class DirectStaticPatternGuestTest {
         }
         assertThrows(IllegalArgumentException.class,()->Parser.parse("const Pattern[] ps = [on 5,on 7]; fnc f(): int { return ps[0]; }"));
     }
+
+    @Test void storedClosedOptionDescriptorsAndBareGuardedArms() throws Exception {
+        String src = """
+            const Pattern absent = None;
+            const Pattern[] ps = [Some(on 42), Some(), None];
+            fnc classify(Option<int> x): int {
+                return match<int> first x over
+                    ps[0] -> 42;
+                    ps[1] -> 7;
+                    absent -> 0;
+                end;
+            }
+            fnc guarded(Option<int> x): int {
+                match x over
+                    Some(n) when n > 100 -> { return 99; }
+                    Some(n) when n > 0 -> { return n; }
+                    Some(_) -> { return 7; }
+                    None -> { return 0; }
+                end
+            }
+            pub fnc main(): void {
+                stdio.println(classify(Some(42)));
+                stdio.println(classify(Some(1)));
+                stdio.println(classify(None));
+                stdio.println(guarded(Some(42)));
+                stdio.println(guarded(Some(-1)));
+                stdio.println(guarded(None));
+                return;
+            }
+            """;
+        var typed=TypeChecker.check(Parser.parse(src));
+        OwnershipChecker.check(typed);
+        var out=new ByteArrayOutputStream();
+        try (Context ctx=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
+            ctx.eval(Source.newBuilder(OresLanguage.ID,src,"stored-option-pattern.ores").mimeType(OresLanguage.MIME_TYPE).build());
+        }
+        assertEquals("42\n7\n0\n42\n7\n0",out.toString(StandardCharsets.UTF_8).trim().replace("\r",""));
+    }
+    @Test void storedOptionDescriptorsCannotBindOrEscape() {
+        for (String decl : new String[]{
+                "const Pattern p = Some(n);",
+                "const Pattern p = Some(on n);",
+                "const Pattern p = None();",
+                "const Pattern[] ps = [Some(n),None];",
+                "const Pattern Some = on 42;"}) {
+            assertThrows(IllegalArgumentException.class,()->Parser.parse(decl+" fnc f(): int { return 42; }"),decl);
+        }
+        assertThrows(IllegalArgumentException.class,()->Parser.parse("const Pattern p = Some(); fnc f(): int { return p; }"));
+    }
 }

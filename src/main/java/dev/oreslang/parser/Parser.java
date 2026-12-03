@@ -8466,7 +8466,7 @@ public final class Parser {
         Token name = consume(IDENT, "expected Pattern name");
         int at = current - 1;
         if (storedPatterns.containsKey(name.lexeme()) || storedPatternArrays.containsKey(name.lexeme())
-                || java.util.Set.of("Pattern", "on", "in", "_", "int", "bool", "float", "string").contains(name.lexeme())
+                || java.util.Set.of("Pattern", "on", "in", "_", "int", "bool", "float", "string", "Some", "None", "Ok", "Err").contains(name.lexeme())
                 || storedPatterns.size() + storedPatternArrays.size() >= 128)
             throw error(name, "duplicate, reserved or over-budget Pattern name");
         consume(EQUAL, "expected '=' in Pattern declaration");
@@ -8483,6 +8483,9 @@ public final class Parser {
                     if (members.contains(member)) throw error(previous(), "duplicate canonical type in Pattern[]");
                     members.add(member);
                     element = new Ast.TypePattern(member, null);
+                } else if (isClosedOptionHead()) {
+                    typeOnly = false;
+                    element = readClosedOptionDescriptor(0);
                 } else {
                     typeOnly = false;
                     if (!matchContextualIdentifier("on")) throw error(peek(), "stored Pattern[] element requires on or is");
@@ -8503,6 +8506,8 @@ public final class Parser {
             if (match(IS)) {
                 Ast.TypeRef type = matchContextualIdentifier("in") ? parseScalarMatchTypeList() : readStoredScalarType();
                 pattern = new Ast.TypePattern(type, null);
+            } else if (isClosedOptionHead()) {
+                pattern = readClosedOptionDescriptor(0);
             } else {
                 if (!matchContextualIdentifier("on")) throw error(peek(), "stored scalar pattern requires on or is");
                 if (check(IDENT) && storedPatterns.containsKey(peek().lexeme())) {
@@ -8542,8 +8547,45 @@ public final class Parser {
         return Ast.TypeRef.union(types);
     }
 
+    // Stored Option descriptors have no lexical binding authority. Do not
+    // reuse the general parser, whose identifier patterns introduce bindings.
+    private boolean isClosedOptionHead() {
+        return check(IDENT) && (peek().lexeme().equals("Some") || peek().lexeme().equals("None"));
+    }
+
+    private Ast.Pattern readClosedOptionDescriptor(int depth) {
+        if (depth >= 16) throw error(peek(), "closed Option descriptor nesting limit");
+        Token tag = consume(IDENT, "expected Some or None");
+        if (tag.lexeme().equals("None")) {
+            if (check(LPAREN)) throw error(peek(), "None has no payload");
+            return new Ast.ConstructorPattern("None", List.of());
+        }
+        if (!tag.lexeme().equals("Some")) throw error(tag, "expected closed Option descriptor");
+        consume(LPAREN, "expected '(' after Some");
+        Ast.Pattern child;
+        if (match(RPAREN)) {
+            return new Ast.ConstructorPattern("Some", List.of(new Ast.WildcardPattern()));
+        }
+        if (check(IDENT) && peek().lexeme().equals("_")) {
+            advance();
+            child = new Ast.WildcardPattern();
+        } else if (isClosedOptionHead()) {
+            child = readClosedOptionDescriptor(depth + 1);
+        } else if (matchContextualIdentifier("on")) {
+            if (!(check(INT) || check(FLOAT) || check(STRING) || check(TRUE) || check(FALSE) || check(SYMBOL_LITERAL)))
+                throw error(peek(), "closed Option payload requires scalar literal after on");
+            child = parsePattern();
+            if (!(child instanceof Ast.LiteralPattern))
+                throw error(previous(), "closed Option payload requires literal");
+        } else {
+            throw error(peek(), "stored Option descriptor cannot bind a name; use _, on literal or closed Option");
+        }
+        consume(RPAREN, "expected ')' after closed Some descriptor");
+        return new Ast.ConstructorPattern("Some", List.of(child));
+    }
+
     private boolean isDirectStoredPatternHead() {
-        return check(IDENT) && (peek().lexeme().equals("_")
+        return check(IDENT) && (java.util.Set.of("_", "Some", "None", "Ok", "Err").contains(peek().lexeme())
                 || storedPatterns.containsKey(peek().lexeme())
                 || storedPatternArrays.containsKey(peek().lexeme()) && checkNext(LBRACKET));
     }
