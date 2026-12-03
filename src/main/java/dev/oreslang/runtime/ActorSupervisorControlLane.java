@@ -258,16 +258,39 @@ final class ActorSupervisorControlLane {
 
     synchronized void confirmApplied(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
         Slot slot = requiredUncertain(delivery, attempt);
+        attempt.managedRestart.requireUnmanaged();
         settle(slot);
     }
 
     synchronized void confirmFencedNotApplied(Delivery delivery,
             ActorRuntime.RootControlEffectAttempt attempt) {
         Slot slot = requiredUncertain(delivery, attempt);
+        attempt.managedRestart.requireUnmanaged();
         // Caller must have proved nonapplication AND fenced prior execution.
         // Retire the old receipt; only a fresh offer may start an effect.
         slot.effectAttempt = null;
         requeue(slot);
+    }
+
+    /** Admission and generic reconciliation share the same lane monitor. */
+    synchronized void admitManagedRestart(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
+        requiredUncertain(delivery, attempt);
+        if (attempt.kind() != ActorRuntime.RootControlEffectKind.RESTART)
+            throw new IllegalArgumentException("not a RESTART invocation");
+        attempt.managedRestart.admit();
+    }
+
+    synchronized Optional<ActorRuntime.ActorRef<?>> managedReplacement(
+            Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
+        requiredUncertain(delivery, attempt);
+        return attempt.managedRestart.replacement();
+    }
+
+    synchronized void confirmManagedRestart(Delivery delivery,
+            ActorRuntime.RootControlEffectAttempt attempt, ActorRuntime.ActorRef<?> replacement) {
+        Slot slot = requiredUncertain(delivery, attempt);
+        attempt.managedRestart.requireExactReplacement(replacement);
+        settle(slot);
     }
 
     private Slot requiredUncertain(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
