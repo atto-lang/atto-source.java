@@ -1,0 +1,49 @@
+name: Strict remainder compiler and guest qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/test/java/dev/oreslang/AttoEqualityGuestParityTest.java'
+      - 'src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java'
+      - '.github/workflows/strict-remainder-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Verify source and run real guest plus strict regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 6257b527496b5bc594574ea056416980a3a56a3e
+          test "$(git hash-object src/test/java/dev/oreslang/AttoEqualityGuestParityTest.java)" = 2dbcb7b15b7555eb3bd98c1b8257c63af0747a86
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java)" = 78dd287d195d789ada397701b1de48e4a310bdf9
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=AttoEqualityGuestParityTest,StrictAttoEqualityAdmissionTest,StrictIntegerArithmeticTest,AttoCheckedI64ProfileTest test
+          for suite in AttoEqualityGuestParityTest StrictAttoEqualityAdmissionTest StrictIntegerArithmeticTest AttoCheckedI64ProfileTest; do
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test -s "$report"
+            grep -E 'tests="[1-9][0-9]*"' "$report"
+            grep -F 'errors="0"' "$report"
+            grep -F 'failures="0"' "$report"
+            grep -F 'skipped="0"' "$report"
+          done
+          report=target/surefire-reports/TEST-dev.oreslang.AttoEqualityGuestParityTest.xml
+          grep -F 'name="strictNamedRemaindersComposeWithEqualityAndSelect"' "$report"
+          grep -F 'name="strictRemainderWidthRequiresExactInputsAndMatchingComparison"' "$report"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

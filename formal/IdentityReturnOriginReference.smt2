@@ -1,0 +1,73 @@
+; Abstract identity-dependent returns (#575), not compiler refinement.
+; Slot 0 receiver, 1 first parameter, 2 second parameter; -1 unknown.
+; Distinct slots may alias; proof is indexed by original slot, not type.
+(set-logic QF_UFLIA)
+(declare-sort Obj 0)
+(declare-const receiver Obj)
+(declare-const first Obj)
+(declare-const second Obj)
+(declare-const a Obj)
+(declare-const b Obj)
+(declare-const replacement Obj)
+(declare-const sa Int)
+(declare-const sb Int)
+(declare-const expected Int)
+(declare-const choose Bool)
+(define-fun known ((s Int)) Bool (and (<= 0 s) (<= s 2)))
+(define-fun origin ((s Int)) Obj (ite (= s 0) receiver (ite (= s 1) first second)))
+(define-fun sound ((s Int) (v Obj)) Bool
+  (or (= s (- 1)) (and (known s) (= v (origin s)))))
+(define-fun joinSlot ((s Int) (t Int)) Int
+  (ite (and (known s) (= s t)) s (- 1)))
+(assert (sound sa a))
+(assert (sound sb b))
+(assert (known expected))
+; Immutable alias preserves its source certificate.
+(push)
+(assert (and (= sa expected) (distinct a (origin expected))))
+(check-sat)
+(pop)
+; Either conditional branch preserves the guarantee only at a common slot.
+(push)
+(assert (and (= (joinSlot sa sb) expected)
+             (distinct (ite choose a b) (origin expected))))
+(check-sat)
+(pop)
+; A checked forwarding callee returns the selected argument exactly.
+(declare-const forwarded Obj)
+(push)
+(assert (= forwarded a))
+(assert (and (= sa expected) (distinct forwarded (origin expected))))
+(check-sat)
+(pop)
+; Joining different known slots cannot create a known certificate.
+(push)
+(assert (and (known sa) (known sb) (distinct sa sb) (known (joinSlot sa sb))))
+(check-sat)
+(pop)
+; Unknown provenance cannot be upgraded by a branch join.
+(push)
+(assert (and (= sa (- 1)) (known (joinSlot sa sb))))
+(check-sat)
+(pop)
+; Negative: accepting either branch certificate without checking the other.
+(push)
+(assert (= sa expected))
+(assert (not choose))
+(assert (distinct b (origin expected)))
+(check-sat)
+(pop)
+; Negative: retaining a certificate across an unproved replacement.
+(push)
+(assert (= sa expected))
+(assert (distinct replacement (origin expected)))
+(check-sat)
+(pop)
+; Negative: treating a nominally compatible different slot as the same slot.
+(push)
+(assert (= expected 1))
+(assert (= sb 2))
+(assert (distinct first second))
+(assert (distinct b (origin expected)))
+(check-sat)
+(pop)
