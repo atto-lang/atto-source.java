@@ -482,6 +482,36 @@ public final class ActorSlabHeap implements AutoCloseable {
         return pack(Status.OK, (gen << slotBits) | (slot + 1));
     }
 
+    // Host authority is separate from the four-byte storage word. One issuer
+    // object per heap; no reference to the backing heap is retained by a ticket.
+    private final Object handleIssuer = new Object();
+    public static final class ScopedHandle {
+        private final Object issuer;
+        private int word;
+        private ScopedHandle(Object issuer, int word) { this.issuer = issuer; this.word = word; }
+        public int word() { return word; }
+    }
+    public record ScopedResult(Status status, ScopedHandle handle) {}
+    public ScopedResult allocateScopedHandle(long bytes, long align) {
+        // Preallocate the envelope and success result before mutation.
+        ScopedHandle ticket = new ScopedHandle(handleIssuer, 0);
+        ScopedResult success = new ScopedResult(Status.OK, ticket);
+        long result = allocateHandlePacked(bytes, align);
+        if (packedStatus(result) != Status.OK) return new ScopedResult(packedStatus(result), null);
+        ticket.word = packedWord(result);
+        return success;
+    }
+    public Result resolveScopedHandle(ScopedHandle handle) {
+        if (retired) return new Result(Status.RETIRED, 0);
+        if (handle == null || handle.issuer != handleIssuer) return new Result(Status.INVALID_REF, 0);
+        return resolveHandle(handle.word);
+    }
+    public Status freeScopedHandle(ScopedHandle handle) {
+        if (retired) return Status.RETIRED;
+        if (handle == null || handle.issuer != handleIssuer) return Status.INVALID_REF;
+        return freeHandle(handle.word);
+    }
+
     public Result resolveHandle(int handle) { return unpack(resolveHandlePacked(handle)); }
 
     /** Primitive lookup result; does not allocate a Result object. */
