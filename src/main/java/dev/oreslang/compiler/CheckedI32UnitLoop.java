@@ -1,0 +1,71 @@
+package dev.oreslang.compiler;
+
+import dev.oreslang.ast.Ast;
+import java.util.List;
+
+/** Narrow, opt-in unit-stride loop shape; a plan is produced only by checked admission. */
+final class CheckedI32UnitLoop {
+    private CheckedI32UnitLoop() {}
+    static final int MAX_TRIPS=64;
+    record Shape(String name,Ast.Expr start,Ast.Expr end) {}
+    record Plan(String name,int start,int trips) {}
+
+    static Shape shape(Ast.ForStmt loop) {
+        if (!(loop.initializer() instanceof Ast.BindingStmt init)
+                || init.kind()!=Ast.BindingKind.LET || init.mutableReferent()
+                || init.inferredTypeName()!=null
+                || init.declaredType()==null || !init.declaredType().name().equals("i32")
+                || !init.declaredType().arguments().isEmpty() || init.declaredType().inferArguments()
+                || !scalarEndpoint(init.initializer())
+                || !(loop.condition() instanceof Ast.BinaryExpr cond)
+                || !cond.operator().equals("<")
+                || !(cond.left() instanceof Ast.NameExpr index)
+                || !index.name().equals(init.name())
+                || !scalarEndpoint(cond.right())
+                || (cond.right() instanceof Ast.NameExpr bound && bound.name().equals(init.name()))
+                || !(loop.update() instanceof Ast.AssignExpr update)
+                || !(update.target() instanceof Ast.NameExpr target)
+                || !target.name().equals(init.name())
+                || !(update.value() instanceof Ast.BinaryExpr add)
+                || !add.operator().equals("+")
+                || !(add.left() instanceof Ast.NameExpr previous)
+                || !previous.name().equals(init.name())
+                || !(add.right() instanceof Ast.LiteralExpr one)
+                || !(one.value() instanceof Long n && n==1L))
+            throw deny("unsupported loop shape");
+        checkBody(loop.body(),0);
+        return new Shape(init.name(),init.initializer(),cond.right());
+    }
+
+    static Plan plan(Shape shape,long start,long end) {
+        if (start<Integer.MIN_VALUE || start>Integer.MAX_VALUE
+                || end<Integer.MIN_VALUE || end>Integer.MAX_VALUE)
+            throw deny("endpoint outside i32");
+        long trips=Math.max(0L,end-start);
+        if (trips>MAX_TRIPS) throw deny("trip count exceeds "+MAX_TRIPS);
+        return new Plan(shape.name(),(int)start,(int)trips);
+    }
+
+    private static boolean scalarEndpoint(Ast.Expr expr) {
+        return expr instanceof Ast.NameExpr || expr instanceof Ast.LiteralExpr
+                || expr instanceof Ast.UnaryExpr u && u.operator().equals("-")
+                    && u.operand() instanceof Ast.LiteralExpr;
+    }
+
+    private static void checkBody(List<Ast.Stmt> body,int depth) {
+        if (depth>64) throw deny("loop body too deep");
+        for (Ast.Stmt stmt:body) {
+            if (stmt instanceof Ast.BindingStmt || stmt instanceof Ast.ReturnStmt) continue;
+            if (stmt instanceof Ast.IfStmt cond) {
+                for (Ast.IfBranch arm:cond.branches()) checkBody(arm.body(),depth+1);
+                checkBody(cond.elseBody(),depth+1);
+                continue;
+            }
+            throw deny("loop body mutation/control unsupported: "+stmt.getClass().getSimpleName());
+        }
+    }
+
+    static IllegalArgumentException deny(String why) {
+        return new IllegalArgumentException("RT-CHECKED-I32-LOOP: "+why);
+    }
+}
