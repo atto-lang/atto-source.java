@@ -46,11 +46,17 @@ final class ImmutableCallableConversionTest {
         assertTrue(failure.getMessage().contains("E_PREFIX_CONVERSION"), failure.getMessage());
     }
 
-    @Test void actualGuestCallsOriginalAndConvertedValues() throws Exception {
+    @Test void conversionDoesNotGrantImplicitCopyOfOwnedCallable() {
+        String body = "const f = |int x| -> x * 2; const g = <(int) => int> (f); stdio.println(f(21));";
+        var failure = assertThrows(IllegalArgumentException.class, () -> check(body));
+        assertTrue(failure.getMessage().contains("E_MOVED"), failure.getMessage());
+    }
+
+    @Test void actualGuestCallsOriginalBeforeTransferAndConvertedAfterTransfer() throws Exception {
         String source = program("""
                 const f = |int x| -> x * 2;
-                const g = <(int) => int> (f);
                 stdio.println(f(21));
+                const g = <(int) => int> (f);
                 stdio.println(g(21));
                 const n = || -> 42;
                 const m = <() => int> (n);
