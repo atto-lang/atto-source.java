@@ -1812,7 +1812,7 @@ public final class OwnershipChecker {
                 && !("self".equals(state.debugName) && isActorConfinedBorrow(state) && state.immutableBorrows == 0 && !state.mutableBorrowed)
                 && (state.kind == ValueKind.IMM_BORROW || state.kind == ValueKind.MUT_BORROW
                     || state.immutableBorrows > 0 || state.mutableBorrowed
-                    || containsBorrowType(state.type)))) {
+                    || (!state.captureFreeCallbackSignature && containsBorrowType(state.type))))) {
             return "cannot " + operation + " while an ordinary borrow is live; end the lexical borrow before suspension";
         }
         return null;
@@ -1897,6 +1897,22 @@ public final class OwnershipChecker {
             placeholder.type = binding.declaredType() == null ? value.type : binding.declaredType();
             placeholder.kind = value.kind;
             placeholder.borrowSource = value.borrowSource;
+            // A directly checked, immutable, capture-free callback with an
+            // explicit void-returning signature has no acquired loan merely
+            // because its FUTURE invocation accepts borrowed parameters.
+            // Do not infer this for incoming/captured/rebindable function
+            // values, containers, aliases, or nonlexical callback shapes.
+            Ast.LambdaExpr lambda = (Ast.LambdaExpr) binding.initializer();
+            Ast.TypeRef signature = binding.declaredType();
+            placeholder.captureFreeCallbackSignature =
+                    !placeholder.mutable && !placeholder.rebindable
+                    && value.kind == ValueKind.MOVE_ONLY && value.borrowSource == null
+                    && signature != null && !signature.isBorrow()
+                    && (signature.name().equals("Fnc") || signature.name().equals("Function"))
+                    && signature.arguments().size() == lambda.parameters().size() + 1
+                    && signature.arguments().getLast().equals(Ast.TypeRef.simple("void"))
+                    && !lambda.nonLexical() && !scope.descendantsNonLexical()
+                    && collectCaptures(lambda, scope, binding.name()).values.isEmpty();
             return;
         }
 
@@ -8423,6 +8439,8 @@ public final class OwnershipChecker {
         private boolean mutableBorrowed;
         private VarState borrowSource;
         private boolean borrowLease;
+        /** Only set for a checked direct immutable capture-free void callback binding. */
+        private boolean captureFreeCallbackSignature;
         /** Narrowing/pattern alias: ownership operations are forwarded to this root place. */
         private VarState aliasSource;
         /** Synthetic aggregate aliases, currently used by the implicit arguments tuple. */

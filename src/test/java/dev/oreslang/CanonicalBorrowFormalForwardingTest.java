@@ -58,4 +58,32 @@ final class CanonicalBorrowFormalForwardingTest {
         assertNotEquals(param("borrow! Data").type(),param("borrow !Data").type());
         assertThrows(IllegalArgumentException.class, () -> param("borrow!! Data"));
     }
+
+    @Test void futureCallbackParameterIsNotAnAcquiredLoanButRealLoansRemainLive() {
+        String base = """
+                define class Box as
+                  pub let int value = 0;
+                end
+                suspends fnc slow(): void { return; }
+                suspends fnc outer(): void {
+                  val Fnc<borrow mut Box, void> callback =
+                    |borrow mut s| -> void { s.value = 42; return; };
+                  MARKER
+                  slow();
+                  return;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(base.replace("MARKER","")));
+        String live = base.replace("MARKER", """
+                  val Box box = new Box();
+                  val borrow Box loan = borrow! box;
+                """);
+        var failure=assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(live));
+        assertTrue(failure.getMessage().contains("E_LOAN_SUSPEND"),failure::getMessage);
+        String rebindable=base.replace("MARKER","").replace("val Fnc<","let Fnc<");
+        var rebindFailure=assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(rebindable));
+        assertTrue(rebindFailure.getMessage().contains("E_LOAN_SUSPEND"),rebindFailure::getMessage);
+    }
 }
