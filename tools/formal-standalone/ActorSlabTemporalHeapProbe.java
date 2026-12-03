@@ -33,6 +33,26 @@ public final class ActorSlabTemporalHeapProbe {
             finally{stopped.countDown();last.countDown();a.join();b.join();}
             if(failure.get()!=null)throw new AssertionError(failure.get());check(h.liveObjects()==0 && h.activeLoans()==0);
         }
-        System.out.println("JAVA_TEMPORAL_PASS dual_reader_stop=100");
+        for(int i=0;i<128;i++)try(var h=heap()){
+            final int value=i;var a=h.allocate(4);var b=h.allocate(4);
+            var escaped=new AtomicReference<ActorSlabTemporalHeap.LoanView>();
+            check(h.withLoan(a,ActorSlabTemporalHeap.Mode.WRITE,v->{escaped.set(v);v.write(new byte[]{(byte)value});return 7;})==7);
+            check(h.liveObjects()==2 && h.activeLoans()==0);deny(()->escaped.get().read(new byte[1]));
+            var marker=new RuntimeException("unwind");
+            try{
+                h.withLoan(a,ActorSlabTemporalHeap.Mode.WRITE,x->{
+                    deny(()->h.withLoan(a,ActorSlabTemporalHeap.Mode.READ,v->0));
+                    check(h.liveObjects()==2 && h.activeLoans()==1);
+                    return h.withLoan(b,ActorSlabTemporalHeap.Mode.READ,y->{
+                        h.close();check(h.liveObjects()==2 && h.activeLoans()==2);
+                        byte[] aa=new byte[1],bb=new byte[1];x.read(aa);y.read(bb);
+                        check(aa[0]==value && bb[0]==0);throw marker;
+                    });
+                });
+                throw new AssertionError("missing unwind");
+            }catch(RuntimeException e){check(e==marker);}
+            check(h.liveObjects()==0 && h.activeLoans()==0);deny(()->escaped.get().write(new byte[]{0}));
+        }
+        System.out.println("JAVA_TEMPORAL_PASS dual_reader_stop=100 nested_stop_unwind=128");
     }
 }
