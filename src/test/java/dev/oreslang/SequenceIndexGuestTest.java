@@ -30,9 +30,12 @@ final class SequenceIndexGuestTest {
                     let mut slots: FixedArray[int, int, int] = [11, 22, 33];
                     val int index = selector();
                     slots[index] = 42;
-                    stdio.println(slots[0]);
-                    stdio.println(slots[index]);
-                    stdio.println(slots[2]);
+                    val int first = slots[0];
+                    val int changed = slots[index];
+                    val int last = slots[2];
+                    stdio.println(first);
+                    stdio.println(changed);
+                    stdio.println(last);
                     return;
                 }
                 """;
@@ -53,7 +56,7 @@ final class SequenceIndexGuestTest {
     }
 
     private static void reject(String index, boolean write, String diagnostic) {
-        String operation = write ? "slots[index] = 42;" : "stdio.println(slots[index]);";
+        String operation = write ? "slots[index] = 42;" : "val int readback = slots[index]; stdio.println(readback);";
         String source = """
                 fnc selector(): int { return %s; }
                 pub fnc main(): void {
@@ -68,6 +71,23 @@ final class SequenceIndexGuestTest {
         var failure = assertThrows(PolyglotException.class, () -> execute(source));
         assertTrue(failure.getMessage() != null && failure.getMessage().contains(diagnostic),
                 () -> "unexpected failure for " + index + " write=" + write + ": " + failure.getMessage());
+    }
+
+    @Test
+    void directFixedArrayProjectionFormattingRemainsFailClosed() {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheck("""
+                fnc selector(): int { return 1; }
+                pub fnc main(): void {
+                    let mut slots: FixedArray[int, int] = [11, 22];
+                    val int index = selector();
+                    stdio.println(slots[index]);
+                    return;
+                }
+                """));
+        assertTrue(failure.getMessage().contains(
+                "projected borrow index requires a statically typed Array/List"),
+                failure::getMessage);
     }
 
     @Test

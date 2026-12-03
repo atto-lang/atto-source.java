@@ -33,11 +33,11 @@ jobs:
           mvn -B -ntp -P!native-thread-unix -Dtest=SequenceIndexGuestTest,SequenceIndexRefinementTest,FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          for name,count in [('SequenceIndexGuestTest',4),('SequenceIndexRefinementTest',3),('FixedCollectionWriteSafetyTest',2)]:
+          for name,count in [('SequenceIndexGuestTest',5),('SequenceIndexRefinementTest',3),('FixedCollectionWriteSafetyTest',2)]:
               r=ET.parse('target/surefire-reports/TEST-dev.oreslang.'+name+'.xml').getroot()
               assert int(r.get('tests'))==count
               assert all(r.get(k)=='0' for k in ('errors','failures','skipped'))
-          print('SEQUENCE_INDEX_GUEST_AND_HOST_PASS tests=9')
+          print('SEQUENCE_INDEX_GUEST_AND_HOST_PASS tests=10')
           PY
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
