@@ -15,14 +15,14 @@ final class ActorLifecycleContractRequirementTest {
     }
 
     private static String contract(String requirement) {
-        return "define contract ActorLifecycle as\n"
+        return "define contract WorkerLifecycleRequirements as\n"
                 + "  actor Worker;\n"
                 + "  " + requirement + "\n"
                 + "end\n";
     }
 
     private static String actor(String methods) {
-        return "define module workers conforms ActorLifecycle as\n"
+        return "define module workers conforms WorkerLifecycleRequirements as\n"
                 + "  pub define actor Worker as\n"
                 + methods
                 + "  end\n"
@@ -33,6 +33,15 @@ final class ActorLifecycleContractRequirementTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> check(contract(signature)));
         assertTrue(error.getMessage().contains(diagnostic), error.getMessage());
+    }
+
+    @Test
+    void compilerOwnedLifecycleProtocolCannotBeDeclaredByGuest() {
+        String source = contract("mtd on_start(Worker w)(): void;")
+                .replace("WorkerLifecycleRequirements", "ActorLifecycle");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> check(source));
+        assertTrue(error.getMessage().contains("compiler/runtime-owned"), error.getMessage());
     }
 
     @Test
@@ -89,7 +98,7 @@ final class ActorLifecycleContractRequirementTest {
     void freeFunctionCannotSatisfyActorLifecycleContract() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
                 check(contract("mtd on_start(Worker w)(): void;")
-                        + "define module workers conforms ActorLifecycle as\n"
+                        + "define module workers conforms WorkerLifecycleRequirements as\n"
                         + "  pub define actor Worker as end\n"
                         + "  pub fnc on_start(Worker w): void { return; }\n"
                         + "end\n"));
