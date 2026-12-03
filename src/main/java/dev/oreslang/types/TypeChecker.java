@@ -125,6 +125,7 @@ public final class TypeChecker {
     private final Set<String> partiallyLinkedModules = new HashSet<>();
     // Linker-proven public direct-only names are denial metadata, never callable slots.
     private final Map<String, String> linkedDirectOnlyValueDiagnostics = new HashMap<>();
+    private final Set<String> linkedActorEntryNames = new HashSet<>();
     /** Explicit local import fnc aliases only, never wildcard imports. */
     private final Map<String, Ast.ImportDecl> importedFunctions = new HashMap<>();
     // import fnc bindings whose checked signature is linked; imports::f(...)
@@ -812,6 +813,7 @@ public final class TypeChecker {
                         // for a routine or scheduler-dispatched actor entry point.
                         String qualified = alias + "." + fn.name();
                         if (fn.actorKind() != Ast.ActorKind.NONE) {
+                            checker.linkedActorEntryNames.add(qualified);
                             checker.linkedDirectOnlyValueDiagnostics.put(qualified,
                                     "actor callable '" + qualified
                                             + "' is scheduler-dispatched and cannot be extracted as a function value");
@@ -5203,6 +5205,21 @@ public final class TypeChecker {
                     && modules.containsKey(namespace.name())) {
                 throw new IllegalArgumentException(
                         "module init is a lifecycle hook and cannot be called directly; startup invokes it exactly once");
+            }
+            // Distinguish a prohibited synchronous actor invocation from
+            // extraction of a scheduler-dispatched callable value.
+            if (currentActorKind != Ast.ActorKind.NONE
+                    && call.origin() == Ast.CallOrigin.DIRECT
+                    && call.callee() instanceof Ast.MemberExpr importedActor
+                    && importedActor.receiver() instanceof Ast.NameExpr importedNamespace
+                    && env.lookup(importedNamespace.name()) == null) {
+                String qualified = importedNamespace.name() + "." + importedActor.member();
+                if (linkedActorEntryNames.contains(qualified)) {
+                    throw new IllegalArgumentException(
+                            "actor callable '" + qualified
+                                    + "' cannot be synchronously invoked from another actor turn; "
+                                    + "use mailbox-oriented actor composition");
+                }
             }
             // Until compiler-owned sealed-state MIR exists on main, a bare
             // actor handle_state cannot bind an imported/root function. The
