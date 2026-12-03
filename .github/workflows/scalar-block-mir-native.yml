@@ -7,7 +7,7 @@ on:
       - 'formal/ScalarBlockEdgeAlgebra.smt2'
       - '.github/workflows/scalar-block-mir-native.yml'
   push:
-    branches: ['integration/2706-block-mir-edge-proof-20261203']
+    branches: ['integration/2712-current-main-mir-20261203']
 permissions:
   contents: read
 jobs:
