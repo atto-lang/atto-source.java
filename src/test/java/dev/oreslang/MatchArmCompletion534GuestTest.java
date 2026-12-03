@@ -1,0 +1,172 @@
+package dev.oreslang;
+
+import dev.oreslang.compiler.OresCompiler;
+import dev.oreslang.compiler.BuildOptions;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import org.junit.jupiter.api.Test;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Current canonical value-arm semantics, forward-ported from #534. */
+final class MatchArmCompletion534GuestTest {
+    @Test
+    void nestedArmReturnJoinsInnermostScopeAndRunsCleanup() throws Exception {
+        String source = """
+                fnc choose(bool outer, bool inner): int {
+                    val int result = match outer over
+                        on true -> {
+                            defer stdio.stdout.write("O");
+                            val int nested = match inner over
+                                on true -> { defer stdio.stdout.write("I"); return 42; }
+                                on false -> { return 7; }
+                            end;
+                            stdio.stdout.write("J");
+                            return nested;
+                        }
+                        on false -> { return 3; }
+                    end;
+                    stdio.stdout.write("K");
+                    return result;
+                }
+                pub routine main(): void {
+                    stdio.stdout.write(choose(true, true));
+                    stdio.stdout.write(choose(true, false));
+                    stdio.stdout.write(choose(false, true));
+                }
+                """;
+        assertEquals("IJOK42JOK7K3", run(source, false));
+        assertEquals("IJOK42JOK7K3", run(source, true));
+    }
+
+    @Test
+    void missingArmOrIncompatibleNestedWidthRejects() {
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool flag): int {
+                    return match flag over on true -> { return 42; } end;
+                }
+                """));
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool outer, bool inner): int {
+                    val int result = match outer over
+                        on true -> {
+                            val i8 nested = match inner over
+                                on true -> { return 128; }
+                                on false -> { return 7; }
+                            end;
+                            return 42;
+                        }
+                        on false -> { return 3; }
+                    end;
+                    return result;
+                }
+                """));
+    }
+
+    @Test
+    void nestedCooperationPreservesArmPayloadAndCleanupOrder() throws Exception {
+        String source = """
+                fnc choose(bool flag): int {
+                    defer stdio.stdout.write("F");
+                    val int chosen = match flag over
+                        on true -> {
+                            defer stdio.stdout.write("O");
+                            val int inner_value = match flag over
+                                on true -> {
+                                    defer stdio.stdout.write("1");
+                                    defer stdio.stdout.write("2");
+                                    stdio.stdout.write("B");
+                                    rt cooperate;
+                                    stdio.stdout.write("A");
+                                    return 42;
+                                }
+                                on false -> { return 7; }
+                            end;
+                            stdio.stdout.write("J");
+                            return inner_value;
+                        }
+                        on false -> { return 3; }
+                    end;
+                    stdio.stdout.write("K");
+                    return chosen;
+                }
+                pub async fnc main(): void {
+                    stdio.stdout.write(choose(true));
+                    stdio.stdout.write("|");
+                    stdio.stdout.write(choose(false));
+                    return;
+                }
+                """;
+        assertEquals("BA21JOKF42|KF3", run(source, false));
+        assertEquals("BA21JOKF42|KF3", run(source, true));
+    }
+
+    @Test
+    void checkedArmWidthDoesNotWidenShadowedOrMutableLocals() {
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool flag): int {
+                    val int local = 9;
+                    val int result = match flag over
+                        on true -> { val i8 local = 7; return local; }
+                        on false -> { return 42; }
+                    end;
+                    return result;
+                }
+                """));
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool flag): int {
+                    val int result = match flag over
+                        on true -> { let int local = 7; return local; }
+                        on false -> { return 42; }
+                    end;
+                    return result;
+                }
+                """));
+    }
+
+    @Test
+    void fixedScalarValAndConstAgreeAtArmJoin() throws Exception {
+        String source = """
+                fnc choose(bool flag): int {
+                    val int result = match flag over
+                        on true -> { val int local = 7; return local; }
+                        on false -> { const int local = 9; return local; }
+                    end;
+                    return result;
+                }
+                pub routine main(): void {
+                    stdio.stdout.write(choose(true));
+                    stdio.stdout.write(choose(false));
+                }
+                """;
+        assertEquals("79", run(source, false));
+        assertEquals("79", run(source, true));
+    }
+
+    private static String run(String source, boolean optimize) throws Exception {
+        dev.oreslang.ast.Ast.Program program;
+        if (optimize) {
+            var compiled = OresCompiler.compileForBuildStrictAtto(source, BuildOptions.executable());
+            var readmitted = dev.oreslang.types.TypeChecker.checkTypesWithDiagnostics(
+                    compiled.program(), true);
+            dev.oreslang.types.OwnershipChecker.check(
+                    readmitted.program(), readmitted.shortInferredAliases());
+            program = readmitted.program();
+        } else {
+            program = OresCompiler.parseAndTypeCheckStrictAtto(source);
+        }
+        var output = new ByteArrayOutputStream();
+        String name = "match-arm-completion-534.ores";
+        try (var lease = OresLanguage.openPrecheckedProgram(name, source, program);
+             Context context = Context.newBuilder(OresLanguage.ID)
+                     .allowAllAccess(false).out(output).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, source, name).build());
+        }
+        return output.toString(StandardCharsets.UTF_8);
+    }
+}

@@ -7668,6 +7668,10 @@ public final class TypeChecker {
                         "value match cannot produce an explicit borrowed result until loan escape is proven");
             }
             Type result = declaredResult;
+            String checkedArmWidth = null;
+            boolean allArmWidthsKnown = true;
+            boolean hasCheckedLocal = false;
+            env.checkedLocalMatchWidths.remove(valueMatch);
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             try {
                 for (Ast.MatchValueArm arm : valueMatch.arms()) {
@@ -7707,6 +7711,42 @@ public final class TypeChecker {
                         loopDepth = previousLoopDepth;
                     }
 
+                    if (strictAttoEquality) {
+                        // Only direct explicitly typed fixed scalar arm locals and literal results.
+                        // Evaluate the local certificate after checking the entire prefix in armEnv.
+                        String width = null;
+                        Ast.Expr value = arm.value();
+                        if (value instanceof Ast.NameExpr name) {
+                            for (Ast.Stmt prefix : arm.prefixStatements()) {
+                                if (prefix instanceof Ast.BindingStmt local
+                                        && local.name().equals(name.name())
+                                        && local.kind() != Ast.BindingKind.LET
+                                        // A scalar val has a fixed name, even though its referent
+                                        // flag is true. Do not extend this to aggregate referents.
+                                        && (actual == Primitive.INT || actual == Primitive.FLOAT)
+                                        && local.declaredType() != null
+                                        && armEnv.bindings.containsKey(name.name())) {
+                                    width = strictNumericName(local.declaredType());
+                                    if (width != null && width.equals(strictNumericSource(value, armEnv))) {
+                                        hasCheckedLocal = true;
+                                    } else width = null;
+                                    break;
+                                }
+                            }
+                        } else {
+                            while (value instanceof Ast.UnaryExpr unary
+                                    && Set.of("+", "-").contains(unary.operator())) {
+                                value = unary.operand();
+                            }
+                            if (value instanceof Ast.LiteralExpr literal) {
+                                width = literal.value() instanceof Long ? "int"
+                                        : literal.value() instanceof Double ? "float" : null;
+                            }
+                        }
+                        if (width == null || (checkedArmWidth != null && !checkedArmWidth.equals(width))) {
+                            allArmWidthsKnown = false;
+                        } else checkedArmWidth = width;
+                    }
                     if (actual == Primitive.VOID || actual == Unknown.INSTANCE) {
                         throw new IllegalArgumentException(
                                 "value match arms must return a statically known non-void value");
@@ -7727,6 +7767,11 @@ public final class TypeChecker {
 
                 checkValueMatchCoverage(
                         valueMatch.arms(), subject, generics, self, valueMatch.first());
+                if (strictAttoEquality && allArmWidthsKnown && hasCheckedLocal && checkedArmWidth != null
+                        && (valueMatch.resultType() == null
+                            || checkedArmWidth.equals(strictNumericName(valueMatch.resultType())))) {
+                    env.checkedLocalMatchWidths.put(valueMatch, checkedArmWidth);
+                }
                 return result;
             } finally {
                 // Only the selected arm executes at runtime. Type-checking all
@@ -12946,6 +12991,8 @@ public final class TypeChecker {
         // environment for a name declared or shadowed by an arm pattern/prefix.
         // Explicit result annotations alone cannot prove exact numeric width.
         if (expr instanceof Ast.MatchExpr match) {
+            String checkedLocal = env.checkedLocalMatchWidths.get(match);
+            if (checkedLocal != null) return checkedLocal;
             String common = null;
             for (Ast.MatchValueArm arm : match.arms()) {
                 // Signed literals are parsed as unary expressions. Prove
@@ -16398,6 +16445,8 @@ public final class TypeChecker {
         private final boolean descendantsNonLexical;
         private final boolean deferredCaptureBoundary;
         private final Map<String, Binding> bindings = new HashMap<>();
+        // Successful match checks only; scoped to the exact checking environment and AST.
+        private final IdentityHashMap<Ast.MatchExpr, String> checkedLocalMatchWidths = new IdentityHashMap<>();
         // Strict-only source spellings, kept separate from legacy erasure types.
         private final Map<String, Ast.TypeRef> strictSourceTypes = new HashMap<>();
         private void defineStrictSourceType(String name, Ast.TypeRef source) {
