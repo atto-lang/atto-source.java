@@ -1,0 +1,42 @@
+name: Actor retained output accounting (host runtime)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
+      - 'src/main/java/dev/oreslang/runtime/GeneratorRuntime.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorOutputStreamTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorUpgradeBudgetCorrespondenceTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorRetainedOutputAccountingTest.java'
+      - 'pom.xml'
+      - '.github/workflows/actor-retained-output-accounting.yml'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+          cache: maven
+      - name: Execute exact-head runtime correspondence
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          java -version
+          mvn -B -ntp -P!native-thread-unix -Dtest=ActorRetainedOutputAccountingTest,ActorOutputStreamTest,ActorUpgradeBudgetCorrespondenceTest -DfailIfNoTests=true test
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
