@@ -1,0 +1,61 @@
+package dev.oreslang;
+
+import dev.oreslang.compiler.OresCompiler;
+import dev.oreslang.ast.Ast;
+import dev.oreslang.parser.Parser;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import org.junit.jupiter.api.Test;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class CanonicalBorrowFormalForwardingTest {
+    private static final Path ROOT = Path.of("src/test/resources/atto/canonical-formal-forwarding");
+
+    private static String fixture(String name) throws Exception {
+        return Files.readString(ROOT.resolve(name + ".atto"));
+    }
+
+    @Test void sharedCorpusCompilesAndExecutes() throws Exception {
+        for (String name : new String[]{"canonical_formal_forward_implicit", "canonical_formal_forward_explicit", "canonical_formal_two_readers"} ) {
+            String text = fixture(name);
+            assertNotNull(OresCompiler.parseAndTypeCheck(text), name);
+            try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
+                assertEquals(42L, context.eval(Source.newBuilder(OresLanguage.ID,text,name+".atto").build()).asLong(),name);
+            }
+            System.out.println("JAVA_CANONICAL_FORWARD_PASS|" + name + "|exit=42");
+        }
+    }
+
+    @Test void sharedCorpusRejectsAuthorityEscalationAndOverlap() throws Exception {
+        for (String name : new String[]{"canonical_formal_mutable_escalation", "canonical_formal_read_then_write_conflict"} ) {
+            String text = fixture(name);
+            // Parse success is required: a spelling failure cannot count.
+            assertNotNull(Parser.parse(text),name);
+            var failure = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(text),name);
+            String diagnostic = failure.getMessage().toLowerCase(java.util.Locale.ROOT);
+            assertTrue(diagnostic.contains("borrow") &&
+                    !diagnostic.contains("parse error") &&
+                    (diagnostic.contains("mutable") || diagnostic.contains("exclusive") ||
+                     diagnostic.contains("mutably") || diagnostic.contains("conflict") ||
+                     diagnostic.contains("active") || diagnostic.contains("e_borrow")),
+                    failure::getMessage);
+            System.out.println("JAVA_CANONICAL_FORWARD_REJECT|" + name + "|" + failure.getMessage());
+        }
+    }
+
+    private static Ast.Param param(String type) {
+        Ast.Program p = Parser.parse("fnc read(" + type + " data): int { return 42; }");
+        return ((Ast.FunctionDecl) p.modules().getFirst().declarations().getFirst()).parameters().getFirst();
+    }
+
+    @Test void contextualMarkerPreservesExistingTypeAndBinding() {
+        for (String modifier : new String[]{"", "mut "}) {
+            assertEquals(param("borrow " + modifier + "Data"),param("borrow! " + modifier + "Data"));
+        }
+        assertNotEquals(param("borrow! Data").type(),param("borrow !Data").type());
+        assertThrows(IllegalArgumentException.class, () -> param("borrow!! Data"));
+    }
+}
