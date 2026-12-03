@@ -34,12 +34,13 @@ public final class ExceptionalSiteInventoryV1 {
         if (source.length() > 262144 || !AttoIndexFactsV1.exactUtf8Text(source))
             throw new IllegalArgumentException("E_ERROR_SITE_SOURCE");
         // Do not link imports via the single-unit compatibility API.
-        if (!Parser.parse(source).imports().isEmpty())
+        if (profile == Profile.COMPATIBILITY && !Parser.parse(source).imports().isEmpty())
             throw new IllegalArgumentException("E_ERROR_SITE_IMPORT_GRAPH");
         Ast.Program program = profile == Profile.STRICT
                 ? OresCompiler.parseAndTypeCheckStrictAtto(source)
                 : OresCompiler.parseAndTypeCheck(source);
         if (!program.imports().isEmpty()) throw new IllegalArgumentException("E_ERROR_SITE_IMPORT_GRAPH");
+        if (program.modules().size() > 4096) throw new IllegalArgumentException("E_ERROR_SITE_BUDGET");
         List<Function> functions = new ArrayList<>();
         List<String> gaps = new ArrayList<>(List.of("operand-and-implicit-effects",
                 "call-context-and-dynamic-matching", "cleanup-registration-and-precedence",
