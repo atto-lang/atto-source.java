@@ -333,8 +333,7 @@ public final class TreeShaker {
                             arm.pattern(),
                             substitute(arm.guard(), substitutions, armLocals),
                             List.of(),
-                            substitute(arm.value(), substitutions, armLocals),
-                            arm.resultType()));
+                            substitute(arm.value(), substitutions, armLocals), arm.resultType()));
                 }
                 return new Ast.MatchExpr(subject, arms, matched.resultType(), matched.first());
             }
@@ -1085,7 +1084,7 @@ public final class TreeShaker {
                     values.add(rewriteExpression(selected.armValues().get(i), module, armLocals));
                 }
                 return new Ast.SelectExpr(new Ast.SelectStmt(selected.select().mode(),
-                        selected.select().policy(), arms, false), values);
+                        selected.select().policy(), arms, false), values, selected.armResultTypes());
             }
             if (expression instanceof Ast.ListExpr list) {
                 List<Ast.Expr> elements = new ArrayList<>();
@@ -1470,7 +1469,6 @@ public final class TreeShaker {
                     LinkedHashSet<String> armLocals = new LinkedHashSet<>(locals);
                     addPatternLocalNames(arm.pattern(), armLocals);
                     scanPatternTypes(arm.pattern());
-                    scanType(arm.resultType());
                     scanExpression(module, arm.guard(), armLocals);
                     scanStatements(module, arm.prefixStatements(), armLocals);
                     scanExpression(module, arm.value(), armLocals);

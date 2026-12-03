@@ -72,6 +72,56 @@ final class UnifiedValueArmResultTest {
     }
 
     @Test
+    void treeShakingRetainsArmContractsAndSelectionMode() {
+        var parsed = Parser.parse("""
+                pub fnc main(): int {
+                    val int m = match first 1 over
+                        on 1 (: int) -> 40,
+                        on _ (=> int) -> 0
+                    end;
+                    val pending = select over
+                        default: -> 2 as <int>
+                    end;
+                    return m;
+                }
+                """);
+        var checked = TypeChecker.check(parsed);
+        var shaken = dev.oreslang.compiler.TreeShaker.shake(checked,
+                dev.oreslang.compiler.BuildOptions.executable()).program();
+        var fn = shaken.modules().stream().flatMap(module -> module.declarations().stream())
+                .filter(declaration -> declaration instanceof Ast.FunctionDecl f && f.name().equals("main"))
+                .map(declaration -> (Ast.FunctionDecl) declaration).findFirst().orElseThrow();
+        var matched = assertInstanceOf(Ast.MatchExpr.class,
+                ((Ast.BindingStmt) fn.body().get(0)).initializer());
+        assertTrue(matched.first());
+        assertEquals("int", matched.arms().getFirst().resultType().name());
+        var selected = assertInstanceOf(Ast.SelectExpr.class,
+                ((Ast.BindingStmt) fn.body().get(1)).initializer());
+        assertEquals(Ast.WaitMode.NONBLOCKING, selected.select().mode());
+        assertEquals("int", selected.armResultTypes().getFirst().orElseThrow().name());
+        assertDoesNotThrow(() -> TypeChecker.check(shaken));
+    }
+
+    @Test
+    void namedWildcardRetainsSubjectAndResultAnnotation() {
+        var parsed = Parser.parse("""
+                fnc f(string x): string {
+                    return match x over
+                        on "foo" (: string) -> "bar",
+                        on _ as y (=> string) -> y
+                    end;
+                }
+                """);
+        var fn = (Ast.FunctionDecl) parsed.modules().getFirst().declarations().getFirst();
+        var match = assertInstanceOf(Ast.MatchExpr.class,
+                ((Ast.ReturnStmt) fn.body().getFirst()).value());
+        var binding = assertInstanceOf(Ast.BindingPattern.class, match.arms().getLast().pattern());
+        assertEquals("y", binding.name());
+        assertEquals("string", match.arms().getLast().resultType().name());
+        assertDoesNotThrow(() -> TypeChecker.check(parsed));
+    }
+
+    @Test
     void invalidResultContractsFailAtTypeBoundaryNotParser() {
         for (String arm : new String[]{
                 "on _ (: int) -> true",

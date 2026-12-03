@@ -7958,6 +7958,12 @@ public final class Parser {
             Ast.Pattern pattern;
             try {
                 pattern = defaultArm ? new Ast.WildcardPattern() : parsePattern();
+                if (!defaultArm && pattern instanceof Ast.WildcardPattern && match(AS)) {
+                    // A named catch-all is the existing immutable pattern binding,
+                    // not a cast or a second evaluation of the subject.
+                    pattern = new Ast.BindingPattern(
+                            consume(IDENT, "expected name after wildcard 'as'").lexeme());
+                }
             } finally {
                 listPatternsAllowed = outerListPatterns;
             }
