@@ -59,4 +59,20 @@ final class ExceptionalSiteInventoryV1Test {
         assertEquals(a.functions(), b.functions());
         assertFalse(a.proofAvailable());
     }
+
+    @Test
+    void checkedSidecarPreservesProfileSourceAndUnresolvedCallSite() {
+        String source = "fnc answer(): int { return 42; }\nfnc main(): int { return answer(); }\n";
+        String wire = ExceptionalSiteInventoryV1.emitSidecar(source, "src/main.atto", STRICT);
+        assertTrue(wire.startsWith("atto-error-sites-v1\tsrc/main.atto\t"
+                + ExceptionalSiteSidecarV1.digest(source) + "\tSTRICT\tPARTIAL\n"));
+        assertTrue(wire.contains("\tCALL_GAP\n"), wire);
+        assertEquals(wire, ExceptionalSiteInventoryV1.emitSidecar(source, "src/main.atto", STRICT));
+        assertNotEquals(wire, ExceptionalSiteInventoryV1.emitSidecar(source + "\n", "src/main.atto", STRICT));
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.emitSidecar(
+                "fnc f(): int { throw! new Error(); }", "src/f.atto", STRICT));
+        assertThrows(IllegalArgumentException.class, () -> ExceptionalSiteInventoryV1.emitSidecar(
+                source, "../main.atto", STRICT));
+    }
+
 }
