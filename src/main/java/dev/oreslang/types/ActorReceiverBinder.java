@@ -114,6 +114,19 @@ public final class ActorReceiverBinder {
 
     public static Map<SourceSlot, SourceBinding> bindSourceSet(
             String packageIdentity, Map<String, Ast.Program> sourceUnits) {
+        return bindSourceSetInternal(packageIdentity, sourceUnits, false);
+    }
+
+    // Only the static signature witness verifier uses this internal entry.
+    // Public binding and executable admission continue to reject claims.
+    static Map<SourceSlot, SourceBinding> bindForSignatureWitness(
+            String packageIdentity, Map<String, Ast.Program> sourceUnits) {
+        return bindSourceSetInternal(packageIdentity, sourceUnits, true);
+    }
+
+    private static Map<SourceSlot, SourceBinding> bindSourceSetInternal(
+            String packageIdentity, Map<String, Ast.Program> sourceUnits,
+            boolean signatureAudit) {
         if (packageIdentity == null || packageIdentity.isBlank()) {
             throw new IllegalArgumentException("cross-file receiver binding requires a package identity");
         }
@@ -214,7 +227,7 @@ public final class ActorReceiverBinder {
             Ast.ModuleDecl syntheticRoot = new Ast.ModuleDecl(
                     Parser.ROOT_MODULE, List.of(), List.of(), group.getValue());
             Map<Slot, Binding> local = new LinkedHashMap<>();
-            bindModule(syntheticRoot, local);
+            bindModule(syntheticRoot, local, signatureAudit);
             for (Map.Entry<Slot, Binding> entry : local.entrySet()) {
                 Binding binding = entry.getValue();
                 String actorUnit = origins.get(binding.nominalActor());
@@ -270,6 +283,11 @@ public final class ActorReceiverBinder {
 
     private static void bindModule(
             Ast.ModuleDecl module, Map<Slot, Binding> bindings) {
+        bindModule(module, bindings, false);
+    }
+
+    private static void bindModule(
+            Ast.ModuleDecl module, Map<Slot, Binding> bindings, boolean signatureAudit) {
         Map<String, Ast.Decl> nominalActors = new LinkedHashMap<>();
         Map<String, Set<String>> embeddedInstanceSlots = new LinkedHashMap<>();
         Map<String, String> declaredTypes = new LinkedHashMap<>();
@@ -292,7 +310,7 @@ public final class ActorReceiverBinder {
                 // Contract references from a semicolon-only actor header must
                 // not be laundered into an implementation witness. The
                 // actor-targeted contract linker is not part of this binder.
-                if (!actor.implementedContracts().isEmpty()) {
+                if (!signatureAudit && !actor.implementedContracts().isEmpty()) {
                     throw new IllegalArgumentException(
                             "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: nominal actor '"
                                     + module.name() + "." + actor.name()
