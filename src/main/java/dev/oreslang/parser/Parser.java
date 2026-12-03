@@ -893,6 +893,13 @@ public final class Parser {
             List<Ast.Annotation> annotations = parseAnnotations();
             Modifiers modifiers = parseModifiers();
 
+            // Namespace identity belongs to the whole source unit, never a mutable scope.
+            if (check(NAMESPACE) || (isContextualIdentifier("use")
+                    && (checkNext(NAMESPACE) || checkNext(DEFAULT)))) {
+                throw error(peek(), "namespace header must occur once at the beginning of a source file; "
+                        + "put another namespace in a separate .atto file");
+            }
+
             if (isContextualIdentifier("declare")) {
                 rootForwards.add(parseForwardType(annotations, modifiers));
                 continue;
@@ -2169,7 +2176,8 @@ public final class Parser {
                 || receiverType.isBorrow()) {
             throw error(previous(), "external receiver must be a non-generic nominal actor");
         }
-        String receiverName = consume(IDENT, "expected external receiver binding name").lexeme();
+        String receiverName = match(SELF) ? "self"
+                : consume(IDENT, "expected external receiver binding name").lexeme();
         consume(RPAREN, "expected ')' after external actor receiver");
         if (receiverFirst) {
             name = consumeCallableName("expected external actor method name after receiver");
