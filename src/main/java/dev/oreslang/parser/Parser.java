@@ -8510,7 +8510,7 @@ public final class Parser {
     // Named pattern enums are a compile-time namespace, not nominal enum values.
     private boolean namedPatternEnumAhead() {
         return current + 5 < tokens.size() && check(DEFINE)
-                && tokens.get(current + 1).type() == ENUM
+                && tokens.get(current + 1).lexeme().equals("enum")
                 && tokens.get(current + 2).type() == IDENT
                 && tokens.get(current + 3).type() == AS
                 && tokens.get(current + 4).type() == IDENT
@@ -8531,7 +8531,8 @@ public final class Parser {
 
     private void parseNamedPatternEnum() {
         consume(DEFINE, "expected define");
-        consume(ENUM, "expected enum");
+        if (!peek().lexeme().equals("enum")) throw error(peek(), "expected enum");
+        advance();
         int at = current;
         Token name = consume(IDENT, "expected pattern enum name");
         String namespace = name.lexeme();
