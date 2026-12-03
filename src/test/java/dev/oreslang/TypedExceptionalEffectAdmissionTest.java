@@ -53,7 +53,8 @@ final class TypedExceptionalEffectAdmissionTest {
     @Test
     void injectedErrorRootAndLocalDescendantsAreAdmitted() {
         for (String effect : List.of("throw!", "raise!", "panic!")) {
-            String root = "fnc fail(): void { " + effect + " new Error(); }";
+            // A typed parameter isolates nominal admission from constructor-field validation.
+            String root = "fnc fail(Error payload): void { " + effect + " payload; }";
             assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(root)), root);
             String child = """
                     define class ChildError extends Error as end
