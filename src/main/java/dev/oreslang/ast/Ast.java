@@ -1771,7 +1771,8 @@ public final class Ast {
             Pattern pattern,
             Expr guard,
             List<Stmt> prefixStatements,
-            Expr value) {
+            Expr value,
+            TypeRef resultType) {
         public MatchValueArm {
             java.util.Objects.requireNonNull(pattern, "value match pattern");
             prefixStatements = List.copyOf(java.util.Objects.requireNonNull(
@@ -1785,9 +1786,15 @@ public final class Ast {
             }
         }
 
-        /** Compatibility constructor for expression arms. */
+        /** Compatibility constructors for inferred result arms. */
+        public MatchValueArm(Pattern pattern, Expr guard, List<Stmt> prefixStatements, Expr value) {
+            this(pattern, guard, prefixStatements, value, null);
+        }
         public MatchValueArm(Pattern pattern, Expr guard, Expr value) {
-            this(pattern, guard, List.of(), value);
+            this(pattern, guard, List.of(), value, null);
+        }
+        public MatchValueArm withResultType(TypeRef declared) {
+            return new MatchValueArm(pattern, guard, prefixStatements, value, declared);
         }
 
         /**
