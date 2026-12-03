@@ -51,7 +51,7 @@ final class NestedExceptionRouteGuestTest {
     }
 
     private static String guard(int depth) {
-        return "trap fnc guard(Animal animal): int { layer" + depth + "(animal); return 1; }\n";
+        return "trap fnc route_guard(Animal animal): int { layer" + depth + "(animal); return 1; }\n";
     }
 
     private static String cleanup(int first, int last) {
@@ -66,7 +66,7 @@ final class NestedExceptionRouteGuestTest {
             int middle = Math.max(1, depth / 2);
             String program = layers(depth, middle, false) + guard(depth) + """
                     pub fnc main(): void {
-                      val Result<int, Error> result = guard(new Cat());
+                      val Result<int, Error> result = route_guard(new Cat());
                       stdio.stdout.write(result.is_ok());
                       return;
                     }
@@ -85,7 +85,7 @@ final class NestedExceptionRouteGuestTest {
         for (int depth : DEPTHS) {
             String program = layers(depth, -1, false) + guard(depth) + """
                     pub fnc main(): void {
-                      val Result<int, Error> result = guard(new Cat());
+                      val Result<int, Error> result = route_guard(new Cat());
                       stdio.stdout.write(result.is_err());
                       return;
                     }
@@ -101,7 +101,7 @@ final class NestedExceptionRouteGuestTest {
             String program = layers(depth, middle, true) + guard(depth) + """
                     pub fnc main(): void {
                       defer stdio.stdout.write("M");
-                      val Result<int, Error> result = guard(new Cat());
+                      val Result<int, Error> result = route_guard(new Cat());
                       stdio.stdout.write("unreachable|");
                       return;
                     }
@@ -128,7 +128,7 @@ final class NestedExceptionRouteGuestTest {
                     layers(depth, middle, true)}) {
                 String program = layers + guard(depth) + """
                         pub fnc main(): void {
-                          val Result<int, Error> result = guard(new Cat());
+                          val Result<int, Error> result = route_guard(new Cat());
                           return;
                         }
                         """;
