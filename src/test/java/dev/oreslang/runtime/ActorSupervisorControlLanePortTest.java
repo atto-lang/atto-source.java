@@ -400,6 +400,38 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
+    void admittedParentEscalationTransfersExactTypedIdentityAndRejectsLegacySettlement() {
+        var parent = new ActorSupervisorControlLane(1);
+        var root = new ActorSupervisorControlLane(1);
+        var child = ActorRuntime.ActorId.create();
+        var original = notice(child, 1, 7);
+        parent.reserve(child, 1);
+        root.reserve(child, 1);
+        parent.publish(original);
+        var local = parent.poll().orElseThrow();
+        parent.admitParentEscalation(local);
+        var invocation = parent.pendingEffect(local).orElseThrow();
+        assertEquals(ActorRuntime.RootControlEffectKind.ESCALATE, invocation.kind());
+        assertThrows(IllegalStateException.class, () -> parent.admitParentEscalation(local));
+        assertThrows(IllegalStateException.class, () -> parent.ack(local));
+        assertThrows(IllegalStateException.class, () -> parent.retry(local));
+        parent.transferPublishedTo(root, false);
+        assertTrue(root.poll().isEmpty());
+        assertEquals(1, parent.snapshot().inFlight());
+        parent.transferPublishedTo(root, true);
+        assertThrows(IllegalStateException.class, () -> parent.ack(local));
+        var before = root.snapshot();
+        assertThrows(IllegalStateException.class, root::poll);
+        assertEquals(before, root.snapshot());
+        var recovery = root.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(original, recovery.notice());
+        assertSame(invocation, root.pendingEffect(recovery).orElseThrow());
+        assertThrows(IllegalStateException.class, () -> root.ack(recovery));
+        root.confirmApplied(recovery, invocation);
+        assertEquals(0, root.snapshot().reserved());
+    }
+
+    @Test
     void failedReceiptConstructionPreservesPendingNotice() {
         var lane = new ActorSupervisorControlLane(1);
         var child = ActorRuntime.ActorId.create();

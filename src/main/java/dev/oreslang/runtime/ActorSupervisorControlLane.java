@@ -160,6 +160,10 @@ final class ActorSupervisorControlLane {
             return Optional.empty();
         }
         Slot slot = head;
+        if (!strict && slot.effectAttempt != null && slot.effectAttempt.kind()
+                != ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN) {
+            throw new IllegalStateException("typed CONTROL recovery requires strict polling");
+        }
         // Allocate both the opaque delivery lease and its Optional wrapper
         // before removing the notice from the queue. An allocation failure
         // must leave the original CONTROL notice reachable and retryable.
@@ -230,9 +234,23 @@ final class ActorSupervisorControlLane {
         return result;
     }
 
+    /**
+     * Trusted local parent dispatcher admits escalation before invoking its
+     * existing fail-stop path. Never called by guest policy code.
+     */
+    synchronized void admitParentEscalation(Delivery delivery) {
+        Slot slot = requiredDelivery(delivery);
+        if (strictMode || slot.effectAttempt != null) {
+            throw new IllegalStateException("parent CONTROL escalation is not eligible");
+        }
+        slot.effectAttempt = new ActorRuntime.RootControlEffectAttempt(
+                ActorRuntime.RootControlEffectKind.ESCALATE);
+    }
+
     synchronized void ack(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
-        if (strictMode && slot.effectAttempt != null) {
+        if (slot.effectAttempt != null && (strictMode || slot.effectAttempt.kind()
+                != ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN)) {
             throw new IllegalStateException("uncertain CONTROL requires authoritative reconciliation");
         }
         settle(slot);
@@ -270,7 +288,12 @@ final class ActorSupervisorControlLane {
     }
 
     synchronized void retry(Delivery delivery) {
-        requeue(requiredDelivery(delivery));
+        Slot slot = requiredDelivery(delivery);
+        if (!strictMode && slot.effectAttempt != null && slot.effectAttempt.kind()
+                != ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN) {
+            throw new IllegalStateException("typed CONTROL effect requires recovery");
+        }
+        requeue(slot);
     }
 
     private void requeue(Slot slot) {

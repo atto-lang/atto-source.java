@@ -426,6 +426,72 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void typedParentDecisionAcknowledgesWithoutInvokingLegacyCallback() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var decided = new CountDownLatch(1);
+            var calls = new AtomicInteger();
+            var parent = runtime.<String>spawnShared(() -> new ActorRuntime.DecisionBehavior<String>() {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                    var child = context.runtime().<String>spawnShared(
+                            childContext -> (m, c) -> { throw new IllegalStateException("child"); });
+                    child.send("fail");
+                }
+                @Override public ActorRuntime.ParentControlDecision decideChildFailure(
+                        ActorRuntime.ActorFailureNotice notice) {
+                    calls.incrementAndGet();
+                    decided.countDown();
+                    return ActorRuntime.ParentControlDecision.ACKNOWLEDGE;
+                }
+            });
+            parent.send("spawn");
+            assertTrue(decided.await(5, TimeUnit.SECONDS));
+            parent.stop();
+            assertTrue(parent.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(1, calls.get());
+            assertTrue(runtime.pollRootSupervisionControl().isEmpty());
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
+    void typedParentEscalationRetainsTypedInvocationAtRoot() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var childRef = new AtomicReference<ActorRuntime.ActorRef<String>>();
+            var parent = runtime.<String>spawnShared(() -> new ActorRuntime.DecisionBehavior<String>() {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> context) {
+                    var child = context.runtime().<String>spawnShared(
+                            childContext -> (m, c) -> { throw new IllegalStateException("child"); });
+                    childRef.set(child);
+                    child.send("fail");
+                }
+                @Override public ActorRuntime.ParentControlDecision decideChildFailure(
+                        ActorRuntime.ActorFailureNotice notice) {
+                    return ActorRuntime.ParentControlDecision.ESCALATE;
+                }
+            });
+            parent.send("spawn");
+            assertThrows(ExecutionException.class, () -> parent.done().get(5, TimeUnit.SECONDS));
+            boolean sawChild = false;
+            for (int i = 0; i < 2; i++) {
+                try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                    if (lease.notice().actor().equals(childRef.get().id())) {
+                        sawChild = true;
+                        var invocation = lease.pendingEffect().orElseThrow();
+                        assertEquals(ActorRuntime.RootControlEffectKind.ESCALATE, invocation.kind());
+                        assertThrows(IllegalStateException.class, lease::ack);
+                        lease.confirmApplied(invocation); // test-owned evidence
+                    } else {
+                        assertEquals(parent.id(), lease.notice().actor());
+                        lease.ack();
+                    }
+                }
+            }
+            assertTrue(sawChild);
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
     void defaultChildFailurePolicyEscalatesWithoutRawChildThrowable() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {
             CountDownLatch spawned = new CountDownLatch(1);

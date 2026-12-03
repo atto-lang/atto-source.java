@@ -3182,6 +3182,23 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
+     * Opt-in host parent policy. Only the implemented local dispositions
+     * are selectable. STOP/RESTART require a separate lifecycle executor.
+     * No ActorContext or delivery authority is supplied to the policy hook.
+     * Host implementations are trusted; this is not a JVM purity sandbox.
+     */
+    public enum ParentControlDecision { ACKNOWLEDGE, ESCALATE }
+
+    public interface DecisionBehavior<M> extends Behavior<M> {
+        ParentControlDecision decideChildFailure(ActorFailureNotice notice) throws Exception;
+
+        @Override
+        default void onChildFailure(ActorFailureNotice notice, ActorContext<M> context) {
+            throw new IllegalStateException("typed supervisor must use decision admission");
+        }
+    }
+
+    /**
      * Compiler/interpreter callback for a one-shot source-level actor callable.
      * Guest code never receives this host callback object.
      */
@@ -12563,6 +12580,27 @@ public final class ActorRuntime implements AutoCloseable {
                                     codeActorState,
                                     controlNotice,
                                     typedContext);
+                        } else if (behavior instanceof DecisionBehavior<?> policy) {
+                            // The policy runs on the parent carrier, outside
+                            // both lifecycle and CONTROL ledger monitors.
+                            var decision = Objects.requireNonNull(
+                                    policy.decideChildFailure(controlNotice), "parent CONTROL decision");
+                            if (decision == ParentControlDecision.ESCALATE) {
+                                // Materialize the cause-free wrapper before
+                                // committing the typed invocation. STOP wins
+                                // if it has already closed lifecycle admission.
+                                var escalation = new ActorChildFailureException(controlNotice);
+                                synchronized (lifecycleLock) {
+                                    if (stopped.get()) break;
+                                    childControl.admitParentEscalation(controlDelivery);
+                                    // Publish the cause in the same admission
+                                    // critical section so a concurrent STOP
+                                    // cannot finalize a clean disposition.
+                                    ref.terminationCause.compareAndSet(null, escalation);
+                                }
+                                throw escalation; // existing fail-stop executor
+                            }
+                            // ACKNOWLEDGE falls through to the local settlement.
                         } else {
                             behavior.onChildFailure(controlNotice, context);
                         }
