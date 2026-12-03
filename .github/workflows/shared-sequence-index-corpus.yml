@@ -1,0 +1,45 @@
+name: Exact shared sequence index corpus Java
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/SharedSequenceIndexCorpusIT.java'
+      - 'src/main/java/**'
+      - '.github/workflows/shared-sequence-index-corpus.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact shared corpus
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git init "$RUNNER_TEMP/platform"
+          git -C "$RUNNER_TEMP/platform" -c credential.helper= -c http.extraHeader= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 0dcef1def652f976e6b6f910987c828fd1912c73
+          git -C "$RUNNER_TEMP/platform" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/platform" rev-parse HEAD)" = 0dcef1def652f976e6b6f910987c828fd1912c73
+          test "$(git -C "$RUNNER_TEMP/platform" rev-parse 'HEAD^{tree}')" = 76fe55a8306b46aac5ab0cbf71301dacee560cec
+          export ATTO_SEQUENCE_CORPUS="$RUNNER_TEMP/platform/fixtures/sequence-index-guest-v1"
+          (cd "$RUNNER_TEMP/platform" && node --test tests/sequence-index-guest-v1-source.test.mjs)
+          mvn -B -ntp -P!native-thread-unix -Dtest=SharedSequenceIndexCorpusIT,SequenceIndexOptimizedGuestTest,SequenceWriteObservationTest,SequenceWriteFrameTest,SequenceIndexArrayGuestTest,SequenceIndexGuestTest,SequenceIndexRefinementTest,FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
+          report=target/surefire-reports/TEST-dev.oreslang.SharedSequenceIndexCorpusIT.xml
+          grep '<testsuite ' "$report" | grep -F 'tests="1"' | grep -F 'errors="0"' | grep -F 'failures="0"' | grep -F 'skipped="0"'
+          grep -F 'SHARED_SEQUENCE_CORPUS_PASS fixtures=12 executions=24 positive=4 rejected=20' "$report"
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

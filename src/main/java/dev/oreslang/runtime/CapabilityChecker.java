@@ -598,6 +598,17 @@ public final class CapabilityChecker {
             checkExpr(e.value(), policy);
             checkType(e.targetType(), policy);
         }
+        else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.STATIC_CALLABLE) {
+            // Closed static conversion: inspect the target and the entire
+            // operand under the unchanged policy. Other casts keep their
+            // existing fail-closed admission until independently qualified.
+            if (!(e.value() instanceof Ast.LambdaExpr lambda)) {
+                throw new SecurityException("static callable conversion requires a fresh lambda");
+            }
+            checkType(e.targetType(), policy);
+            checkCallableTypes(lambda.parameters(), lambda.declaredReturnType(), policy);
+            checkExpr(lambda, policy);
+        }
         // Value matches: the subject, every pattern, guard, prefix statement and arm value.
         else if (expr instanceof Ast.MatchExpr e) {
             checkExpr(e.subject(), policy);
