@@ -16212,15 +16212,11 @@ public final class OresEvalRootNode extends RootNode {
         // Evaluate on the owner turn; publish one complete record, including LF.
         // This compatibility path retains existing synchronous sink behavior.
         if (args.isEmpty() && !newline) return null;
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < args.size(); i++) {
-            if (spaced && i != 0) text.append(' ');
-            text.append(CycleSafeDisplay.render(args.get(i)));
-        }
-        if (newline) text.append('\n');
+        String text = StaticStdioDisplay.format(args, newline, spaced, CycleSafeDisplay::render);
+        if (text.isEmpty()) return null;
         long started = dev.oreslang.runtime.CorePerf.start();
         try {
-            context.output().print(text.toString());
+            context.output().print(text);
             context.output().flush();
         } finally {
             dev.oreslang.runtime.CorePerf.end(dev.oreslang.runtime.CorePerf.STDIO_WRITE, started);
