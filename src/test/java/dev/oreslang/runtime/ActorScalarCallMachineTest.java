@@ -138,6 +138,41 @@ final class ActorScalarCallMachineTest {
         assertEquals(100_000L, result.value().longValue());
         assertTrue(result.peakBytes() < 2048, "tail recursion must remain constant space");
     }
+    @Test void measuredTailFrameHighWaterIsIndependentOfRecursionDepth() throws Exception {
+        var program = tailCounter();
+        int expectedPeak = -1;
+        for (long depth : new long[]{0, 1, 10, 1000, 100000}) {
+            Outcome result = run(program, 0, List.of(depth, 0L), () -> { });
+            assertNull(result.failure(), "depth " + depth);
+            assertEquals(depth, result.value().longValue());
+            assertFalse(result.poisoned());
+            assertTrue(result.peakBytes() > 0);
+            if (expectedPeak < 0) expectedPeak = result.peakBytes();
+            assertEquals(expectedPeak, result.peakBytes(), "tail frame high water at depth " + depth);
+            assertEquals(0, result.remainingBytes());
+        }
+        System.out.println("TAIL_FRAME_SCALING_PASS depths=5 maxDepth=100000 peakBytes=" + expectedPeak);
+    }
+
+    @Test void measuredNonTailFrameHighWaterGrowsWithLiveActivations() throws Exception {
+        var program = nonTailSum();
+        Outcome baseline = run(program, 0, List.of(0L), () -> { });
+        assertNull(baseline.failure());
+        assertEquals(0L, baseline.value().longValue());
+        int frameBytes = baseline.peakBytes();
+        assertTrue(frameBytes > 0);
+        for (long depth : new long[]{1, 2, 4, 8, 16}) {
+            Outcome result = run(program, 0, List.of(depth), () -> { });
+            assertNull(result.failure(), "depth " + depth);
+            assertEquals(depth, result.value().longValue());
+            assertFalse(result.poisoned());
+            assertEquals(Math.multiplyExact(depth + 1, (long) frameBytes),
+                    (long) result.peakBytes(), "one charged frame per live activation");
+            assertEquals(0, result.remainingBytes());
+        }
+        System.out.println("NONTAIL_FRAME_SCALING_PASS depths=6 maxDepth=16 frameBytes=" + frameBytes);
+    }
+
     @Test void nonTailRecursionReturnsThroughSavedActorFramePCs() throws Exception {
         assertEquals(18, success(nonTailSum(), 18L));
     }
