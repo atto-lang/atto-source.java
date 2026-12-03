@@ -1,0 +1,25 @@
+name: Sealed scalar lifecycle finite reference
+on:
+  pull_request:
+    paths:
+      - 'formal/SealedScalarLifecycleReference.mjs'
+      - '.github/workflows/sealed-scalar-lifecycle-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run exact-head finite reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          node formal/SealedScalarLifecycleReference.mjs
+          test -z "$(git status --porcelain)"
