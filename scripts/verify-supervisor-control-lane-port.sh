@@ -16,6 +16,14 @@ java -cp "$component_tmp" dev.oreslang.runtime.CheckManagedRestartRecovery
 javac --release 21 -Xlint:all -Werror -d "$component_tmp" \
   tools/formal-standalone/supervisor-lifecycle/CheckSupervisorLifecycle.java
 java -cp "$component_tmp" dev.oreslang.runtime.CheckSupervisorLifecycle
+# Isolated lane build: never put the stub ActorRuntime on the Maven classpath.
+mkdir -p "$component_tmp/pinned-lane"
+javac --release 21 -Xlint:all -Werror -d "$component_tmp/pinned-lane" \
+  src/main/java/dev/oreslang/runtime/ActorSupervisorControlLane.java \
+  src/main/java/dev/oreslang/runtime/ManagedRestartAdmission.java \
+  tools/formal-standalone/pinned-control-lane/ActorRuntime.java \
+  tools/formal-standalone/pinned-control-lane/CheckPinnedControlLane.java
+java -cp "$component_tmp/pinned-lane" dev.oreslang.runtime.CheckPinnedControlLane
 rm -rf "$component_tmp"
 tests=(ActorSupervisorControlLanePortTest ActorSupervisorControlAtomicTransferTest ActorSupervisorControlCounterSaturationTest ActorSupervisorControlV2Test ActorSupervisorControlConservationTest)
 for t in "${tests[@]}"; do rm -f "target/surefire-reports/TEST-dev.oreslang.runtime.$t.xml"; done
@@ -36,7 +44,9 @@ class Verify {
     var expected = Set.of("missingSecondRootReservationRejectsWholeTransferWithoutPartialMove",
       "staleOrOccupiedRootReservationNeverConsumesParentNotice", "transferredInFlightNoticeCannotBeDroppedByParentAck",
       "opposingTransfersDoNotDeadlockAndRetainEveryNotice", "staleAndForeignSettlementLeasesCannotAckANewerDelivery",
-      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "strictInvocationIdentitySurvivesRetainedObservationReoffers", "typedDecisionAdmissionIsStrictAndCannotResolvePriorInvocation", "competingAckAndRestartDecisionsHaveExactlyOneWinner", "admittedParentEscalationTransfersExactTypedIdentityAndRejectsLegacySettlement", "failedReceiptConstructionPreservesPendingNotice");
+      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "strictInvocationIdentitySurvivesRetainedObservationReoffers", "typedDecisionAdmissionIsStrictAndCannotResolvePriorInvocation", "competingAckAndRestartDecisionsHaveExactlyOneWinner", "admittedParentEscalationTransfersExactTypedIdentityAndRejectsLegacySettlement", "failedReceiptConstructionPreservesPendingNotice",
+      "independentManagedPinsPreserveEligibleFifoAndAccounting",
+      "unpublishedManagedSuccessorRetirementDoesNotAuthorizeAnotherReservation");
     for (String test : args) {
       Path p = Path.of("target/surefire-reports/TEST-dev.oreslang.runtime." + test + ".xml");
       if (!Files.isRegularFile(p) || Files.isSymbolicLink(p)) throw new AssertionError("missing report: " + test);
@@ -68,7 +78,8 @@ class Verify {
           "managedRootRestartAdmissionFailureCannotAuthorizeReplay",
           "deferredManagedRestartCanProceedAfterCapacityReturns",
           "managedRootRestartRejectsReplacementInitializationFailure",
-          "managedRestartSuccessorConsumedBeforeHandoffLeavesOriginalQuarantined");
+          "managedRestartSuccessorPinnedUntilFailedHandoff",
+          "readyManagedReplacementFailureRemainsPinnedUntilSuccessSettlement");
         if (!names.containsAll(required)) throw new AssertionError("missing typed decision integration regressions");
       }
       System.out.println("SUPERVISOR_CONTROL_JUNIT_PASS " + test + " tests=" + cases.getLength());
