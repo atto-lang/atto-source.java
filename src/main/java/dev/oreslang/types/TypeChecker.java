@@ -14164,7 +14164,8 @@ public final class TypeChecker {
         declared.addAll(effects.panicsTypes());
         for (Ast.TypeRef effect : declared) {
             boolean known = effect.arguments().isEmpty()
-                    && (effect.name().equals("Error") || isErrorType(new Named(effect.name(), List.of())));
+                    && ((!strictAttoEquality && effect.name().equals("Error"))
+                            || isErrorType(new Named(effect.name(), List.of())));
             if (!known) {
                 throw new IllegalArgumentException("checked exceptional effect '" + effect.name()
                         + "' on " + owner + " must name Error or a declared Error subclass");
@@ -16557,9 +16558,25 @@ public final class TypeChecker {
         java.util.Set<String> seen = new java.util.HashSet<>();
         String name = named.name();
         while (name != null && seen.add(name)) {
-            if (name.equals("Error")) return true;
+            if (name.equals("Error")) {
+                // Legacy programs may shadow the lexical prelude. The strict
+                // effect lane must not equate such a class with the synthesized
+                // Error solely by spelling. Parser-created prelude products
+                // carry a marker that source annotations cannot spell.
+                if (!strictAttoEquality) return true;
+                Ast.ClassDecl root = findClass(name);
+                return root != null && isPreludeClass(root)
+                        && root.name().equals("Error") && root.parents().isEmpty()
+                        && root.genericParameters().isEmpty()
+                        && root.actorKind() == Ast.ActorKind.NONE;
+            }
             Ast.ClassDecl klass = findClass(name);
             if (klass == null) return false;
+            // Generic or multiple-parent ancestry has no qualified strict
+            // Error identity witness in this checker yet.
+            if (strictAttoEquality && (klass.parents().size() != 1
+                    || !klass.genericParameters().isEmpty()
+                    || !klass.parents().getFirst().arguments().isEmpty())) return false;
             name = klass.parents().isEmpty() ? null : klass.parents().getFirst().name();
         }
         return false;
