@@ -126,4 +126,54 @@ final class SequenceWriteFrameTest {
         }
         System.out.println("SEQUENCE_WRITE_HOST_TYPE_CONTROLS_PASS cases=28");
     }
+
+    @Test
+    void actualSequentialHistoriesRefineIndependentWideModel() throws Throwable {
+        Fixture fixture = new Fixture();
+        int histories = 0, transitions = 0, rejected = 0, accepted = 0;
+        for (String kind : KINDS) {
+            for (int length = 0; length <= 3; length++) {
+                // Exhaust all ordered histories of four operations from seven choices.
+                // The independent model uses wide integer bounds, never narrowing a
+                // rejected input. Two distinct writes to slot zero expose ordering.
+                long[] indices = {0L, 0L, 1L, -1L, length, 4294967296L, -4294967296L};
+                long[] values = {101L, 102L, 201L, 301L, 401L, 501L, 601L};
+                for (int history = 0; history < 2401; history++) {
+                    List<Object> actual = storage(kind, length);
+                    List<Object> expected = new ArrayList<>(actual);
+                    int code = history;
+                    for (int step = 0; step < 4; step++) {
+                        int operation = code % 7;
+                        code /= 7;
+                        long index = indices[operation];
+                        Long value = values[operation];
+                        BigInteger wide = BigInteger.valueOf(index);
+                        if (wide.signum() >= 0 && wide.compareTo(BigInteger.valueOf(length)) < 0) {
+                            expected.set(wide.intValueExact(), value);
+                            assertSame(value, fixture.write(actual, index, value));
+                            accepted++;
+                        } else {
+                            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                                    () -> fixture.write(actual, index, value));
+                            boolean representable = wide.compareTo(BigInteger.valueOf(Integer.MIN_VALUE)) >= 0
+                                    && wide.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) <= 0;
+                            String diagnostic = representable ? "array/list/tuple index " + index + " outside length " + length
+                                    : "array/list index outside supported signed 32-bit range";
+                            assertTrue(failure.getMessage().contains(diagnostic), failure::getMessage);
+                            rejected++;
+                        }
+                        assertEquals(expected, actual, kind + " length=" + length + " history=" + history + " step=" + step);
+                        transitions++;
+                    }
+                    histories++;
+                }
+            }
+        }
+        assertEquals(38416, histories);
+        assertEquals(153664, transitions);
+        assertEquals(43904, accepted);
+        assertEquals(109760, rejected);
+        System.out.println("SEQUENCE_WRITE_HISTORY_PASS histories=" + histories
+                + " transitions=" + transitions + " accepted=" + accepted + " rejected=" + rejected);
+    }
 }
