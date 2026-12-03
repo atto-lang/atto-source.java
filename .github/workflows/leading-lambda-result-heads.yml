@@ -27,7 +27,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/parser/Parser.java)" = dbf023ac5c0402fd31602e80d9ebc525abdca86f
-          test "$(git hash-object src/test/java/dev/oreslang/LeadingLambdaResultHeadTest.java)" = 8f2cf1ac6d710ec7f5949533f9b6703251a7b369
+          test "$(git hash-object src/test/java/dev/oreslang/LeadingLambdaResultHeadTest.java)" = 7ee628ed4416e1b4c45fa509eb60336d06723ddb
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: graalvm
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           suites=LeadingLambdaResultHeadTest,AttoExplicitPipeLambdaHeadParityTest,AttoZeroArityLambdaSugarTest,AttoFourLambdaStylesConformanceTest,LambdaParameterOrderTest,UnifiedLambdaSwitchResultTest,UnifiedSelectArmResultTest,UnifiedValueArmResultTest,ValueArmTreeShaker458Test
-          mvn -B -ntp -DfailIfNoTests=true -Dtest="$suites" test
+          mvn -B -ntp -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest="$suites" test
           IFS=, read -r -a classes <<< "$suites"
           for cls in "${classes[@]}"; do
             report="target/surefire-reports/TEST-dev.oreslang.${cls}.xml"
@@ -48,12 +48,12 @@ jobs:
             grep -E '^<testsuite .* errors="0"' "$report"
           done
           report=target/surefire-reports/TEST-dev.oreslang.LeadingLambdaResultHeadTest.xml
-          for method in approvedLeadingScalarFormsRetainDeclaredTypeAndCheck leadingResultDoesNotAdmitBareHeadsOrDuplicateAnnotations declaredResultDoesNotPermitWrongBodyType; do
+          for method in approvedLeadingScalarFormsRetainDeclaredTypeAndCheck leadingResultDoesNotAdmitBareHeadsOrDuplicateAnnotations declaredResultDoesNotPermitWrongBodyType reverseArrowIsNotALambdaResultHead; do
             test "$(grep -c "name=\"$method\"" "$report")" -eq 1
           done
           test -z "$(git status --porcelain --untracked-files=no)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
-          echo 'NATIVE_AOT=NOT_EXECUTED'
+          echo 'HOSTED_JVM_SEMANTICS_ONLY; JIT_AND_NATIVE_AOT=NOT_QUALIFIED'
       - name: Execute exact shared Java guest corpus
         run: |
           set -euo pipefail
@@ -67,7 +67,7 @@ jobs:
           test "$(git -C "$corpus" write-tree)" = 402dd60ee30d5a16efdcec915739bb14fde4a02d
           fixture="$corpus/fixtures/leading-lambda-result-heads-v1"
           test "$(git hash-object "$fixture/manifest.json")" = ab88f7d3dae1b64e5396a206ceccec4d70dba3d6
-          mvn -B -ntp -DfailIfNoTests=true -Dtest=LeadingLambdaSharedGuestIT -Datto.leading.closure.corpus="$fixture" test
+          mvn -B -ntp -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest=LeadingLambdaSharedGuestIT -Datto.leading.closure.corpus="$fixture" test
           report=target/surefire-reports/TEST-dev.oreslang.LeadingLambdaSharedGuestIT.xml
           test -s "$report"
           grep -E '^<testsuite .* tests="14"' "$report"
