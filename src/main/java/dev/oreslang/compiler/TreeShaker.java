@@ -1469,6 +1469,7 @@ public final class TreeShaker {
                     LinkedHashSet<String> armLocals = new LinkedHashSet<>(locals);
                     addPatternLocalNames(arm.pattern(), armLocals);
                     scanPatternTypes(arm.pattern());
+                    scanType(arm.resultType());
                     scanExpression(module, arm.guard(), armLocals);
                     scanStatements(module, arm.prefixStatements(), armLocals);
                     scanExpression(module, arm.value(), armLocals);
@@ -1533,6 +1534,7 @@ public final class TreeShaker {
                     scanExpression(module, arm.value(), locals);
                 }
                 for (int i = 0; i < selected.armValues().size(); i++) {
+                    selected.armResultTypes().get(i).ifPresent(this::scanType);
                     Set<String> armLocals = new java.util.HashSet<>(locals);
                     String bound = selected.select().arms().get(i).bindingName();
                     if (bound != null) armLocals.add(bound);
