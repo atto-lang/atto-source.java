@@ -10818,6 +10818,20 @@ public final class Parser {
     }
 
     private Ast.Expr parsePrimary() {
+        // Return-first lambda heads require explicit pipes. At expression start,
+        // a wrapped type cannot be an infix comparison. The bullet form is
+        // initially restricted to a single named type, without speculative parsing.
+        if (check(LT)) {
+            advance();
+            Ast.TypeRef declared = parseTypeRef();
+            consume(GT, "expected '>' after leading lambda result type");
+            return parsePipeLambda(false, false, declared);
+        }
+        if (check(IDENT) && checkNext(BULLET)) {
+            Ast.TypeRef declared = parseTypeRef();
+            consume(BULLET, "expected bullet after leading lambda result type");
+            return parsePipeLambda(false, false, declared);
+        }
         // Expression-start only: infix Entry/arm arrows are not lambda heads.
         if (check(ARROW)) return parseZeroArityArrow(false);
         if (check(LBRACE) && checkNext(ARROW)) {
@@ -11536,7 +11550,12 @@ public final class Parser {
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage) {
-        if (!nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
+        return parsePipeLambda(nonLexical, inlinePipelineStage, null);
+    }
+
+    private Ast.LambdaExpr parsePipeLambda(boolean nonLexical, boolean inlinePipelineStage,
+            Ast.TypeRef leadingResult) {
+        if (leadingResult == null && !nonLexical && checkAdjacentPair(PIPE) && current + 2 < tokens.size()
                 && tokens.get(current + 2).type() == LBRACE) {
             advance();
             advance();
@@ -11598,6 +11617,16 @@ public final class Parser {
                 params.set(i, new Ast.Param(param.type(),
                         "$ignored_lambda_" + i, param.structural(), param.mutable()));
             }
+        }
+        if (leadingResult != null) {
+            if (startsGroupedValueArmResult() || check(COLON) || check(FAT_ARROW)) {
+                throw error(peek(), "duplicate lambda result annotation");
+            }
+            consume(ARROW, "lambdas use the slim arrow '->'");
+            if (check(LT) || groupedResultBeforeLambdaBody()) {
+                throw error(peek(), "duplicate lambda result annotation");
+            }
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
         }
         if (startsGroupedValueArmResult()) {
             Ast.TypeRef declared = parseOptionalValueArmResultType();
