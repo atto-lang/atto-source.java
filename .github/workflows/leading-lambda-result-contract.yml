@@ -12,11 +12,26 @@ permissions:
   contents: read
 jobs:
   reference:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify finite independent result-clause model
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact finite result-clause reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          git rev-parse HEAD
-          git rev-parse HEAD^{tree}
-          node formal/LeadingLambdaResultContract.mjs
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/LeadingLambdaResultContract.mjs)" = 0df577940319ac61ac6b2e10144a307b233940d6
+          node --version
+          actual="$(timeout 30s node formal/LeadingLambdaResultContract.mjs)"
+          expected='{"cases":3072,"accepted":18,"rejected":3054,"nested":55296,"mutants":{"lastWins":3024,"ignoreBullet":114,"ignoreType":30,"leakOuter":705}}'
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
