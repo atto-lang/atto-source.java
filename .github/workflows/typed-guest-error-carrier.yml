@@ -6,6 +6,9 @@ on:
       - 'src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java'
       - 'tools/formal-standalone/VerifyTypedGuestErrorCarrier.java'
       - 'tools/formal-standalone/VerifyTypedSourceRethrow.java'
+      - 'src/main/java/dev/oreslang/runtime/AsyncTrapAdmission.java'
+      - 'src/main/java/dev/oreslang/runtime/SourceBoundaryTrace.java'
+      - 'tools/formal-standalone/VerifyTypedAsyncBoundary.java'
       - '.github/workflows/typed-guest-error-carrier.yml'
 permissions:
   contents: read
@@ -32,12 +35,14 @@ jobs:
           javac -version
           temp="$(mktemp -d)"
           trap 'rm -rf "$temp"' EXIT
-          git hash-object src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java tools/formal-standalone/VerifyTypedSourceRethrow.java
-          javac --release 21 -Xlint:all,-serial -Werror -d "$temp" src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java tools/formal-standalone/VerifyTypedSourceRethrow.java
+          git hash-object src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java tools/formal-standalone/VerifyTypedSourceRethrow.java src/main/java/dev/oreslang/runtime/AsyncTrapAdmission.java src/main/java/dev/oreslang/runtime/SourceBoundaryTrace.java tools/formal-standalone/VerifyTypedAsyncBoundary.java
+          javac --release 21 -Xlint:all,-serial,-removal -Werror -d "$temp" src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java tools/formal-standalone/VerifyTypedSourceRethrow.java src/main/java/dev/oreslang/runtime/AsyncTrapAdmission.java src/main/java/dev/oreslang/runtime/SourceBoundaryTrace.java tools/formal-standalone/VerifyTypedAsyncBoundary.java
           java -Xmx256m -cp "$temp" VerifyTypedGuestErrorCarrier | tee "$temp/result.txt"
           grep -Fx 'TYPED_GUEST_ERROR_CARRIER_PASS transfers=81920 kinds=5 message_lengths=4097 rejects=4' "$temp/result.txt"
           java -Xmx256m -cp "$temp" VerifyTypedSourceRethrow | tee "$temp/rethrow.txt"
           grep -Fx 'TYPED_SOURCE_RETHROW_PASS transfers=81920 kinds=5 null_rejected=1' "$temp/rethrow.txt"
+          java -Xmx128m -cp "$temp" VerifyTypedAsyncBoundary | tee "$temp/async.txt"
+          grep -Fx 'TYPED_ASYNC_BOUNDARY_PASS checks=2600 accepted=650 rejected=1950 boundaries=30' "$temp/async.txt"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
