@@ -70,6 +70,18 @@ public final class ExceptionalSiteInventoryV1 {
         return new Report(digest(source), profile, functions, gaps);
     }
 
+    /** Emit only source-checked partial lexical evidence in a separate pilot schema. */
+    public static String emitSidecar(String source, String unit, Profile profile) {
+        if (!ExceptionalSiteSidecarV1.validUnit(unit))
+            throw new IllegalArgumentException("E_ERROR_SITE_UNIT");
+        Report report = analyze(source, profile);
+        var functions = report.functions().stream().map(f ->
+                new ExceptionalSiteSidecarV1.Function(f.moduleOrdinal(), f.declarationOrdinal(),
+                        f.arity(), f.name(), f.nodes())).toList();
+        return ExceptionalSiteSidecarV1.encode(unit, report.sourceSha256(),
+                ExceptionalSiteSidecarV1.Profile.valueOf(profile.name()), functions);
+    }
+
     private static final class Walker {
         final int limit;
         final List<Node> nodes = new ArrayList<>();
@@ -108,12 +120,28 @@ public final class ExceptionalSiteInventoryV1 {
                     };
                     add(parent, Kind.GAP); // operand evaluation can fail independently
                     if (channel != Kind.GAP) add(parent, channel);
+                    else if (op.operation().equals("recover")) add(parent, Kind.RECOVER_GAP);
+                } else if (statement instanceof Ast.DeferStmt) {
+                    add(parent, Kind.DEFER_GAP);
+                } else if (statement instanceof Ast.ExprStmt expr) {
+                    add(parent, expressionGap(expr.expression()));
+                } else if (statement instanceof Ast.ReturnStmt ret) {
+                    add(parent, expressionGap(ret.value()));
+                } else if (statement instanceof Ast.BindingStmt bind) {
+                    add(parent, expressionGap(bind.initializer()));
                 } else {
                     // Do not pretend to scan nested deferred/lambda/task/loop bodies.
                     add(parent, Kind.GAP);
                 }
             }
         }
+    }
+    private static Kind expressionGap(Ast.Expr expr) {
+        if (expr instanceof Ast.CallExpr) return Kind.CALL_GAP;
+        if (expr instanceof Ast.TrapExpr) return Kind.TRAP_GAP;
+        if (expr instanceof Ast.AwaitExpr) return Kind.AWAIT_GAP;
+        if (expr instanceof Ast.TaskExpr) return Kind.TASK_GAP;
+        return Kind.GAP;
     }
     private static String digest(String source) {
         try {
