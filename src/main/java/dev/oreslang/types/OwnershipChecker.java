@@ -4297,7 +4297,7 @@ public final class OwnershipChecker {
                 && namespace.name().equals("stdio") && scope.lookup("stdio") == null) {
             return member.member().equals("print") || member.member().equals("print_blocking")
                     || member.member().equals("println") || member.member().equals("println_blocking")
-                    || member.member().equals("println_async");
+                    || member.member().equals("println_async") || member.member().equals("log");
         }
         return isBuiltinStdoutCall(call, "write", scope)
                 || isBuiltinStdoutCall(call, "write_blocking", scope)
