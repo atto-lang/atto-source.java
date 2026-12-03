@@ -25,6 +25,84 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
+    void independentManagedPinsPreserveEligibleFifoAndAccounting() {
+        var lane = new ActorSupervisorControlLane(5);
+        var a = ActorRuntime.ActorId.create();
+        var b = ActorRuntime.ActorId.create();
+        var x = ActorRuntime.ActorId.create();
+        var y = ActorRuntime.ActorId.create();
+        var unrelated = ActorRuntime.ActorId.create();
+        lane.reserve(a, 1);
+        lane.reserve(b, 2);
+        lane.reserve(unrelated, 3);
+        lane.publish(notice(a, 1, 1));
+        lane.publish(notice(b, 2, 2));
+        var first = lane.pollStrictMapped(d -> d).orElseThrow();
+        var attemptA = lane.submitDecision(first, ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+        lane.admitManagedRestart(first, attemptA);
+        lane.retry(first);
+        // An already admitted executor can reserve after observation retry,
+        // but the exact invocation and source slot must still be present.
+        lane.reserveManagedReplacement(first, attemptA, x, 4);
+        lane.publish(notice(x, 4, 3));
+        var second = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(b, second.notice().actor());
+        var attemptB = lane.submitDecision(second, ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+        lane.admitManagedRestart(second, attemptB);
+        lane.reserveManagedReplacement(second, attemptB, y, 5);
+        lane.publish(notice(y, 5, 4));
+        lane.retry(second);
+        // Queue [a, x*, y*, b, unrelated]. Retrying a makes two
+        // adjacent pinned heads; b must still be reachable.
+        lane.publish(notice(unrelated, 3, 5));
+        var oldA = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(a, oldA.notice().actor());
+        lane.retry(oldA);
+        var oldB = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(b, oldB.notice().actor());
+        assertSame(attemptB, lane.pendingEffect(oldB).orElseThrow());
+        lane.retry(oldB);
+        var independent = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(unrelated, independent.notice().actor());
+        lane.ack(independent);
+        var before = lane.snapshot();
+        assertEquals(4, before.reserved());
+        assertEquals(4, before.pending());
+        assertEquals(0, before.inFlight());
+        assertEquals(5, before.published());
+        assertEquals(1, before.acknowledged());
+        var recoveredA = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(a, recoveredA.notice().actor());
+        assertSame(attemptA, lane.pendingEffect(recoveredA).orElseThrow());
+        assertThrows(IllegalStateException.class, () -> lane.ack(recoveredA));
+        assertThrows(IllegalStateException.class, () -> lane.confirmFencedNotApplied(recoveredA, attemptA));
+        lane.retry(recoveredA);
+        assertEquals(b, lane.pollStrictMapped(d -> d).orElseThrow().notice().actor());
+    }
+
+    @Test
+    void unpublishedManagedSuccessorRetirementDoesNotAuthorizeAnotherReservation() {
+        var lane = new ActorSupervisorControlLane(2);
+        var old = ActorRuntime.ActorId.create();
+        var replacement = ActorRuntime.ActorId.create();
+        lane.reserve(old, 1);
+        lane.publish(notice(old, 1, 1));
+        var delivery = lane.pollStrictMapped(d -> d).orElseThrow();
+        var attempt = lane.submitDecision(delivery, ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+        lane.admitManagedRestart(delivery, attempt);
+        lane.reserveManagedReplacement(delivery, attempt, replacement, 2);
+        lane.retireGracefully(replacement, 2);
+        assertEquals(1, lane.snapshot().reserved());
+        assertThrows(IllegalStateException.class, () -> lane.reserveManagedReplacement(
+                delivery, attempt, ActorRuntime.ActorId.create(), 3));
+        assertThrows(IllegalStateException.class, () -> lane.confirmFencedNotApplied(delivery, attempt));
+        lane.retry(delivery);
+        var recovered = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(attempt, lane.pendingEffect(recovered).orElseThrow());
+        assertEquals(old, recovered.notice().actor());
+    }
+
+    @Test
     void missingSecondRootReservationRejectsWholeTransferWithoutPartialMove() {
         var parent = new ActorSupervisorControlLane(2);
         var root = new ActorSupervisorControlLane(2);
