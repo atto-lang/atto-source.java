@@ -34,14 +34,14 @@ final class AggregateLifetimePlacementHarness {
         if(remaining==0){
             for(boolean dynamic:new boolean[]{false,true}){
                 Storage expected=oracle(trace,dynamic),actual=null;
-                try{actual=plan(List.of(new Shape(24,8,dynamic)),trace,64,64).placements().getFirst().storage();}
+                try{actual=plan(List.of(new Shape(24,8,dynamic)),trace,64,64).placements().get(0).storage();}
                 catch(IllegalArgumentException ignored){}
                 check(expected==actual,"trace "+trace+" expected "+expected+" got "+actual);
                 count[0]++;count[actual==null?1:actual.ordinal()+2]++;
             }
             return;
         }
-        for(Kind k:Kind.values()){trace.add(event(k));enumerate(trace,remaining-1,count);trace.removeLast();}
+        for(Kind k:Kind.values()){trace.add(event(k));enumerate(trace,remaining-1,count);trace.remove(trace.size()-1);}
     }
     static void deny(Runnable fn){try{fn.run();throw new AssertionError("accepted invalid");}catch(IllegalArgumentException expected){}}
     static Event e(Kind k,int owner,int loan){return new Event(k,owner,loan);}
