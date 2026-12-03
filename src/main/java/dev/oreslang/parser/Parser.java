@@ -4833,13 +4833,13 @@ public final class Parser {
                 String name = advance().lexeme();
                 consume(COLON, "expected ':' after compatibility parameter name");
                 boolean consumingFormal = matchTakeBang(); // `f: take! Foo`
-                Ast.TypeRef type = parseTypeRef();
+                Ast.TypeRef type = consumingFormal ? parseTypeRef() : parseFormalTypeRef();
                 boolean mutable = match(MUT);
                 params.add(new Ast.Param(type, name, false, mutable, consumingFormal));
                 continue;
             }
 
-            Ast.TypeRef type = parseTypeRef();
+            Ast.TypeRef type = structural ? parseTypeRef() : parseFormalTypeRef();
             boolean mutable = match(MUT);
             String name = consume(IDENT, "expected parameter name after type").lexeme();
             if (structural && mutable) {
@@ -4898,8 +4898,32 @@ public final class Parser {
     }
 
     /** Postfix type '?' is Option<T> sugar and binds more tightly than union '|'. */
+    // Contextual explicit-formal spelling: borrow! T / borrow! mut T.
+    // A bare borrow followed by a separated ! remains the existing type
+    // complement grammar. Do not globally reinterpret complement types or
+    // change non-formal borrow type syntax.
+    private Ast.TypeRef parseFormalTypeRef() {
+        if (check(IDENT) && peek().lexeme().equals("borrow")
+                && current + 1 < tokens.size()
+                && tokens.get(current + 1).type() == BANG
+                && adjacent(peek(), tokens.get(current + 1))) {
+            advance();
+            Token marker = advance();
+            if (check(BANG) && adjacent(marker, peek())) {
+                throw error(peek(), "duplicate bang on borrow formal");
+            }
+            boolean mutable = match(MUT);
+            Ast.TypeRef borrowed = Ast.TypeRef.borrowed(parseTypeAtom(), mutable);
+            return finishTypeRef(finishPostfixTypeAtom(borrowed));
+        }
+        return parseTypeRef();
+    }
+
     private Ast.TypeRef parseTypeRef() {
-        Ast.TypeRef first = parsePostfixTypeAtom();
+        return finishTypeRef(parsePostfixTypeAtom());
+    }
+
+    private Ast.TypeRef finishTypeRef(Ast.TypeRef first) {
         if (!match(PIPE)) return first;
 
         List<Ast.TypeRef> options = new ArrayList<>();
@@ -4910,7 +4934,10 @@ public final class Parser {
 
     /** Group a union explicitly before '?' to wrap the complete union. */
     private Ast.TypeRef parsePostfixTypeAtom() {
-        Ast.TypeRef type = parseTypeAtom();
+        return finishPostfixTypeAtom(parseTypeAtom());
+    }
+
+    private Ast.TypeRef finishPostfixTypeAtom(Ast.TypeRef type) {
         if (!match(QUESTION)) return type;
         if (type.name().equals("void") || type.name().equals("null")
                 || type.inferArguments()) {
