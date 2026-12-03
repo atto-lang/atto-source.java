@@ -1,6 +1,9 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.CheckedDispatchPlansV1;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.compiler.ExceptionalSiteSkeletonV1.Kind;
 import dev.oreslang.compiler.ExceptionalSiteSkeletonV1.Node;
@@ -20,9 +23,16 @@ public final class ExceptionalSiteInventoryV1 {
                            List<Node> nodes, ExceptionalSiteSkeletonV1.Projection projection) {
         public Function { nodes = List.copyOf(nodes); }
     }
+    public enum CallBoundary { DIRECT, TRAP }
+    public record DeclarationSite(int module, int declaration) {}
+    /** Selected declaration identity only, NOT proof of reachability or an escaping effect. */
+    public record CheckedTarget(DeclarationSite caller, int node, DeclarationSite target, CallBoundary boundary) {}
     public record Report(String sourceSha256, Profile profile, List<Function> functions,
-                         List<String> gaps) {
-        public Report { functions = List.copyOf(functions); gaps = List.copyOf(gaps); }
+                         List<String> gaps, List<CheckedTarget> checkedTargets) {
+        public Report {
+            functions = List.copyOf(functions); gaps = List.copyOf(gaps);
+            checkedTargets = List.copyOf(checkedTargets);
+        }
         public boolean proofAvailable() { return false; }
         public boolean complete() { return false; }
     }
@@ -45,6 +55,22 @@ public final class ExceptionalSiteInventoryV1 {
         List<String> gaps = new ArrayList<>(List.of("operand-and-implicit-effects",
                 "call-context-and-dynamic-matching", "cleanup-registration-and-precedence",
                 "reachability-and-lowering", "source-position-unavailable"));
+        // The map belongs to this exact admitted AST, not a re-parsed source
+        // or a name/arity table. Missing metadata is an unresolved call gap.
+        Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> plans = CheckedDispatchPlansV1.forProgram(program);
+        var identities = new IdentityHashMap<Ast.FunctionDecl, DeclarationSite>();
+        int inventoryDeclarations = 0;
+        for (int m = 0; m < program.modules().size(); m++) {
+            var module = program.modules().get(m);
+            for (int d = 0; d < module.declarations().size(); d++) {
+                if (++inventoryDeclarations > 4096) throw new IllegalArgumentException("E_ERROR_SITE_BUDGET");
+                if (module.declarations().get(d) instanceof Ast.FunctionDecl fn && supported(fn)) {
+                    if (identities.put(fn, new DeclarationSite(m, d)) != null)
+                        throw new IllegalArgumentException("E_ERROR_SITE_DUPLICATE_DECLARATION");
+                }
+            }
+        }
+        List<CheckedTarget> targets = new ArrayList<>();
         int remaining = ExceptionalSiteSkeletonV1.MAX_NODES;
         int declarations = 0;
         for (int m = 0; m < program.modules().size(); m++) {
@@ -52,14 +78,11 @@ public final class ExceptionalSiteInventoryV1 {
             for (int d = 0; d < module.declarations().size(); d++) {
                 if (++declarations > 4096) throw new IllegalArgumentException("E_ERROR_SITE_BUDGET");
                 var decl = module.declarations().get(d);
-                if (!(decl instanceof Ast.FunctionDecl fn) || fn.kind() != Ast.CallableKind.FNC
-                        || fn.actorKind() != Ast.ActorKind.NONE || fn.async() || fn.suspends()
-                        || fn.generator() || fn.trapped() || fn.structural() || fn.nonLexical()
-                        || !fn.genericParameters().isEmpty() || !fn.annotations().isEmpty()) {
+                if (!(decl instanceof Ast.FunctionDecl fn) || !supported(fn)) {
                     gaps.add("unsupported-declaration:" + m + ":" + d);
                     continue;
                 }
-                Walker w = new Walker(remaining);
+                Walker w = new Walker(remaining, identities.get(fn), identities, plans, targets);
                 int root = w.add(-1, Kind.ROOT);
                 w.walk(fn.body(), root, 1);
                 remaining -= w.nodes.size();
@@ -67,7 +90,14 @@ public final class ExceptionalSiteInventoryV1 {
                 functions.add(new Function(m, d, fn.name(), fn.parameters().size(), w.nodes, projection));
             }
         }
-        return new Report(digest(source), profile, functions, gaps);
+        return new Report(digest(source), profile, functions, gaps, targets);
+    }
+
+    private static boolean supported(Ast.FunctionDecl fn) {
+        return fn.kind() == Ast.CallableKind.FNC && fn.actorKind() == Ast.ActorKind.NONE
+                && !fn.async() && !fn.suspends() && !fn.generator() && !fn.trapped()
+                && !fn.structural() && !fn.nonLexical() && fn.genericParameters().isEmpty()
+                && fn.annotations().isEmpty();
     }
 
     /** Emit only source-checked partial lexical evidence in a separate pilot schema. */
@@ -85,7 +115,32 @@ public final class ExceptionalSiteInventoryV1 {
     private static final class Walker {
         final int limit;
         final List<Node> nodes = new ArrayList<>();
-        Walker(int limit) { this.limit = limit; }
+        final DeclarationSite caller;
+        final IdentityHashMap<Ast.FunctionDecl, DeclarationSite> identities;
+        final Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> plans;
+        final List<CheckedTarget> targets;
+        Walker(int limit, DeclarationSite caller,
+               IdentityHashMap<Ast.FunctionDecl, DeclarationSite> identities,
+               Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> plans, List<CheckedTarget> targets) {
+            this.limit = limit; this.caller = caller; this.identities = identities;
+            this.plans = plans; this.targets = targets;
+        }
+        void expression(int parent, Ast.Expr expr) {
+            int node = add(parent, expressionGap(expr));
+            CallBoundary boundary = CallBoundary.DIRECT;
+            if (expr instanceof Ast.TrapExpr trap) {
+                boundary = CallBoundary.TRAP;
+                expr = trap.expression();
+            }
+            if (!(expr instanceof Ast.CallExpr call) || call.origin() != Ast.CallOrigin.DIRECT) return;
+            var plan = plans.get(call);
+            if (plan == null || plan.kind() != AotDispatchPlannerV1.CallKind.FREE_FUNCTION
+                    || plan.strategy() != AotDispatchPlannerV1.Strategy.DIRECT_SYMBOL) return;
+            DeclarationSite target = identities.get(plan.function());
+            if (target == null) return; // external, unsupported or stale declaration identity
+            plan.requireCallShape(call);
+            targets.add(new CheckedTarget(caller, node, target, boundary));
+        }
         int add(int parent, Kind kind) {
             if (nodes.size() >= limit) throw new IllegalArgumentException("E_ERROR_SITE_BUDGET");
             nodes.add(new Node(parent, kind));
@@ -124,11 +179,11 @@ public final class ExceptionalSiteInventoryV1 {
                 } else if (statement instanceof Ast.DeferStmt) {
                     add(parent, Kind.DEFER_GAP);
                 } else if (statement instanceof Ast.ExprStmt expr) {
-                    add(parent, expressionGap(expr.expression()));
+                    expression(parent, expr.expression());
                 } else if (statement instanceof Ast.ReturnStmt ret) {
-                    add(parent, expressionGap(ret.value()));
+                    expression(parent, ret.value());
                 } else if (statement instanceof Ast.BindingStmt bind) {
-                    add(parent, expressionGap(bind.initializer()));
+                    expression(parent, bind.initializer());
                 } else {
                     // Do not pretend to scan nested deferred/lambda/task/loop bodies.
                     add(parent, Kind.GAP);
