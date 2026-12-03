@@ -30,10 +30,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true test
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
-          expected = {"PinnedNamespaceInventoryTest": 14, "NamespaceReceiverOwnershipTest": 22, "ActorReceiverBinderTest": 29, "ActorContractKindTest": 9, "ActorContractSignatureWitnessTest": 11}
+          expected = {"PinnedNamespaceInventoryTest": 14, "NamespaceReceiverOwnershipTest": 22, "ActorReceiverBinderTest": 29, "ActorContractKindTest": 9, "ActorContractSignatureWitnessTest": 13}
           for suite, count in expected.items():
               root = ET.parse(pathlib.Path("target/surefire-reports") / ("TEST-dev.oreslang." + suite + ".xml")).getroot()
               assert int(root.attrib["tests"]) == count == len(root.findall("testcase")), suite
