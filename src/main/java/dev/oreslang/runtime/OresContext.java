@@ -255,6 +255,24 @@ public final class OresContext implements AutoCloseable {
         return debugRootPort.poll(debugRootCallerAllowed());
     }
 
+    /** Internal compiler-node bridge, not a guest-exported method or host sink grant. */
+    public Object applyDebugScalarPilot(Ast.RuntimeCallExpr operation, Object value) {
+        var metadata = dev.oreslang.compiler.DebugMacroPilot.requireSite(operation);
+        if (!debugRootCallerAllowed()) return value;
+        var site = new DebugScalarTap.Site(metadata.path(), metadata.line(), metadata.column(), metadata.expression());
+        if (metadata.expression() == null) {
+            if (value != null) throw new IllegalStateException("invalid debug marker value");
+            debugRootLocation(site);
+        } else if (value instanceof Long integer) {
+            debugRootInteger(site, integer);
+        } else if (value instanceof Boolean bool) {
+            debugRootBool(site, bool);
+        } else {
+            throw new IllegalStateException("DBG_PILOT_UNSUPPORTED: unexpected scalar runtime layout");
+        }
+        return value;
+    }
+
     public void requireCapability(IsolatePolicy.Capability capability, String api) {
         IsolatePolicy actorPolicy = ActorRuntime.currentActorPolicy();
         if (actorPolicy != null && ActorRuntime.currentActorRuntime() != actors) {
