@@ -127,6 +127,7 @@ public final class Parser {
     /** Canonical AttoLang source rules, never guessed from a legacy filename. */
     private final boolean canonicalAttoSource;
     private boolean strictStaticTemplateKeys;
+    private boolean strictDeclaredActorHeaders;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private static final java.util.Set<String> BUILTIN_OF_TYPES =
             java.util.Set.of("Map", "Array", "Tuple", "Record");
@@ -705,6 +706,7 @@ public final class Parser {
         }
         Parser parser = new Parser(LocalConstantPair.lower(scanned), null, true, false);
         parser.strictStaticTemplateKeys = true;
+        parser.strictDeclaredActorHeaders = true;
         return parser.parseProgram();
     }
 
@@ -900,6 +902,10 @@ public final class Parser {
                         + "put another namespace in a separate .atto file");
             }
 
+            if (isDeclaredActorHead()) {
+                rootDeclarations.add(parseDeclaredActor(annotations, modifiers));
+                continue;
+            }
             if (isContextualIdentifier("declare")) {
                 rootForwards.add(parseForwardType(annotations, modifiers));
                 continue;
@@ -1647,6 +1653,9 @@ public final class Parser {
             throw error(peek(), "nested modules are not permitted; declare modules at file scope");
         }
 
+        if (isDeclaredActorHead()) {
+            return parseDeclaredActor(annotations, modifiers);
+        }
         if (isContextualIdentifier("declare")) {
             if (moduleForwards == null) throw error(peek(), "forward declaration outside module scope");
             moduleForwards.add(parseForwardType(annotations, modifiers));
@@ -2988,6 +2997,9 @@ public final class Parser {
         // without defining an implicit runtime actor, empty class or alias.
         // Actual actor-contract conformance remains a separate checked gate.
         if (check(SEMICOLON)) {
+            if (strictDeclaredActorHeaders) {
+                throw error(peek(), "ACTOR_BODY_FREE_USE_DECLARE: use 'declare actor " + name + ";'");
+            }
             if (!generics.isEmpty() || !parents.isEmpty()
                     || actorKind != Ast.ActorKind.SHARED
                     || prefix.transport() != Ast.ActorTransport.GENERIC || prefix.serial()) {
@@ -3005,6 +3017,9 @@ public final class Parser {
         if (check(AS) && current + 2 < tokens.size()
                 && tokens.get(current + 1).type() == IDENT
                 && tokens.get(current + 2).type() == SEMICOLON) {
+            if (strictDeclaredActorHeaders) {
+                throw error(peek(), "ACTOR_BODY_FREE_USE_DECLARE: receiver aliases are not nominal declarations");
+            }
             if (!generics.isEmpty() || !parents.isEmpty() || !interfaces.isEmpty()
                     || actorKind != Ast.ActorKind.SHARED
                     || prefix.transport() != Ast.ActorTransport.GENERIC || prefix.serial()) {
@@ -3944,6 +3959,39 @@ public final class Parser {
             throw error(name, "'_' cannot be used as a declared type name");
         }
         return name.lexeme();
+    }
+
+    // Canonical nominal header, recovered from historical #1584.
+    // Role clauses, inline linking and executable admission remain separate gates.
+    private boolean isDeclaredActorHead() {
+        if (!isContextualIdentifier("declare")) return false;
+        int index = current + 1;
+        if (index < tokens.size() && (tokens.get(index).type() == PUB
+                || tokens.get(index).type() == PRIVATE)) index++;
+        return index < tokens.size() && tokens.get(index).type() == ACTOR;
+    }
+
+    private Ast.StandaloneActorDecl parseDeclaredActor(
+            List<Ast.Annotation> annotations, Modifiers before) {
+        validateOnlyVisibilityModifiers(before, "declared actors");
+        if (before.visibilitySeen) {
+            throw error(peek(), "actor declaration visibility must follow 'declare'");
+        }
+        rejectCallableStructuralAnnotation(annotations, "declared actors");
+        rejectDiscardedDeclarationAnnotations(annotations, "declared actors");
+        consumeContextualIdentifier("declare", "expected declared actor");
+        Modifiers after = parseModifiers();
+        validateOnlyVisibilityModifiers(after, "declared actors");
+        consume(ACTOR, "expected actor after declare");
+        String name = consumeTypeDeclarationName("expected nominal actor name");
+        if (check(LT) || check(EXTENDS)) {
+            throw error(peek(), "declared actor generic/inherited slots require a checked witness");
+        }
+        List<Ast.TypeRef> contracts = match(IMPLEMENTS, IMPL)
+                ? parseTypeRefList() : List.of();
+        consume(SEMICOLON, "declare actor header must end with ';'; actor port roles require a separate witness");
+        return recordVisibility(new Ast.StandaloneActorDecl(
+                name, null, after.visibility, Ast.ActorKind.SHARED, contracts), after);
     }
 
     private ForwardType parseForwardType(List<Ast.Annotation> annotations, Modifiers before) {
