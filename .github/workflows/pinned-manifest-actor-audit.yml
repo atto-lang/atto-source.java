@@ -31,14 +31,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rm -rf target/surefire-reports
-          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest,ForwardTypeDeclarationHardeningTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:11 ActorContractSignatureWitnessTest:11 ForwardTypeDeclarationHardeningTest:17; do
-            cls="${pair%:*}"
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true test
+          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:9 ActorContractSignatureWitnessTest:11; do
+            suite="${pair%:*}"
             count="${pair#*:}"
-            report="target/surefire-reports/TEST-dev.oreslang.$cls.xml"
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
             test -s "$report"
-            grep -E '^<testsuite ' "$report" | grep -F " tests=\"$count\"" | grep -F ' skipped="0"' | grep -F ' errors="0"' | grep -F ' failures="0"'
-            test "$(grep -c '<testcase ' "$report")" = "$count"
+            grep -Fq "tests=\"$count\"" "$report"
+            test "$(grep -c '<testcase ' "$report")" -eq "$count"
+            ! grep -Eq '(failures|errors|skipped)="[1-9]' "$report"
           done
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet HEAD

@@ -35,7 +35,7 @@ final class ActorContractKindTest {
     }
     @Test void actorContractClaimStillRequiresCheckedWitness() {
         var error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(CONTRACT
-                + " pub define actor Worker implements WorkerApi;")));
+                + " declare pub actor Worker implements WorkerApi;")));
         assertTrue(error.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), error.getMessage());
     }
     @Test void actorContractRejectsDuplicateSelectors() {
