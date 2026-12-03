@@ -1942,6 +1942,7 @@ public final class ActorRuntime implements AutoCloseable {
     public final class ActorMemorySlice implements AutoCloseable {
         private final ActorId owner;
         private final long limitBytes;
+        private final ActorChargeLedger actorChargeLedger;
         private final AtomicLong usedBytes = new AtomicLong();
         private final AtomicBoolean sliceClosed = new AtomicBoolean();
         private final Set<PrivateMemoryBlock> blocks = ConcurrentHashMap.newKeySet();
@@ -1949,15 +1950,16 @@ public final class ActorRuntime implements AutoCloseable {
         private final Set<ActorOwnedGraphArena<?>> ownedGraphs = ConcurrentHashMap.newKeySet();
         private final Set<PrivateLinearArena> linearArenas = ConcurrentHashMap.newKeySet();
 
-        private ActorMemorySlice(ActorId owner, long limitBytes) {
+        private ActorMemorySlice(ActorId owner, long limitBytes, ActorChargeLedger actorChargeLedger) {
             this.owner = Objects.requireNonNull(owner);
             this.limitBytes = limitBytes;
+            this.actorChargeLedger = Objects.requireNonNull(actorChargeLedger);
         }
 
         public ActorId owner() { return owner; }
         public long limitBytes() { return limitBytes; }
         public long usedBytes() { return usedBytes.get(); }
-        public long remainingBytes() { return Math.max(0L, limitBytes - usedBytes.get()); }
+        public long remainingBytes() { return actorChargeLedger.remaining(); }
         public boolean closed() { return sliceClosed.get(); }
 
         /**
@@ -2067,9 +2069,16 @@ public final class ActorRuntime implements AutoCloseable {
                         + ": requested=" + bytes + " used=" + current + " limit=" + limitBytes);
             }
 
-            reservePrivateRuntimeBytes(bytes, owner, purpose);
+            MemoryReservation reservation = new MemoryReservation(this, bytes);
+            try {
+                actorChargeLedger.reserve(ActorChargeLedger.Kind.SLICE, bytes,
+                        n -> reservePrivateRuntimeBytes(n, owner, purpose));
+            } catch (IllegalStateException exceeded) {
+                throw new IllegalStateException(purpose + " limit exceeded for " + owner
+                        + ": " + exceeded.getMessage(), exceeded);
+            }
             usedBytes.set(next);
-            return new MemoryReservation(this, bytes);
+            return reservation;
         }
 
         private void requireCurrentOwner() {
@@ -2089,7 +2098,8 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalStateException("private actor memory accounting underflow for " + owner);
             }
             try {
-                releasePrivateRuntimeBytes(bytes, owner);
+                actorChargeLedger.release(ActorChargeLedger.Kind.SLICE, bytes,
+                        n -> releasePrivateRuntimeBytes(n, owner));
             } catch (RuntimeException failure) {
                 usedBytes.addAndGet(bytes);
                 throw failure;
@@ -2128,7 +2138,8 @@ public final class ActorRuntime implements AutoCloseable {
                 catch (Throwable problem) { failure = recordTeardownFailure(failure, problem); }
             }
             try {
-                if (bytes != 0) releasePrivateRuntimeBytes(bytes, owner);
+                if (bytes != 0) actorChargeLedger.release(ActorChargeLedger.Kind.SLICE, bytes,
+                        n -> releasePrivateRuntimeBytes(n, owner));
             } catch (Throwable problem) {
                 failure = recordTeardownFailure(failure, problem);
             }
@@ -2484,7 +2495,8 @@ public final class ActorRuntime implements AutoCloseable {
                 } else {
                     // Only release the shared quota after its backing array
                     // has been scrubbed and detached from the shard.
-                    releaseSharedRuntimeBytes(sharedBytes);
+                    cell.actorChargeLedger.release(ActorChargeLedger.Kind.SHARD, sharedBytes,
+                            ActorRuntime.this::releaseSharedRuntimeBytes);
                 }
                 cell.shardReservedBytes -= charged;
             }
@@ -2521,7 +2533,8 @@ public final class ActorRuntime implements AutoCloseable {
             if (cell.memorySlice != null) {
                 block = cell.memorySlice.allocatePrivateBytes(bytes);
             } else {
-                reserveSharedRuntimeBytes(bytes, "shared actor shard");
+                cell.actorChargeLedger.reserve(ActorChargeLedger.Kind.SHARD, bytes,
+                        n -> reserveSharedRuntimeBytes(n, "shared actor shard"));
             }
             ActorShardLease lease = new ActorShardLease(cell, block, bytes);
             cell.shardReservedBytes = total;
@@ -2611,8 +2624,9 @@ public final class ActorRuntime implements AutoCloseable {
                 if (cell.shardReservedBytes < bytes) {
                     throw new IllegalStateException("snapshot accounting underflow");
                 }
+                cell.actorChargeLedger.release(ActorChargeLedger.Kind.SHARD, bytes,
+                        ActorRuntime.this::releaseSharedRuntimeBytes);
                 cell.shardReservedBytes -= bytes;
-                releaseSharedRuntimeBytes(bytes);
             }
         }
 
@@ -2638,12 +2652,14 @@ public final class ActorRuntime implements AutoCloseable {
             if (total > cell.policy.maxHeapBytes()) {
                 throw new IllegalStateException("actor snapshot quota exceeded");
             }
-            reserveSharedRuntimeBytes(bytes, "actor column snapshot");
+            cell.actorChargeLedger.reserve(ActorChargeLedger.Kind.SHARD, bytes,
+                    n -> reserveSharedRuntimeBytes(n, "actor column snapshot"));
             final double[] contents;
             try {
                 contents = new double[rows];
             } catch (RuntimeException | Error failure) {
-                releaseSharedRuntimeBytes(bytes);
+                cell.actorChargeLedger.release(ActorChargeLedger.Kind.SHARD, bytes,
+                        ActorRuntime.this::releaseSharedRuntimeBytes);
                 throw failure;
             }
             ActorShardSnapshotLease lease = new ActorShardSnapshotLease(cell, contents, bytes);
@@ -8393,7 +8409,7 @@ public final class ActorRuntime implements AutoCloseable {
         long runtimeRemaining = Math.max(0L, policyCeiling.maxHeapBytes() - actorMemoryBytes());
         if (cell.kind == ActorKind.SHARED) {
             requireOwnedSharedHandles(message, new IdentityHashMap<>(), 0);
-            long actorRemaining = cell.sharedChargeLedger.remaining();
+            long actorRemaining = cell.actorChargeLedger.remaining();
             long allowed = Math.min(actorRemaining, runtimeRemaining);
             try {
                 estimateSharedTransportBytes(message, new IdentityHashMap<>(), 0, allowed);
@@ -8596,7 +8612,7 @@ public final class ActorRuntime implements AutoCloseable {
                     Math.max(0L, policyCeiling.maxHeapBytes() - actorMemoryBytes());
             if (cell.kind == ActorKind.SHARED) {
                 requireOwnedSharedHandles(message, new IdentityHashMap<>(), 0);
-                long actorRemaining = cell.sharedChargeLedger.remaining();
+                long actorRemaining = cell.actorChargeLedger.remaining();
                 long allowed = Math.min(actorRemaining, runtimeRemaining);
                 try {
                     estimateSharedTransportBytes(
@@ -10773,7 +10789,7 @@ public final class ActorRuntime implements AutoCloseable {
         // finalization, even if the original group closes during cancellation.
         private final AtomicReference<ActorGroupId> managedByGroup = new AtomicReference<>();
         private volatile boolean forceKillFenced;
-        private final ActorChargeLedger sharedChargeLedger;
+        private final ActorChargeLedger actorChargeLedger;
         private final AtomicLong sharedMailboxBytes = new AtomicLong();
         private final AtomicLong outputBytes = new AtomicLong();
         private long nextOutputSequence;
@@ -10890,7 +10906,7 @@ public final class ActorRuntime implements AutoCloseable {
             this.dispatchLane = dispatcherFor(kind) instanceof ActorAffinityDispatcher lanes
                     ? lanes.reserveLane() : -1;
             this.policy = policy;
-            this.sharedChargeLedger = new ActorChargeLedger(policy.maxHeapBytes());
+            this.actorChargeLedger = new ActorChargeLedger(policy.maxHeapBytes());
             this.behaviorFactory = behaviorFactory;
             this.trustedFactory = trustedFactory;
             this.codeImage = codeImage;
@@ -10915,7 +10931,7 @@ public final class ActorRuntime implements AutoCloseable {
             ref.outputStream = outputStream;
             actorOutputStreams.add(outputStream);
             this.memorySlice = isPrivateKind(kind)
-                    ? new ActorMemorySlice(ref.id(), policy.maxHeapBytes())
+                    ? new ActorMemorySlice(ref.id(), policy.maxHeapBytes(), actorChargeLedger)
                     : null;
             this.heap = newHeap();
         }
@@ -10926,14 +10942,10 @@ public final class ActorRuntime implements AutoCloseable {
                     policy.maxHeapBytes(),
                     this::requireHeapOwner,
                     bytes -> {
-                        if (kind == ActorKind.SHARED) {
-                            sharedChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, bytes,
-                                    n -> reserveSharedRuntimeBytes(n, "actor heap"));
-                            return () -> sharedChargeLedger.release(ActorChargeLedger.Kind.HEAP,
-                                    bytes, ActorRuntime.this::releaseSharedRuntimeBytes);
-                        }
-                        reserveSharedRuntimeBytes(bytes, "actor heap");
-                        return () -> releaseSharedRuntimeBytes(bytes);
+                        actorChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, bytes,
+                                n -> reserveSharedRuntimeBytes(n, "actor heap"));
+                        return () -> actorChargeLedger.release(ActorChargeLedger.Kind.HEAP,
+                                bytes, ActorRuntime.this::releaseSharedRuntimeBytes);
                     });
         }
 
@@ -11973,18 +11985,8 @@ public final class ActorRuntime implements AutoCloseable {
                             overflow);
                 }
 
-                long actorAvailable = isPrivateKind(kind)
-                        ? Math.max(0L, memorySlice.remainingBytes() - current)
-                        : Math.max(
-                                0L,
-                                policy.maxHeapBytes()
-                                        - sharedMailboxBytes.get()
-                                        - current);
-                boolean fits = isPrivateKind(kind)
-                        ? bytes <= actorAvailable
-                        : ActorBudgetMath.canReserve(sharedMailboxBytes.get(), current,
-                                bytes, policy.maxHeapBytes());
-                if (!fits) {
+                long actorAvailable = actorChargeLedger.remaining();
+                if (bytes > actorAvailable) {
                     throw new IllegalStateException(
                             "actor output memory limit exceeded for "
                                     + ref.id()
@@ -11993,16 +11995,12 @@ public final class ActorRuntime implements AutoCloseable {
                                     + " available=" + actorAvailable);
                 }
 
-                if (kind == ActorKind.SHARED) {
-                    try {
-                        sharedChargeLedger.reserve(ActorChargeLedger.Kind.OUTPUT, bytes,
-                                n -> reserveSharedRuntimeBytes(n, "actor output stream"));
-                    } catch (IllegalStateException exceeded) {
-                        throw new IllegalStateException("actor output memory limit exceeded for "
-                                + ref.id() + ": " + exceeded.getMessage(), exceeded);
-                    }
-                } else {
-                    reserveSharedRuntimeBytes(bytes, "actor output stream");
+                try {
+                    actorChargeLedger.reserve(ActorChargeLedger.Kind.OUTPUT, bytes,
+                            n -> reserveSharedRuntimeBytes(n, "actor output stream"));
+                } catch (IllegalStateException exceeded) {
+                    throw new IllegalStateException("actor output memory limit exceeded for "
+                            + ref.id() + ": " + exceeded.getMessage(), exceeded);
                 }
                 outputBytes.set(next);
             }
@@ -12017,12 +12015,8 @@ public final class ActorRuntime implements AutoCloseable {
                             "actor output memory accounting underflow for "
                                     + ref.id());
                 }
-                if (kind == ActorKind.SHARED) {
-                    sharedChargeLedger.release(ActorChargeLedger.Kind.OUTPUT, bytes,
-                            ActorRuntime.this::releaseSharedRuntimeBytes);
-                } else {
-                    releaseSharedRuntimeBytes(bytes);
-                }
+                actorChargeLedger.release(ActorChargeLedger.Kind.OUTPUT, bytes,
+                        ActorRuntime.this::releaseSharedRuntimeBytes);
                 outputBytes.set(current - bytes);
             }
         }
@@ -12046,7 +12040,7 @@ public final class ActorRuntime implements AutoCloseable {
                             + " outputUsed=" + outputBytes.get() + " limit=" + policy.maxHeapBytes());
                 }
                 try {
-                    sharedChargeLedger.reserve(ActorChargeLedger.Kind.MAILBOX, bytes,
+                    actorChargeLedger.reserve(ActorChargeLedger.Kind.MAILBOX, bytes,
                             n -> reserveSharedRuntimeBytes(n, "shared actor mailbox"));
                 } catch (IllegalStateException exceeded) {
                     throw new IllegalStateException("shared actor mailbox memory limit exceeded for "
@@ -12066,7 +12060,7 @@ public final class ActorRuntime implements AutoCloseable {
                                     + ref.id()
                                     + ": release=" + bytes + " used=" + current);
                 }
-                sharedChargeLedger.release(ActorChargeLedger.Kind.MAILBOX, bytes,
+                actorChargeLedger.release(ActorChargeLedger.Kind.MAILBOX, bytes,
                         ActorRuntime.this::releaseSharedRuntimeBytes);
                 sharedMailboxBytes.set(current - bytes);
             }
