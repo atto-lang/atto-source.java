@@ -104,31 +104,41 @@ final class ActorSupervisorControlAtomicTransferTest {
         var recovery = root.pollStrictMapped(d -> d).orElseThrow();
         assertSame(original, recovery.notice());
         assertTrue(root.requiresReconciliation(recovery));
+        var unknown = root.pendingEffect(recovery).orElseThrow();
+        assertEquals(ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN, unknown.kind());
         var before = root.snapshot();
         assertThrows(IllegalStateException.class, () -> root.ack(recovery));
-        assertThrows(IllegalStateException.class, () -> root.beginEffect(recovery));
-        assertThrows(IllegalStateException.class, () -> root.confirmApplied(oldParent));
+        assertThrows(IllegalStateException.class, () -> root.beginEffect(recovery, ActorRuntime.RootControlEffectKind.STOP));
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(oldParent, unknown));
         assertThrows(IllegalStateException.class, () -> root.transferPublishedTo(source));
         assertEquals(before, root.snapshot());
         root.retry(recovery);
         assertThrows(IllegalStateException.class, root::poll);
         var next = root.pollStrictMapped(d -> d).orElseThrow();
         assertEquals(sibling, next.notice().actor());
-        assertThrows(IllegalStateException.class, () -> root.confirmApplied(next));
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(next, unknown));
         root.ack(next);
         var again = root.pollStrictMapped(d -> d).orElseThrow();
         assertSame(original, again.notice());
         assertTrue(root.requiresReconciliation(again));
-        assertThrows(IllegalStateException.class, () -> root.confirmFencedNotApplied(recovery));
-        root.confirmFencedNotApplied(again);
+        assertThrows(IllegalStateException.class, () -> root.confirmFencedNotApplied(recovery, unknown));
+        assertSame(unknown, root.pendingEffect(again).orElseThrow());
+        root.confirmFencedNotApplied(again, unknown);
         var fresh = root.pollStrictMapped(d -> d).orElseThrow();
         assertFalse(root.requiresReconciliation(fresh));
-        assertThrows(IllegalStateException.class, () -> root.confirmApplied(again));
-        root.beginEffect(fresh);
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(again, unknown));
+        assertThrows(IllegalStateException.class, () -> root.beginEffect(fresh,
+                ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN));
+        var effect = root.beginEffect(fresh, ActorRuntime.RootControlEffectKind.RESTART);
+        assertEquals(ActorRuntime.RootControlEffectKind.RESTART, effect.kind());
+        assertNotSame(unknown, effect);
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(fresh, unknown));
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(fresh,
+                new ActorRuntime.RootControlEffectAttempt(ActorRuntime.RootControlEffectKind.RESTART)));
         assertTrue(root.requiresReconciliation(fresh));
-        assertThrows(IllegalStateException.class, () -> root.beginEffect(fresh));
+        assertThrows(IllegalStateException.class, () -> root.beginEffect(fresh, ActorRuntime.RootControlEffectKind.STOP));
         assertThrows(IllegalStateException.class, () -> root.ack(fresh));
-        root.confirmApplied(fresh);
+        root.confirmApplied(fresh, effect);
         assertEquals(0, root.snapshot().reserved());
         assertThrows(IllegalStateException.class, root::poll);
         assertTrue(root.pollStrictMapped(d -> d).isEmpty());
@@ -165,7 +175,7 @@ final class ActorSupervisorControlAtomicTransferTest {
                 java.util.concurrent.Callable<Boolean> contender = () -> {
                     start.await();
                     try {
-                        root.beginEffect(delivery);
+                        root.beginEffect(delivery, ActorRuntime.RootControlEffectKind.ESCALATE);
                         return true;
                     } catch (IllegalStateException rejected) {
                         return false;
@@ -177,12 +187,14 @@ final class ActorSupervisorControlAtomicTransferTest {
                 assertNotEquals(first.get(5, java.util.concurrent.TimeUnit.SECONDS),
                         second.get(5, java.util.concurrent.TimeUnit.SECONDS));
                 assertTrue(root.requiresReconciliation(delivery));
+                var effect = root.pendingEffect(delivery).orElseThrow();
                 assertThrows(IllegalStateException.class, () -> root.ack(delivery));
                 root.retry(delivery);
                 var recovery = root.pollStrictMapped(d -> d).orElseThrow();
                 assertTrue(root.requiresReconciliation(recovery));
-                assertThrows(IllegalStateException.class, () -> root.confirmApplied(delivery));
-                root.confirmApplied(recovery);
+                assertSame(effect, root.pendingEffect(recovery).orElseThrow());
+                assertThrows(IllegalStateException.class, () -> root.confirmApplied(delivery, effect));
+                root.confirmApplied(recovery, effect);
                 assertEquals(0, root.snapshot().reserved());
             }
         }

@@ -130,13 +130,14 @@ final class ActorSupervisorControlV2Test {
             assertThrows(ExecutionException.class,
                     () -> failed.done().get(5, TimeUnit.SECONDS));
             ActorRuntime.RootControlLease old;
+            ActorRuntime.RootControlEffectAttempt effect;
             try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
                 old = lease;
                 assertFalse(lease.requiresReconciliation());
-                lease.beginEffect();
+                effect = lease.beginEffect(ActorRuntime.RootControlEffectKind.STOP);
                 assertTrue(lease.requiresReconciliation());
                 assertThrows(IllegalStateException.class, lease::ack);
-                assertThrows(IllegalStateException.class, lease::beginEffect);
+                assertThrows(IllegalStateException.class, () -> lease.beginEffect(ActorRuntime.RootControlEffectKind.STOP));
                 // No outcome evidence: close only reoffers the observation.
             }
             assertEquals(1, runtime.rootSupervisionStats().reserved());
@@ -144,10 +145,11 @@ final class ActorSupervisorControlV2Test {
             try (var recovered = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
                 assertTrue(recovered.requiresReconciliation());
                 assertEquals(old.notice(), recovered.notice());
-                assertThrows(IllegalStateException.class, old::confirmApplied);
+                assertThrows(IllegalStateException.class, () -> old.confirmApplied(effect));
                 assertThrows(IllegalStateException.class, recovered::ack);
-                assertThrows(IllegalStateException.class, recovered::beginEffect);
-                recovered.confirmApplied(); // test-owned authoritative outcome assertion
+                assertThrows(IllegalStateException.class, () -> recovered.beginEffect(ActorRuntime.RootControlEffectKind.RESTART));
+                assertSame(effect, recovered.pendingEffect().orElseThrow());
+                recovered.confirmApplied(effect); // test-owned authoritative outcome assertion
             }
             assertEquals(0, runtime.rootSupervisionStats().reserved());
             assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());

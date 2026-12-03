@@ -1397,6 +1397,23 @@ public final class ActorRuntime implements AutoCloseable {
     public DispatcherConfig dispatcherConfig() { return dispatcherConfig; }
     public int maxActors() { return dispatcherConfig.maxActors(); }
 
+    /** Typed local lifecycle invocation kind; unknown legacy policy is recovery-only. */
+    public enum RootControlEffectKind { STOP, RESTART, ESCALATE, LEGACY_POLICY_UNKNOWN }
+
+    /**
+     * Opaque process-local invocation identity retained across observation retries.
+     * Neither a transport token nor evidence of execution. Never guest-visible.
+     */
+    public static final class RootControlEffectAttempt {
+        private final RootControlEffectKind kind;
+
+        RootControlEffectAttempt(RootControlEffectKind kind) {
+            this.kind = Objects.requireNonNull(kind, "kind");
+        }
+
+        public RootControlEffectKind kind() { return kind; }
+    }
+
     /**
      * Host-owned root CONTROL lease. Polling never acknowledges implicitly:
      * the supervisor must durably handle then ack, or retry. Closing an
@@ -1432,18 +1449,24 @@ public final class ActorRuntime implements AutoCloseable {
          * A duplicate call or unresolved prior effect is rejected. This
          * records uncertainty, not physical execution or a durable receipt.
          */
-        public void beginEffect() {
+        public RootControlEffectAttempt beginEffect(RootControlEffectKind kind) {
             requireSupervisorContext("begin root supervisor CONTROL effect");
-            rootSupervisionControl.beginEffect(delivery);
+            return rootSupervisionControl.beginEffect(delivery, kind);
+        }
+
+        /** Exact original invocation identity, including after observation reoffer. */
+        public Optional<RootControlEffectAttempt> pendingEffect() {
+            requireSupervisorContext("inspect root CONTROL effect");
+            return rootSupervisionControl.pendingEffect(delivery);
         }
 
         /**
          * Trusted host asserts authoritative applied disposition of this
          * exact notice and recovery attempt. Not a network ACK API.
          */
-        public void confirmApplied() {
+        public void confirmApplied(RootControlEffectAttempt attempt) {
             requireSupervisorContext("confirm applied root CONTROL effect");
-            settleReconciliation(true);
+            settleReconciliation(attempt, true);
         }
 
         /**
@@ -1451,18 +1474,18 @@ public final class ActorRuntime implements AutoCloseable {
          * cannot execute or commit later. Timeout is not a fence. The next
          * offer gets a fresh attempt; no physical fencing is implemented here.
          */
-        public void confirmFencedNotApplied() {
+        public void confirmFencedNotApplied(RootControlEffectAttempt attempt) {
             requireSupervisorContext("confirm fenced nonapplication of root CONTROL effect");
-            settleReconciliation(false);
+            settleReconciliation(attempt, false);
         }
 
-        private void settleReconciliation(boolean applied) {
+        private void settleReconciliation(RootControlEffectAttempt attempt, boolean applied) {
             if (!settled.compareAndSet(false, true)) {
                 throw new IllegalStateException("root CONTROL lease already settled");
             }
             try {
-                if (applied) rootSupervisionControl.confirmApplied(delivery);
-                else rootSupervisionControl.confirmFencedNotApplied(delivery);
+                if (applied) rootSupervisionControl.confirmApplied(delivery, attempt);
+                else rootSupervisionControl.confirmFencedNotApplied(delivery, attempt);
             } catch (RuntimeException failure) {
                 settled.set(false);
                 throw failure;

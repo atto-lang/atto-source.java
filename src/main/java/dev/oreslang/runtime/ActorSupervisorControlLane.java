@@ -39,7 +39,7 @@ final class ActorSupervisorControlLane {
         boolean inFlight;
         long deliveryTicket;
         Delivery activeDelivery;
-        boolean reconciliationRequired;
+        ActorRuntime.RootControlEffectAttempt effectAttempt;
 
         Slot(ActorRuntime.ActorId child, long generation) {
             this.child = child;
@@ -89,10 +89,11 @@ final class ActorSupervisorControlLane {
     }
 
     synchronized boolean publish(ActorRuntime.ActorFailureNotice notice) {
-        return publish(notice, false);
+        return publish(notice, null);
     }
 
-    private boolean publish(ActorRuntime.ActorFailureNotice notice, boolean reconciliationRequired) {
+    private boolean publish(ActorRuntime.ActorFailureNotice notice,
+            ActorRuntime.RootControlEffectAttempt effectAttempt) {
         Objects.requireNonNull(notice, "notice");
         Slot slot = required(notice.actor(), notice.generation());
         if (slot.notice != null) {
@@ -100,7 +101,7 @@ final class ActorSupervisorControlLane {
             return false;
         }
         slot.notice = notice;
-        slot.reconciliationRequired = reconciliationRequired;
+        slot.effectAttempt = effectAttempt;
         enqueue(slot);
         published = saturatingIncrement(published);
         return true;
@@ -117,13 +118,16 @@ final class ActorSupervisorControlLane {
         private final long ticket;
         private final ActorRuntime.ActorFailureNotice notice;
         private final boolean reconciliationRequired;
+        private final ActorRuntime.RootControlEffectAttempt legacyAttempt;
 
         private Delivery(ActorSupervisorControlLane owner, Slot slot, long ticket) {
             this.owner = owner;
             this.slot = slot;
             this.ticket = ticket;
             this.notice = slot.notice;
-            this.reconciliationRequired = slot.reconciliationRequired;
+            this.reconciliationRequired = slot.effectAttempt != null;
+            this.legacyAttempt = new ActorRuntime.RootControlEffectAttempt(
+                    ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN);
         }
 
         ActorRuntime.ActorFailureNotice notice() {
@@ -182,43 +186,54 @@ final class ActorSupervisorControlLane {
     }
 
     synchronized boolean requiresReconciliation(Delivery delivery) {
-        return requiredDelivery(delivery).reconciliationRequired;
+        return requiredDelivery(delivery).effectAttempt != null;
     }
 
     // Mark uncertainty BEFORE calling an effectful host. Neither polling
     // nor a transport receipt constitutes effect admission or commitment.
-    synchronized void beginEffect(Delivery delivery) {
+    synchronized Optional<ActorRuntime.RootControlEffectAttempt> pendingEffect(Delivery delivery) {
+        return Optional.ofNullable(requiredDelivery(delivery).effectAttempt);
+    }
+
+    synchronized ActorRuntime.RootControlEffectAttempt beginEffect(Delivery delivery,
+            ActorRuntime.RootControlEffectKind kind) {
         Slot slot = requiredDelivery(delivery);
-        if (!strictMode || slot.reconciliationRequired) {
+        Objects.requireNonNull(kind, "kind");
+        if (!strictMode || slot.effectAttempt != null
+                || kind == ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN) {
             throw new IllegalStateException("CONTROL effect is not eligible to start");
         }
-        slot.reconciliationRequired = true;
+        // Allocate before mutation. Observation reoffers retain this identity.
+        var attempt = new ActorRuntime.RootControlEffectAttempt(kind);
+        slot.effectAttempt = attempt;
+        return attempt;
     }
 
     synchronized void ack(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
-        if (strictMode && slot.reconciliationRequired) {
+        if (strictMode && slot.effectAttempt != null) {
             throw new IllegalStateException("uncertain CONTROL requires authoritative reconciliation");
         }
         settle(slot);
     }
 
-    synchronized void confirmApplied(Delivery delivery) {
-        Slot slot = requiredUncertain(delivery);
+    synchronized void confirmApplied(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
+        Slot slot = requiredUncertain(delivery, attempt);
         settle(slot);
     }
 
-    synchronized void confirmFencedNotApplied(Delivery delivery) {
-        Slot slot = requiredUncertain(delivery);
+    synchronized void confirmFencedNotApplied(Delivery delivery,
+            ActorRuntime.RootControlEffectAttempt attempt) {
+        Slot slot = requiredUncertain(delivery, attempt);
         // Caller must have proved nonapplication AND fenced prior execution.
         // Retire the old receipt; only a fresh offer may start an effect.
-        slot.reconciliationRequired = false;
+        slot.effectAttempt = null;
         requeue(slot);
     }
 
-    private Slot requiredUncertain(Delivery delivery) {
+    private Slot requiredUncertain(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
         Slot slot = requiredDelivery(delivery);
-        if (!strictMode || !slot.reconciliationRequired) {
+        if (!strictMode || attempt == null || slot.effectAttempt != attempt) {
             throw new IllegalStateException("no strict uncertain CONTROL effect");
         }
         return slot;
@@ -315,7 +330,8 @@ final class ActorSupervisorControlLane {
                         // A source policy turn may have started or committed an
                         // effect. Transfer is not proof of nonexecution; preserve
                         // the immutable notice but mark its delivery as uncertain.
-                        root.publish(slot.notice, true);
+                        root.publish(slot.notice, slot.effectAttempt != null
+                                ? slot.effectAttempt : slot.activeDelivery.legacyAttempt);
                         iterator.remove();
                         slot.inFlight = false;
                         slot.deliveryTicket = 0L;
@@ -330,7 +346,7 @@ final class ActorSupervisorControlLane {
 
             while (head != null) {
                 Slot slot = head;
-                root.publish(slot.notice, slot.reconciliationRequired);
+                root.publish(slot.notice, slot.effectAttempt);
                 head = slot.next;
                 slot.next = null;
                 slot.queued = false;
