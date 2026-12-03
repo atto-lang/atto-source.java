@@ -1424,10 +1424,53 @@ public final class ActorRuntime implements AutoCloseable {
          */
         public boolean requiresReconciliation() {
             requireSupervisorContext("inspect root CONTROL disposition");
-            return delivery.requiresReconciliation();
+            return rootSupervisionControl.requiresReconciliation(delivery);
+        }
+
+        /**
+         * Strict host-only admission before invoking any lifecycle effect.
+         * A duplicate call or unresolved prior effect is rejected. This
+         * records uncertainty, not physical execution or a durable receipt.
+         */
+        public void beginEffect() {
+            requireSupervisorContext("begin root supervisor CONTROL effect");
+            rootSupervisionControl.beginEffect(delivery);
+        }
+
+        /**
+         * Trusted host asserts authoritative applied disposition of this
+         * exact notice and recovery attempt. Not a network ACK API.
+         */
+        public void confirmApplied() {
+            requireSupervisorContext("confirm applied root CONTROL effect");
+            settleReconciliation(true);
+        }
+
+        /**
+         * Trusted host asserts nonapplication AND that the old invocation
+         * cannot execute or commit later. Timeout is not a fence. The next
+         * offer gets a fresh attempt; no physical fencing is implemented here.
+         */
+        public void confirmFencedNotApplied() {
+            requireSupervisorContext("confirm fenced nonapplication of root CONTROL effect");
+            settleReconciliation(false);
+        }
+
+        private void settleReconciliation(boolean applied) {
+            if (!settled.compareAndSet(false, true)) {
+                throw new IllegalStateException("root CONTROL lease already settled");
+            }
+            try {
+                if (applied) rootSupervisionControl.confirmApplied(delivery);
+                else rootSupervisionControl.confirmFencedNotApplied(delivery);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
         }
 
         // Legacy host acknowledgement settles observation delivery only.
+        // Strict mode additionally rejects ACK of unresolved effects.
         // It is not evidence of a committed STOP/restart/escalation; no
         // remote execution or acknowledgement adapter may infer it as such.
         public void ack() {
@@ -1467,6 +1510,18 @@ public final class ActorRuntime implements AutoCloseable {
     public Optional<RootControlLease> pollRootSupervisionControl() {
         requireSupervisorContext("poll root supervisor CONTROL events");
         return rootSupervisionControl.pollMapped(RootControlLease::new);
+    }
+
+    /**
+     * Irreversibly enable strict root settlement on this runtime, even if the
+     * ledger is empty. Existing legacy leases must settle before switching.
+     * A strict lease must beginEffect before external lifecycle execution;
+     * after uncertainty, only explicit trusted reconciliation can clear it.
+     * Legacy polling is rejected after the switch.
+     */
+    public Optional<RootControlLease> pollRootSupervisionControlStrict() {
+        requireSupervisorContext("poll strict root supervisor CONTROL events");
+        return rootSupervisionControl.pollStrictMapped(RootControlLease::new);
     }
 
     public ActorControlStats rootSupervisionStats() {

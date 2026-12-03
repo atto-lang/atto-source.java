@@ -56,6 +56,8 @@ final class ActorSupervisorControlLane {
     private int pending;
     private int inFlight;
     private long nextDeliveryTicket;
+    // Once selected, strict settlement is irreversible for this lane.
+    private boolean strictMode;
     private long published;
     private long acknowledged;
     private long retried;
@@ -139,10 +141,23 @@ final class ActorSupervisorControlLane {
 
     // Trusted internal receipt factory only. Construct outward receipt before dequeue.
     synchronized <T> Optional<T> pollMapped(java.util.function.Function<Delivery, T> receipt) {
+        if (strictMode) throw new IllegalStateException("strict CONTROL lane cannot downgrade");
+        return pollMappedLocked(receipt, false);
+    }
+
+    synchronized <T> Optional<T> pollStrictMapped(java.util.function.Function<Delivery, T> receipt) {
+        return pollMappedLocked(receipt, true);
+    }
+
+    private <T> Optional<T> pollMappedLocked(java.util.function.Function<Delivery, T> receipt,
+            boolean strict) {
         if (inFlight != 0) {
             throw new IllegalStateException("overlapping supervisor CONTROL admissions");
         }
-        if (head == null) return Optional.empty();
+        if (head == null) {
+            if (strict) strictMode = true;
+            return Optional.empty();
+        }
         // Overflow rejects before removing anything from the queue. Reusing
         // a ticket after wraparound would recreate a stale ACK authority.
         long ticket = Math.addExact(nextDeliveryTicket, 1L);
@@ -152,6 +167,7 @@ final class ActorSupervisorControlLane {
         // must leave the original CONTROL notice reachable and retryable.
         Delivery delivery = new Delivery(this, slot, ticket);
         Optional<T> ready = Optional.of(receipt.apply(delivery));
+        if (strict) strictMode = true;
         nextDeliveryTicket = ticket;
         head = slot.next;
         if (head == null) tail = null;
@@ -165,8 +181,50 @@ final class ActorSupervisorControlLane {
         return ready;
     }
 
+    synchronized boolean requiresReconciliation(Delivery delivery) {
+        return requiredDelivery(delivery).reconciliationRequired;
+    }
+
+    // Mark uncertainty BEFORE calling an effectful host. Neither polling
+    // nor a transport receipt constitutes effect admission or commitment.
+    synchronized void beginEffect(Delivery delivery) {
+        Slot slot = requiredDelivery(delivery);
+        if (!strictMode || slot.reconciliationRequired) {
+            throw new IllegalStateException("CONTROL effect is not eligible to start");
+        }
+        slot.reconciliationRequired = true;
+    }
+
     synchronized void ack(Delivery delivery) {
         Slot slot = requiredDelivery(delivery);
+        if (strictMode && slot.reconciliationRequired) {
+            throw new IllegalStateException("uncertain CONTROL requires authoritative reconciliation");
+        }
+        settle(slot);
+    }
+
+    synchronized void confirmApplied(Delivery delivery) {
+        Slot slot = requiredUncertain(delivery);
+        settle(slot);
+    }
+
+    synchronized void confirmFencedNotApplied(Delivery delivery) {
+        Slot slot = requiredUncertain(delivery);
+        // Caller must have proved nonapplication AND fenced prior execution.
+        // Retire the old receipt; only a fresh offer may start an effect.
+        slot.reconciliationRequired = false;
+        requeue(slot);
+    }
+
+    private Slot requiredUncertain(Delivery delivery) {
+        Slot slot = requiredDelivery(delivery);
+        if (!strictMode || !slot.reconciliationRequired) {
+            throw new IllegalStateException("no strict uncertain CONTROL effect");
+        }
+        return slot;
+    }
+
+    private void settle(Slot slot) {
         slots.remove(slot.child);
         slot.inFlight = false;
         slot.deliveryTicket = 0L;
@@ -177,7 +235,12 @@ final class ActorSupervisorControlLane {
     }
 
     synchronized void retry(Delivery delivery) {
-        Slot slot = requiredDelivery(delivery);
+        requeue(requiredDelivery(delivery));
+    }
+
+    private void requeue(Slot slot) {
+        // In strict mode a retry of uncertainty is observation-only; it
+        // preserves the marker and cannot authorize another effect.
         slot.inFlight = false;
         slot.deliveryTicket = 0L;
         slot.activeDelivery = null;
@@ -228,6 +291,9 @@ final class ActorSupervisorControlLane {
     }
 
     private void transferLocked(ActorSupervisorControlLane root) {
+        // Strict mode is the root recovery boundary, never a source of
+        // transfers to a less strict ledger.
+        if (strictMode) throw new IllegalStateException("strict root CONTROL cannot transfer");
         if (inFlight == 0 && head == null) return;
         synchronized (root) {
             if (inFlight != 0) {

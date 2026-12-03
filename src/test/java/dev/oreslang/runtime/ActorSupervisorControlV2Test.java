@@ -121,6 +121,40 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void strictRootLeaseRetainsUncertainEffectAcrossCloseAndRejectsLegacyPoll() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 1)) {
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+            var failed = runtime.<String>spawnShared(
+                    () -> (message, context) -> { throw new IllegalStateException("boom"); });
+            failed.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> failed.done().get(5, TimeUnit.SECONDS));
+            ActorRuntime.RootControlLease old;
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                old = lease;
+                assertFalse(lease.requiresReconciliation());
+                lease.beginEffect();
+                assertTrue(lease.requiresReconciliation());
+                assertThrows(IllegalStateException.class, lease::ack);
+                assertThrows(IllegalStateException.class, lease::beginEffect);
+                // No outcome evidence: close only reoffers the observation.
+            }
+            assertEquals(1, runtime.rootSupervisionStats().reserved());
+            assertThrows(IllegalStateException.class, runtime::pollRootSupervisionControl);
+            try (var recovered = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertTrue(recovered.requiresReconciliation());
+                assertEquals(old.notice(), recovered.notice());
+                assertThrows(IllegalStateException.class, old::confirmApplied);
+                assertThrows(IllegalStateException.class, recovered::ack);
+                assertThrows(IllegalStateException.class, recovered::beginEffect);
+                recovered.confirmApplied(); // test-owned authoritative outcome assertion
+            }
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+        }
+    }
+
+    @Test
     void rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
             var failed = runtime.<String>spawnShared(

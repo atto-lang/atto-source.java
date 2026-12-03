@@ -87,6 +87,72 @@ final class ActorSupervisorControlAtomicTransferTest {
     }
 
     @Test
+    void strictRootRejectsReplayAndLegacyDowngradeUntilExplicitReconciliation() {
+        var source = new ActorSupervisorControlLane(2);
+        var root = new ActorSupervisorControlLane(2);
+        var child = ActorRuntime.ActorId.create();
+        var sibling = ActorRuntime.ActorId.create();
+        for (var id : new ActorRuntime.ActorId[]{child, sibling}) {
+            source.reserve(id, 1);
+            root.reserve(id, 1);
+        }
+        var original = notice(child, 1, 21);
+        source.publish(original);
+        source.publish(notice(sibling, 1, 22));
+        var oldParent = source.poll().orElseThrow();
+        source.transferPublishedTo(root);
+        var recovery = root.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(original, recovery.notice());
+        assertTrue(root.requiresReconciliation(recovery));
+        var before = root.snapshot();
+        assertThrows(IllegalStateException.class, () -> root.ack(recovery));
+        assertThrows(IllegalStateException.class, () -> root.beginEffect(recovery));
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(oldParent));
+        assertThrows(IllegalStateException.class, () -> root.transferPublishedTo(source));
+        assertEquals(before, root.snapshot());
+        root.retry(recovery);
+        assertThrows(IllegalStateException.class, root::poll);
+        var next = root.pollStrictMapped(d -> d).orElseThrow();
+        assertEquals(sibling, next.notice().actor());
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(next));
+        root.ack(next);
+        var again = root.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(original, again.notice());
+        assertTrue(root.requiresReconciliation(again));
+        assertThrows(IllegalStateException.class, () -> root.confirmFencedNotApplied(recovery));
+        root.confirmFencedNotApplied(again);
+        var fresh = root.pollStrictMapped(d -> d).orElseThrow();
+        assertFalse(root.requiresReconciliation(fresh));
+        assertThrows(IllegalStateException.class, () -> root.confirmApplied(again));
+        root.beginEffect(fresh);
+        assertTrue(root.requiresReconciliation(fresh));
+        assertThrows(IllegalStateException.class, () -> root.beginEffect(fresh));
+        assertThrows(IllegalStateException.class, () -> root.ack(fresh));
+        root.confirmApplied(fresh);
+        assertEquals(0, root.snapshot().reserved());
+        assertThrows(IllegalStateException.class, root::poll);
+        assertTrue(root.pollStrictMapped(d -> d).isEmpty());
+    }
+
+    @Test
+    void strictSwitchRejectsActiveLegacyLeaseAndFactoryFailureIsAtomic() {
+        var lane = new ActorSupervisorControlLane(1);
+        var child = ActorRuntime.ActorId.create();
+        lane.reserve(child, 1);
+        lane.publish(notice(child, 1, 31));
+        var legacy = lane.poll().orElseThrow();
+        assertThrows(IllegalStateException.class, () -> lane.pollStrictMapped(d -> d));
+        lane.retry(legacy);
+        var before = lane.snapshot();
+        assertThrows(IllegalArgumentException.class,
+                () -> lane.pollStrictMapped(d -> { throw new IllegalArgumentException("factory"); }));
+        assertEquals(before, lane.snapshot());
+        lane.ack(lane.poll().orElseThrow());
+        assertTrue(lane.pollStrictMapped(d -> d).isEmpty());
+        assertThrows(IllegalStateException.class, lane::poll);
+    }
+
+    @Test
     void duplicateLaterNoticeCannotPartiallyPublishEarlierNotice() {
         var source = new ActorSupervisorControlLane(2);
         var root = new ActorSupervisorControlLane(2);
