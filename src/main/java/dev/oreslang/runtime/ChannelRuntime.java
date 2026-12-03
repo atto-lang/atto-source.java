@@ -385,6 +385,41 @@ public final class ChannelRuntime {
         }
 
         /**
+         * Take the oldest buffered value without creating a selection receipt.
+         * Null asks the caller to use the normal receive admission path, which
+         * rechecks readiness and registers a waiter atomically.
+         */
+        public T tryTakeBufferedUncontended() {
+            if (runtimePrivateMailbox) return null;
+            COORDINATOR.lock();
+            try {
+                // Pending select arms own their position even when the buffer
+                // can satisfy a new operation immediately.
+                if (!registrations.isEmpty()) return null;
+                return buffer.pollFirst();
+            } finally {
+                COORDINATOR.unlock();
+            }
+        }
+
+        /**
+         * Commit an uncontended buffered send without a selection receipt.
+         * On false, ordinary admission handles close, rendezvous and waiting.
+         */
+        public boolean tryPutBufferedUncontended(T value) {
+            requireValue(value);
+            if (runtimePrivateMailbox) return false;
+            COORDINATOR.lock();
+            try {
+                if (closed || !registrations.isEmpty() || buffer.size() >= capacity) return false;
+                buffer.addLast(value);
+                return true;
+            } finally {
+                COORDINATOR.unlock();
+            }
+        }
+
+        /**
          * Immediate receive probe. No waiter remains registered when this
          * method returns empty.
          */

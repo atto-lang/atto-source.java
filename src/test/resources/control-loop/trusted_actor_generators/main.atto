@@ -1,0 +1,39 @@
+import module parts from "./parts.atto";
+define actor SharedWorker as
+  receive(ActorMail<int> mail): void {
+    val AsyncIterator<int> stream = parts.values(mail.value);
+    val IteratorResult<int> first = await stream.next();
+    val IteratorResult<int> second = await stream.next();
+    await stream.close();
+    self.send(first.value.unwrap() + second.value.unwrap());
+    self.end();
+    return;
+  }
+end
+
+define isoactor IsolatedWorker as
+  receive(ActorMail<int> mail): void {
+    val AsyncIterator<int> stream = parts.values(mail.value);
+    val IteratorResult<int> first = await stream.next();
+    val IteratorResult<int> second = await stream.next();
+    await stream.close();
+    self.send(first.value.unwrap() + second.value.unwrap());
+    self.end();
+    return;
+  }
+end
+
+pub susp fnc main(): void {
+  val shared = spawn SharedWorker();
+  val isolated = spawn IsolatedWorker();
+  await shared.get_ready();
+  await isolated.get_ready();
+  shared.send(10);
+  isolated.send(20);
+  val shared_reply = (await shared.outputs.next()).value.unwrap();
+  val isolated_reply = (await isolated.outputs.next()).value.unwrap();
+  await shared.get_done();
+  await isolated.get_done();
+  stdio.println("actors:", shared_reply.value, "|", isolated_reply.value);
+  return;
+}

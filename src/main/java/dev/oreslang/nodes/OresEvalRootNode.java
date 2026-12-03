@@ -27,6 +27,7 @@ import dev.oreslang.runtime.AtomicI64Cell;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
+import dev.oreslang.runtime.OresDuration;
 import dev.oreslang.runtime.ChannelRuntime;
 import dev.oreslang.runtime.CountedTaskSelection;
 import dev.oreslang.runtime.OresKeyedMap;
@@ -55,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -297,6 +299,7 @@ public final class OresEvalRootNode extends RootNode {
                 java.util.Collections.synchronizedMap(new IdentityHashMap<>());
         /** Immutable, AST-identity-indexed proof snapshot; no global lock in guest call hot paths. */
         private final Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans;
+        private final Set<Ast.CallExpr> timerSleeps;
 
         private int checkedOptionDepth(Ast.CallExpr call) {
             synchronized (optionDepthCache) {
@@ -419,6 +422,7 @@ public final class OresEvalRootNode extends RootNode {
             indexDeclarations();
             indexCallableSlots();
             this.checkedDispatchPlans = verifyCheckedDispatchPlans();
+            this.timerSleeps = CheckedDispatchPlansV1.timerSleeps(program);
         }
 
         /**
@@ -1770,6 +1774,7 @@ public final class OresEvalRootNode extends RootNode {
             private final boolean blockAllowsValueReturn;
             private final List<?> arguments;
             private final TaskLaunchAuthority taskLaunchAuthority;
+            private final GeneratorRuntime.ScheduledEmitter<Object> generatorEmitter;
             private Env initialBlockEnv;
             private CountedGuestPlan countedGuestPlan;
             /** Independent Task launch authority is one-shot even if a scheduler mis-dispatches it. */
@@ -1831,6 +1836,14 @@ public final class OresEvalRootNode extends RootNode {
             private SourceTask(
                     Ast.FunctionDecl function,
                     List<?> arguments) {
+                this(function, arguments, null);
+            }
+
+            private SourceTask(
+                    Ast.FunctionDecl function,
+                    List<?> arguments,
+                    GeneratorRuntime.ScheduledEmitter<Object> generatorEmitter) {
+                this.generatorEmitter = generatorEmitter;
                 this.function = Objects.requireNonNull(function, "function");
                 this.method = null;
                 this.receiver = null;
@@ -1845,6 +1858,7 @@ public final class OresEvalRootNode extends RootNode {
                     OresObject receiver,
                     List<?> arguments) {
                 this.function = null;
+                this.generatorEmitter = null;
                 this.method = Objects.requireNonNull(method, "method");
                 this.receiver = receiver;
                 this.blockBody = null;
@@ -1860,6 +1874,7 @@ public final class OresEvalRootNode extends RootNode {
                 this.function = null;
                 this.method = null;
                 this.receiver = null;
+                this.generatorEmitter = null;
                 this.blockBody = List.copyOf(
                         Objects.requireNonNull(blockBody, "blockBody"));
                 this.blockAllowsValueReturn = blockAllowsValueReturn;
@@ -2066,6 +2081,7 @@ public final class OresEvalRootNode extends RootNode {
 
             private void noteCancelledCleanupFailure(Throwable failed) {
                 if (failed == cancellationCause) return;
+                if (generatorEmitter != null) generatorEmitter.cleanupFailed(failed);
                 if (fatalCleanupFailure == null && (failed instanceof Error
                         || failed instanceof dev.oreslang.runtime.UntrappableTaskFailure
                         || failed instanceof java.util.concurrent.RejectedExecutionException)) {
@@ -2188,14 +2204,17 @@ public final class OresEvalRootNode extends RootNode {
             private void suspend(
                     OresFuture<?> future,
                     SourceValueCont continuation) {
-                Objects.requireNonNull(future, "future");
+                suspend(OresScheduler.await(future), continuation);
+            }
+
+            private void suspend(OresScheduler.Step<Object> step, SourceValueCont continuation) {
                 Objects.requireNonNull(continuation, "continuation");
                 if (nextStep != null) {
                     throw new IllegalStateException(
                             "source continuation attempted two terminal steps in one turn");
                 }
                 awaitingContinuation = continuation;
-                nextStep = OresScheduler.await(future);
+                nextStep = step;
             }
 
             private void cooperate(SourceValueCont continuation) {
@@ -2220,6 +2239,21 @@ public final class OresEvalRootNode extends RootNode {
             private void finishSourceFlow(
                     SourceTask task,
                     SourceFlow flow) {
+                if (generatorEmitter != null) {
+                    switch (flow.kind()) {
+                        case NORMAL -> done(null);
+                        case RETURN -> {
+                            if (flow.value() != null) {
+                                throw new IllegalStateException("generator cannot return a value");
+                            }
+                            done(null);
+                        }
+                        case THROW -> throw sourceFailure(flow.failure());
+                        case BREAK, CONTINUE -> throw new IllegalStateException(
+                                "loop control crossed a generator boundary");
+                    }
+                    return;
+                }
                 if (blockBody != null) {
                     switch (flow.kind()) {
                         case NORMAL -> done(null);
@@ -2916,6 +2950,7 @@ public final class OresEvalRootNode extends RootNode {
         private boolean statementContainsPotentialSuspension(
                 Ast.Stmt stmt,
                 Set<Object> seen) {
+            if (stmt instanceof Ast.YieldStmt || stmt instanceof Ast.CriticalStmt) return true;
             if (stmt instanceof Ast.SelectStmt select) {
                 return select.mode() != Ast.WaitMode.IMMEDIATE
                         || select.arms().stream()
@@ -3102,6 +3137,7 @@ public final class OresEvalRootNode extends RootNode {
                 return expressionContainsPotentialSuspension(named.value(), seen);
             }
             if (expr instanceof Ast.CallExpr call) {
+                if (timerSleeps.contains(call)) return true;
                 for (Ast.Expr argument : call.arguments()) {
                     if (expressionContainsPotentialSuspension(argument, seen)) return true;
                 }
@@ -3557,13 +3593,126 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
+        private void runCriticalStatement(
+                SourceTask task, Ast.CriticalStmt critical, Env env,
+                SourceFlowCont continuation) {
+            final CompletableFuture<? extends OresMutex.Guard<?>> admission;
+            try {
+                dev.oreslang.types.CriticalBodyPreflight.verify(critical);
+                if (env.hasLiveMutexGuards()
+                        || ActorRuntime.currentActorKind() == ActorRuntime.ActorKind.UNTRUSTED) {
+                    throw new IllegalStateException("critical admission requires a trusted, guard-free turn");
+                }
+                if (!(env.lookup(critical.gateName()) instanceof OresMutex.Shared<?> gate)) {
+                    throw new IllegalStateException("queued critical requires a named SharedMutex<T>");
+                }
+                admission = gate.lockAsync();
+            } catch (RuntimeException | Error failure) {
+                continuation.accept(task, SourceFlow.throwing(failure));
+                return;
+            }
+            if (admission.isDone()) {
+                OresMutex.Guard<?> guard;
+                try {
+                    guard = admission.join();
+                } catch (RuntimeException | Error admissionFailure) {
+                    continuation.accept(task, SourceFlow.throwing(OresFuture.unwrap(admissionFailure)));
+                    return;
+                }
+                continuation.accept(task, executeCriticalBody(critical, env, guard));
+                return;
+            }
+
+            // A borrowed Future only wakes the continuation. The cleanup
+            // frame owns cancellation of the actual lock request, including
+            // a grant published while this task was still waiting to resume.
+            SourceCleanupFrame cleanup = null;
+            try {
+                cleanup = task.registerSourceCleanup((owner, finished) -> {
+                    revokeCriticalAdmission(admission);
+                    finished.accept(owner, SourceFlow.normal());
+                });
+                SourceCleanupFrame pending = cleanup;
+                var step = new OresScheduler.Await<Object>(
+                        OresFuture.from(admission), OresScheduler.SuspensionReason.LOCK_WAIT);
+                task.suspend(step, (owner, value, failure) -> {
+                    owner.disarmSourceCleanup(pending);
+                    SourceFlow flow = failure == null
+                            ? executeCriticalBody(critical, env, (OresMutex.Guard<?>) value)
+                            : SourceFlow.throwing(failure);
+                    continuation.accept(owner, flow);
+                });
+            } catch (RuntimeException | Error registrationFailure) {
+                if (cleanup != null) task.disarmSourceCleanup(cleanup);
+                try {
+                    revokeCriticalAdmission(admission);
+                } catch (RuntimeException | Error releaseFailure) {
+                    suppressCleanupFailure(registrationFailure, releaseFailure);
+                }
+                continuation.accept(task, SourceFlow.throwing(registrationFailure));
+            }
+        }
+
+        private void revokeCriticalAdmission(
+                CompletableFuture<? extends OresMutex.Guard<?>> admission) {
+            if (!admission.cancel(false) && !admission.isCompletedExceptionally()) {
+                // No guest body has used this permit. Reclaim it without
+                // poisoning the protected state.
+                admission.join().release();
+            }
+        }
+
+        private SourceFlow executeCriticalBody(
+                Ast.CriticalStmt critical, Env env, OresMutex.Guard<?> guard) {
+            SourceFlow flow;
+            try {
+                executeBlock(critical.body(), env, true);
+                flow = SourceFlow.normal();
+            } catch (ReturnSignal returned) {
+                flow = SourceFlow.returning(returned.value);
+            } catch (RuntimeException | Error bodyFailure) {
+                flow = SourceFlow.throwing(bodyFailure);
+            }
+            try {
+                if (flow.failure() == null) guard.release();
+                else guard.fail();
+            } catch (RuntimeException | Error releaseFailure) {
+                flow = mergeCleanupFailure(flow, releaseFailure);
+            }
+            return flow;
+        }
+
         private void runSuspendableStatement(
                 SourceTask task,
                 Ast.Stmt stmt,
                 Env env,
                 ArrayDeque<RegisteredDefer> defers,
                 SourceFlowCont continuation) {
+            if (stmt instanceof Ast.CriticalStmt critical) {
+                // The delivery callback can throw after consuming its flow.
+                // Keep it out of the statement's ordinary failure handler.
+                runCriticalStatement(task, critical, env, continuation);
+                return;
+            }
             try {
+                if (stmt instanceof Ast.YieldStmt yielded) {
+                    if (task.generatorEmitter == null) {
+                        throw new IllegalStateException("yield executed outside a generator activation");
+                    }
+                    if (env.hasLiveMutexGuards()) {
+                        throw new IllegalStateException("cannot yield while holding a live MutexGuard");
+                    }
+                    evalSuspendableExpr(task, yielded.value(), env, (owner, value, failure) -> {
+                        if (failure != null) {
+                            continuation.accept(owner, SourceFlow.throwing(failure));
+                        } else if (yielded.delegated()) {
+                            runGeneratorDelegate(owner, value, env, continuation);
+                        } else {
+                            suspendGeneratorYield(owner, value, continuation);
+                        }
+                    });
+                    return;
+                }
                 if (stmt instanceof Ast.UsingBorrowStmt) {
                     throw new IllegalStateException(
                             "using request.borrow() as view is not executable without checked loan cleanup");
@@ -3785,12 +3934,11 @@ public final class OresEvalRootNode extends RootNode {
 
                     // deadline(ms): expiry cancels the scope's children with
                     // reason "timeout"; they unwind their own defers/guards.
-                    final java.util.concurrent.ScheduledFuture<?> deadlineTimer;
                     try {
-                        deadlineTimer = taskScope.deadlineMillis() == null ? null
-                                : SourceTaskHandles.cancelScopeAfter(
-                                        runtimeScope,
-                                        ((Number) eval(taskScope.deadlineMillis(), env)).longValue());
+                        if (taskScope.deadlineMillis() != null) {
+                            SourceTaskHandles.cancelScopeAfter(context.guestTimers(), runtimeScope,
+                                    ((Number) eval(taskScope.deadlineMillis(), env)).longValue());
+                        }
                     } catch (RuntimeException | Error failure) {
                         runtimeScope.cancel("task scope deadline rejected");
                         continuation.accept(task, SourceFlow.throwing(failure));
@@ -3807,10 +3955,7 @@ public final class OresEvalRootNode extends RootNode {
                                             runtimeScope,
                                             flow,
                                             taskScope.supervise(),
-                                            (owner, finished) -> {
-                                                if (deadlineTimer != null) deadlineTimer.cancel(false);
-                                                continuation.accept(owner, finished);
-                                            }));
+                                            continuation));
                     return;
                 }
 
@@ -4798,6 +4943,61 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 return closing;
             }
+        }
+
+        private void suspendGeneratorYield(
+                SourceTask task, Object value, SourceFlowCont continuation) {
+            final OresFuture<Void> demand;
+            try {
+                context.schedulerSafepoint();
+                demand = task.generatorEmitter.yield(detachAsyncValue(value, new IdentityHashMap<>()));
+            } catch (RuntimeException | Error failure) {
+                continuation.accept(task, SourceFlow.throwing(failure));
+                return;
+            }
+            task.suspend(demand, (owner, ignored, failure) -> continuation.accept(owner,
+                    failure == null ? SourceFlow.normal() : SourceFlow.throwing(failure)));
+        }
+
+        private void runGeneratorDelegate(
+                SourceTask task, Object value, Env env, SourceFlowCont continuation) {
+            final GeneratorRuntime.AsyncGenerator<?> generator;
+            try {
+                generator = sourceAsyncGenerator(value, env);
+            } catch (RuntimeException | Error failure) {
+                continuation.accept(task, SourceFlow.throwing(failure));
+                return;
+            }
+            SourceOwnedClose closer = new SourceOwnedClose(
+                    (java.util.function.Supplier<OresFuture<Void>>) generator::closeAsync);
+            SourceCleanupFrame registered = task.registerSourceCleanup(
+                    (owner, completed) -> finishAsyncForOf(owner, closer, SourceFlow.normal(), completed));
+            pullGeneratorDelegate(task, generator, closer, (owner, flow) -> {
+                owner.disarmSourceCleanup(registered);
+                continuation.accept(owner, flow);
+            });
+        }
+
+        private void pullGeneratorDelegate(SourceTask task, GeneratorRuntime.AsyncGenerator<?> generator,
+                SourceOwnedClose closer, SourceFlowCont continuation) {
+            task.suspend(generator.nextStep(), (owner, value, failure) -> {
+                if (failure != null) {
+                    finishAsyncForOf(owner, closer, SourceFlow.throwing(failure), continuation);
+                    return;
+                }
+                GeneratorRuntime.Step<?> step = (GeneratorRuntime.Step<?>) value;
+                if (step.done()) {
+                    finishAsyncForOf(owner, closer, SourceFlow.normal(), continuation);
+                    return;
+                }
+                suspendGeneratorYield(owner, step.value(), (resumed, flow) -> {
+                    if (flow.kind() == SourceFlowKind.NORMAL) {
+                        pullGeneratorDelegate(resumed, generator, closer, continuation);
+                    } else {
+                        finishAsyncForOf(resumed, closer, flow, continuation);
+                    }
+                });
+            });
         }
 
         private void runAsyncForOf(SourceTask task, Object value, Env env,
@@ -6310,6 +6510,13 @@ public final class OresEvalRootNode extends RootNode {
                                                 "cannot readch while holding a live MutexGuard"));
                                 return;
                             }
+                            if (operation.mode() == Ast.WaitMode.BLOCKING) {
+                                Object buffered = channel.tryTakeBufferedUncontended();
+                                if (buffered != null) {
+                                    continuation.accept(t, buffered, null);
+                                    return;
+                                }
+                            }
                             OresFuture<Object> future =
                                     channel.readAsync();
                             if (operation.mode()
@@ -6422,6 +6629,11 @@ public final class OresEvalRootNode extends RootNode {
                                                 t2, null,
                                                 new IllegalStateException(
                                                         "cannot writech while holding a live MutexGuard"));
+                                        return;
+                                    }
+                                    if (operation.mode() == Ast.WaitMode.BLOCKING
+                                            && channel.tryPutBufferedUncontended(value)) {
+                                        continuation.accept(t2, null, null);
                                         return;
                                     }
                                     OresFuture<Void> future =
@@ -6639,6 +6851,28 @@ public final class OresEvalRootNode extends RootNode {
             }
             final boolean tail = isTailPositionCall(task.pendingTailReturn, call);
             if (tail) task.pendingTailReturn = null;
+            if (timerSleeps.contains(call)) {
+                evalSuspendableExpr(task, call.arguments().getFirst(), env, (t, value, failure) -> {
+                    if (failure != null) {
+                        continuation.accept(t, null, failure);
+                        return;
+                    }
+                    if (env.hasLiveMutexGuards()) {
+                        continuation.accept(t, null,
+                                new IllegalStateException("cannot sleep while holding a live MutexGuard"));
+                        return;
+                    }
+                    long nanos;
+                    try {
+                        nanos = ((OresDuration) value).schedulerNanos();
+                    } catch (RuntimeException invalidDuration) {
+                        continuation.accept(t, null, invalidDuration);
+                        return;
+                    }
+                    t.suspend(OresScheduler.sleepNanos(context.guestTimers(), nanos), continuation);
+                });
+                return;
+            }
             Ast.CallExpr implicit;
             try {
                 implicit = implicitSelfMethodCall(call, env);
@@ -7600,6 +7834,32 @@ public final class OresEvalRootNode extends RootNode {
             return owner.instantiate(klass, args, externalConstruction);
         }
 
+        private GeneratorRuntime.AsyncGenerator<Object> scheduledSourceGenerator(
+                Ast.FunctionDecl function, List<?> arguments) {
+            ActorRuntime actorRuntime = ActorRuntime.currentActorRuntime();
+            var actorId = ActorRuntime.currentActorId();
+            var actorGeneration = ActorRuntime.currentActorGeneration();
+            OresScheduler current = OresScheduler.current();
+            OresScheduler scheduler = current != null ? current : context.vm().rootScheduler();
+            var creatorContext = dev.oreslang.runtime.TaskContext.current();
+            int logicalQuota = dev.oreslang.runtime.LogicalStackQuota.heapCallQuota();
+            int logicalDepth = dev.oreslang.runtime.LogicalStackQuota.chargeHeapCall();
+            return GeneratorRuntime.scheduledGenerator(emitter -> {
+                if (actorRuntime != ActorRuntime.currentActorRuntime()
+                        || !actorId.equals(ActorRuntime.currentActorId())
+                        || !actorGeneration.equals(ActorRuntime.currentActorGeneration())) {
+                    throw new SecurityException("async generator requires its creating execution domain");
+                }
+                SourceTask task = new SourceTask(function, arguments, emitter);
+                task.taskContext = creatorContext;
+                task.logicalQuota = logicalQuota;
+                task.logicalDepth = logicalDepth;
+                return actorRuntime == null
+                        ? scheduler.startTracked(task)
+                        : actorRuntime.startTrackedActorTask(task);
+            });
+        }
+
         private Object callFunctionRaw(Ast.FunctionDecl fn, List<Object> args) {
             if (fn.name().equals("init")) {
                 throw new IllegalStateException(
@@ -7617,6 +7877,10 @@ public final class OresEvalRootNode extends RootNode {
                 List<?> captured = asyncGeneratorProtocol
                         ? detachAsyncArguments(normalized, fn.parameters())
                         : List.copyOf(normalized);
+                if (asyncGeneratorProtocol
+                        && ActorRuntime.currentActorKind() != ActorRuntime.ActorKind.UNTRUSTED) {
+                    return scheduledSourceGenerator(fn, captured);
+                }
                 GeneratorRuntime.Producer<Object> producer = emitter -> {
                     GeneratorRuntime.Emitter<Object> boundaryEmitter = asyncGeneratorProtocol
                             ? value -> emitter.emit(detachAsyncValue(value, new IdentityHashMap<>()))
@@ -8245,6 +8509,9 @@ public final class OresEvalRootNode extends RootNode {
             // Defense in depth: source can reach this evaluator through host
             // adapters that do not run the normal TypeChecker on every call.
             // Never silently ignore an unlowered scoped resource statement.
+            if (stmt instanceof Ast.CriticalStmt) {
+                throw new IllegalStateException("critical admission requires a source continuation");
+            }
             if (stmt instanceof Ast.UsingBorrowStmt) {
                 throw new IllegalStateException(
                         "using request.borrow() as view is not executable without checked loan cleanup");
@@ -8841,9 +9108,11 @@ public final class OresEvalRootNode extends RootNode {
                     }
                     case NONBLOCKING -> context.actors()
                             .ownCurrentActorFuture(channel.readAsync());
-                    case BLOCKING -> awaitBlockingChannelFuture(
-                            channel.readAsync(),
-                            "readch");
+                    case BLOCKING -> {
+                        Object buffered = channel.tryTakeBufferedUncontended();
+                        yield buffered != null ? buffered
+                                : awaitBlockingChannelFuture(channel.readAsync(), "readch");
+                    }
                 };
             }
 
@@ -8885,9 +9154,9 @@ public final class OresEvalRootNode extends RootNode {
                 case NONBLOCKING -> context.actors()
                         .ownCurrentActorFuture(channel.writeAsync(value));
                 case BLOCKING -> {
-                    awaitBlockingChannelFuture(
-                            channel.writeAsync(value),
-                            "writech");
+                    if (!channel.tryPutBufferedUncontended(value)) {
+                        awaitBlockingChannelFuture(channel.writeAsync(value), "writech");
+                    }
                     yield null;
                 }
             };
@@ -10396,6 +10665,9 @@ public final class OresEvalRootNode extends RootNode {
                 return applyScopedMapOwnership(runtime, value, env);
             }
             if (expr instanceof Ast.CallExpr call) {
+                if (timerSleeps.contains(call)) {
+                    throw new IllegalStateException("source sleep requires a scheduler continuation");
+                }
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));
             }
@@ -11811,13 +12083,22 @@ public final class OresEvalRootNode extends RootNode {
                     case "monotonic_ns" -> (Invokable) args -> { requireZero(args, "process.monotonic_ns"); return System.nanoTime(); };
                     case "sleep_async" -> (Invokable) args -> {
                         requireOne(args, "process.sleep_async");
-                        long millis = bytesIndex(args.getFirst(), "process.sleep_async milliseconds");
-                        if (millis < 0 || millis > 86_400_000L) {
-                            throw new IllegalArgumentException(
-                                    "process.sleep_async milliseconds must be 0..86400000");
+                        long nanos;
+                        if (args.getFirst() instanceof OresDuration duration) {
+                            nanos = duration.schedulerNanos();
+                        } else {
+                            long millis = bytesIndex(args.getFirst(), "process.sleep_async milliseconds");
+                            if (millis < 0 || millis > 86_400_000L) {
+                                throw new IllegalArgumentException(
+                                        "process.sleep_async milliseconds must be 0..86400000");
+                            }
+                            nanos = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
                         }
-                        return context.guestTimers().sleepNanos(
-                                java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis));
+                        if (nanos > java.util.concurrent.TimeUnit.DAYS.toNanos(1)) {
+                            throw new IllegalArgumentException(
+                                    "process.sleep_async duration must be at most one day");
+                        }
+                        return context.guestTimers().sleepNanos(nanos);
                     };
                     case "unique_id" -> (Invokable) args -> { requireZero(args, "process.unique_id"); return java.util.UUID.randomUUID().toString(); };
                     case "unix_ms" -> (Invokable) args -> { requireZero(args, "process.unix_ms"); return System.currentTimeMillis(); };
@@ -12309,7 +12590,7 @@ public final class OresEvalRootNode extends RootNode {
                                     "Future.cancel_after expects an int number of milliseconds");
                         }
                         return SourceTaskHandles.cancelAfter(
-                                requireOwnedTask(future, "cancel_after"), millis.longValue());
+                                context.guestTimers(), requireOwnedTask(future, "cancel_after"), millis.longValue());
                     };
                     case "is_cancel_requested" -> (Invokable) args -> {
                         requireZero(args, "Future.is_cancel_requested");

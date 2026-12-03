@@ -117,6 +117,17 @@ final class MutexLockOrderAdmissionTest {
     }
 
     @Test
+    void inline_shared_mutex_recover_without_nested_acquisition_remains_admissible() {
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(TWO_MUTEXES + """
+                  SharedMutex.new(3).recover(|value| -> {
+                    return;
+                  });
+                  return;
+                }
+                """));
+    }
+
+    @Test
     void guards_released_between_acquisitions_remain_valid() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(TWO_MUTEXES + """
                   const first = left.lock();

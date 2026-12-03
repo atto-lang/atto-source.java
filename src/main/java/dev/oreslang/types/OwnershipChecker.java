@@ -117,6 +117,7 @@ public final class OwnershipChecker {
     private final Object unresolvedParkingTarget = new Object();
     // Check-only provenance from the exact expanded/type-checked AST; null for legacy passes.
     private Set<Ast.CallExpr> typedParkingSites;
+    private final Set<Ast.CallExpr> timerSleeps;
     private final Set<Ast.CallExpr> visitedTypedParkingSites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private int mutexCriticalSectionDepth;
     private int loopDepth;
@@ -143,6 +144,7 @@ public final class OwnershipChecker {
         // separate bindings with identical syntax in different scopes.
         this.checkedProgram =
                 java.util.Objects.requireNonNull(program, "ownership program");
+        this.timerSleeps = dev.oreslang.ast.CheckedDispatchPlansV1.timerSleeps(program);
         this.taskCheckEpoch = Ast.CheckedTaskCaptures.newCheckEpoch();
         // Rechecking an existing immutable Program immediately invalidates
         // older executable Task proofs. A failed check must fail closed.
@@ -1209,6 +1211,13 @@ public final class OwnershipChecker {
         if (borrowMirAudit != null
                 && !(stmt instanceof Ast.ReturnStmt ret && ret.value() instanceof Ast.NameExpr)) {
             borrowMirAudit.unsupported("statement outside the linear parameter-return profile");
+        }
+        if (stmt instanceof Ast.CriticalStmt critical) {
+            CriticalBodyPreflight.verify(critical);
+            checkSuspensionBorrows(scope, "wait for critical admission");
+            checkExpr(new Ast.NameExpr(critical.gateName()), scope, false);
+            checkBlock(critical.body(), scope, returnType);
+            return;
         }
         if (stmt instanceof Ast.BindingStmt binding) {
             checkBinding(binding, scope);
@@ -3232,6 +3241,12 @@ public final class OwnershipChecker {
     }
 
     private ValueInfo checkCall(Ast.CallExpr call, Scope scope) {
+        if (timerSleeps.contains(call)) {
+            ValueInfo delay = checkExpr(call.arguments().getFirst(), scope, false);
+            rejectRetainedOperandLoan(delay, "cannot sleep on a borrowed duration");
+            checkSuspensionBorrows(scope, "sleep");
+            return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+        }
         if (DirectNamedCallV1.hasNamed(call)) {
             var dispatch = dev.oreslang.ast.CheckedDispatchPlansV1.forProgram(checkedProgram).get(call);
             if (dispatch == null || dispatch.argumentBinding() == null
@@ -5721,7 +5736,10 @@ public final class OwnershipChecker {
                 scanExpr(yielded.value(), blockLocals, outer, recursiveBinding, captures, false);
             } else if (stmt instanceof Ast.ExprStmt e) scanExpr(e.expression(), blockLocals, outer, recursiveBinding, captures, false);
             else if (stmt instanceof Ast.DeferStmt e) scanExpr(e.expression(), blockLocals, outer, recursiveBinding, captures, false);
-            else if (stmt instanceof Ast.BlockStmt s) {
+            else if (stmt instanceof Ast.CriticalStmt s) {
+                scanExpr(new Ast.NameExpr(s.gateName()), blockLocals, outer, recursiveBinding, captures, false);
+                scanStatements(s.body(), blockLocals, outer, recursiveBinding, captures);
+            } else if (stmt instanceof Ast.BlockStmt s) {
                 scanStatements(s.body(), blockLocals, outer, recursiveBinding, captures);
             } else if (stmt instanceof Ast.TaskScopeStmt s) {
                 scanStatements(s.body(), blockLocals, outer, recursiveBinding, captures);
@@ -6937,6 +6955,7 @@ public final class OwnershipChecker {
         for (Ast.Stmt stmt : body) {
             if (stmt instanceof Ast.ReturnStmt) return true;
             if (stmt instanceof Ast.BlockStmt block && definitelyReturns(block.body())) return true;
+            if (stmt instanceof Ast.CriticalStmt critical && definitelyReturns(critical.body())) return true;
             if (stmt instanceof Ast.TaskScopeStmt scope && definitelyReturns(scope.body())) return true;
             if (stmt instanceof Ast.UsingTelemetrySpanStmt scope
                     && definitelyReturns(scope.body())) return true;
@@ -7243,7 +7262,7 @@ public final class OwnershipChecker {
                     "f32", "f64", "float", "decimal",
                     "complex64", "complex128", "complex",
                     "bool", "Bool", "string", "String",
-                    "Symbol", "$builtin$Symbol",
+                    "Symbol", "$builtin$Symbol", dev.oreslang.runtime.OresDuration.TYPE_NAME,
                     "ActorId", "ActorKind",
                     "OptionUnwrapError" -> true;
             default -> false;
@@ -8231,6 +8250,8 @@ public final class OwnershipChecker {
                     "bool","Bool","string","String","void",
                     "SelectCase","SelectSet","OptionUnwrapError"
                     -> type.arguments().isEmpty();
+            case dev.oreslang.runtime.OresDuration.TYPE_NAME, "core.time.Duration" ->
+                    type.arguments().isEmpty() && !interfaces.containsKey(type.name());
             case "SharedMutex", "Channel" -> type.arguments().size() == 1;
             case "ActorRef" -> isVerifiedActorReference(type);
             case "Option" -> CoreTypeRegistry.coreSumCarrier("Option", type.arguments().size())
@@ -8263,13 +8284,26 @@ public final class OwnershipChecker {
     private boolean containsBorrowType(Ast.TypeRef type, Set<String> visitingAliases) {
         if (type == null) return false;
         if (type.isBorrow()) return true;
-        for (Ast.TypeRef child : type.arguments()) {
-            if (containsBorrowType(child, visitingAliases)) return true;
+        boolean callableContract = (type.name().equals("Fnc") || type.name().equals("Function"))
+                && !type.arguments().isEmpty()
+                && checkedProgram.imports().stream().noneMatch(imported -> imported.names().stream()
+                        .anyMatch(name -> ImportRules.localName(imported, name).equals(type.name())));
+        if (!callableContract) {
+            for (Ast.TypeRef child : type.arguments()) {
+                if (containsBorrowType(child, visitingAliases)) return true;
+            }
         }
         for (Ast.ModuleDecl module : checkedProgram.modules()) {
             for (Ast.Decl decl : module.declarations()) {
                 if (!(decl instanceof Ast.TypeAliasDecl alias)
                         || !alias.name().equals(type.name())) continue;
+                if (callableContract) {
+                    // User aliases can shadow the built-in callable type.
+                    for (Ast.TypeRef child : type.arguments()) {
+                        if (containsBorrowType(child, visitingAliases)) return true;
+                    }
+                    callableContract = false;
+                }
                 if (type.inferArguments()
                         || type.arguments().size() != alias.genericParameters().size()) {
                     return true;
@@ -8286,7 +8320,9 @@ public final class OwnershipChecker {
                 }
             }
         }
-        return false;
+        // A built-in callable receives its parameter loans from callers.
+        // Captured loans are checked separately when the closure is created.
+        return callableContract && containsBorrowType(type.arguments().getLast(), visitingAliases);
     }
 
     private static boolean containsMutexGuardType(Ast.TypeRef type) {
@@ -8318,6 +8354,9 @@ public final class OwnershipChecker {
     }
 
     private Ast.TypeRef inferLiteralType(Object value) {
+        if (value instanceof dev.oreslang.runtime.OresDuration) {
+            return Ast.TypeRef.simple(dev.oreslang.runtime.OresDuration.TYPE_NAME);
+        }
         if (value instanceof Boolean) return Ast.TypeRef.simple("bool");
         if (value instanceof Long) return Ast.TypeRef.simple("int");
         if (value instanceof Double) return Ast.TypeRef.simple("float");

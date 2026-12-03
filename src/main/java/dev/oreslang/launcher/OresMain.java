@@ -16,6 +16,8 @@ import dev.oreslang.runtime.CoreDebug;
 import dev.oreslang.runtime.CoreLog;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.LinkedProgramRunner;
+import dev.oreslang.runtime.OresVM;
+import dev.oreslang.runtime.ReadyQueuePolicies;
 import dev.oreslang.runtime.PermissionCheckMode;
 import dev.oreslang.runtime.RuntimePermissions;
 import java.io.IOException;
@@ -181,6 +183,8 @@ public final class OresMain {
         String debugEnv = System.getenv("ORES_CORE_DEBUG");
         boolean coreDebug = "true".equalsIgnoreCase(debugEnv) || "1".equals(debugEnv);
         String controlWorkers = System.getenv("ORES_CONTROL_WORKERS");
+        String rootWorkers = System.getenv("ORES_ROOT_WORKERS");
+        String readyQueuePolicy = System.getenv("ORES_READY_QUEUE_POLICY");
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
         boolean strict = false;
         boolean strictStandaloneAtto = false;
@@ -217,6 +221,10 @@ public final class OresMain {
                 else if (arg.equals("--no-core-debug")) coreDebug = false;
                 else if (arg.startsWith("--control-workers="))
                     controlWorkers = arg.substring("--control-workers=".length());
+                else if (arg.startsWith("--root-workers="))
+                    rootWorkers = arg.substring("--root-workers=".length());
+                else if (arg.startsWith("--ready-queue-policy="))
+                    readyQueuePolicy = arg.substring("--ready-queue-policy=".length());
                 else if (arg.startsWith("--actor-carriers-max="))
                     actorCarriersMax = arg.substring("--actor-carriers-max=".length());
                 else if (arg.equals("--build-analysis")) buildAnalysis = true;
@@ -322,7 +330,8 @@ public final class OresMain {
         CoreLog.configure(admittedLogLevel);
         CorePerf.configure(corePerf);
         CoreDebug.configure(coreDebug);
-        applyThreadBudget(controlWorkers, actorCarriersMax);
+        applyReadyQueuePolicy(readyQueuePolicy);
+        applyThreadBudget(controlWorkers, rootWorkers, actorCarriersMax);
         try {
             NativeBuildMode.requireCompatible(ExecutionProfile.parse(mode, platform));
         } catch (IllegalArgumentException invalidOption) {
@@ -564,7 +573,12 @@ public final class OresMain {
      * ORES_* variable; either one overrides the matching -D property. Applied
      * before the context exists, since the VM reads them at construction.
      */
-    static void applyThreadBudget(String controlWorkers, String actorCarriersMax) {
+    static void applyThreadBudget(String controlWorkers, String rootWorkers, String actorCarriersMax) {
+        if (rootWorkers != null) {
+            System.setProperty("ores.runtime.root.parallelism",
+                    Integer.toString(boundedCount("--root-workers", rootWorkers,
+                            OresVM.MAX_ROOT_PARALLELISM)));
+        }
         if (controlWorkers != null) {
             System.setProperty("ores.runtime.control.parallelism",
                     Integer.toString(boundedCount("--control-workers", controlWorkers, 64)));
@@ -580,6 +594,18 @@ public final class OresMain {
         }
     }
 
+    private static void applyReadyQueuePolicy(String requested) {
+        String value = requested == null
+                ? System.getProperty(ReadyQueuePolicies.PROPERTY) : requested;
+        if (value == null) return;
+        try {
+            ReadyQueuePolicies.configured(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new UsageException("--ready-queue-policy: " + invalid.getMessage());
+        }
+        if (requested != null) System.setProperty(ReadyQueuePolicies.PROPERTY, requested);
+    }
+
     private static int boundedCount(String flag, String raw, int max) {
         try {
             int value = Integer.parseInt(raw.trim());
@@ -593,7 +619,8 @@ public final class OresMain {
     private static void printUsage() {
         System.err.println(
                 "usage: oreslang-compiler [--check|--analyze|--build-analysis] "
-                        + "[--control-workers=N] [--actor-carriers-max=N|auto] "
+                        + "[--control-workers=N] [--root-workers=N] [--actor-carriers-max=N|auto] "
+                        + "[--ready-queue-policy=fifo|locality|POOL=POLICY,...] "
                         + "[--permission-check=runtime|compile] [--allow-all] "
                         + "[--allow-read[=PATH,...]] [--deny-read[=PATH,...]] "
                         + "[--allow-write[=PATH,...]] [--deny-write[=PATH,...]] "

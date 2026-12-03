@@ -8,6 +8,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 /**
  * Runtime substrate for Oreslang generator activations.
@@ -15,13 +16,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>A generator owns exactly one suspended activation. Pulls are serialized:
  * the consumer grants one resume permit, the producer runs until the next
  * yield/completion/failure, and then control returns to the consumer. The
- * producer uses {@link AsyncRuntime}'s context-owned virtual carrier so a
- * suspended generator does not pin an OS thread and is cancelled with its
- * OresContext.</p>
- *
- * <p>This is an interpreter implementation detail. A native/AOT lowering may
- * represent the same contract as an explicit program-counter/state-machine
- * frame without changing language semantics.</p>
+ * async source producer can wait for demand in the scheduler with a saved
+ * continuation. Synchronous iterators and host emitter adapters keep the
+ * virtual-thread bridge.</p>
  */
 public final class GeneratorRuntime {
     private GeneratorRuntime() { }
@@ -47,6 +44,19 @@ public final class GeneratorRuntime {
 
     public static <T> AsyncGenerator<T> asyncGenerator(AsyncRuntime runtime, Producer<T> producer) {
         return new AsyncGenerator<>(runtime, new Engine<>(runtime, producer));
+    }
+
+    public interface ScheduledEmitter<T> {
+        /** Publish the current item and return the next demand receipt. */
+        OresFuture<Void> yield(T value);
+
+        /** Retain a failure during cancellation unwind for the close receipt. */
+        void cleanupFailed(Throwable failure);
+    }
+
+    public static <T> AsyncGenerator<T> scheduledGenerator(
+            Function<ScheduledEmitter<T>, TaskHandle<?>> launch) {
+        return new AsyncGenerator<>(new ScheduledGenerator<>(launch));
     }
 
     public static final class Generator<T> implements Iterable<T>, AutoCloseable {
@@ -123,18 +133,30 @@ public final class GeneratorRuntime {
     }
 
     public static final class AsyncGenerator<T> implements AutoCloseable {
+        private static final class Pull {
+            volatile OresFuture<?> future;
+        }
+
         private final AsyncRuntime runtime;
         private final Engine<T> engine;
+        private final ScheduledGenerator<T> scheduled;
         // Bound pull admission at one outstanding request. The Engine also
         // serializes execution, but admitting an unbounded number of runtime
         // tasks that merely wait on its monitor would turn concurrent next()
         // calls into a resource-amplification path.
-        private final AtomicBoolean pullInFlight = new AtomicBoolean();
+        private final AtomicReference<Pull> pullInFlight = new AtomicReference<>();
         private OresFuture<Void> closeFuture;
 
         private AsyncGenerator(AsyncRuntime runtime, Engine<T> engine) {
             this.runtime = Objects.requireNonNull(runtime, "runtime");
             this.engine = engine;
+            this.scheduled = null;
+        }
+
+        private AsyncGenerator(ScheduledGenerator<T> scheduled) {
+            this.runtime = null;
+            this.engine = null;
+            this.scheduled = scheduled;
         }
 
         /**
@@ -143,9 +165,21 @@ public final class GeneratorRuntime {
          * of admitting another runtime task that would wait behind the first.
          */
         public OresFuture<Step<T>> nextStep() {
-            if (!pullInFlight.compareAndSet(false, true)) {
-                return OresFuture.failed(new IllegalStateException(
-                        "concurrent AsyncIterator.next() is not permitted; await the outstanding pull first"));
+            if (scheduled != null) return scheduled.nextStep();
+            Pull current = new Pull();
+            for (;;) {
+                Pull previous = pullInFlight.get();
+                if (previous != null) {
+                    OresFuture<?> future = previous.future;
+                    if (future == null || !future.isDone() || future.isCancelled()) {
+                        return OresFuture.failed(new IllegalStateException(
+                                "concurrent AsyncIterator.next() is not permitted; await the outstanding pull first"));
+                    }
+                }
+                // A successful or failed result can be observed before its
+                // host notification callback finishes. It already proves
+                // that the previous pull exited its guest context.
+                if (pullInFlight.compareAndSet(previous, current)) break;
             }
 
             // Only a *settled* terminal generator can return an immediate
@@ -155,7 +189,7 @@ public final class GeneratorRuntime {
                 // A producer admission denial remains an exceptional async
                 // result across repeated pulls; never launder it into DONE.
                 Throwable rejected = engine.terminalFailure();
-                pullInFlight.set(false);
+                pullInFlight.compareAndSet(current, null);
                 return rejected == null
                         ? OresFuture.completed(Step.doneStep())
                         : OresFuture.failed(rejected);
@@ -186,11 +220,12 @@ public final class GeneratorRuntime {
                         pullState.set(2);
                     }
                 });
+                current.future = pull;
                 pull.whenCompleteRuntime((value, failure) -> {
                     // Completion/cancellation before entry cannot have
                     // consumed a yield and releases admission immediately.
                     if (pullState.compareAndSet(0, 3)) {
-                        pullInFlight.set(false);
+                        pullInFlight.compareAndSet(current, null);
                     } else if (pull.isCancelled()) {
                         // An admitted pull has no remaining observer. Revoke
                         // producer authority without parking the callback,
@@ -199,21 +234,21 @@ public final class GeneratorRuntime {
                         // cancellation alone is not an exit receipt.
                         engine.requestClose();
                         runtime.taskExitReceipt(pull).whenCompleteRuntime(
-                                (ignored, exitFailure) -> pullInFlight.set(false));
+                                (ignored, exitFailure) -> pullInFlight.compareAndSet(current, null));
                     } else {
                         // Successful/failed Future settlement means the
                         // uncancelled backing turn has finished engine.next().
                         // Prevent a second pull from observing an unclaimed
                         // yield between engine return and Future settlement.
-                        pullInFlight.set(false);
+                        pullInFlight.compareAndSet(current, null);
                     }
                 });
                 return pull;
             } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                pullInFlight.set(false);
+                pullInFlight.compareAndSet(current, null);
                 return OresFuture.failed(rejected);
             } catch (RuntimeException | Error failure) {
-                pullInFlight.set(false);
+                pullInFlight.compareAndSet(current, null);
                 throw failure;
             }
         }
@@ -224,13 +259,26 @@ public final class GeneratorRuntime {
          * producer's physical guest turn has retired. No second runtime task is
          * needed, so runtime shutdown cannot cancel the only cleanup waiter.
          */
-        public synchronized OresFuture<Void> closeAsync() {
-            if (closeFuture == null) closeFuture = engine.closeAsyncReceipt();
-            return closeFuture;
+        public OresFuture<Void> closeAsync() {
+            if (scheduled != null) return scheduled.closeAsync();
+            synchronized (this) {
+                if (closeFuture == null) closeFuture = engine.closeAsyncReceipt();
+                return closeFuture;
+            }
         }
 
         @Override
         public void close() {
+            if (scheduled != null) {
+                var closed = scheduled.closeAsync();
+                if (!closed.isDone() && (OresScheduler.current() != null
+                        || ActorRuntime.inActorExecution())) {
+                    throw new IllegalStateException(
+                            "use or await asynchronous iterator close from a scheduler turn");
+                }
+                AsyncRuntime.await(closed);
+                return;
+            }
             if (ActorRuntime.inActorExecution() && !engine.isTerminalReady()) {
                 throw new IllegalStateException(
                         "synchronous AsyncIterator.close() would park an actor carrier; "
