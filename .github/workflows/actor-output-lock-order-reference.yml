@@ -1,0 +1,35 @@
+name: Actor output lock order reference (abstract only)
+on:
+  pull_request:
+    paths:
+      - 'ci/formal/ActorOutputLockOrderReference.mjs'
+      - '.github/workflows/actor-output-lock-order-reference.yml'
+      - 'docs/ACTOR_OUTPUT_LOCK_ORDER_AUDIT.md'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/ChannelRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute lock-order reference (not runtime deadlock qualification)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          actual="$(timeout 30s node ci/formal/ActorOutputLockOrderReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"observed":{"states":27,"transitions":30,"terminal":1,"deadlocks":1,"witness":["0:take R","1:take A"]},"target":{"states":62,"transitions":80,"terminal":1,"deadlocks":0,"witness":null}}'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
