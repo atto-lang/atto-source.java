@@ -86,3 +86,19 @@ The shared conformance suite should eventually include:
 - source suspension/continuation interaction;
 - stable metrics and monotonic notice sequence;
 - Java/LLVM parity for the same event trace.
+
+## Counter-free local settlement and strict typed recovery (proposed)
+
+A JVM-local delivery is the exact active Delivery object in its owning lane and reservation Slot, bound to the immutable notice. A retained stale reference cannot alias a new object. Removing the redundant numeric delivery ticket eliminates its exhaustion failure without removing generation or runtime-global event sequence checks. Receipt construction still precedes dequeue. This does not define a remote identifier or authorize unbounded external retention of receipts.
+
+For this draft, strict root polling is an irreversible opt-in. A new STOP, RESTART or ESCALATE requires explicit invocation admission. Observation retry changes delivery identity but retains the original typed invocation identity until trusted applied evidence settles it or fenced nonapplication retires it. Legacy transferred callbacks carry a recovery-only unknown invocation. STOP transfers queued sibling notices immediately; an active local callback retains its receipt until local turn exit. Normal synchronous return settles the local policy disposition; an unresolved callback transfers as unknown. Neither return nor local turn exit establishes asynchronous physical fencing or crash persistence. Ordinary ACK must reject uncertainty in strict mode; legacy observation-only ACK is not effect evidence. Remote profiles remain unqualified.
+
+This reconciles the local counter removal from #2568 with #2590's typed invocation and deferred handoff. The overlapping branches must not be independently merged without semantic reconciliation of their distinct host recovery APIs.
+
+### Typed decision admission (proposed strict root path)
+
+A policy computes a closed RootControlDecision value (ACKNOWLEDGE, STOP, RESTART, ESCALATE). RootControlLease.submitDecision validates the exact current delivery in strict mode. ACKNOWLEDGE settles a clean observation; STOP/RESTART/ESCALATE reserve and return a typed invocation without executing it. The result is materialized before changing the ledger. No decision callback runs under the ledger monitor and no decision may resolve prior uncertainty. A trusted executor must establish an actual applied or fenced-not-applied outcome before settling the invocation. This is not a purity proof for arbitrary host policy code, nor migration of legacy parent callbacks or a compiler-visible ADT. Existing host beginEffect and legacy observation APIs remain distinct compatibility paths.
+
+### Typed local parent policy slice (proposed)
+
+DecisionBehavior opts a trusted host behavior into a context-free policy value hook on the parent carrier. The initial supported parent decisions are ACKNOWLEDGE and ESCALATE; STOP and RESTART are not offered without a qualified executor. ACKNOWLEDGE settles local observation. ESCALATE admits a typed invocation under the lifecycle gate, records the cause-free parent failure, then uses the existing fail-stop executor. If STOP already won the admission gate, no escalation is initiated. Typed uncertainty transfers to root without losing invocation identity; legacy poll/ACK/retry cannot erase it. Strict recovery still requires trusted evidence. Existing Behavior and compiler ActorCodeExecutor callbacks retain their old semantics. No host purity, async physical effect, compiler syntax, durable recovery or remote wire claim.
