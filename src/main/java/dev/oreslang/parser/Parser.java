@@ -145,6 +145,7 @@ public final class Parser {
     private int delimitedSubjectEnd = -1;
     private final java.util.Map<String, Ast.Pattern> storedPatterns = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, Ast.TypeRef> storedTypeSets = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, List<Ast.Pattern>> storedPatternArrays = new java.util.LinkedHashMap<>();
     private final java.util.Set<Integer> patternNameUses = new java.util.HashSet<>();
     // A long chain of contextual ownership prefixes must not exhaust the JVM
     // call stack before the compiler can issue a deterministic parse error.
@@ -1206,7 +1207,7 @@ public final class Parser {
         validateForwardTypes(rootForwards, rootDeclarations, "file root");
         for (int i = 0; i < tokens.size(); i++) {
             Token t = tokens.get(i);
-            if (t.type() == IDENT && (storedPatterns.containsKey(t.lexeme()) || storedTypeSets.containsKey(t.lexeme()))
+            if (t.type() == IDENT && (storedPatterns.containsKey(t.lexeme()) || storedPatternArrays.containsKey(t.lexeme()))
                     && !patternNameUses.contains(i))
                 throw error(t, "compile-time Pattern name cannot escape or be shadowed");
         }
@@ -7825,7 +7826,7 @@ public final class Parser {
                 defaultArm = match(DEFAULT);
                 if (!defaultArm) {
                     if (seenDefault) throw error(peek(), "default match arm must be last");
-                    if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in")) {
+                    if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in") && !isDirectStoredPatternHead()) {
                         if (check(ELSE)) throw error(peek(), "match fallback is 'default ->', not else");
                         throw error(peek(), "match arm must start with 'on' or 'is'");
                     }
@@ -7999,7 +8000,7 @@ public final class Parser {
             boolean defaultArm = match(DEFAULT);
             if (!defaultArm) {
                 if (seenDefault) throw error(peek(), "default match arm must be last");
-                if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in")) {
+                if (!matchContextualIdentifier("on") && !check(IS) && !isContextualIdentifier("in") && !isDirectStoredPatternHead()) {
                     if (check(ELSE)) throw error(peek(), "match fallback is 'default ->', not else");
                     throw error(peek(), "match arm must start with 'on' or 'is'");
                 }
@@ -8464,22 +8465,39 @@ public final class Parser {
         if (array) consume(RBRACKET, "expected Pattern[]");
         Token name = consume(IDENT, "expected Pattern name");
         int at = current - 1;
-        if (storedPatterns.containsKey(name.lexeme()) || storedTypeSets.containsKey(name.lexeme())
+        if (storedPatterns.containsKey(name.lexeme()) || storedPatternArrays.containsKey(name.lexeme())
                 || java.util.Set.of("Pattern", "on", "in", "_", "int", "bool", "float", "string").contains(name.lexeme())
-                || storedPatterns.size() + storedTypeSets.size() >= 128)
+                || storedPatterns.size() + storedPatternArrays.size() >= 128)
             throw error(name, "duplicate, reserved or over-budget Pattern name");
         consume(EQUAL, "expected '=' in Pattern declaration");
         if (array) {
             consume(LBRACKET, "expected '[' in Pattern[]");
+            List<Ast.Pattern> elements = new ArrayList<>();
             List<Ast.TypeRef> members = new ArrayList<>();
+            boolean typeOnly = true;
             do {
-                consume(IS, "only type-test Pattern[] members supported in this profile");
-                Ast.TypeRef member = readStoredScalarType();
-                if (members.contains(member)) throw error(previous(), "duplicate canonical type in Pattern[]");
-                members.add(member);
+                if (elements.size() >= 64) throw error(peek(), "Pattern[] exceeds 64 elements");
+                Ast.Pattern element;
+                if (match(IS)) {
+                    Ast.TypeRef member = readStoredScalarType();
+                    if (members.contains(member)) throw error(previous(), "duplicate canonical type in Pattern[]");
+                    members.add(member);
+                    element = new Ast.TypePattern(member, null);
+                } else {
+                    typeOnly = false;
+                    if (!matchContextualIdentifier("on")) throw error(peek(), "stored Pattern[] element requires on or is");
+                    if (!(check(INT) || check(FLOAT) || check(STRING) || check(TRUE) || check(FALSE) || check(SYMBOL_LITERAL)))
+                        throw error(peek(), "stored Pattern[] requires closed scalar literal");
+                    element = parsePattern();
+                    if (!(element instanceof Ast.LiteralPattern))
+                        throw error(previous(), "stored Pattern[] requires literal pattern");
+                }
+                if (elements.contains(element)) throw error(previous(), "duplicate stored Pattern[] element");
+                elements.add(element);
             } while (match(COMMA));
             consume(RBRACKET, "expected ']' in Pattern[]");
-            storedTypeSets.put(name.lexeme(), Ast.TypeRef.union(members));
+            storedPatternArrays.put(name.lexeme(), List.copyOf(elements));
+            if (typeOnly) storedTypeSets.put(name.lexeme(), Ast.TypeRef.union(members));
         } else {
             Ast.Pattern pattern;
             if (match(IS)) {
@@ -8524,7 +8542,27 @@ public final class Parser {
         return Ast.TypeRef.union(types);
     }
 
+    private boolean isDirectStoredPatternHead() {
+        return check(IDENT) && (peek().lexeme().equals("_")
+                || storedPatterns.containsKey(peek().lexeme())
+                || storedPatternArrays.containsKey(peek().lexeme()) && checkNext(LBRACKET));
+    }
+
     private Ast.Pattern parsePattern() {
+        if (check(IDENT) && storedPatternArrays.containsKey(peek().lexeme())) {
+            Token name = advance();
+            int at = current - 1;
+            consume(LBRACKET, "Pattern[] direct arm requires literal index");
+            Token index = consume(INT, "Pattern index requires nonnegative integer literal");
+            final long value;
+            try { value = Long.parseLong(index.lexeme().replace("_", "")); }
+            catch (NumberFormatException ex) { throw error(index, "invalid Pattern index"); }
+            consume(RBRACKET, "expected ']' after Pattern index");
+            List<Ast.Pattern> elements = storedPatternArrays.get(name.lexeme());
+            if (value < 0 || value >= elements.size()) throw error(index, "Pattern index out of bounds");
+            patternNameUses.add(at);
+            return elements.get((int) value);
+        }
         if (check(IDENT) && peek().lexeme().equals("List") && current + 3 < tokens.size()
                 && tokens.get(current + 1).type() == DOT && tokens.get(current + 2).lexeme().equals("of")
                 && tokens.get(current + 3).type() == LPAREN) {
@@ -8534,8 +8572,7 @@ public final class Parser {
             patternNameUses.add(current);
             return storedPatterns.get(advance().lexeme());
         }
-        if (check(IDENT) && storedTypeSets.containsKey(peek().lexeme()))
-            throw error(peek(), "Pattern[] requires in or is in, not on");
+
         if (matchContextualIdentifier("in")) {
             return new Ast.TypePattern(readStoredTypeSet(), null);
         }
