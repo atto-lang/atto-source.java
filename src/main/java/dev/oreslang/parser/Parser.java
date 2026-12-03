@@ -10808,6 +10808,17 @@ public final class Parser {
     private Ast.Expr parsePrimary() {
         Ast.TypeRef leadingResult = tryLeadingLambdaResult();
         if (leadingResult != null) return parsePipeLambda(false, false, leadingResult);
+        if (check(LT) && !checkAdjacentPair(LT)) {
+            // A parenthesized operand is not a leading lambda result clause.
+            // Keep the complete operand in a distinct cast node.
+            advance();
+            Ast.TypeRef target = parseTypeRef();
+            consume(GT, "expected '>' after conversion target");
+            consume(LPAREN, "prefix conversion requires a parenthesized operand");
+            Ast.Expr operand = parseExpression();
+            consume(RPAREN, "expected ')' after conversion operand");
+            return new Ast.CastExpr(operand, target, Ast.CastMode.STATIC_CALLABLE);
+        }
         // Expression-start only: infix Entry/arm arrows are not lambda heads.
         if (check(ARROW)) return parseZeroArityArrow(false);
         if (check(LBRACE) && checkNext(ARROW)) {
