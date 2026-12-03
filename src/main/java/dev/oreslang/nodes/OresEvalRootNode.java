@@ -9779,7 +9779,7 @@ public final class OresEvalRootNode extends RootNode {
                         if (!isTrappableFailure(failure)) throw failure;
                         // Preserve existing ordinary-failure sanitation on the
                         // exceptional path; successful local reads allocate no wrapper.
-                        ResultValue result = (ResultValue) trapErr(failure);
+                        ResultValue result = trapErr(failure);
                         return result.ok() == wantsOk;
                     }
                 }
