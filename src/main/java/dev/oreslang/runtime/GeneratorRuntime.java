@@ -129,7 +129,10 @@ public final class GeneratorRuntime {
         // serializes execution, but admitting an unbounded number of runtime
         // tasks that merely wait on its monitor would turn concurrent next()
         // calls into a resource-amplification path.
-        private final AtomicBoolean pullInFlight = new AtomicBoolean();
+        private static final class PullAdmission {
+            volatile OresFuture<?> future;
+        }
+        private final AtomicReference<PullAdmission> pullInFlight = new AtomicReference<>();
         private OresFuture<Void> closeFuture;
 
         private AsyncGenerator(AsyncRuntime runtime, Engine<T> engine) {
@@ -143,9 +146,21 @@ public final class GeneratorRuntime {
          * of admitting another runtime task that would wait behind the first.
          */
         public OresFuture<Step<T>> nextStep() {
-            if (!pullInFlight.compareAndSet(false, true)) {
-                return OresFuture.failed(new IllegalStateException(
-                        "concurrent AsyncIterator.next() is not permitted; await the outstanding pull first"));
+            final PullAdmission admission = new PullAdmission();
+            for (;;) {
+                PullAdmission previous = pullInFlight.get();
+                if (previous != null) {
+                    OresFuture<?> settled = previous.future;
+                    // A successful/failed noncancelled Future is observable
+                    // before its notification drain completes. The previous
+                    // physical engine turn has already exited on that path.
+                    // Cancellation still requires its existing exit receipt.
+                    if (settled == null || !settled.isDone() || settled.isCancelled()) {
+                        return OresFuture.failed(new IllegalStateException(
+                                "concurrent AsyncIterator.next() is not permitted; await the outstanding pull first"));
+                    }
+                }
+                if (pullInFlight.compareAndSet(previous, admission)) break;
             }
 
             // Only a *settled* terminal generator can return an immediate
@@ -155,7 +170,7 @@ public final class GeneratorRuntime {
                 // A producer admission denial remains an exceptional async
                 // result across repeated pulls; never launder it into DONE.
                 Throwable rejected = engine.terminalFailure();
-                pullInFlight.set(false);
+                pullInFlight.compareAndSet(admission, null);
                 return rejected == null
                         ? OresFuture.completed(Step.doneStep())
                         : OresFuture.failed(rejected);
@@ -186,11 +201,12 @@ public final class GeneratorRuntime {
                         pullState.set(2);
                     }
                 });
+                admission.future = pull;
                 pull.whenCompleteRuntime((value, failure) -> {
                     // Completion/cancellation before entry cannot have
                     // consumed a yield and releases admission immediately.
                     if (pullState.compareAndSet(0, 3)) {
-                        pullInFlight.set(false);
+                        pullInFlight.compareAndSet(admission, null);
                     } else if (pull.isCancelled()) {
                         // An admitted pull has no remaining observer. Revoke
                         // producer authority without parking the callback,
@@ -199,21 +215,21 @@ public final class GeneratorRuntime {
                         // cancellation alone is not an exit receipt.
                         engine.requestClose();
                         runtime.taskExitReceipt(pull).whenCompleteRuntime(
-                                (ignored, exitFailure) -> pullInFlight.set(false));
+                                (ignored, exitFailure) -> pullInFlight.compareAndSet(admission, null));
                     } else {
                         // Successful/failed Future settlement means the
                         // uncancelled backing turn has finished engine.next().
                         // Prevent a second pull from observing an unclaimed
                         // yield between engine return and Future settlement.
-                        pullInFlight.set(false);
+                        pullInFlight.compareAndSet(admission, null);
                     }
                 });
                 return pull;
             } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                pullInFlight.set(false);
+                pullInFlight.compareAndSet(admission, null);
                 return OresFuture.failed(rejected);
             } catch (RuntimeException | Error failure) {
-                pullInFlight.set(false);
+                pullInFlight.compareAndSet(admission, null);
                 throw failure;
             }
         }
