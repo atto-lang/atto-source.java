@@ -102,4 +102,27 @@ final class LinkedScalarGuestCTest {
         assertEquals(valid.keySet(), compiler.compileStrictAtto(valid).reusedUnits());
     }
 
+    @Test void immutableLocalsEvaluateOnceAndPreserveLinkedCalls() throws Exception {
+        nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
+                ENTRY,"import fnc {twice} from \"./helper.atto\"; pub fnc main(): int { "
+                +"const int a = twice(10); const int b = a; const int c = b+1; return c+c; }"),0,"42\n");
+        nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 2+3; return 7; }"),0,"7\n");
+    }
+    @Test void unusedLocalInitializersStillTrap() throws Exception {
+        nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"),70,"ORES_I64_OVERFLOW\n");
+        nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
+                ENTRY,"import fnc {twice} from \"./helper.atto\"; pub fnc main(): int { "
+                +"const int ignored = twice(9223372036854775807); return 7; }"),70,"ORES_I64_OVERFLOW\n");
+    }
+    @Test void localsRejectUnsupportedBindings() {
+        for(String source:List.of(
+                "pub fnc main(): int { let int x = 1; return x; }",
+                "pub fnc main(): int { const x = 1; return x; }",
+                "pub fnc main(): int { const i32 x = 1; return 7; }",
+                "pub fnc main(): int { const int x = 1; const int x = 2; return x; }",
+                "pub fnc main(): int { const int x = y; const int y = 2; return x; }")) {
+            assertThrows(IllegalArgumentException.class,()->LinkedScalarGuestC.emit(Map.of(ENTRY,source),ENTRY),source);
+        }
+    }
+
 }
