@@ -116,7 +116,27 @@ public final class OresEvalRootNode extends RootNode {
 
     @Override
     public Object execute(VirtualFrame frame) {
-        return executeBoundary(OresContext.get(this), frame.getArguments());
+        try {
+            return executeBoundary(OresContext.get(this), frame.getArguments());
+        } catch (SequenceIndexDenial denial) {
+            // Convert only our direct, unwrapped range-denial marker at the
+            // polyglot boundary. Never hide a cleanup/host fault attached to it.
+            if (denial.getCause() != null || denial.getSuppressed().length != 0) {
+                throw denial;
+            }
+            throw new SequenceIndexGuestException(denial.getMessage());
+        }
+    }
+
+    /** Ordinary internal range denial; existing evaluator catch/trap policy is preserved. */
+    private static final class SequenceIndexDenial extends IllegalArgumentException {
+        private SequenceIndexDenial(String message) { super(message); }
+    }
+
+    /** Guest-facing classification only; not a new typed Error or arithmetic trap. */
+    private static final class SequenceIndexGuestException
+            extends com.oracle.truffle.api.exception.AbstractTruffleException {
+        private SequenceIndexGuestException(String message) { super(message); }
     }
 
     @TruffleBoundary
@@ -7217,7 +7237,7 @@ public final class OresEvalRootNode extends RootNode {
             // arithmetic overflow. Do not attach an internal ArithmeticException:
             // the catch/trap classifier must keep actual arithmetic faults terminal.
             if (raw < Integer.MIN_VALUE || raw > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException(
+                throw new SequenceIndexDenial(
                         "array/list index outside supported signed 32-bit range: " + raw);
             }
             return (int) raw;
@@ -7226,7 +7246,7 @@ public final class OresEvalRootNode extends RootNode {
         private static int checkedSequenceIndex(Object value, int length) {
             int index = sequenceIndex(value);
             if (index < 0 || index >= length) {
-                throw new IllegalArgumentException(
+                throw new SequenceIndexDenial(
                         "array/list/tuple index " + index + " outside length " + length);
             }
             return index;
