@@ -26,7 +26,7 @@ final class PointerlessMutableReceiverTest {
                 end
 
                 pub routine main(): void {
-                  let Counter counter = new Counter();
+                  val Counter counter = new Counter();
                   stdio.stdout.write(counter.bump());
                   stdio.stdout.write(counter.bump());
                   return;
@@ -60,7 +60,7 @@ final class PointerlessMutableReceiverTest {
                 end
 
                 pub routine main(): void {
-                  let Holder holder = new Holder();
+                  val Holder holder = new Holder();
                   stdio.stdout.write(holder.bump_nested());
                   return;
                 }
@@ -83,7 +83,7 @@ final class PointerlessMutableReceiverTest {
                         end
 
                         fnc bad(): int {
-                          val Counter counter = new Counter();
+                          const Counter counter = new Counter();
                           return counter.bump();
                         }
                         """)));
