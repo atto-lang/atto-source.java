@@ -35,6 +35,24 @@ public final class Handle32ReleaseOwnershipProbe {
         } finally { mixed.close(); }
         require(mixed.ownershipMetadataBytes() == 0 && mixed.ownershipMetadataReservationBytes() == 0, "retired sidecar dropped");
         System.out.println("OWNERSHIP_METADATA_BUDGET_PASS");
+        try (var fixed = new ActorSlabHeap(reserve, reserve, 4096, 4, 2, charge, true);
+             var raw = new ActorSlabHeap(reserve, reserve, 4096, 0, 0, 0, true)) {
+            require(fixed.ownershipMetadataBytes() == charge, "fixed sidecar upfront");
+            require(raw.ownershipMetadataBytes() == 0, "fixed raw-only has no sidecar");
+            int[] handles = new int[4];
+            for (int i = 0; i < handles.length; i++) {
+                handles[i] = fixed.allocateHandle(8192 * (i + 1), 8).word();
+                require(handles[i] != 0 && fixed.ownershipMetadataBytes() == charge, "fixed growth");
+            }
+            for (int handle : handles) status(fixed.freeHandle(handle), OK);
+            require(fixed.ownershipMetadataBytes() == charge, "fixed reuse");
+        }
+        boolean fixedDenied = false;
+        try (var unexpected = new ActorSlabHeap(reserve, reserve, 4096, 4, 2, charge - 1, true)) {
+            throw new AssertionError("fixed cap bypass " + unexpected.ownershipMetadataBytes());
+        } catch (IllegalArgumentException expected) { fixedDenied = true; }
+        require(fixedDenied, "fixed cap-1 denied");
+        System.out.println("FIXED_OWNERSHIP_METADATA_PASS");
         for (int size : new int[] {16, 40, 2048, 3000, 8192}) {
             for (int capacity : new int[] {1, 2, 4}) {
                 try (var h = new ActorSlabHeap(1 << 20, 1 << 20, 4096, capacity, 2)) {
