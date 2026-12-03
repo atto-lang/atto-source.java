@@ -11,6 +11,9 @@ on:
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/ActorContract*Test.java'
       - 'src/test/java/dev/oreslang/PinnedNamespaceInventoryTest.java'
+      - 'src/test/java/dev/oreslang/NamespaceActorHeaderAdmissionTest.java'
+      - 'src/test/java/dev/oreslang/CrossFileActorReceiverBindingTest.java'
+      - 'src/test/java/dev/oreslang/ForwardTypeDeclarationHardeningTest.java'
       - '.github/workflows/actor-contract-signature-reference.yml'
       - 'pom.xml'
 permissions:
@@ -46,9 +49,11 @@ jobs:
           actual="$(timeout 30s node formal/ActorContractSignatureReference.mjs)"
           test "$actual" = '{"checked":4096,"accepted":1,"bodyVariants":8192,"slotPairs":16,"duplicatePairs":4,"detected":{"samePackage":1,"sameNamespace":1,"sameActorIdentity":1,"sameActorUnit":1,"actorOnlyContract":1,"publicMethod":1,"validScalarSignature":1,"sameSignature":1,"uniqueSlot":1,"supportedContractShape":1,"localRoot":1,"visibilitySafe":1}}'
           printf '%s\n' "$actual"
+          test "$(git hash-object --no-filters formal/ActorContractSignatureWitnessReference.mjs)" = 9c2f7881b27b52b913a784faffdafe828756c2c1
+          timeout 60s node formal/ActorContractSignatureWitnessReference.mjs
           rm -rf target/surefire-reports
-          mvn -B -ntp '-P!native-thread-unix' '-Dtest=ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest' -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:11 ActorContractKindTest:9 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22; do
+          mvn -B -ntp '-P!native-thread-unix' '-Dtest=ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest,NamespaceActorHeaderAdmissionTest,ForwardTypeDeclarationHardeningTest,CrossFileActorReceiverBindingTest' -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:12 ActorContractKindTest:11 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22 NamespaceActorHeaderAdmissionTest:9 ForwardTypeDeclarationHardeningTest:17 CrossFileActorReceiverBindingTest:24; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"

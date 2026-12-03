@@ -901,7 +901,14 @@ public final class Parser {
             }
 
             if (isContextualIdentifier("declare")) {
-                rootForwards.add(parseForwardType(annotations, modifiers));
+                // Canonical file-level declaration-only actors have no body.
+                // Body-free define-actor syntax is rejected in parseActorClass.
+                if (checkNext(ACTOR) || ((checkNext(PUB) || checkNext(PRIVATE))
+                        && current + 2 < tokens.size() && tokens.get(current + 2).type() == ACTOR)) {
+                    rootDeclarations.add(parseDeclaredActor(annotations, modifiers));
+                } else {
+                    rootForwards.add(parseForwardType(annotations, modifiers));
+                }
                 continue;
             }
 
@@ -2984,19 +2991,11 @@ public final class Parser {
         }
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
 
-        // A nominal, semicolon-terminated actor may name contract obligations
-        // without defining an implicit runtime actor, empty class or alias.
-        // Actual actor-contract conformance remains a separate checked gate.
+        // A definition must not be silently treated as a body-free nominal
+        // declaration. Use the explicit, static-only declare actor grammar.
         if (check(SEMICOLON)) {
-            if (!generics.isEmpty() || !parents.isEmpty()
-                    || actorKind != Ast.ActorKind.SHARED
-                    || prefix.transport() != Ast.ActorTransport.GENERIC || prefix.serial()) {
-                throw error(peek(), "semicolon actor declarations require a plain "
-                        + "non-generic actor without transport or inheritance modifiers");
-            }
-            advance();
-            return new Ast.StandaloneActorDecl(
-                    name, null, visibility, actorKind, interfaces);
+            throw error(peek(), "ACTOR_BODY_FREE_USE_DECLARE: use 'declare actor' "
+                    + "for a body-free actor header");
         }
 
         // Standalone actor declaration: retain the receiver-binding name in
@@ -3944,6 +3943,22 @@ public final class Parser {
             throw error(name, "'_' cannot be used as a declared type name");
         }
         return name.lexeme();
+    }
+
+    private Ast.StandaloneActorDecl parseDeclaredActor(List<Ast.Annotation> annotations, Modifiers before) {
+        Token start = advance(); // contextual declare
+        if (!annotations.isEmpty() || before.visibilitySeen || before.async || before.suspends
+                || before.generator || before.structural || before.nonLexical || before.trapped
+                || before.isStatic || before.isAbstract || before.shared || before.untrusted) {
+            throw error(start, "actor declarations must start with 'declare'; visibility follows it");
+        }
+        Modifiers after = parseModifiers();
+        validateOnlyVisibilityModifiers(after, "declared actors");
+        consume(ACTOR, "expected actor after declare");
+        String name = consumeTypeDeclarationName("expected declared actor name");
+        List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
+        consume(SEMICOLON, "declared actor must end with ';' and cannot supply a body");
+        return new Ast.StandaloneActorDecl(name, null, after.visibility, Ast.ActorKind.SHARED, interfaces);
     }
 
     private ForwardType parseForwardType(List<Ast.Annotation> annotations, Modifiers before) {

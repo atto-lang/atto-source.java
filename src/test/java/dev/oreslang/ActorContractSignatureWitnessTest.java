@@ -9,7 +9,7 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ActorContractSignatureWitnessTest {
-    private static final String ACTOR = "pub define actor Worker implements WorkerApi;";
+    private static final String ACTOR = "declare pub actor Worker implements WorkerApi;";
     private static final String CONTRACT = "define pub contract WorkerApi for actor as mtd ping(int x): int; end";
     private static final String METHOD = "pub mtd (Worker self) ping(int y): int { return y; }";
     private static Ast.Program unit(String ns, String code) { return Parser.parse("use namespace " + ns + "; " + code); }
@@ -57,7 +57,7 @@ final class ActorContractSignatureWitnessTest {
         reject("define pub contract WorkerApi for actor as mtd ping(List<int> x): int; end",METHOD,"unsupported scalar parameter");
     }
     @Test void repeatedContractSlotAcrossContractsFailsClosed() {
-        var units = new HashMap<>(sources("pub define actor Worker implements WorkerApi, OtherApi;",CONTRACT,METHOD));
+        var units = new HashMap<>(sources("declare pub actor Worker implements WorkerApi, OtherApi;",CONTRACT,METHOD));
         units.put("other.atto",unit("billing",CONTRACT.replace("WorkerApi","OtherApi")));
         var error = assertThrows(IllegalArgumentException.class,()->ActorContractSignatureWitness.verify("pkg",units));
         assertTrue(error.getMessage().contains("ambiguous contract slot"),error.getMessage());
@@ -78,5 +78,57 @@ final class ActorContractSignatureWitnessTest {
     }
     @Test void consumingScalarParameterStillRequiresOwnershipProof() {
         reject(CONTRACT.replace("int x","take! int x"),METHOD,"unsupported scalar parameter");
+    }
+
+    // Independent finite source-signature oracle against the real parser and
+    // nominal witness implementation. No claim of body/runtime verification.
+    private record ScalarSignature(java.util.List<String> args, String returns) {}
+    private static String signatureParams(ScalarSignature sig) {
+        var params = new ArrayList<String>();
+        for (int i=0;i<sig.args().size();i++) params.add(sig.args().get(i)+" p"+i);
+        return String.join(", ",params);
+    }
+    @Test void differentialScalarSignaturesThroughProductionParserAndWitness() {
+        var shapes = new ArrayList<ScalarSignature>();
+        var args = List.of("int","bool","int mut","bool mut");
+        for (String ret : List.of("int","bool","void")) {
+            shapes.add(new ScalarSignature(List.of(),ret));
+            for (String a:args) {
+                shapes.add(new ScalarSignature(List.of(a),ret));
+                for(String b:args) shapes.add(new ScalarSignature(List.of(a,b),ret));
+            }
+        }
+        int compared=0, accepted=0, rejected=0;
+        for(var required:shapes) {
+            var contract = "define pub contract WorkerApi for actor as mtd ping("
+                    + signatureParams(required)+"): "+required.returns()+"; end";
+            for(var actual:shapes) {
+                var body = switch(actual.returns()) {
+                    case "void" -> "return;";
+                    case "bool" -> "return true;";
+                    default -> "return 1;";
+                };
+                var method = "pub mtd (Worker self) ping("+signatureParams(actual)
+                        +"): "+actual.returns()+" { "+body+" }";
+                var units = sources(ACTOR,contract,method);
+                boolean expected = required.equals(actual);
+                if(expected) {
+                    var proof = ActorContractSignatureWitness.verify("pkg",units);
+                    assertEquals(1,proof.actors().size());
+                    assertEquals(required.args().size(),proof.actors().values().iterator().next().getFirst().arity());
+                    accepted++;
+                } else {
+                    assertThrows(IllegalArgumentException.class,
+                            () -> ActorContractSignatureWitness.verify("pkg",units),
+                            required+" != "+actual);
+                    rejected++;
+                }
+                compared++;
+            }
+        }
+        assertEquals(3969,compared);
+        assertEquals(63,accepted);
+        assertEquals(3906,rejected);
+        System.out.println("ACTOR_SIGNATURE_DIFFERENTIAL cases="+compared+" accepted="+accepted+" rejected="+rejected);
     }
 }
