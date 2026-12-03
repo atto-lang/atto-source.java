@@ -12,9 +12,13 @@ on:
       - 'formal/ScalarMirBudgetCutoffReference.mjs'
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
+      - 'tools/formal-standalone/ScalarBlockMirHarness.java'
+      - 'formal/ScalarStoragePlacementReference.mjs'
+      - 'src/test/java/dev/oreslang/runtime/ActorSlabStoragePlacementTest.java'
+      - 'src/test/resources/conformance/linked-scalar-terminal-branch-v1.json'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['integration/2702-qualified-scalar-current-20261203']
+    branches: ['formal/2748-stack-heap-placement-20261203']
 permissions:
   contents: read
 jobs:
@@ -39,15 +43,17 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 7a8f1a1edbce1ec106a8e9012fa547d9b958375a
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 2a7f2ca8cea23e926b18791fe56e0e6ae57842f9
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 3664e0e1cf81b31505a8518daeb80d52ea69c561
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 74f74ae79d54ba987ee312b2579f086b866bd790
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
           test "$(git hash-object src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java)" = c6429ad3fb79ebc8aad7636e2d3cd9195918162f
+          test "$(git hash-object src/test/resources/conformance/linked-scalar-terminal-branch-v1.json)" = 4cffe3cbf70d9b13b34a858e2d3752ea5bb160f9
           gcc --version
           clang --version
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarMirTest,LinkedScalarRuntimeInputTest,LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
-          grep -F 'Tests run: 34, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+          grep -F 'Tests run: 35, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+          grep -Fx 'LINKED_SCALAR_SHARED_CORPUS_PASS vectors=294 returns=252 traps=42 native_outcomes=588' "$RUNNER_TEMP/guest.log"
           grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=gcc accepted=[0-9]+ rejected=[0-9]+ total=5824$' "$RUNNER_TEMP/guest.log"
           grep -E '^LINKED_SCALAR_RUNTIME_INPUT_PASS toolchain=clang accepted=[0-9]+ rejected=[0-9]+ total=5824$' "$RUNNER_TEMP/guest.log"
       - name: Independent expanded work and depth oracle
@@ -83,6 +89,23 @@ jobs:
           test "$(git hash-object formal/ScalarMirBudgetCutoffReference.mjs)" = 346c20e7e5317df80c77b573f1a84f39d4d44232
           node formal/ScalarMirBudgetCutoffReference.mjs | tee "$RUNNER_TEMP/cutoff.log"
           grep -Fx '{"addition":531205,"branch":143577,"depth":4913,"mutants":{"strictCutoff":65861,"omitBranch":4942,"sumArms":12672,"minArms":43900,"omitCallDepth":528}}' "$RUNNER_TEMP/cutoff.log"
+      - name: Experimental block argument verifier
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/ScalarBlockMir.java)" = ebae81d31fc35d86206b3df8a98a766d279ebf6b
+          test "$(git hash-object tools/formal-standalone/ScalarBlockMirHarness.java)" = e94d6fd2e9f0226924d86a9a7978bf4752d722e9
+          mkdir -p "$RUNNER_TEMP/block-mir"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/block-mir" src/main/java/dev/oreslang/compiler/ScalarBlockMir.java tools/formal-standalone/ScalarBlockMirHarness.java
+          java -cp "$RUNNER_TEMP/block-mir" dev.oreslang.compiler.ScalarBlockMirHarness | tee "$RUNNER_TEMP/block.log"
+          grep -Fx 'SCALAR_BLOCK_MIR_PASS accepted=1280 rejected=3088 total=4368 negative=10 diamond=1' "$RUNNER_TEMP/block.log"
+      - name: Stack versus actor heap placement reference and actual allocator
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/ScalarStoragePlacementReference.mjs)" = 3e22b980b3d49fb4a0ad5662da4020e27183793d
+          node formal/ScalarStoragePlacementReference.mjs | tee "$RUNNER_TEMP/storage.log"
+          grep -Fx '{"cases":2048,"spills":320,"denied":416,"mutants":{"ignoreRight":96,"ignoreJoin":192,"spillDead":240,"loanAcross":160,"offsetEscape":256}}' "$RUNNER_TEMP/storage.log"
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=ActorSlabStoragePlacementTest,ActorSlabHeapTest,ActorNativeArenaCompressed32Test' test | tee "$RUNNER_TEMP/heap.log"
+          grep -F 'BUILD SUCCESS' "$RUNNER_TEMP/heap.log"
       - name: Verify unchanged source
         if: always()
         env:
