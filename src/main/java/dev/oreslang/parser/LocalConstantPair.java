@@ -42,7 +42,12 @@ final class LocalConstantPair {
         return tokens.get(Math.min(at + offset, tokens.size() - 1));
     }
     private boolean type(int offset, Token.Type t) { return peek(offset).type() == t; }
-    private boolean word(int offset, String word) { return peek(offset).lexeme().equals(word); }
+    private boolean word(int offset, String word) {
+        // The lexer emits OF for the factory keyword and IDENT for names/types.
+        // Never erase a quoted or otherwise mismatched token as nominal syntax.
+        Token.Type expected = word.equals("of") ? OF : IDENT;
+        return type(offset, expected) && peek(offset).lexeme().equals(word);
+    }
     private Token next() { return tokens.get(at++); }
     private boolean take(Token.Type t) {
         if (!type(0,t)) return false;
