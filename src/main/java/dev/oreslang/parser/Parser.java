@@ -3350,8 +3350,47 @@ public final class Parser {
     }
 
     private Ast.InterfaceDecl parseContract(Ast.Visibility visibility) {
+        if (check(IDENT) && checkNext(FOR)) return parseActorContract(visibility);
         Ast.InterfaceDecl iface = parseInterface(visibility, true);
         return new Ast.InterfaceDecl(iface.name(), iface.visibility(), iface.genericParameters(), iface.parents(), iface.members(), true);
+    }
+
+    // Actor-only requirements retain a separate lexical identity. They are
+    // never ordinary interface defaults or module-level actor requirements.
+    private Ast.InterfaceDecl parseActorContract(Ast.Visibility visibility) {
+        String name = consumeTypeDeclarationName("expected actor contract name");
+        rejectForgedCompilerProtocol(name);
+        consume(FOR, "expected 'for' in actor contract");
+        consume(ACTOR, "expected 'actor' as contract target");
+        consume(AS, "expected 'as' before actor contract signatures");
+        List<Ast.InterfaceMember> members = new ArrayList<>();
+        java.util.Set<String> slots = new java.util.HashSet<>();
+        while (!check(END) && !check(EOF)) {
+            if (!isContextualIdentifier("mtd"))
+                throw error(peek(), "actor contracts accept only mtd signatures");
+            advance();
+            String method = consumeCallableName("expected actor contract method name");
+            if (java.util.Set.of("init", "receive", "send", "end", "endWithCleanup",
+                    "tear_down", "handle_state", "on_panic", "on_throw", "on_throws",
+                    "on_raise", "on_recover", "on_start", "on_stop", "on_restart").contains(method))
+                throw error(previous(), "actor contract cannot expose runtime-owned hook: " + method);
+            consume(LPAREN, "expected '(' before actor contract parameters");
+            List<Ast.Param> params = parseParametersUntil(RPAREN);
+            consume(RPAREN, "expected ')' after actor contract parameters");
+            if (params.stream().anyMatch(Ast.Param::structural))
+                throw error(previous(), "structural actor contract parameters require ownership proof");
+            if (!match(COLON, FAT_ARROW))
+                throw error(peek(), "actor contract requires explicit return type");
+            Ast.TypeRef returns = parseTypeRef();
+            consume(SEMICOLON, "actor contract method must be a signature ending with ';'");
+            if (!slots.add(method + "/" + params.size()))
+                throw error(previous(), "duplicate actor contract method slot: " + method);
+            members.add(new Ast.InterfaceFunctionDecl(method, false, List.of(), params, returns));
+        }
+        consume(END, "expected 'end' after actor contract");
+        if (members.isEmpty()) throw error(previous(), "actor contract requires at least one method");
+        return new Ast.InterfaceDecl(name, visibility, List.of(), List.of(), members,
+                false, Ast.InterfaceKind.ACTOR_CONTRACT);
     }
 
     private Ast.InterfaceDecl parseDefinedInterface(Ast.Visibility visibility, Token.Type kind) {
@@ -3980,6 +4019,8 @@ public final class Parser {
                     case CONTRACT -> CONTRACT;
                     case TRAIT -> TRAIT;
                     case INTERFACE -> INTERFACE;
+                    case ACTOR_CONTRACT -> throw new IllegalArgumentException(
+                            "actor-only contracts cannot complete ordinary forward declarations: " + iface.name());
                 };
                 generics = iface.genericParameters();
                 visibility = iface.visibility();
@@ -4656,11 +4697,11 @@ public final class Parser {
             String name = consume(IDENT, "expected generic parameter name").lexeme();
             // All declaration families must reserve inference-only '_' consistently.
             // Functions already enforce this through parseGenericParameterSpecs.
-            if (name.equals("_") || name.startsWith("$")) {
-                throw error(previous(), "invalid generic parameter name '" + name + "'");
-            }
             if ("_".equals(name)) {
                 throw error(previous(), "'_' is a generic argument inference hole, not a declaration parameter name");
+            }
+            if (name.startsWith("$")) {
+                throw error(previous(), "invalid generic parameter name '" + name + "'");
             }
             if (!seen.add(name)) {
                 throw error(previous(), "duplicate generic parameter name '" + name + "'");

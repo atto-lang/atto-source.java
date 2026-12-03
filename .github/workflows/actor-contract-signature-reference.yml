@@ -1,0 +1,63 @@
+name: Actor contract signature reference and production differential
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorContractSignature*'
+      - 'src/main/java/dev/oreslang/types/ActorContractSignatureWitness.java'
+      - 'src/main/java/dev/oreslang/types/ActorReceiverBinder.java'
+      - 'src/main/java/dev/oreslang/compiler/PinnedNamespaceInventory.java'
+      - 'src/main/java/dev/oreslang/ast/Ast.java'
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/test/java/dev/oreslang/ActorContract*Test.java'
+      - 'src/test/java/dev/oreslang/PinnedNamespaceInventoryTest.java'
+      - '.github/workflows/actor-contract-signature-reference.yml'
+      - 'pom.xml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute proofs and production admission differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters formal/ActorContractSignatureWitness.smt2)" = 75e57bfc90372f2f7ce54af3b7a1ecd47ed68efe
+          test "$(git hash-object --no-filters formal/ActorContractSignatureReference.mjs)" = a8fa0dafa95e384007a0729734047a3c51d2575a
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          actual="$(timeout 30s z3 -smt2 formal/ActorContractSignatureWitness.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat sat)"
+          printf '%s\n' "$actual"
+          actual="$(timeout 30s node formal/ActorContractSignatureReference.mjs)"
+          test "$actual" = '{"checked":4096,"accepted":1,"bodyVariants":8192,"slotPairs":16,"duplicatePairs":4,"detected":{"samePackage":1,"sameNamespace":1,"sameActorIdentity":1,"sameActorUnit":1,"actorOnlyContract":1,"publicMethod":1,"validScalarSignature":1,"sameSignature":1,"uniqueSlot":1,"supportedContractShape":1,"localRoot":1,"visibilitySafe":1}}'
+          printf '%s\n' "$actual"
+          rm -rf target/surefire-reports
+          mvn -B -ntp '-P!native-thread-unix' '-Dtest=ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest' -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:11 ActorContractKindTest:9 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22; do
+            suite="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test -s "$report"
+            grep -Fq "tests=\"$count\"" "$report"
+            test "$(grep -c '<testcase ' "$report")" -eq "$count"
+            ! grep -Eq '(failures|errors|skipped)="[1-9]' "$report"
+          done
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'STATIC_ADMISSION_ONLY; executable_authority=false'
