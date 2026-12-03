@@ -28,7 +28,10 @@ jobs:
           test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java)" = 169cbf76c906377119b0398edc297dd23fb20f0c
           test "$(git hash-object tools/formal-standalone/Compressed32LayoutHarness.java)" = 189c4b5558400070cca40a0fb0557325ac6f5618
           test "$(git hash-object formal/Compressed32LayoutReference.mjs)" = a4bd841d1d3f1da943b4c02007ccca67140fb2fa
+          test -d "$JAVA_HOME_25_X64"
+          export JAVA_HOME="$JAVA_HOME_25_X64" PATH="$JAVA_HOME_25_X64/bin:$PATH"
           java -version
+          javac -version
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/codec" src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java tools/formal-standalone/Compressed32LayoutHarness.java
           java -cp "$RUNNER_TEMP/codec" dev.oreslang.runtime.Compressed32LayoutHarness | tee "$RUNNER_TEMP/codec.log"
           grep -Fx 'COMPRESSED32_LAYOUT_PASS checked=1800 accepted=183 rejected=1617 roundTrips=12' "$RUNNER_TEMP/codec.log"
