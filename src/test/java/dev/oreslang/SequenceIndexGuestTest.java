@@ -12,12 +12,12 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Guest execution and dynamic bounds, complementing host helper differential. */
 final class SequenceIndexGuestTest {
     private static String execute(String source) throws Exception {
-        OresCompiler.parseAndTypeCheckNumericProfile(source, true);
+        OresCompiler.parseAndTypeCheck(source);
         var output = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false).out(output).build()) {
             context.eval(Source.newBuilder(OresLanguage.ID, source,
-                    "sequence-index-guest.atto").mimeType(OresLanguage.MIME_TYPE).build());
+                    "sequence-index-guest.ores").mimeType(OresLanguage.MIME_TYPE).build());
         }
         return output.toString(StandardCharsets.UTF_8).replace("\r\n", "\n");
     }
@@ -27,12 +27,15 @@ final class SequenceIndexGuestTest {
         String source = """
                 fnc selector(): int { return 1; }
                 pub fnc main(): void {
-                    val Array<int> slots = [11, 22, 33];
+                    let mut slots: FixedArray[int, int, int] = [11, 22, 33];
                     val int index = selector();
                     slots[index] = 42;
-                    stdio.println(slots[0]);
-                    stdio.println(slots[index]);
-                    stdio.println(slots[2]);
+                    val int first = slots[0];
+                    val int changed = slots[index];
+                    val int last = slots[2];
+                    stdio.println(first);
+                    stdio.println(changed);
+                    stdio.println(last);
                     return;
                 }
                 """;
@@ -53,21 +56,38 @@ final class SequenceIndexGuestTest {
     }
 
     private static void reject(String index, boolean write, String diagnostic) {
-        String operation = write ? "slots[index] = 42;" : "stdio.println(slots[index]);";
+        String operation = write ? "slots[index] = 42;" : "val int readback = slots[index]; stdio.println(readback);";
         String source = """
                 fnc selector(): int { return %s; }
                 pub fnc main(): void {
-                    val Array<int> slots = [11, 22];
+                    let mut slots: FixedArray[int, int] = [11, 22];
                     val int index = selector();
                     %s
                     return;
                 }
                 """.formatted(index, operation);
-        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckNumericProfile(source, true),
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source),
                 "dynamic index must reach the runtime boundary");
         var failure = assertThrows(PolyglotException.class, () -> execute(source));
         assertTrue(failure.getMessage() != null && failure.getMessage().contains(diagnostic),
                 () -> "unexpected failure for " + index + " write=" + write + ": " + failure.getMessage());
+    }
+
+    @Test
+    void directFixedArrayProjectionFormattingRemainsFailClosed() {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheck("""
+                fnc selector(): int { return 1; }
+                pub fnc main(): void {
+                    let mut slots: FixedArray[int, int] = [11, 22];
+                    val int index = selector();
+                    stdio.println(slots[index]);
+                    return;
+                }
+                """));
+        assertTrue(failure.getMessage().contains(
+                "projected borrow index requires a statically typed Array/List"),
+                failure::getMessage);
     }
 
     @Test
@@ -86,20 +106,5 @@ final class SequenceIndexGuestTest {
             reject("-4294967296", write, "array/list index outside supported signed 32-bit range");
         }
         System.out.println("SEQUENCE_INDEX_GUEST_BOUNDARIES_PASS");
-    }
-
-    @Test
-    void fixedArrayProjectedBorrowRemainsExplicitlyUnsupported() {
-        String source = """
-                pub fnc main(): void {
-                    let mut slots: FixedArray[int, int] = [11, 22];
-                    stdio.println(slots[0]);
-                    return;
-                }
-                """;
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheckNumericProfile(source, true));
-        assertTrue(failure.getMessage().contains("projected borrow index requires a statically typed Array/List"),
-                failure::getMessage);
     }
 }

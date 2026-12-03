@@ -1,0 +1,63 @@
+name: Sequence index guest and formal store qualification
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/SequenceIndex*Test.java'
+      - 'src/test/java/dev/oreslang/FixedCollectionWriteSafetyTest.java'
+      - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/main/java/dev/oreslang/types/OwnershipChecker.java'
+      - 'src/main/java/dev/oreslang/compiler/OresCompiler.java'
+      - 'formal/SequenceIndexFrameReference.smt2'
+      - '.github/workflows/sequence-index-array-guest.yml'
+      - 'pom.xml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Install formal solver and XML receipt reader
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3 libxml2-utils
+      - name: Execute guest, host and abstract store checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 --version
+          actual="$(timeout 60s z3 -smt2 formal/SequenceIndexFrameReference.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          printf '%s\n' "$actual"
+          mvn -B -ntp -P!native-thread-unix -Dtest=SequenceIndexArrayGuestTest,SequenceIndexGuestTest,SequenceIndexRefinementTest,FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
+          for entry in SequenceIndexArrayGuestTest:4 SequenceIndexGuestTest:5 SequenceIndexRefinementTest:3 FixedCollectionWriteSafetyTest:2; do
+            suite="${entry%:*}"
+            count="${entry#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test "$(xmllint --nonet --xpath 'string(/testsuite/@name)' "$report")" = "dev.oreslang.$suite"
+            test "$(xmllint --nonet --xpath 'string(/testsuite/@tests)' "$report")" = "$count"
+            test "$(xmllint --nonet --xpath 'count(/testsuite/testcase)' "$report")" = "$count"
+            test "$(xmllint --nonet --xpath 'count(/testsuite/testcase/failure | /testsuite/testcase/error | /testsuite/testcase/skipped)' "$report")" = 0
+            for attr in errors failures skipped; do
+              test "$(xmllint --nonet --xpath "string(/testsuite/@$attr)" "$report")" = 0
+            done
+          done
+          echo 'SEQUENCE_INDEX_GUEST_AND_HOST_PASS tests=14'
+          echo 'SEQUENCE_INDEX_STORE_REFERENCE_PASS unsat=7 sat=4 implementation_refinement=false'
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
