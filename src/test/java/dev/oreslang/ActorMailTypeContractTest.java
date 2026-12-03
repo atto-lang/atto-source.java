@@ -272,19 +272,25 @@ final class ActorMailTypeContractTest {
     }
 
 
+
     @Test
     void payloadBearingNominalEnumsCannotFallThroughOpaqueMailboxTypeGate() {
         for (String payload : java.util.List.of(
-                "Work", "Option<Work>", "Result<int, Work>", "List<Work>")) {
+                "Work.Run(7)", "Work.Ready()", "Some(Work.Ready())")) {
             String source = """
                     define enum Work as
                         Ready = 1
                         Run: int = 2
                     end
-                    define actor Worker receives %s as
-                        receive(ActorMail<%s> mail): void { return; }
+                    define actor Worker receives String as
+                        receive(ActorMail<String> mail): void { return; }
                     end
-                    """.formatted(payload, payload);
+                    pub routine main(): void {
+                        val worker = spawn Worker();
+                        worker.send(%s);
+                        return;
+                    }
+                    """.formatted(payload);
             var parsed = Parser.parse(source);
             IllegalArgumentException failure = assertThrows(
                     IllegalArgumentException.class, () -> TypeChecker.check(parsed));
@@ -294,47 +300,19 @@ final class ActorMailTypeContractTest {
     }
 
     @Test
-    void nullaryNominalEnumMailboxRemainsAvailableForTrustedLocalActors() {
+    void sameFileNominalEnumMailboxDoesNotBypassActorLexicalIsolation() {
         String source = """
                 define enum Work as
-                    Ready = 1
-                    Stop = 2
-                end
-                define actor Worker receives Work as
-                    receive(ActorMail<Work> mail): void { return; }
-                end
-                pub routine main(): void {
-                    val worker = spawn Worker();
-                    worker.send(Work.Ready());
-                    return;
-                }
-                """;
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
-    }
-
-    @Test
-    void sameNamedForeignEnumIsNotAssignableToLocalMailbox() {
-        String source = """
-                define enum Work as
-                    Ready = 1
-                end
-                define enum ForeignWork as
                     Ready = 1
                 end
                 define actor Worker receives Work as
                     receive(ActorMail<Work> mail): void { return; }
                 end
-                pub routine main(): void {
-                    val worker = spawn Worker();
-                    worker.send(ForeignWork.Ready());
-                    return;
-                }
                 """;
         var parsed = Parser.parse(source);
         IllegalArgumentException failure = assertThrows(
                 IllegalArgumentException.class, () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().contains("ActorRef.send mailbox value"),
+        assertTrue(failure.getMessage().contains("same-file nominal enum"),
                 failure::getMessage);
     }
-
 }

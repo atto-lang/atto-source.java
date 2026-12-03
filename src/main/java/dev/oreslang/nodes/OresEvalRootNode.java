@@ -23,6 +23,7 @@ import dev.oreslang.runtime.NativeHttp;
 import dev.oreslang.runtime.HttpResponseDraft;
 import dev.oreslang.runtime.OutboundHttpRequest;
 import dev.oreslang.runtime.OresMutex;
+import dev.oreslang.runtime.NominalEnumValue;
 import dev.oreslang.runtime.AtomicI64Cell;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
@@ -15921,29 +15922,6 @@ public final class OresEvalRootNode extends RootNode {
             return false;
         }
     }
-    private record NominalEnumValue(
-            String ownerUnitId,
-            String enumName,
-            String variant,
-            int tag,
-            Object payload) implements OresMutex.SharedState {
-        private NominalEnumValue {
-            Objects.requireNonNull(ownerUnitId, "ownerUnitId");
-            Objects.requireNonNull(enumName, "enumName");
-            Objects.requireNonNull(variant, "variant");
-            if (tag < 1) {
-                throw new IllegalArgumentException("invalid nominal enum tag");
-            }
-        }
-        @Override public Iterable<?> sharedStateChildren() {
-            return payload == null ? List.of() : List.of(payload);
-        }
-        @Override public String toString() {
-            String name = enumName + "." + variant;
-            return payload == null ? name : name + "(" + payload + ")";
-        }
-    }
-
     private record OptionValue(boolean present, Object value) implements OresMutex.SharedState {
         @Override public Iterable<?> sharedStateChildren(){return present ? List.of(value) : List.of();}
         @Override public String toString(){return CycleSafeDisplay.render(this);}
