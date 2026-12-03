@@ -1,0 +1,77 @@
+name: Strict scalar guest native operator matrix
+on:
+  pull_request:
+    paths:
+      - 'tools/ci/AttoStrictScalarMatrix*.java'
+      - 'src/main/java/**'
+      - 'pom.xml'
+      - '.github/workflows/strict-scalar-native-matrix.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/ci/AttoStrictScalarMatrix*.java'
+      - 'src/main/java/**'
+      - 'pom.xml'
+      - '.github/workflows/strict-scalar-native-matrix.yml'
+permissions:
+  contents: read
+jobs:
+  scalar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Capture exact source tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo "SOURCE_TREE=$(git rev-parse HEAD^{tree})" >> "$GITHUB_ENV"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Build and execute isolated scalar guest machine code
+        run: |
+          set -euo pipefail
+          native-image --version | tee "$RUNNER_TEMP/native-version.txt"
+          grep -F 'Oracle GraalVM 25.3.4.1' "$RUNNER_TEMP/native-version.txt"
+          test "$(git hash-object tools/ci/AttoStrictScalarMatrixBuild.java)" = ec843d1e1c5c51e507bfbef6b7ca0e1fa38d41b9
+          test "$(git hash-object tools/ci/AttoStrictScalarMatrixEntry.java)" = 9042e84933106cedc515d6efa4970c9e51f018ad
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mvn -B -ntp -Dmaven.test.skip=true package
+          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=target/scalar-matrix-deps.cp
+          test -s target/scalar-matrix-deps.cp
+          host_cp="target/classes:$(cat target/scalar-matrix-deps.cp)"
+          mkdir "$tmp/driver"
+          javac --release 21 -cp "$host_cp" -d "$tmp/driver" tools/ci/AttoStrictScalarMatrixBuild.java
+          java -cp "$tmp/driver:$host_cp" AttoStrictScalarMatrixBuild "$tmp/generated" | tee "$tmp/build.log"
+          grep -Fx 'STRICT_SCALAR_MATRIX_BUILD_PASS methods=3 depth=2 deterministic=true negative=1' "$tmp/build.log"
+          guest="$tmp/generated/runtime"
+          javac --release 21 -cp "$guest" -d "$guest" tools/ci/AttoStrictScalarMatrixEntry.java
+          test "$(find "$guest" -type f -name '*.class' | wc -l)" -eq 2
+          java -cp "$guest" AttoStrictScalarMatrixEntry 0 | grep -Fx 'STRICT_SCALAR_MATRIX_NATIVE_PASS arithmetic=131072 comparison=131234 rotation=0'
+          native-image --no-fallback --initialize-at-build-time=RtPrimitiveModule,AttoStrictScalarMatrixEntry -cp "$guest" AttoStrictScalarMatrixEntry -o "$tmp/atto-matrix-native"
+          test -x "$tmp/atto-matrix-native"
+          file "$tmp/atto-matrix-native" | grep -F 'ELF 64-bit'
+          sha256sum "$tmp/atto-matrix-native"
+          for rotation in 0 127 255; do
+            "$tmp/atto-matrix-native" "$rotation" | grep -Fx "STRICT_SCALAR_MATRIX_NATIVE_PASS arithmetic=131072 comparison=131234 rotation=$rotation"
+          done
+          echo 'STRICT_SCALAR_MATRIX_AOT_PASS executions=3 arithmetic=393216 comparison=393702 scope=closed_scalar_guest'
+      - name: Verify unchanged exact source
+        if: always()
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
