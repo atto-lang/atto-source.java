@@ -24,6 +24,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 missing from runner}"
+          export PATH="$JAVA_HOME/bin:$PATH"
           java -version
           javac -version
           tmp="$(mktemp -d)"
