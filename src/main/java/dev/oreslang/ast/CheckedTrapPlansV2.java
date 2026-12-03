@@ -9,7 +9,7 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** Checked expression-only trap shape, indexed by exact AST identity.
+/** Checked expression and callable trap shape, indexed by exact AST identity.
  * No runtime type guessing, no per-expression global lookup on the guest path.
  * Full ownership and executable admission remain separate prerequisites.
  */
@@ -19,7 +19,7 @@ public final class CheckedTrapPlansV2 {
     public enum Shape { WRAP_VALUE, PRESERVE_RESULT, NORMALIZE_OPTION }
 
     private static final ReferenceQueue<Ast.Program> CLEARED = new ReferenceQueue<>();
-    private static final Map<Key, Map<Ast.TrapExpr, Shape>> PROGRAMS = new HashMap<>();
+    private static final Map<Key, Map<Object, Shape>> PROGRAMS = new HashMap<>();
 
     private static final class Key extends WeakReference<Ast.Program> {
         private final int hash;
@@ -41,12 +41,17 @@ public final class CheckedTrapPlansV2 {
         while ((ref = CLEARED.poll()) != null) PROGRAMS.remove(ref);
     }
 
-    public static synchronized void publish(Ast.Program program, Map<Ast.TrapExpr, Shape> plans) {
-        IdentityHashMap<Ast.TrapExpr, Shape> copy = new IdentityHashMap<>();
-        plans.forEach((expr, shape) -> copy.put(Objects.requireNonNull(expr), Objects.requireNonNull(shape)));
+    public static synchronized void publish(Ast.Program program, Map<Object, Shape> plans) {
+        IdentityHashMap<Object, Shape> copy = new IdentityHashMap<>();
+        plans.forEach((node, shape) -> {
+            if (!(node instanceof Ast.TrapExpr)
+                    && !(node instanceof Ast.FunctionDecl fn && fn.trapped()))
+                throw new IllegalArgumentException("invalid checked trap plan owner");
+            copy.put(node, Objects.requireNonNull(shape));
+        });
         expunge();
         Key key = new Key(program, CLEARED);
-        Map<Ast.TrapExpr, Shape> previous = PROGRAMS.get(key);
+        Map<Object, Shape> previous = PROGRAMS.get(key);
         if (previous != null) {
             if (previous.size() != copy.size()) throw new IllegalStateException("conflicting trap plan snapshot");
             for (var entry : copy.entrySet()) {
@@ -58,7 +63,7 @@ public final class CheckedTrapPlansV2 {
         PROGRAMS.put(key, Collections.unmodifiableMap(copy));
     }
 
-    public static synchronized Map<Ast.TrapExpr, Shape> forProgram(Ast.Program program) {
+    public static synchronized Map<Object, Shape> forProgram(Ast.Program program) {
         expunge();
         return PROGRAMS.getOrDefault(new Key(program, null), Map.of());
     }
