@@ -16,6 +16,7 @@ on:
       - 'src/test/java/dev/oreslang/ZordeSchemaGeneratorTest.java'
       - 'src/test/java/dev/oreslang/ZordeStdlibSourceTest.java'
       - 'stdlib/zorde.ores'
+      - 'tests/standalone/ZordeFrontendStandalone.java'
       - '.github/workflows/refinement-exact-head.yml'
   push:
     branches:
@@ -49,6 +50,20 @@ jobs:
           java-version: '25'
           distribution: 'graalvm'
           cache: maven
+      - name: Compile and execute dependency-free production Zorde frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d)"
+          trap 'rm -rf -- "$out"' EXIT
+          src=src/main/java/dev/oreslang
+          javac --release 21 -encoding UTF-8 -d "$out" \
+            "$src/ast/Ast.java" "$src/parser/Token.java" "$src/parser/Lexer.java" \
+            "$src/parser/Parser.java" "$src/parser/RefinementSyntax.java" \
+            "$src/runtime/OresSymbol.java" "$src/types/RefinementRules.java" \
+            "$src/types/StaticZordeSchema.java" "$src/types/ZordeStringProjection.java" \
+            "$src/compiler/ZordeSchemaGenerator.java" tests/standalone/ZordeFrontendStandalone.java
+          java -cp "$out" dev.oreslang.ZordeFrontendStandalone
       - name: Execute refinement parser, schema, and stdlib regressions
         run: mvn -B -ntp -Dtest=RefinementRulesTest,RefinementSyntaxGateTest,ZordeSchemaGeneratorTest,ZordeStdlibSourceTest test
       - name: Recheck source tree after tests
