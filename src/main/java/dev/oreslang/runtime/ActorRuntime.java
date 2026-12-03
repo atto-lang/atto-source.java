@@ -11973,7 +11973,11 @@ public final class ActorRuntime implements AutoCloseable {
                                 policy.maxHeapBytes()
                                         - sharedMailboxBytes.get()
                                         - current);
-                if (bytes > actorAvailable) {
+                boolean fits = isPrivateKind(kind)
+                        ? bytes <= actorAvailable
+                        : ActorBudgetMath.canReserve(sharedMailboxBytes.get(), current,
+                                bytes, policy.maxHeapBytes());
+                if (!fits) {
                     throw new IllegalStateException(
                             "actor output memory limit exceeded for "
                                     + ref.id()
@@ -12015,9 +12019,11 @@ public final class ActorRuntime implements AutoCloseable {
                 } catch (ArithmeticException overflow) {
                     throw new IllegalStateException("shared actor mailbox memory accounting overflow");
                 }
-                if (next > policy.maxHeapBytes()) {
+                if (!ActorBudgetMath.canReserve(current, outputBytes.get(), bytes,
+                        policy.maxHeapBytes())) {
                     throw new IllegalStateException("shared actor mailbox memory limit exceeded for " + ref.id()
-                            + ": requested=" + bytes + " used=" + current + " limit=" + policy.maxHeapBytes());
+                            + ": requested=" + bytes + " used=" + current
+                            + " outputUsed=" + outputBytes.get() + " limit=" + policy.maxHeapBytes());
                 }
                 reserveSharedRuntimeBytes(bytes, "shared actor mailbox");
                 sharedMailboxBytes.set(next);

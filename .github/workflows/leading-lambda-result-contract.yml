@@ -1,0 +1,22 @@
+name: Leading lambda result contract
+on:
+  pull_request:
+    paths:
+      - 'formal/LeadingLambdaResultContract.mjs'
+      - 'src/test/java/dev/oreslang/LeadingLambdaResultContractTest.java'
+      - 'src/main/java/dev/oreslang/**'
+      - 'pom.xml'
+      - '.github/workflows/leading-lambda-result-contract.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify finite independent result-clause model
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+          node formal/LeadingLambdaResultContract.mjs
