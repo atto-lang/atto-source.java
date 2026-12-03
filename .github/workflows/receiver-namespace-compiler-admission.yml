@@ -1,0 +1,59 @@
+name: Receiver namespace compiler admission
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/NamespaceReceiverOwnershipTest.java'
+      - 'src/test/java/dev/oreslang/ActorReceiverBinderTest.java'
+      - 'tests/namespace-receiver-smoke/**'
+      - 'pom.xml'
+      - '.github/workflows/receiver-namespace-compiler-admission.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Execute isolated production diagnostic
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          javac --release 21 -Xlint:all -Werror -d "$scratch" src/main/java/dev/oreslang/types/ReceiverNamespaceGate.java tests/namespace-receiver-smoke/ReceiverNamespaceGateSmoke.java
+          test "$(java -cp "$scratch" dev.oreslang.types.ReceiverNamespaceGateSmoke)" = RECEIVER_NAMESPACE_DIAGNOSTIC_CHECKS=385
+      - name: Execute real parser and binder tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=NamespaceReceiverOwnershipTest,ActorReceiverBinderTest -DfailIfNoTests=true test
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          required = {"foreignActorRejected", "localActorWinsOverForeignHomonym", "foreignClassRejected", "localClassCannotAcquireForeignActorAuthority", "absentReceiverRetainsUnknownDiagnostic", "distinctPackageIdentitiesRemainDistinct", "foreignDiagnosticIsOrderIndependent"}
+          for suite in ("NamespaceReceiverOwnershipTest", "ActorReceiverBinderTest"):
+              root = ET.parse(pathlib.Path("target/surefire-reports") / ("TEST-dev.oreslang." + suite + ".xml")).getroot()
+              cases = root.findall("testcase")
+              assert cases and int(root.attrib["tests"]) == len(cases), suite
+              assert all(int(root.attrib[k]) == 0 for k in ("errors", "failures", "skipped")), suite
+              assert all(not list(c) or not any(x.tag in ("failure", "error", "skipped") for x in c) for c in cases), suite
+              if suite == "NamespaceReceiverOwnershipTest":
+                  assert required <= {c.attrib["name"] for c in cases}, suite
+              print(suite, len(cases), "PASS")
+          PY
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
