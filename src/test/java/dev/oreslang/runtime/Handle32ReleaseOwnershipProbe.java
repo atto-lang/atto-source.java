@@ -49,8 +49,8 @@ public final class Handle32ReleaseOwnershipProbe {
             }
         }
         System.out.println("HANDLE_RELEASE_OWNERSHIP_SCENARIOS=" + scenarios);
-        for (int v : new int[] {1, 2}) {
-            String name = "contracts/actor-slab-heap/v1/actor_slab_heap_golden_v" + v + ".txt";
+        for (int v : new int[] {1, 3}) {
+            String name = "contracts/actor-slab-heap/v" + v + "/actor_slab_heap_golden_v" + v + ".txt";
             String[] expected = Files.readString(Path.of(name)).trim().split("\\s+");
             List<Integer> actual = v == 1 ? ActorSlabHeap.goldenScriptV1() : ActorSlabHeap.goldenScriptV2();
             require(expected.length == actual.size(), "golden v" + v + " length");
