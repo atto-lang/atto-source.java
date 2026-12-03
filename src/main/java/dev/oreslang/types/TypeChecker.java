@@ -123,6 +123,9 @@ public final class TypeChecker {
     private final Set<String> importedValues = new HashSet<>();
     /** Imported module aliases whose concrete public functions are typed. */
     private final Set<String> partiallyLinkedModules = new HashSet<>();
+    // Linker-proven public direct-only names are denial metadata, never callable slots.
+    private final Map<String, String> linkedDirectOnlyValueDiagnostics = new HashMap<>();
+    private final Set<String> linkedActorEntryNames = new HashSet<>();
     /** Explicit local import fnc aliases only, never wildcard imports. */
     private final Map<String, Ast.ImportDecl> importedFunctions = new HashMap<>();
     // import fnc bindings whose checked signature is linked; imports::f(...)
@@ -177,6 +180,10 @@ public final class TypeChecker {
     // Only a fully checked value match may publish this narrow width witness.
     // The lexical environment identity prevents reuse in another checking scope.
     private final IdentityHashMap<Ast.MatchExpr, Env> checkedIntMatchScopes =
+            new IdentityHashMap<>();
+    // Exact return-width evidence only after the actual linked call is checked.
+    // Bind to the original call identity and lexical environment.
+    private final IdentityHashMap<Ast.CallExpr, Env> checkedLinkedIntCallScopes =
             new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
@@ -242,6 +249,12 @@ public final class TypeChecker {
         ActorReceiverBinder.bind(program);
         for (Ast.ModuleDecl module : program.modules()) {
             for (Ast.Decl declaration : module.declarations()) {
+                if (declaration instanceof Ast.InterfaceDecl contract
+                        && contract.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT) {
+                    throw new IllegalArgumentException(
+                            "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: '" + contract.name()
+                                    + "' requires an actor-only checked contract witness");
+                }
                 if (declaration instanceof Ast.SingletonDecl) {
                     throw new IllegalArgumentException(
                             "ORES-SINGLETON-UNSUPPORTED: semantic check-only AST is not runtime-lowered");
@@ -740,6 +753,10 @@ public final class TypeChecker {
             rejectUnloweredCheckedClassEffects(linked);
         }
         for (Ast.InterfaceDecl linked : linkedContracts.values()) {
+            if (linked.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT)
+                throw new IllegalArgumentException(
+                        "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: linked actor-only contract '"
+                                + linked.name() + "' is not ordinary interface authority");
             if (CoreTypeRegistry.protectedIdentity(linked.name())) {
                 throw new IllegalArgumentException("E_PRELUDE_SPOOF: linked contract/trait cannot "
                         + "replace compiler-owned core identity " + linked.name());
@@ -805,6 +822,25 @@ public final class TypeChecker {
                 for (Ast.Decl declaration : module.declarations()) {
                     if (declaration instanceof Ast.FunctionDecl fn
                             && fn.visibility() == Ast.Visibility.PUBLIC
+                            && publicArity.get(fn.name()) == 1) {
+                        // Rejection-only metadata: never register a callable slot
+                        // for a routine or scheduler-dispatched actor entry point.
+                        String qualified = alias + "." + fn.name();
+                        if (fn.actorKind() != Ast.ActorKind.NONE) {
+                            checker.linkedActorEntryNames.add(qualified);
+                            checker.linkedDirectOnlyValueDiagnostics.put(qualified,
+                                    "actor callable '" + qualified
+                                            + "' is scheduler-dispatched and cannot be extracted as a function value");
+                        } else if (fn.kind() == Ast.CallableKind.ROUTINE) {
+                            checker.linkedDirectOnlyValueDiagnostics.put(qualified,
+                                    "routine '" + qualified
+                                            + "' is direct-call-only and cannot be used as a first-class callable value");
+                        }
+                    }
+                }
+                for (Ast.Decl declaration : module.declarations()) {
+                    if (declaration instanceof Ast.FunctionDecl fn
+                            && fn.visibility() == Ast.Visibility.PUBLIC
                             && publicArity.get(fn.name()) == 1
                             && linkableSignature(fn, linkedNominals)) {
                         checker.putFunctionSlot(alias + "." + fn.name(), fn);
@@ -853,6 +889,7 @@ public final class TypeChecker {
                                 case CONTRACT -> use.kind() == Ast.ImportKind.CONTRACT;
                                 case TRAIT -> use.kind() == Ast.ImportKind.TRAIT;
                                 case INTERFACE -> use.kind() == Ast.ImportKind.INTERFACE;
+                                case ACTOR_CONTRACT -> false;
                             }
                             && use.names().contains(declaration.name())
                             && ImportRules.localName(use, declaration.name()).equals(localName));
@@ -5236,6 +5273,21 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "module init is a lifecycle hook and cannot be called directly; startup invokes it exactly once");
             }
+            // Distinguish a prohibited synchronous actor invocation from
+            // extraction of a scheduler-dispatched callable value.
+            if (currentActorKind != Ast.ActorKind.NONE
+                    && call.origin() == Ast.CallOrigin.DIRECT
+                    && call.callee() instanceof Ast.MemberExpr importedActor
+                    && importedActor.receiver() instanceof Ast.NameExpr importedNamespace
+                    && env.lookup(importedNamespace.name()) == null) {
+                String qualified = importedNamespace.name() + "." + importedActor.member();
+                if (linkedActorEntryNames.contains(qualified)) {
+                    throw new IllegalArgumentException(
+                            "actor callable '" + qualified
+                                    + "' cannot be synchronously invoked from another actor turn; "
+                                    + "use mailbox-oriented actor composition");
+                }
+            }
             // Until compiler-owned sealed-state MIR exists on main, a bare
             // actor handle_state cannot bind an imported/root function. The
             // explicit imports::handle_state target remains a different symbol.
@@ -5348,14 +5400,36 @@ public final class TypeChecker {
                     && linkedImportCallables.contains(importedName.name())) {
                 int arity = fixedCallArity(call.arguments(), env, generics, self,
                         "imported function " + importedName.name());
-                if (findQualifiedFunction(Parser.IMPORTS_NAMESPACE + "." + importedName.name(), arity) == null) {
+                Ast.FunctionDecl target = findQualifiedFunction(
+                        Parser.IMPORTS_NAMESPACE + "." + importedName.name(), arity);
+                if (target == null) {
                     throw new IllegalArgumentException("imported function '" + importedName.name()
                             + "' has no matching arity");
                 }
-                return typeOf(call.rewrite(
+                checkedLinkedIntCallScopes.remove(call);
+                Type result = typeOf(call.rewrite(
                                 new Ast.MemberExpr(new Ast.NameExpr(Parser.IMPORTS_NAMESPACE), importedName.name()),
                                 call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
                         env, generics, self);
+                // Deliberately limited to the closed synchronous int ABI.
+                // Never manufacture width from an erased result or opaque import.
+                if (strictAttoEquality && checkedI64Arithmetic && result == Primitive.INT
+                        && !call.typeArgumentsPresent() && target.genericParameters().isEmpty()
+                        && target.genericSpecs().isEmpty() && target.effects().isEmpty()
+                        && target.kind() == Ast.CallableKind.FNC
+                        && target.actorKind() == Ast.ActorKind.NONE
+                        && !target.async() && !target.suspends() && !target.generator()
+                        && !target.trapped() && !target.structural() && !target.nonLexical()
+                        && Ast.TypeRef.simple("int").equals(target.returnType())
+                        && target.parameters().size() == call.arguments().size()
+                        && target.parameters().stream().allMatch(p ->
+                                Ast.TypeRef.simple("int").equals(p.type())
+                                        && !p.structural() && !p.mutable() && !p.consuming())
+                        && call.arguments().stream().noneMatch(Ast.SpreadExpr.class::isInstance)) {
+                    checkStrictNumericCallArguments(target, call.arguments(), env);
+                    checkedLinkedIntCallScopes.put(call, env);
+                }
+                return result;
             }
             // Primitive display is explicit, deterministic, and not a host
             // Object.toString() escape hatch. Declared user functions win at
@@ -6783,6 +6857,12 @@ public final class TypeChecker {
                     // A nullary case value has its enum type, so `let l = E.A; l = E.B;` is valid.
                     return new Named(enumCase.owner(), List.of());
                 }
+            }
+            if (member.receiver() instanceof Ast.NameExpr importedNamespace
+                    && env.lookup(importedNamespace.name()) == null) {
+                String diagnostic = linkedDirectOnlyValueDiagnostics.get(
+                        importedNamespace.name() + "." + member.member());
+                if (diagnostic != null) throw new IllegalArgumentException(diagnostic);
             }
             if (member.receiver() instanceof Ast.NameExpr namespace
                     && (namespace.name().equals(Parser.PKG_ROOT_NAMESPACE)
@@ -13295,6 +13375,8 @@ public final class TypeChecker {
             String right = strictNumericSource(arithmetic.right(), env);
             return left != null && left.equals(right) ? left : null;
         }
+        if (expr instanceof Ast.CallExpr linked && checkedLinkedIntCallScopes.get(linked) == env)
+            return "int";
         if (expr instanceof Ast.CallExpr memberCall && checkedFreshMethodWidths.containsKey(memberCall)) {
             return checkedFreshMethodWidths.get(memberCall);
         }
@@ -14163,8 +14245,8 @@ public final class TypeChecker {
         declared.addAll(effects.raisesTypes());
         declared.addAll(effects.panicsTypes());
         for (Ast.TypeRef effect : declared) {
-            boolean known = effect.arguments().isEmpty()
-                    && (effect.name().equals("Error") || isErrorType(new Named(effect.name(), List.of())));
+            boolean known = effect.arguments().isEmpty() && !effect.inferArguments()
+                    && isErrorType(new Named(effect.name(), List.of()));
             if (!known) {
                 throw new IllegalArgumentException("checked exceptional effect '" + effect.name()
                         + "' on " + owner + " must name Error or a declared Error subclass");
@@ -16551,18 +16633,31 @@ public final class TypeChecker {
         return op.equals("throw") || op.equals("raise") || op.equals("panic");
     }
 
-    /** The built-in or prelude Error, or a class that extends it. */
+    /**
+     * Exceptional payloads in the local-source compatibility lane must reach
+     * the exact compiler-injected Error declaration, not a user class with the
+     * same spelling. Ordinary user Error classes remain legal as values.
+     * The internal $Prelude marker is compiler-owned in parsed source; this
+     * check is not authentication for an arbitrary host-constructed AST.
+     * Imported/qualified/generic ancestry requires separate linker evidence.
+     */
     private boolean isErrorType(Type type) {
         if (!(type instanceof Named named) || !named.arguments().isEmpty()) return false;
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        String name = named.name();
-        while (name != null && seen.add(name)) {
-            if (name.equals("Error")) return true;
-            Ast.ClassDecl klass = findClass(name);
-            if (klass == null) return false;
-            name = klass.parents().isEmpty() ? null : klass.parents().getFirst().name();
+        Ast.ClassDecl root = classes.get("__root__.Error");
+        if (root == null || !isPreludeClass(root)
+                || !"__root__".equals(classOwners.get(root))) return false;
+        try {
+            NominalErrorProof.requireNominalError(Ast.TypeRef.simple(named.name()), root, ref -> {
+                Ast.ClassDecl resolved = findClass(ref.name());
+                // A local-only proof cannot borrow identity from an import or
+                // resolve a parent in a different lexical module.
+                return resolved != null && "__root__".equals(classOwners.get(resolved))
+                        && !linkedClassNames.containsKey(resolved) ? resolved : null;
+            });
+            return true;
+        } catch (IllegalArgumentException invalidOrUnresolved) {
+            return false;
         }
-        return false;
     }
 
     private boolean definitelyReturns(List<Ast.Stmt> body) {
