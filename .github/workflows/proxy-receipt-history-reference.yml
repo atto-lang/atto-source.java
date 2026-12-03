@@ -45,11 +45,11 @@ jobs:
           printf '%s\n' "$actual"
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object formal/IndependentCompletionProduct.mjs)" = 22f8a6227478f288acc85562438449ba9689a9a5
+          test "$(git hash-object formal/IndependentCompletionProduct.mjs)" = fcf6a1a263fc2a63563d2b21c9e3d8ac66f44373
           actual="$(timeout 30s node formal/IndependentCompletionProduct.mjs)"
-          test "$actual" = '{"states":216,"transitions":3240,"commutingPairs":32400,"terminalNoops":1620,"completed":432,"projectionChecks":3240}'
+          test "$actual" = '{"states":216,"transitions":3240,"commutingPairs":32400,"terminalNoops":1620,"completed":432,"projectionChecks":3240,"localHistories":23436,"localEdges":23430,"localSettlements":899,"localTerminalSteps":19090,"sameSlotOrderSensitivePairs":14,"mutantsKilled":150}'
           printf '%s\n' "$actual"
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test -z "$(git status --porcelain --untracked-files=all)"
           git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
