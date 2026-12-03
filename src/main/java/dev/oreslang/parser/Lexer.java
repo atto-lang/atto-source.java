@@ -1,5 +1,6 @@
 package dev.oreslang.parser;
 
+import dev.oreslang.ast.Ast;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -44,8 +45,32 @@ public final class Lexer {
     private int line = 1;
     private int column = 1;
     private int startColumn = 1;
+    private int codePointColumn = 1;
+    private int startCodePointColumn = 1;
+    private int startLine = 1;
+    private final boolean captureSourceSpans;
+    private final List<Ast.SourceTextSpan> spans = new ArrayList<>();
 
-    public Lexer(String source) { this.source = source == null ? "" : source; }
+    public Lexer(String source) { this(source, false); }
+
+    Lexer(String source, boolean captureSourceSpans) {
+        this.source = source == null ? "" : source;
+        this.captureSourceSpans = captureSourceSpans;
+    }
+
+    /** Parallel to emitted tokens, excluding EOF; never available for synthetic token streams. */
+    List<Ast.SourceTextSpan> sourceSpans() { return List.copyOf(spans); }
+
+    private void emit(Token token, int from, int tokenLine, int tokenColumn) {
+        tokens.add(token);
+        if (captureSourceSpans) {
+            spans.add(new Ast.SourceTextSpan(from, current, tokenLine, tokenColumn));
+        }
+    }
+
+    private void emit(Token token) {
+        emit(token, start, startLine, startCodePointColumn);
+    }
 
     public List<Token> scan() {
         // Validate ignored comments and string contents as well as tokens.
@@ -63,6 +88,8 @@ public final class Lexer {
         while (!isAtEnd()) {
             start = current;
             startColumn = column;
+            startCodePointColumn = codePointColumn;
+            startLine = line;
             scanToken();
         }
         tokens.add(new Token(EOF, "", line, column));
@@ -134,7 +161,7 @@ public final class Lexer {
         if (current - nameStart > 128) {
             throw error("unquoted Symbol literal exceeds 128 ASCII bytes");
         }
-        tokens.add(new Token(SYMBOL_LITERAL, source.substring(nameStart, current), line, startColumn));
+        emit(new Token(SYMBOL_LITERAL, source.substring(nameStart, current), line, startColumn));
     }
 
     /** Quoted Symbol escapes are strict, unlike legacy ordinary string escapes. */
@@ -162,7 +189,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated quoted Symbol literal");
         advance();
         String key = dev.oreslang.runtime.OresSymbol.normalizeAndValidate(value.toString());
-        tokens.add(new Token(SYMBOL_LITERAL, key, line, startColumn));
+        emit(new Token(SYMBOL_LITERAL, key, line, startColumn));
     }
 
     private static boolean asciiSymbolStart(char c) {
@@ -196,7 +223,7 @@ public final class Lexer {
             if (c == '\r') { match('\n'); newline(); }
             else if (c == '\n') newline();
         }
-        tokens.add(new Token(TEMPLATE_LITERAL, contents, tokenLine, startColumn));
+        emit(new Token(TEMPLATE_LITERAL, contents, tokenLine, startColumn));
     }
 
     private void string(char quote) {
@@ -206,7 +233,7 @@ public final class Lexer {
             if (c == '\r') {
                 newline();
                 value.append('\r');
-                if (match('\n')) value.append('\n');
+                if (match('\n')) { value.append('\n'); codePointColumn = 1; }
                 continue;
             }
             if (c == '\n') { newline(); value.append('\n'); continue; }
@@ -222,7 +249,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated string");
         advance();
         validateDecodedUnicode(value, "string");
-        tokens.add(new Token(STRING, value.toString(), line, startColumn));
+        emit(new Token(STRING, value.toString(), line, startColumn));
     }
 
     private void validateDecodedUnicode(CharSequence value, String kind) {
@@ -301,23 +328,32 @@ public final class Lexer {
             add(NB);
             advance(); // ASCII hyphen-minus, U+002D
             int keywordColumn = column;
+            int keywordCodePointColumn = codePointColumn;
+            int keywordStart = current;
             for (int i = 0; i < 6; i++) advance();
-            tokens.add(new Token(SELECT, "select", line, keywordColumn));
+            emit(new Token(SELECT, "select", line, keywordColumn), keywordStart, line, keywordCodePointColumn);
             return;
         }
         add(KEYWORDS.getOrDefault(text, IDENT));
     }
 
     private boolean isAtEnd() { return current >= source.length(); }
-    private char advance() { char c = source.charAt(current++); column++; return c; }
+    private char advance() {
+        char c = source.charAt(current++);
+        column++;
+        if (!Character.isLowSurrogate(c)) codePointColumn++;
+        return c;
+    }
     private boolean match(char expected) {
         if (isAtEnd() || source.charAt(current) != expected) return false;
-        current++; column++; return true;
+        current++; column++;
+        if (!Character.isLowSurrogate(expected)) codePointColumn++;
+        return true;
     }
     private char peek() { return isAtEnd() ? '\0' : source.charAt(current); }
     private char peekNext() { return current + 1 >= source.length() ? '\0' : source.charAt(current + 1); }
-    private void newline() { line++; column = 1; }
-    private void add(Token.Type type) { tokens.add(new Token(type, source.substring(start, current), line, startColumn)); }
+    private void newline() { line++; column = 1; codePointColumn = 1; }
+    private void add(Token.Type type) { emit(new Token(type, source.substring(start, current), line, startColumn)); }
     private boolean isDigit(char c) { return c >= '0' && c <= '9'; }
     private boolean isIdentStart(char c) { return Character.isLetter(c) || c == '_'; }
     private boolean isIdentPart(char c) { return isIdentStart(c) || isDigit(c); }
