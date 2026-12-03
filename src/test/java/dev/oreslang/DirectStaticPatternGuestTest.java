@@ -121,4 +121,20 @@ final class DirectStaticPatternGuestTest {
         String deeplyNested="Some(".repeat(17)+"_"+")".repeat(17);
         assertThrows(IllegalArgumentException.class,()->Parser.parse("const Pattern p = "+deeplyNested+"; fnc f(): int { return 42; }"));
     }
+    @Test void indexedDescriptorsPreserveFullWidthAndSemanticCoverage() throws Exception {
+        for (String src : new String[]{"const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 0; ps[1] -> 42; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(4294967297)); return; }",
+                "const Pattern[] ps = [on 1,on 4294967297]; fnc classify(int x): int { return match<int> x over ps[0] -> 42; ps[1] -> 0; _ -> 0; end; } pub fnc main(): void { stdio.println(classify(1)); return; }"}) {
+            var typed=TypeChecker.check(Parser.parse(src));
+            OwnershipChecker.check(typed);
+            var out=new ByteArrayOutputStream();
+            try (Context ctx=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
+                ctx.eval(Source.newBuilder(OresLanguage.ID,src,"wide-pattern.ores").mimeType(OresLanguage.MIME_TYPE).build());
+            }
+            assertEquals("42",out.toString(StandardCharsets.UTF_8).trim());
+        }
+        for (String src : new String[]{"const Pattern[] ps = [on 5,on 5]; fnc classify(int x): int { return match<int> x over ps[0] -> 42; ps[1] -> 0; _ -> 0; end; } pub fnc main(): int { return classify(5); }",
+                "const Pattern[] ps = [on 5,on 7]; fnc classify(int x): int { return match<int> x over ps[0] -> 42; ps[1] -> 0; end; } pub fnc main(): int { return classify(5); }"}) {
+            assertThrows(RuntimeException.class, () -> TypeChecker.check(Parser.parse(src)),src);
+        }
+    }
 }
