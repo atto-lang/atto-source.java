@@ -1,0 +1,132 @@
+package dev.oreslang.compiler;
+
+import dev.oreslang.ast.Ast;
+import dev.oreslang.parser.Parser;
+import dev.oreslang.types.TypeChecker;
+import dev.oreslang.types.OwnershipChecker;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Explicit trusted-host pilot, not normal source admission or AOT support.
+ * Only one closed scalar main, no imports, callbacks, actors or user macros.
+ */
+public final class DebugMacroPilot {
+    public static final String OP = "$debug_scalar_pilot_v1";
+    public record Site(String path, int line, int column, String expression, String sourceSha256) { }
+
+    private static final ReferenceQueue<Ast.RuntimeCallExpr> DEAD = new ReferenceQueue<>();
+    private static final Map<Key, Site> SITES = new HashMap<>();
+    private static final class Key extends WeakReference<Ast.RuntimeCallExpr> {
+        private final int hash;
+        Key(Ast.RuntimeCallExpr expr, ReferenceQueue<Ast.RuntimeCallExpr> queue) {
+            super(expr, queue);
+            hash = System.identityHashCode(expr);
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object other) {
+            if (this == other) return true;
+            return other instanceof Key key && get() != null && get() == key.get();
+        }
+    }
+    private static void expunge() {
+        java.lang.ref.Reference<? extends Ast.RuntimeCallExpr> dead;
+        while ((dead = DEAD.poll()) != null) SITES.remove(dead);
+    }
+    private static synchronized Ast.RuntimeCallExpr register(List<Ast.Expr> operands, DebugSourceGrant.Site s) {
+        expunge();
+        var expr = new Ast.RuntimeCallExpr(OP, operands);
+        SITES.put(new Key(expr, DEAD), new Site(s.path(), s.line(), s.column(), s.expression(), s.sourceSha256()));
+        return expr;
+    }
+    /** AST identity, never a structurally equal clone or source-visible opcode. */
+    public static synchronized Site requireSite(Ast.RuntimeCallExpr expr) {
+        expunge();
+        Site site = SITES.get(new Key(expr, null));
+        if (!OP.equals(expr.operation()) || site == null ||
+                expr.arguments().size() != (site.expression() == null ? 0 : 1)) throw unsupported();
+        return site;
+    }
+
+    private final DebugSourceGrant grant;
+    private int nodes;
+    private int invocations;
+    private DebugMacroPilot(DebugSourceGrant grant) { this.grant = grant; }
+
+    /** The trusted caller must approve the entire snapshot including numeric values.
+     * A caller-supplied digest is not proof of independent security authorization.
+     */
+    public static Ast.Program compile(String source, String logicalPath, String approvedSourceSha256) {
+        var pilot = new DebugMacroPilot(new DebugSourceGrant(source, logicalPath, approvedSourceSha256));
+        Ast.Program parsed = Parser.parseStrictAtto(source);
+        if (parsed.namespace() != null || !parsed.imports().isEmpty() || parsed.modules().size() != 1)
+            throw unsupported();
+        var module = parsed.modules().getFirst();
+        if (!Parser.ROOT_MODULE.equals(module.name()) || !module.annotations().isEmpty() ||
+                !module.contracts().isEmpty() || module.declarations().size() != 1 ||
+                !(module.declarations().getFirst() instanceof Ast.FunctionDecl fn) ||
+                !fn.name().equals("main") || fn.kind() != Ast.CallableKind.FNC ||
+                fn.visibility() != Ast.Visibility.PUBLIC || fn.async() || fn.suspends() || fn.generator() ||
+                fn.structural() || fn.nonLexical() || fn.trapped() || fn.actorKind() != Ast.ActorKind.NONE ||
+                !fn.parameters().isEmpty() || !fn.genericParameters().isEmpty() || !fn.annotations().isEmpty() ||
+                !fn.effects().isEmpty() || !Ast.TypeRef.simple("int").equals(fn.returnType()) ||
+                fn.body().isEmpty() || fn.body().size() > 32) throw unsupported();
+
+        List<Ast.Stmt> body = new ArrayList<>();
+        for (int i = 0; i < fn.body().size(); i++) {
+            var statement = fn.body().get(i);
+            if (i == fn.body().size() - 1 && statement instanceof Ast.ReturnStmt r) {
+                body.add(new Ast.ReturnStmt(pilot.lower(r.value(), 0)));
+            } else if (statement instanceof Ast.ExprStmt e &&
+                    e.expression() instanceof Ast.MacroInvocationExpr call && call.arguments().isEmpty()) {
+                body.add(new Ast.ExprStmt(pilot.lower(call, 0)));
+            } else throw unsupported();
+        }
+        if (pilot.invocations == 0) throw unsupported();
+        var rewritten = new Ast.FunctionDecl(fn.name(), fn.kind(), fn.visibility(), fn.async(), fn.suspends(),
+                fn.generator(), fn.structural(), fn.nonLexical(), fn.trapped(), fn.actorKind(),
+                fn.genericParameters(), fn.parameters(), fn.returnType(), fn.annotations(), body,
+                fn.genericSpecs(), fn.effects());
+        var candidate = MacroSourceUnitIdentity.attach(new Ast.Program(List.of(
+                new Ast.ModuleDecl(module.name(), List.of(rewritten)))), logicalPath);
+        // Real production static checks, including strict numeric/equality mode.
+        var checked = TypeChecker.checkTypesWithDiagnostics(candidate, true);
+        OwnershipChecker.check(checked.program(), checked.shortInferredAliases());
+        return checked.program();
+    }
+
+    private Ast.Expr lower(Ast.Expr expr, int depth) {
+        if (depth > 32 || ++nodes > 256) throw unsupported();
+        if (expr instanceof Ast.LiteralExpr l && (l.value() instanceof Long || l.value() instanceof Boolean)) return l;
+        if (expr instanceof Ast.BinaryExpr b && List.of("+", "-", "*").contains(b.operator()))
+            return new Ast.BinaryExpr(b.operator(), lower(b.left(), depth + 1), lower(b.right(), depth + 1));
+        if (expr instanceof Ast.UnaryExpr u && List.of("-", "!").contains(u.operator()))
+            return new Ast.UnaryExpr(u.operator(), lower(u.operand(), depth + 1));
+        if (expr instanceof Ast.ConditionalExpr c)
+            return new Ast.ConditionalExpr(lower(c.condition(), depth + 1),
+                    lower(c.whenTrue(), depth + 1), lower(c.whenFalse(), depth + 1));
+        if (expr instanceof Ast.MacroInvocationExpr call && call.name().equals("dbg") && call.sourceSpan() != null) {
+            if (++invocations > 32) throw unsupported();
+            if (call.arguments().size() > 1) throw new IllegalArgumentException("DBG_MACRO_ARITY");
+            var span = call.sourceSpan();
+            if (call.arguments().isEmpty()) return register(List.of(), grant.site(span.startOffset(), span.endOffset(),
+                    span.line(), span.column(), -1, -1));
+            if (!(call.arguments().getFirst() instanceof Ast.MacroSyntaxExprArgument operand))
+                throw new IllegalArgumentException("DBG_MACRO_ARGUMENT_KIND");
+            if (operand.sourceSpan() == null) throw unsupported();
+            var arg = operand.sourceSpan();
+            var site = grant.site(span.startOffset(), span.endOffset(), span.line(), span.column(),
+                    arg.startOffset(), arg.endOffset());
+            return register(List.of(lower(operand.expression(), depth + 1)), site);
+        }
+        throw unsupported();
+    }
+
+    private static IllegalArgumentException unsupported() {
+        return new IllegalArgumentException("DBG_PILOT_UNSUPPORTED: requires approved closed scalar main and exact compiler-owned site");
+    }
+}
