@@ -1535,6 +1535,33 @@ public final class ActorRuntime implements AutoCloseable {
             settleReconciliation(attempt, true);
         }
 
+        /**
+         * Confirm achieved local retirement for an entire structured spawn
+         * subtree. This is not proof of external resources or STOP causation.
+         * Every admitted descendant must cross its own qualified retirement
+         * barrier, even if removed from the parent's children registry earlier.
+         */
+        public void confirmRetiredSubtreeStop(RootControlEffectAttempt attempt, ActorRef<?> target) {
+            requireSupervisorContext("confirm retired subtree STOP");
+            requireCallerRuntimeAffinity("confirm retired subtree STOP");
+            requireBlockingHostContext("confirm retired subtree STOP");
+            Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(target, "target");
+            if (attempt.kind() != RootControlEffectKind.STOP
+                    || !target.ownedBy(ActorRuntime.this)
+                    || target.terminalFailureNotice.get() != notice
+                    || target.generation() != notice.generation()
+                    || !target.id().equals(notice.actor())) {
+                throw new IllegalArgumentException("STOP proof does not match failure incarnation");
+            }
+            if (target.retirementBarrier.getCount() != 0
+                    || !target.subtreeRetirement.qualified()
+                    || target.cleanupFailureRecorded.get()) {
+                throw new IllegalStateException("no qualified physical subtree retirement");
+            }
+            settleReconciliation(attempt, true);
+        }
+
         private void settleReconciliation(RootControlEffectAttempt attempt, boolean applied) {
             if (!settled.compareAndSet(false, true)) {
                 throw new IllegalStateException("root CONTROL lease already settled");
@@ -4224,6 +4251,7 @@ public final class ActorRuntime implements AutoCloseable {
         // Failed turns can retire physically; failed cleanup must not mint proof.
         private final AtomicBoolean cleanupFailureRecorded = new AtomicBoolean();
         private volatile boolean physicalLeafRetirementComplete;
+        private final ActorSubtreeRetirement subtreeRetirement = new ActorSubtreeRetirement();
         private volatile ActorOutputStream<Object> outputStream;
 
         private ActorRef(ActorId id, ActorKind kind, long generation) {
@@ -4342,6 +4370,22 @@ public final class ActorRuntime implements AutoCloseable {
             return address().equals(expected)
                     && retirementBarrier.getCount() == 0
                     && cleanRetirementAvailable.compareAndSet(true, false);
+        }
+
+        /**
+         * Host-only wait for successful local retirement of the entire
+         * structured subtree. False means timeout or unqualified retirement.
+         * No claim of external resource fencing or durable effect completion.
+         */
+        public boolean awaitQualifiedSubtreeRetirement(long timeout, TimeUnit unit)
+                throws InterruptedException {
+            requireSupervisorContext("await qualified subtree retirement");
+            requireCallerRuntimeAffinity("await qualified subtree retirement");
+            requireBlockingHostContext("await qualified subtree retirement");
+            Objects.requireNonNull(unit);
+            if (timeout < 0) throw new IllegalArgumentException("timeout must be non-negative");
+            return subtreeRetirement.awaitQualified(timeout, unit)
+                    && !cleanupFailureRecorded.get();
         }
 
         public void send(M message) {
@@ -7687,12 +7731,14 @@ public final class ActorRuntime implements AutoCloseable {
                                 cell.managedByGroup.set(inheritedId);
                                 inherited.managedWorkers.put(id, ref);
                                 parent.everAdmittedChild = true;
+                                ref.subtreeRetirement.attachTo(parent.ref.subtreeRetirement);
                                 parent.children.add(cell);
                                 linkedToParent = true;
                                 actors.put(id, cell);
                             }
                         } else {
                             parent.everAdmittedChild = true;
+                            ref.subtreeRetirement.attachTo(parent.ref.subtreeRetirement);
                             parent.children.add(cell);
                             linkedToParent = true;
                             actors.put(id, cell);
@@ -12045,6 +12091,11 @@ public final class ActorRuntime implements AutoCloseable {
                 ref.cleanRetirementAvailable.set(true);
             }
             ref.retirementBarrier.countDown();
+            // The parent may already be locally retired. Propagation is
+            // independent of lifecycle monitors and retains no retired child.
+            ref.subtreeRetirement.completeLocal(cleanupSucceeded
+                    && (failureNotice == null
+                        || failureNotice.failureKind() != ActorFailureKind.HOST_FATAL));
             lifecycleLock.notifyAll();
         }
 
