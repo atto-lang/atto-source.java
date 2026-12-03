@@ -20,7 +20,8 @@ final class CheckedI32UnitLoopTest {
             pub fnc main(i32 x): i32 {
                 const i32 limit = %d;
                 const i32 fallback = -1;
-                for (let i32 i = %d; i < limit; set i++) {
+                const i32 step = 1;
+                for (let i32 i = %d; i < limit; set i = i + step) {
                     %s
                 }
                 return fallback;
@@ -56,20 +57,27 @@ final class CheckedI32UnitLoopTest {
 
     private void reject(String name,String source,RealtimePrimitiveCompiler.Budget budget) {
         Path out=root.resolve(name);
-        assertThrows(IllegalArgumentException.class,()->
+        var failure=assertThrows(IllegalArgumentException.class,()->
                 CheckedI32PrimitiveCompiler.compile(source,"main",1,budget,out));
+        assertTrue(failure.getMessage().startsWith("RT-"),failure.toString());
         assertFalse(Files.exists(out),"rejection before emission");
     }
     @Test
     void rejectUnboundedShapesAndUnsafeBodiesBeforeEmission() {
         reject("cap",source(0,65,SEARCH),BUDGET);
         reject("inclusive",source(0,4,SEARCH).replace("i < limit","i <= limit"),BUDGET);
-        reject("stride",source(0,4,SEARCH).replace("set i++","set i--"),BUDGET);
+        reject("stride",source(0,4,SEARCH).replace("step = 1","step = 2"),BUDGET);
         reject("dynamic",source(0,4,SEARCH).replace("limit = 4","limit = x"),BUDGET);
-        reject("mutation",source(0,4,"set i++;"),BUDGET);
-        reject("zero-mutation",source(4,0,"set i++;"),BUDGET);
+        reject("mutation",source(0,4,"set i = i + step;"),BUDGET);
+        reject("zero-mutation",source(4,0,"set i = i + step;"),BUDGET);
         reject("break",source(0,4,"break;"),BUDGET);
         reject("unconditional",source(0,4,"return i;"),BUDGET);
         reject("budget",source(0,64,SEARCH),new RealtimePrimitiveCompiler.Budget(20,8));
+        Path shorthand=root.resolve("untyped-shorthand");
+        var frontend=assertThrows(IllegalArgumentException.class,()->
+                CheckedI32PrimitiveCompiler.compile(source(0,4,SEARCH).replace("set i = i + step","set i++"),
+                        "main",1,BUDGET,shorthand));
+        assertTrue(frontend.getMessage().contains("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH"),frontend.toString());
+        assertFalse(Files.exists(shorthand));
     }
 }
