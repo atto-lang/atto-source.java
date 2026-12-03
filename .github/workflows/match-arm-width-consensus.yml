@@ -1,0 +1,32 @@
+name: Fixed scalar match width consensus reference
+on:
+  pull_request:
+    paths:
+      - 'formal/MatchArmWidthConsensus.mjs'
+      - '.github/workflows/match-arm-width-consensus.yml'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact portable reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/MatchArmWidthConsensus.mjs)" = 266be3f91a2de5fd816cb8394fe92cd61195570b
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          actual="$(timeout 30s node formal/MatchArmWidthConsensus.mjs)"
+          test "$actual" = '{"cases":90480,"certified":292,"denied":90188,"reverseOrderChecks":90480,"mutants":{"ignoreUnknown":15120,"admitLet":440,"firstWidth":2756,"trustAnnotation":53674,"outerLocal":440,"aggregate":440,"noLocal":16}}'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
