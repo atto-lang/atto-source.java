@@ -255,6 +255,56 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
+    void strictInvocationIdentitySurvivesRetainedObservationReoffers() {
+        var lane = new ActorSupervisorControlLane(1);
+        var id = ActorRuntime.ActorId.create();
+        var original = notice(id, 47, 100);
+        lane.reserve(id, 47);
+        lane.publish(original);
+        var first = lane.pollStrictMapped(d -> d).orElseThrow();
+        var invocation = lane.beginEffect(first, ActorRuntime.RootControlEffectKind.RESTART);
+        lane.retry(first);
+        var retired = new java.util.ArrayList<ActorSupervisorControlLane.Delivery>();
+        retired.add(first);
+        for (int i = 0; i < 1024; i++) {
+            var current = lane.pollStrictMapped(d -> d).orElseThrow();
+            assertSame(original, current.notice());
+            assertSame(invocation, lane.pendingEffect(current).orElseThrow());
+            for (var previous : retired) assertNotSame(previous, current);
+            var previous = retired.getLast();
+            assertThrows(IllegalStateException.class, () -> lane.ack(previous));
+            assertThrows(IllegalStateException.class, () -> lane.retry(previous));
+            assertThrows(IllegalStateException.class, () -> lane.confirmApplied(previous, invocation));
+            assertThrows(IllegalStateException.class,
+                    () -> lane.confirmFencedNotApplied(previous, invocation));
+            lane.retry(current);
+            retired.add(current);
+            assertEquals(1, lane.snapshot().pending());
+            assertEquals(1, lane.snapshot().reserved());
+        }
+        var last = lane.pollStrictMapped(d -> d).orElseThrow();
+        lane.confirmFencedNotApplied(last, invocation);
+        var fresh = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertFalse(lane.requiresReconciliation(fresh));
+        var second = lane.beginEffect(fresh, ActorRuntime.RootControlEffectKind.RESTART);
+        assertNotSame(invocation, second);
+        assertThrows(IllegalStateException.class, () -> lane.confirmApplied(fresh, invocation));
+        lane.confirmApplied(fresh, second);
+        lane.reserve(id, 47);
+        lane.publish(original);
+        var replacement = lane.pollStrictMapped(d -> d).orElseThrow();
+        var third = lane.beginEffect(replacement, ActorRuntime.RootControlEffectKind.STOP);
+        for (var previous : retired) {
+            assertThrows(IllegalStateException.class, () -> lane.ack(previous));
+            assertThrows(IllegalStateException.class, () -> lane.retry(previous));
+            assertThrows(IllegalStateException.class, () -> lane.confirmApplied(previous, third));
+        }
+        assertThrows(IllegalStateException.class, () -> lane.confirmApplied(replacement, second));
+        lane.confirmApplied(replacement, third);
+        assertEquals(0, lane.snapshot().reserved());
+    }
+
+    @Test
     void failedReceiptConstructionPreservesPendingNotice() {
         var lane = new ActorSupervisorControlLane(1);
         var child = ActorRuntime.ActorId.create();

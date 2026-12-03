@@ -19,7 +19,7 @@ class Verify {
     var expected = Set.of("missingSecondRootReservationRejectsWholeTransferWithoutPartialMove",
       "staleOrOccupiedRootReservationNeverConsumesParentNotice", "transferredInFlightNoticeCannotBeDroppedByParentAck",
       "opposingTransfersDoNotDeadlockAndRetainEveryNotice", "staleAndForeignSettlementLeasesCannotAckANewerDelivery",
-      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "failedReceiptConstructionPreservesPendingNotice");
+      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "strictInvocationIdentitySurvivesRetainedObservationReoffers", "failedReceiptConstructionPreservesPendingNotice");
     for (String test : args) {
       Path p = Path.of("target/surefire-reports/TEST-dev.oreslang.runtime." + test + ".xml");
       if (!Files.isRegularFile(p) || Files.isSymbolicLink(p)) throw new AssertionError("missing report: " + test);
