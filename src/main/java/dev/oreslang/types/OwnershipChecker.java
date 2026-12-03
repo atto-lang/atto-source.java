@@ -1223,6 +1223,15 @@ public final class OwnershipChecker {
             return checkExpr(unary.operand(), scope, false);
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+                var site = dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+                if (site.expression() == null)
+                    return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+                ValueInfo source = checkExpr(runtime.arguments().getFirst(), scope, consuming);
+                if (source.kind != ValueKind.COPY || isBorrowValue(source) || source.borrowSource != null)
+                    throw error("DBG_PILOT_UNSUPPORTED: operand must be a nonborrowed scalar value");
+                return source;
+            }
             if (runtime.operation().equals("spawn")) {
                 if (runtime.arguments().size() != 1
                         || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
