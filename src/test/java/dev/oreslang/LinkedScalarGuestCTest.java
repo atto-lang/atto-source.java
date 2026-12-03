@@ -110,7 +110,11 @@ final class LinkedScalarGuestCTest {
         nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 2+3; return 7; }"),0,"7\n");
     }
     @Test void unusedLocalInitializersStillTrap() throws Exception {
-        nativeOutcome(Map.of(ENTRY,"pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"),70,"ORES_I64_OVERFLOW\n");
+        var staticOverflow = assertThrows(IllegalArgumentException.class, () -> LinkedScalarGuestC.emit(
+                Map.of(ENTRY,"pub fnc main(): int { const int ignored = 9223372036854775807+1; return 7; }"),ENTRY));
+        assertTrue(staticOverflow.getMessage().contains("E_CONST_OVERFLOW"),staticOverflow::getMessage);
+        nativeOutcome(Map.of(ENTRY,"pub fnc probe(int x): int { const int ignored = x+1; return 7; } "+
+                "pub fnc main(): int { return probe(9223372036854775807); }"),70,"ORES_I64_OVERFLOW\n");
         nativeOutcome(Map.of("src/helper.atto","pub fnc twice(int x): int { return x+x; }",
                 ENTRY,"import fnc {twice} from \"./helper.atto\"; pub fnc main(): int { "
                 +"const int ignored = twice(9223372036854775807); return 7; }"),70,"ORES_I64_OVERFLOW\n");
