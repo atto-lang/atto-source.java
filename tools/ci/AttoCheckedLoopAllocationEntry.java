@@ -41,7 +41,16 @@ public final class AttoCheckedLoopAllocationEntry {
             throw new AssertionError("thread allocation measurement unsupported");
         if(!bean.isThreadAllocatedMemoryEnabled()) bean.setThreadAllocatedMemoryEnabled(true);
         long id=Thread.currentThread().threadId();
+        // Fixed, disclosed warmup, not a retry-until-zero policy. Measure
+        // warmup separately, including any lazy runtime initialization.
         resultSink=guest(4096,seed);
+        long warmBefore=read(bean,id);
+        resultSink=guest(CALLS,seed);
+        long warmMiddle=read(bean,id);
+        resultSink=guest(CALLS,seed^0x5a5a5a5a);
+        long warmAfter=read(bean,id);
+        System.out.println("CHECKED_LOOP_WARMUP calls="+(2L*CALLS)+" first_bytes="+
+                (warmMiddle-warmBefore)+" second_bytes="+(warmAfter-warmMiddle));
         for(int i=0;i<32;i++) read(bean,id);
         long base=read(bean,id), afterBase=read(bean,id);
         if(afterBase!=base) throw new AssertionError("counter read allocates: "+(afterBase-base));
@@ -50,13 +59,19 @@ public final class AttoCheckedLoopAllocationEntry {
         for(int i=0;i<64;i++) { byte[] a=new byte[1024]; a[0]=(byte)i; escape=a; }
         long control=read(bean,id)-beforeControl;
         if(control<65536) throw new AssertionError("allocation positive control failed: "+control);
+        // Measure both fixed windows; report raw deltas. No baseline
+        // subtraction or selective exclusion of a failing measured window.
         long before=read(bean,id);
         long result=guest(CALLS,seed);
+        long middle=read(bean,id);
+        long result2=guest(CALLS,seed^0x5a5a5a5a);
         long after=read(bean,id);
-        resultSink=result;
-        if(after!=before) throw new AssertionError("guest window allocated "+(after-before)+" bytes");
-        long want=reference(CALLS,seed);
-        if(result!=want) throw new AssertionError("guest checksum mismatch");
-        System.out.println("CHECKED_LOOP_ALLOCATION_PASS calls="+CALLS+" bytes=0 control_bytes="+control+" seed="+seed+" checksum="+result);
+        resultSink=result^result2;
+        long d1=middle-before,d2=after-middle;
+        System.out.println("CHECKED_LOOP_MEASURED first_bytes="+d1+" second_bytes="+d2+" control_bytes="+control);
+        if(d1!=0 || d2!=0) throw new AssertionError("guest window allocation nonzero");
+        long want=reference(CALLS,seed),want2=reference(CALLS,seed^0x5a5a5a5a);
+        if(result!=want || result2!=want2) throw new AssertionError("guest checksum mismatch");
+        System.out.println("CHECKED_LOOP_ALLOCATION_PASS calls="+(2L*CALLS)+" bytes=0 control_bytes="+control+" seed="+seed+" checksum="+result+" checksum2="+result2);
     }
 }
