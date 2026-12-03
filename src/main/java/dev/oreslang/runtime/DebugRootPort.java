@@ -15,17 +15,17 @@ final class DebugRootPort {
         return true;
     }
 
-    long integer(boolean rootTurn, DebugScalarTap.Site site, long value) {
+    long integer(boolean rootTurn, DebugScalarRecord.Site site, long value) {
         DebugScalarTap current = tap;
         return contextAllowed && rootTurn && current != null ? current.integer(site, value) : value;
     }
 
-    boolean bool(boolean rootTurn, DebugScalarTap.Site site, boolean value) {
+    boolean bool(boolean rootTurn, DebugScalarRecord.Site site, boolean value) {
         DebugScalarTap current = tap;
         return contextAllowed && rootTurn && current != null ? current.bool(site, value) : value;
     }
 
-    void location(boolean rootTurn, DebugScalarTap.Site site) {
+    void location(boolean rootTurn, DebugScalarRecord.Site site) {
         DebugScalarTap current = tap;
         if (contextAllowed && rootTurn && current != null) current.location(site);
     }
