@@ -4,6 +4,7 @@ function placementReference(){
  // Block order: entry, left, right, join. A suspension is after each block's uses.
  // Live-across is a MAY property, not an assertion that every path suspends.
  const successors=[[1,2],[3],[3],[]],paths=[[0,1,3],[0,2,3]];
+ // Escape means outliving the lexical frame in the same actor, never cross-actor mail.
  const kinds=["scalar","fixed_owned","dynamic_owned","loan"];
  let cases=0,spills=0,denied=0;const mutants={ignoreRight:0,ignoreJoin:0,spillDead:0,loanAcross:0,offsetEscape:0};
  function classify(k,live,escape){
@@ -27,8 +28,8 @@ function placementReference(){
      if(classify(kind,left,escape)!==got)mutants.ignoreRight++;
      if(classify(kind,noJoin,escape)!==got)mutants.ignoreJoin++;
      if(classify(kind,!!suspend,escape)!==got)mutants.spillDead++;
-     if(kind==="loan"&&actual&&!escape)mutants.loanAcross++;
-     if(kind==="fixed_owned"&&escape)mutants.offsetEscape++;
+     if(kind==="loan"&&actual&&!escape&&got!=="scoped_loan")mutants.loanAcross++;
+     if(kind==="fixed_owned"&&escape&&classify(kind,actual,false)!==got)mutants.offsetEscape++;
      cases++;
    }
  }
