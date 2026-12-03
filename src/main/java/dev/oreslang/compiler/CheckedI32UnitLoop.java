@@ -56,6 +56,7 @@ final class CheckedI32UnitLoop {
         if (depth>64) throw deny("loop body too deep");
         for (Ast.Stmt stmt:body) {
             if (stmt instanceof Ast.BindingStmt || stmt instanceof Ast.ReturnStmt) continue;
+            if (stmt instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr) continue;
             if (stmt instanceof Ast.IfStmt cond) {
                 for (Ast.IfBranch arm:cond.branches()) checkBody(arm.body(),depth+1);
                 checkBody(cond.elseBody(),depth+1);
