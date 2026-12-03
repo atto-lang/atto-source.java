@@ -285,7 +285,8 @@ final class ForwardTypeDeclarationHardeningTest {
 
     @Test
     void rejectsBodiesAndUnsupportedDeclarationKinds() {
-        rejects("declare actor Worker;", "supports only");
+        rejects("define module nested as declare actor Worker; end", "supports only");
+        rejects("declare actor Worker as end", "cannot supply a body");
         rejects("declare class User;", "supports only");
         rejects("declare enum Status;", "supports only");
         rejects("declare type Token = int;", "cannot supply a body");

@@ -249,6 +249,12 @@ public final class TypeChecker {
         ActorReceiverBinder.bind(program);
         for (Ast.ModuleDecl module : program.modules()) {
             for (Ast.Decl declaration : module.declarations()) {
+                if (declaration instanceof Ast.InterfaceDecl contract
+                        && contract.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT) {
+                    throw new IllegalArgumentException(
+                            "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: '" + contract.name()
+                                    + "' requires an actor-only checked contract witness");
+                }
                 if (declaration instanceof Ast.SingletonDecl) {
                     throw new IllegalArgumentException(
                             "ORES-SINGLETON-UNSUPPORTED: semantic check-only AST is not runtime-lowered");
@@ -747,6 +753,10 @@ public final class TypeChecker {
             rejectUnloweredCheckedClassEffects(linked);
         }
         for (Ast.InterfaceDecl linked : linkedContracts.values()) {
+            if (linked.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT)
+                throw new IllegalArgumentException(
+                        "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: linked actor-only contract '"
+                                + linked.name() + "' is not ordinary interface authority");
             if (CoreTypeRegistry.protectedIdentity(linked.name())) {
                 throw new IllegalArgumentException("E_PRELUDE_SPOOF: linked contract/trait cannot "
                         + "replace compiler-owned core identity " + linked.name());
@@ -879,6 +889,7 @@ public final class TypeChecker {
                                 case CONTRACT -> use.kind() == Ast.ImportKind.CONTRACT;
                                 case TRAIT -> use.kind() == Ast.ImportKind.TRAIT;
                                 case INTERFACE -> use.kind() == Ast.ImportKind.INTERFACE;
+                                case ACTOR_CONTRACT -> false;
                             }
                             && use.names().contains(declaration.name())
                             && ImportRules.localName(use, declaration.name()).equals(localName));
@@ -14234,8 +14245,8 @@ public final class TypeChecker {
         declared.addAll(effects.raisesTypes());
         declared.addAll(effects.panicsTypes());
         for (Ast.TypeRef effect : declared) {
-            boolean known = effect.arguments().isEmpty()
-                    && (effect.name().equals("Error") || isErrorType(new Named(effect.name(), List.of())));
+            boolean known = effect.arguments().isEmpty() && !effect.inferArguments()
+                    && isErrorType(new Named(effect.name(), List.of()));
             if (!known) {
                 throw new IllegalArgumentException("checked exceptional effect '" + effect.name()
                         + "' on " + owner + " must name Error or a declared Error subclass");
@@ -16622,18 +16633,31 @@ public final class TypeChecker {
         return op.equals("throw") || op.equals("raise") || op.equals("panic");
     }
 
-    /** The built-in or prelude Error, or a class that extends it. */
+    /**
+     * Exceptional payloads in the local-source compatibility lane must reach
+     * the exact compiler-injected Error declaration, not a user class with the
+     * same spelling. Ordinary user Error classes remain legal as values.
+     * The internal $Prelude marker is compiler-owned in parsed source; this
+     * check is not authentication for an arbitrary host-constructed AST.
+     * Imported/qualified/generic ancestry requires separate linker evidence.
+     */
     private boolean isErrorType(Type type) {
         if (!(type instanceof Named named) || !named.arguments().isEmpty()) return false;
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        String name = named.name();
-        while (name != null && seen.add(name)) {
-            if (name.equals("Error")) return true;
-            Ast.ClassDecl klass = findClass(name);
-            if (klass == null) return false;
-            name = klass.parents().isEmpty() ? null : klass.parents().getFirst().name();
+        Ast.ClassDecl root = classes.get("__root__.Error");
+        if (root == null || !isPreludeClass(root)
+                || !"__root__".equals(classOwners.get(root))) return false;
+        try {
+            NominalErrorProof.requireNominalError(Ast.TypeRef.simple(named.name()), root, ref -> {
+                Ast.ClassDecl resolved = findClass(ref.name());
+                // A local-only proof cannot borrow identity from an import or
+                // resolve a parent in a different lexical module.
+                return resolved != null && "__root__".equals(classOwners.get(resolved))
+                        && !linkedClassNames.containsKey(resolved) ? resolved : null;
+            });
+            return true;
+        } catch (IllegalArgumentException invalidOrUnresolved) {
+            return false;
         }
-        return false;
     }
 
     private boolean definitelyReturns(List<Ast.Stmt> body) {

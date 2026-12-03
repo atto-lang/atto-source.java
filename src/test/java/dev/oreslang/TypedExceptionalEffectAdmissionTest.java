@@ -50,4 +50,62 @@ final class TypedExceptionalEffectAdmissionTest {
                 fnc recovery(): int { return throwable(); }
                 """));
     }
+    @Test
+    void injectedErrorRootAndLocalDescendantsAreAdmitted() {
+        for (String effect : List.of("throw!", "raise!", "panic!")) {
+            // A typed parameter isolates nominal admission from constructor-field validation.
+            String root = "fnc fail(Error payload): void { " + effect + " payload; }";
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(root)), root);
+            String child = """
+                    define class ChildError extends Error as end
+                    define class LeafError extends ChildError as end
+                    fnc fail(LeafError payload): void { %s payload; }
+                    """.formatted(effect);
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(child)), child);
+        }
+    }
+
+    @Test
+    void userErrorSpellingCannotAuthorizeExceptionalPayloads() {
+        String fake = """
+                define class Error as end
+                define class ChildError extends Error as end
+                """;
+        for (String effect : List.of("throw!", "raise!", "panic!")) {
+            for (String payload : List.of("Error", "ChildError")) {
+                String source = fake + "fnc fail(" + payload + " payload): void { " + effect + " payload; }";
+                var error = assertThrows(IllegalArgumentException.class,
+                        () -> TypeChecker.check(Parser.parse(source)), source);
+                assertTrue(error.getMessage().contains("requires an Error value"), error::getMessage);
+            }
+        }
+        // This patch is an exceptional-operation gate, not a reserved-name ban.
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(fake
+                + "fnc identity(Error value): Error { return value; }")));
+    }
+
+    @Test
+    void nonErrorShapeAndGenericPayloadCannotAcquireExceptionalAuthority() {
+        String shape = """
+                define class Lookalike as
+                    pub let string message;
+                end
+                fnc fail(Lookalike payload): void { throw! payload; }
+                """;
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(shape)));
+        assertTrue(error.getMessage().contains("requires an Error value"), error::getMessage);
+        String generic = """
+                define class GenericError<T> extends Error as end
+                fnc fail(GenericError<int> payload): void { throw! payload; }
+                """;
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(generic)));
+    }
+
+    @Test
+    void sourceCannotSpellInternalPreludeMarker() {
+        assertThrows(IllegalArgumentException.class,
+                () -> Parser.parse("@$Prelude define class Error as end"));
+    }
+
 }
