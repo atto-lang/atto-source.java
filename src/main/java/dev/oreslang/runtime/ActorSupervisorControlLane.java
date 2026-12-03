@@ -277,7 +277,7 @@ final class ActorSupervisorControlLane {
         requiredUncertain(delivery, attempt);
         if (attempt.kind() != ActorRuntime.RootControlEffectKind.RESTART)
             throw new IllegalArgumentException("not a RESTART invocation");
-        // Reserve space for a distinct replacement CONTROL slot. This is
+        // Check space for a distinct replacement CONTROL slot. This is
         // a pre-execution rejection, not an exception from spawn or startup.
         if (slots.size() == capacity) {
             attempt.managedRestart.defer();
@@ -319,6 +319,9 @@ final class ActorSupervisorControlLane {
             ActorRuntime.ActorFailureNotice replacementFailure) {
         Slot original = requiredUncertain(delivery, attempt);
         attempt.managedRestart.requireExactReplacement(replacement);
+        if (replacementFailure == null || !replacement.id().equals(replacementFailure.actor())
+                || replacement.generation() != replacementFailure.generation())
+            throw new IllegalArgumentException("failure notice does not identify replacement");
         Slot successor = required(replacementFailure.actor(), replacementFailure.generation());
         if (successor == original || successor.notice != replacementFailure
                 || !successor.queued || successor.inFlight || successor.effectAttempt != null)
