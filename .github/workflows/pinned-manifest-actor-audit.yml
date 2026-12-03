@@ -30,16 +30,19 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rm -rf target/surefire-reports
           mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
-          python3 - <<'PY'
-          import pathlib, xml.etree.ElementTree as ET
-          expected = {"PinnedNamespaceInventoryTest": 14, "NamespaceReceiverOwnershipTest": 22, "ActorReceiverBinderTest": 29, "ActorContractKindTest": 9, "ActorContractSignatureWitnessTest": 13}
-          for suite, count in expected.items():
-              root = ET.parse(pathlib.Path("target/surefire-reports") / ("TEST-dev.oreslang." + suite + ".xml")).getroot()
-              assert int(root.attrib["tests"]) == count == len(root.findall("testcase")), suite
-              assert all(int(root.attrib[k]) == 0 for k in ("errors", "failures", "skipped")), suite
-              print(suite, count, "PASS")
-          PY
+          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:9 ActorContractSignatureWitnessTest:13; do
+            suite="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test -s "$report"
+            grep -Fq "tests=\"$count\"" "$report"
+            test "$(grep -c '<testcase ' "$report")" -eq "$count"
+            for field in failures errors skipped; do
+              grep -Eq "^<testsuite .* $field=\"0\"" "$report"
+            done
+          done
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
