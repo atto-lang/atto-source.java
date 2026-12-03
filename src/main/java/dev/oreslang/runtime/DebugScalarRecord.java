@@ -6,6 +6,16 @@ import java.nio.charset.StandardCharsets;
 public final class DebugScalarRecord {
     private DebugScalarRecord() { }
     public static final int MAX_BYTES = 4096;
+
+    /** Immutable compiler-owned host metadata, never an actor heap reference. */
+    public record Site(String path, int line, int column, String approvedExpression) {
+        public Site {
+            if (approvedExpression != null && approvedExpression.length() > 8192)
+                throw new IllegalArgumentException("debug metadata exceeds source budget");
+            if (approvedExpression == null) location(path, line, column);
+            else integer(path, line, column, approvedExpression, 0);
+        }
+    }
     private static final String TRUNCATED = "...[truncated]";
 
     public static byte[] location(String path, int line, int column) {
