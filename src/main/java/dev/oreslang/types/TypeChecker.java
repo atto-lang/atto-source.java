@@ -5217,16 +5217,8 @@ public final class TypeChecker {
             // family before arity selection or file-root/import fallback.
             // The explicit self.method checker enforces all inherited visibility,
             // generic, actor-turn, loan and suspension requirements.
-            if (currentInstanceMethodOwner != null
-                    && currentClassOwner == currentInstanceMethodOwner
-                    && call.origin() == Ast.CallOrigin.DIRECT
-                    && call.callee() instanceof Ast.NameExpr implicit
-                    && !CallableSelector.reservedImplicitReceiverCallName(implicit.name())
-                    && env.lookup(implicit.name()) == null
-                    && env.lookup("self") != null
-                    && !findMethodsByName(
-                            currentInstanceMethodOwner, implicit.name(),
-                            new LinkedHashSet<>()).isEmpty()) {
+            if (call.callee() instanceof Ast.NameExpr implicit
+                    && lexicalMethodOwnsCallName(call, env, implicit.name())) {
                 return typeOf(call.rewrite(
                                 new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
                                 call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
