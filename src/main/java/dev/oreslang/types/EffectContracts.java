@@ -171,6 +171,10 @@ public final class EffectContracts {
          * This API does not infer callback targets from source text.
          */
         private Graph specializedForInvocation(String symbol, Map<String, String> callbacks) {
+            Objects.requireNonNull(symbol, "symbol");
+            if (invalidSymbol(symbol)) {
+                throw new IllegalArgumentException("invalid invocation symbol");
+            }
             Callable root = definitions.get(symbol);
             if (root == null) {
                 throw new IllegalArgumentException("unknown effect callable: " + symbol);
@@ -187,6 +191,10 @@ public final class EffectContracts {
                 throw new IllegalArgumentException("too many callback bindings");
             }
             for (Map.Entry<String, String> entry : fixed.entrySet()) {
+                if (!entry.getKey().matches("[A-Za-z_][A-Za-z0-9_]*")
+                        || entry.getKey().length() > 256) {
+                    throw new IllegalArgumentException("invalid callback binding name");
+                }
                 if (!slots.contains(entry.getKey())) {
                     throw new IllegalArgumentException("undeclared callback slot: " + entry.getKey());
                 }
