@@ -889,7 +889,7 @@ public final class Ast {
     }
 
     /** Lexical protocol identity survives parsing, linking and ABI hashing. */
-    public enum InterfaceKind { INTERFACE, TRAIT, CONTRACT }
+    public enum InterfaceKind { INTERFACE, TRAIT, CONTRACT, ACTOR_CONTRACT }
 
     public record InterfaceDecl(
             String name,
