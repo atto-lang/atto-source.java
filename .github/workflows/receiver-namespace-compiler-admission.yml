@@ -40,10 +40,11 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          rm -rf target/surefire-reports
           mvn -B -ntp -Dores.runtime.carriers=native -Dtest=NamespaceReceiverOwnershipTest,ActorReceiverBinderTest -DfailIfNoTests=true test
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
-          required = {"foreignActorRejected", "localActorWinsOverForeignHomonym", "foreignClassRejected", "localClassCannotAcquireForeignActorAuthority", "absentReceiverRetainsUnknownDiagnostic", "distinctPackageIdentitiesRemainDistinct", "foreignDiagnosticIsOrderIndependent"}
+          required = {"foreignActorRejected", "localActorWinsOverForeignHomonym", "foreignClassRejected", "localClassCannotAcquireForeignActorAuthority", "absentReceiverRetainsUnknownDiagnostic", "distinctPackageIdentitiesRemainDistinct", "foreignDiagnosticIsOrderIndependent", "finiteModelAgreesWithRealParserAndBinder", "separatePackageCannotSupplyReceiverAuthority"}
           for suite in ("NamespaceReceiverOwnershipTest", "ActorReceiverBinderTest"):
               root = ET.parse(pathlib.Path("target/surefire-reports") / ("TEST-dev.oreslang." + suite + ".xml")).getroot()
               cases = root.findall("testcase")
@@ -56,4 +57,5 @@ jobs:
           PY
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --quiet HEAD
+          git diff --cached --quiet HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
