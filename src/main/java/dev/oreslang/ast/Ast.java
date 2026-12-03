@@ -1912,7 +1912,7 @@ public final class Ast {
     /** Condition-local capture: bind the value once and yield that same value. */
     public record CaptureExpr(Expr value, String name) implements Expr { }
 
-    public enum CastMode { CHECKED, OPTIONAL }
+    public enum CastMode { CHECKED, OPTIONAL, STATIC_CALLABLE }
 
     /** "value as Type" or "value as? Type". */
     public record CastExpr(Expr value, TypeRef targetType, CastMode mode) implements Expr { }
