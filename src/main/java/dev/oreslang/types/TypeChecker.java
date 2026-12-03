@@ -10125,6 +10125,37 @@ public final class TypeChecker {
             validateActorCallableBoundaryType(argument, actorKind, false, where + " type argument");
         }
 
+        // A declared enum is not an opaque runtime capability. The current
+        // actor transport supports immutable nullary enum symbols locally,
+        // not arbitrary nominal payload variants. Fail closed for the entire
+        // family, including an inactive payload variant or a narrowed case.
+        // Do not let Option/Result/list nesting bypass this check.
+        if (nominalEnums != null && named.arguments().isEmpty()) {
+            NominalEnumRegistry.EnumType enumeration =
+                    nominalEnums.enums().get(named.name());
+            if (enumeration == null) {
+                NominalEnumRegistry.Case variant = nominalEnums.caseOrNull(named.name());
+                if (variant != null) enumeration = nominalEnums.requireEnum(variant.owner());
+            }
+            if (enumeration != null) {
+                if (enumeration.cases().stream().anyMatch(variant -> variant.payload() != null)) {
+                    throw new IllegalArgumentException(
+                            "ACTOR_ADT_PAYLOAD_TRANSPORT_UNSUPPORTED: " + where
+                                    + " cannot use payload-bearing enum '" + enumeration.name()
+                                    + "' across an actor boundary until its transport is verified");
+                }
+                // Untrusted inbound transport rejects even nominal enum
+                // symbols, pending authenticated schema/capability import.
+                if (actorKind == Ast.ActorKind.UNTRUSTED) {
+                    throw new IllegalArgumentException(
+                            "ACTOR_ADT_UNTRUSTED_TRANSPORT_UNSUPPORTED: " + where
+                                    + " cannot use enum '" + enumeration.name()
+                                    + "' across an untrusted actor boundary");
+                }
+                return;
+            }
+        }
+
         // Built-in sum/container values are data-only when their arguments pass.
         if (named.name().equals("Option") || named.name().equals("Result")
                 || named.name().equals("OptionUnwrapError")) {
