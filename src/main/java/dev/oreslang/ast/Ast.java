@@ -1608,16 +1608,25 @@ public final class Ast {
      * {@code do select { ... }} produces no value. {@code armValues} is
      * parallel to {@code select.arms()}; arm bodies are empty.
      */
-    public record SelectExpr(SelectStmt select, List<Expr> armValues) implements Expr {
+    public record SelectExpr(SelectStmt select, List<Expr> armValues,
+            List<java.util.Optional<TypeRef>> armResultTypes) implements Expr {
         public SelectExpr {
             java.util.Objects.requireNonNull(select, "select");
             armValues = List.copyOf(armValues);
-            if (armValues.size() != select.arms().size()) {
-                throw new IllegalArgumentException("select expression requires one value per arm");
+            armResultTypes = List.copyOf(armResultTypes);
+            if (armValues.size() != select.arms().size()
+                    || armResultTypes.size() != armValues.size()) {
+                throw new IllegalArgumentException("select expression requires one value and result-type slot per arm");
             }
             if (select.explicitDo()) {
                 throw new IllegalArgumentException("'do select' is a statement and produces no value");
             }
+        }
+
+        /** Compatibility constructor for inferred result types. */
+        public SelectExpr(SelectStmt select, List<Expr> armValues) {
+            this(select, armValues, java.util.Collections.nCopies(
+                    armValues.size(), java.util.Optional.empty()));
         }
 
         /**
