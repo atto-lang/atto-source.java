@@ -181,6 +181,10 @@ public final class TypeChecker {
     // The lexical environment identity prevents reuse in another checking scope.
     private final IdentityHashMap<Ast.MatchExpr, Env> checkedIntMatchScopes =
             new IdentityHashMap<>();
+    // Exact return-width evidence only after the actual linked call is checked.
+    // Bind to the original call identity and lexical environment.
+    private final IdentityHashMap<Ast.CallExpr, Env> checkedLinkedIntCallScopes =
+            new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -5385,14 +5389,36 @@ public final class TypeChecker {
                     && linkedImportCallables.contains(importedName.name())) {
                 int arity = fixedCallArity(call.arguments(), env, generics, self,
                         "imported function " + importedName.name());
-                if (findQualifiedFunction(Parser.IMPORTS_NAMESPACE + "." + importedName.name(), arity) == null) {
+                Ast.FunctionDecl target = findQualifiedFunction(
+                        Parser.IMPORTS_NAMESPACE + "." + importedName.name(), arity);
+                if (target == null) {
                     throw new IllegalArgumentException("imported function '" + importedName.name()
                             + "' has no matching arity");
                 }
-                return typeOf(call.rewrite(
+                checkedLinkedIntCallScopes.remove(call);
+                Type result = typeOf(call.rewrite(
                                 new Ast.MemberExpr(new Ast.NameExpr(Parser.IMPORTS_NAMESPACE), importedName.name()),
                                 call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
                         env, generics, self);
+                // Deliberately limited to the closed synchronous int ABI.
+                // Never manufacture width from an erased result or opaque import.
+                if (strictAttoEquality && checkedI64Arithmetic && result == Primitive.INT
+                        && !call.typeArgumentsPresent() && target.genericParameters().isEmpty()
+                        && target.genericSpecs().isEmpty() && target.effects().isEmpty()
+                        && target.kind() == Ast.CallableKind.FNC
+                        && target.actorKind() == Ast.ActorKind.NONE
+                        && !target.async() && !target.suspends() && !target.generator()
+                        && !target.trapped() && !target.structural() && !target.nonLexical()
+                        && Ast.TypeRef.simple("int").equals(target.returnType())
+                        && target.parameters().size() == call.arguments().size()
+                        && target.parameters().stream().allMatch(p ->
+                                Ast.TypeRef.simple("int").equals(p.type())
+                                        && !p.structural() && !p.mutable() && !p.consuming())
+                        && call.arguments().stream().noneMatch(Ast.SpreadExpr.class::isInstance)) {
+                    checkStrictNumericCallArguments(target, call.arguments(), env);
+                    checkedLinkedIntCallScopes.put(call, env);
+                }
+                return result;
             }
             // Primitive display is explicit, deterministic, and not a host
             // Object.toString() escape hatch. Declared user functions win at
@@ -13338,6 +13364,8 @@ public final class TypeChecker {
             String right = strictNumericSource(arithmetic.right(), env);
             return left != null && left.equals(right) ? left : null;
         }
+        if (expr instanceof Ast.CallExpr linked && checkedLinkedIntCallScopes.get(linked) == env)
+            return "int";
         if (expr instanceof Ast.CallExpr memberCall && checkedFreshMethodWidths.containsKey(memberCall)) {
             return checkedFreshMethodWidths.get(memberCall);
         }
