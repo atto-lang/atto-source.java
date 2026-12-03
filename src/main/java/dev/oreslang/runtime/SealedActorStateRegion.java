@@ -34,7 +34,7 @@ final class SealedActorStateRegion
     private boolean physicalTasksQuiesced;
     private boolean reclaimed;
 
-    private record Slot(Class<?> type, Object initial) {
+    private record Slot(Class<?> type, Object initial, boolean rebindable) {
         Slot {
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(initial, "initial");
@@ -87,6 +87,7 @@ final class SealedActorStateRegion
             throw new IllegalArgumentException("not a valid compiler-sealed actor schema");
         }
         Map<String, Object> initialized = new LinkedHashMap<>();
+        java.util.Set<String> immutableFields = new java.util.LinkedHashSet<>();
         for (Ast.ProtectedStateField field : declaration.sealedStateFields()) {
             if (!(field.initializer() instanceof Ast.LiteralExpr literal)) {
                 throw new IllegalArgumentException("sealed initializer must be literal");
@@ -94,22 +95,24 @@ final class SealedActorStateRegion
             Object value = literal.value();
             boolean typed = (field.type().name().equals("int") && value instanceof Long)
                     || (field.type().name().equals("bool") && value instanceof Boolean);
-            if (!typed || !field.type().arguments().isEmpty()) {
+            if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
                 throw new IllegalArgumentException("sealed schema initializer type mismatch");
             }
             if (initialized.putIfAbsent(field.name(), value) != null) {
                 throw new IllegalArgumentException("duplicate compiler-sealed state field");
             }
+            if (!field.rebindable()) immutableFields.add(field.name());
         }
-        return allocate(initialized, declaration.actorConcurrency().serialReceive());
+        return allocate(initialized, declaration.actorConcurrency().serialReceive(), immutableFields);
     }
 
     static SealedActorStateRegion allocate(Map<String, ?> literalInitializers) {
-        return allocate(literalInitializers, false);
+        return allocate(literalInitializers, false, java.util.Set.of());
     }
 
     private static SealedActorStateRegion allocate(
-            Map<String, ?> literalInitializers, boolean serialReceive) {
+            Map<String, ?> literalInitializers, boolean serialReceive,
+            java.util.Set<String> immutableFields) {
         ActorRuntime current = ActorRuntime.currentActorRuntime();
         ActorRuntime.ActorId id = ActorRuntime.currentActorId().orElseThrow(
                 () -> new SecurityException("sealed region allocation requires an actor turn"));
@@ -117,12 +120,12 @@ final class SealedActorStateRegion
         if (current == null || domain == null) {
             throw new SecurityException("sealed region allocation requires runtime actor authority");
         }
-        return new SealedActorStateRegion(current, id, domain, literalInitializers, serialReceive);
+        return new SealedActorStateRegion(current, id, domain, literalInitializers, serialReceive, immutableFields);
     }
 
     private SealedActorStateRegion(ActorRuntime runtime, ActorRuntime.ActorId actorId,
                                    Object executionDomain, Map<String, ?> initializers,
-                                   boolean serialReceive) {
+                                   boolean serialReceive, java.util.Set<String> immutableFields) {
         this.runtime = Objects.requireNonNull(runtime);
         this.actorId = Objects.requireNonNull(actorId);
         this.executionDomain = Objects.requireNonNull(executionDomain);
@@ -131,14 +134,18 @@ final class SealedActorStateRegion
         if (initializers.isEmpty() || initializers.size() > 64) {
             throw new IllegalArgumentException("sealed state requires 1..64 fields");
         }
+        if (!initializers.keySet().containsAll(immutableFields)) {
+            throw new IllegalArgumentException("immutable field not in sealed schema");
+        }
         for (Map.Entry<String, ?> field : initializers.entrySet()) {
             String name = field.getKey();
             Object initial = field.getValue();
             if (name == null || !name.matches("[A-Za-z_][A-Za-z_0-9]*")) {
                 throw new IllegalArgumentException("invalid sealed field identifier");
             }
-            if (initial instanceof Long) slots.put(name, new Slot(Long.class, initial));
-            else if (initial instanceof Boolean) slots.put(name, new Slot(Boolean.class, initial));
+            boolean rebindable = !immutableFields.contains(name);
+            if (initial instanceof Long) slots.put(name, new Slot(Long.class, initial, rebindable));
+            else if (initial instanceof Boolean) slots.put(name, new Slot(Boolean.class, initial, rebindable));
             else throw new IllegalArgumentException("sealed field must initialize int/bool only");
         }
         values = slots.values().stream().map(Slot::initial).toArray();
@@ -199,6 +206,9 @@ final class SealedActorStateRegion
                     if (entry.getKey().equals(field)) {
                         if (entry.getValue().type() != requiredType) {
                             throw new IllegalArgumentException("sealed field type mismatch");
+                        }
+                        if (mutation && !entry.getValue().rebindable()) {
+                            throw new SecurityException("immutable sealed val field cannot be rebound");
                         }
                         return i;
                     }
