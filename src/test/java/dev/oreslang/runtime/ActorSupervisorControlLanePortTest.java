@@ -25,6 +25,63 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
+    void preconstructionReceiptFencesExactInvocationAcrossObservationRetry() {
+        var lane = new ActorSupervisorControlLane(2);
+        var original = ActorRuntime.ActorId.create();
+        lane.reserve(original, 1);
+        var failure = notice(original, 1, 1);
+        lane.publish(failure);
+        var first = lane.pollStrictMapped(d -> d).orElseThrow();
+        var attempt = lane.submitDecision(first, ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+        lane.admitManagedRestart(first, attempt);
+        assertTrue(lane.managedConstructionFailure(first, attempt).isEmpty());
+        assertThrows(IllegalStateException.class, () -> lane.confirmManagedConstructionFailure(first, attempt));
+        lane.retry(first);
+        lane.recordManagedConstructionFailure(first, attempt, ManagedRestartConstructionFailure.FACTORY_REJECTED);
+        var recovered = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(failure, recovered.notice());
+        assertSame(attempt, lane.pendingEffect(recovered).orElseThrow());
+        assertEquals(ManagedRestartConstructionFailure.FACTORY_REJECTED,
+                lane.managedConstructionFailure(recovered, attempt).orElseThrow());
+        assertThrows(IllegalStateException.class, () -> lane.confirmManagedConstructionFailure(first, attempt));
+        assertThrows(IllegalStateException.class, () -> lane.confirmFencedNotApplied(recovered, attempt));
+        assertThrows(IllegalStateException.class, () -> lane.reserveManagedReplacement(
+                first, attempt, ActorRuntime.ActorId.create(), 2));
+        lane.confirmManagedConstructionFailure(recovered, attempt);
+        assertEquals(1, lane.snapshot().reserved());
+        assertEquals(1, lane.snapshot().pending());
+        var fresh = lane.pollStrictMapped(d -> d).orElseThrow();
+        assertSame(failure, fresh.notice());
+        var next = lane.submitDecision(fresh, ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+        assertNotSame(attempt, next);
+        assertThrows(IllegalStateException.class, () -> lane.confirmManagedConstructionFailure(fresh, attempt));
+        assertThrows(IllegalStateException.class, () -> lane.recordManagedConstructionFailure(
+                first, attempt, ManagedRestartConstructionFailure.RUNTIME_SEALED));
+        lane.confirmFencedNotApplied(fresh, next);
+        lane.ack(lane.pollStrictMapped(d -> d).orElseThrow());
+        assertEquals(0, lane.snapshot().reserved());
+    }
+
+    @Test
+    void successorReservationPermanentlyExcludesPreconstructionReceipt() {
+        var lane = new ActorSupervisorControlLane(2);
+        var original = ActorRuntime.ActorId.create();
+        var successor = ActorRuntime.ActorId.create();
+        lane.reserve(original, 1);
+        lane.publish(notice(original, 1, 1));
+        var delivery = lane.pollStrictMapped(d -> d).orElseThrow();
+        var attempt = lane.submitDecision(delivery, ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+        lane.admitManagedRestart(delivery, attempt);
+        lane.reserveManagedReplacement(delivery, attempt, successor, 2);
+        lane.retireGracefully(successor, 2);
+        assertThrows(IllegalStateException.class, () -> lane.recordManagedConstructionFailure(
+                delivery, attempt, ManagedRestartConstructionFailure.RUNTIME_SEALED));
+        assertThrows(IllegalStateException.class, () -> lane.confirmManagedConstructionFailure(delivery, attempt));
+        assertTrue(lane.managedConstructionFailure(delivery, attempt).isEmpty());
+        assertEquals(1, lane.snapshot().reserved());
+    }
+
+    @Test
     void independentManagedPinsPreserveEligibleFifoAndAccounting() {
         var lane = new ActorSupervisorControlLane(5);
         var a = ActorRuntime.ActorId.create();
