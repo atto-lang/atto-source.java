@@ -15329,6 +15329,11 @@ public final class TypeChecker {
             String collectionName,
             Map<String, Ast.TypeRef> metadata,
             int exactSize) {
+        Integer declaredRank = metadataRank(metadata);
+        if (declaredRank != null && declaredRank != 1) {
+            throw new IllegalArgumentException(collectionName
+                    + " has fixed arity and currently requires rank=1; use nested Tuple/FixedArray element types for exact multidimensional layout");
+        }
         Ast.TypeRef size = metadata.get("size");
         if (size != null && size.intLiteralValue() != exactSize) {
             throw new IllegalArgumentException(collectionName + " size=" + size.intLiteralValue()
