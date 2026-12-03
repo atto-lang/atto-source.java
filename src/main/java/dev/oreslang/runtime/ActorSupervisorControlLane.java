@@ -39,6 +39,10 @@ final class ActorSupervisorControlLane {
         boolean inFlight;
         Delivery activeDelivery;
         ActorRuntime.RootControlEffectAttempt effectAttempt;
+        // Managed root restart only. Reciprocal edges are lane-owned.
+        Slot predecessor;
+        Slot successor;
+        boolean successorReserved;
 
         Slot(ActorRuntime.ActorId child, long generation) {
             this.child = child;
@@ -84,6 +88,34 @@ final class ActorSupervisorControlLane {
                     "actor supervisor CONTROL slots exhausted; drain terminal events");
         }
         slots.put(child, new Slot(child, generation));
+    }
+
+    /**
+     * Bind the replacement before actor visibility or failure publication.
+     * The already-admitted executor may outlive its observation delivery;
+     * its exact predecessor Slot and invocation must still be authoritative.
+     */
+    synchronized void reserveManagedReplacement(Delivery admittedDelivery,
+            ActorRuntime.RootControlEffectAttempt attempt,
+            ActorRuntime.ActorId child, long generation) {
+        Objects.requireNonNull(admittedDelivery, "admittedDelivery");
+        Objects.requireNonNull(attempt, "attempt");
+        Slot original = admittedDelivery.slot;
+        if (!strictMode || admittedDelivery.owner != this
+                || slots.get(original.child) != original
+                || original.notice != admittedDelivery.notice
+                || original.effectAttempt != attempt
+                || attempt.kind() != ActorRuntime.RootControlEffectKind.RESTART
+                || original.successorReserved || original.predecessor != null
+                || generation <= original.generation) {
+            throw new IllegalStateException("stale or duplicate managed replacement reservation");
+        }
+        attempt.managedRestart.requireAdmittedUnrecorded();
+        reserve(child, generation);
+        Slot replacement = slots.get(child);
+        original.successorReserved = true;
+        original.successor = replacement;
+        replacement.predecessor = original;
     }
 
     synchronized boolean publish(ActorRuntime.ActorFailureNotice notice) {
@@ -155,11 +187,18 @@ final class ActorSupervisorControlLane {
         if (inFlight != 0) {
             throw new IllegalStateException("overlapping supervisor CONTROL admissions");
         }
-        if (head == null) {
+        // Preserve FIFO among eligible notices. Pinned successors count as
+        // pending but cannot be consumed until their predecessor settles.
+        Slot previous = null;
+        Slot slot = head;
+        while (slot != null && slot.predecessor != null) {
+            previous = slot;
+            slot = slot.next;
+        }
+        if (slot == null) {
             if (strict) strictMode = true;
             return Optional.empty();
         }
-        Slot slot = head;
         if (!strict && slot.effectAttempt != null && slot.effectAttempt.kind()
                 != ActorRuntime.RootControlEffectKind.LEGACY_POLICY_UNKNOWN) {
             throw new IllegalStateException("typed CONTROL recovery requires strict polling");
@@ -170,8 +209,9 @@ final class ActorSupervisorControlLane {
         Delivery delivery = new Delivery(this, slot);
         Optional<T> ready = Optional.of(receipt.apply(delivery));
         if (strict) strictMode = true;
-        head = slot.next;
-        if (head == null) tail = null;
+        if (previous == null) head = slot.next;
+        else previous.next = slot.next;
+        if (tail == slot) tail = previous;
         slot.next = null;
         slot.queued = false;
         slot.inFlight = true;
@@ -323,7 +363,8 @@ final class ActorSupervisorControlLane {
                 || replacement.generation() != replacementFailure.generation())
             throw new IllegalArgumentException("failure notice does not identify replacement");
         Slot successor = required(replacementFailure.actor(), replacementFailure.generation());
-        if (successor == original || successor.notice != replacementFailure
+        if (successor == original || original.successor != successor
+                || successor.predecessor != original || successor.notice != replacementFailure
                 || !successor.queued || successor.inFlight || successor.effectAttempt != null)
             throw new IllegalStateException("replacement failure is not an untouched pending CONTROL notice");
         settle(original);
@@ -338,6 +379,11 @@ final class ActorSupervisorControlLane {
     }
 
     private void settle(Slot slot) {
+        // A pinned successor cannot acquire a delivery. Settling the
+        // predecessor releases the exact edge without moving queue entries.
+        if (slot.predecessor != null)
+            throw new IllegalStateException("pinned CONTROL cannot settle");
+        detachSuccessor(slot);
         slots.remove(slot.child);
         slot.inFlight = false;
         slot.activeDelivery = null;
@@ -377,12 +423,23 @@ final class ActorSupervisorControlLane {
         return slot;
     }
 
+    private void detachSuccessor(Slot original) {
+        Slot successor = original.successor;
+        if (successor != null) {
+            successor.predecessor = null;
+            original.successor = null;
+        }
+    }
+
     synchronized void retireGracefully(ActorRuntime.ActorId child, long generation) {
         Slot slot = required(child, generation);
         if (slot.notice != null || slot.queued || slot.inFlight) {
             throw new IllegalStateException(
                     "cannot retire unacknowledged child CONTROL failure");
         }
+        // Spawn rollback or clean retirement may retire an unpublished
+        // replacement. Drop the reciprocal edge, never the predecessor.
+        if (slot.predecessor != null) detachSuccessor(slot.predecessor);
         slots.remove(child);
     }
 
@@ -467,7 +524,8 @@ final class ActorSupervisorControlLane {
 
     private static void validateTarget(ActorSupervisorControlLane root, Slot source) {
         Slot reserved = root.required(source.child, source.generation);
-        if (reserved.notice != null || reserved.queued || reserved.inFlight) {
+        if (reserved.notice != null || reserved.queued || reserved.inFlight
+                || reserved.predecessor != null) {
             throw new IllegalStateException(
                     "duplicate root CONTROL publication for " + source.child);
         }
