@@ -37,11 +37,11 @@ public final class RealtimePrimitiveCompiler {
     private static final int MAX_REACHABLE_CALL_DEPTH = 64;
     private static final int MAX_AST_NESTING = 64;
     private int visitedStatements;
+    private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops;
     private int currentNesting;
     private int matchExpressionSlots;
     private static final int MAX_MATCH_EXPRESSION_SLOTS = 64;
 
-    private RealtimePrimitiveCompiler() { }
 
     public record Budget(long maxSourceSteps, int maxCallDepth) {
         public Budget {
@@ -68,6 +68,11 @@ public final class RealtimePrimitiveCompiler {
     private final LinkedHashSet<String> reachable = new LinkedHashSet<>();
 
     private RealtimePrimitiveCompiler(Ast.Program program) {
+        this(program,Map.of());
+    }
+
+    private RealtimePrimitiveCompiler(Ast.Program program,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops) {
+        this.loops=loops;
         if (!program.imports().isEmpty() || program.modules().size() != 1) {
             throw invalid("primitive real-time subset requires one closed module without imports");
         }
@@ -98,7 +103,12 @@ public final class RealtimePrimitiveCompiler {
     /** Emits ordinary Java 8 classfile bytecode; does not load or execute it. */
     static Artifact compile(Ast.Program checkedProgram, String entry, int arity,
                                    Budget budget, Path outputDirectory) throws IOException {
-        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram);
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,Map.of());
+    }
+
+    static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops) throws IOException {
+        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops);
         SourceReport report = compiler.report(entry, arity, budget);
         if (outputDirectory == null) throw invalid("output directory is required");
         Files.createDirectories(outputDirectory);
@@ -232,6 +242,25 @@ public final class RealtimePrimitiveCompiler {
             mostExpensiveBody = Math.max(mostExpensiveBody, other.steps());
             depth = Math.max(depth, other.depth());
             return new Cost(plus(tests, mostExpensiveBody), depth);
+        }
+        if (stmt instanceof Ast.ForStmt loop) {
+            CheckedI32UnitLoop.Plan plan=loops.get(loop);
+            if (plan==null) throw invalid("loop lacks checked expansion plan");
+            validateIdentifier(plan.name());
+            if (locals.contains(plan.name()) || alwaysReturns(loop.body(),0))
+                throw invalid("invalid checked loop body scope or termination");
+            // Conservatively charge original initialization, guard checks and
+            // induction updates, in addition to every expanded body and binding.
+            long steps=plus(2,3L*(plan.trips()+1));
+            int depth=1;
+            for (int k=0;k<plan.trips();k++) {
+                Set<String> iteration=new HashSet<>(locals);
+                iteration.add(plan.name());
+                Cost body=statements(loop.body(),iteration);
+                steps=plus(steps,plus(6,body.steps()));
+                depth=Math.max(depth,body.depth());
+            }
+            return new Cost(steps,depth);
         }
         throw invalid("unbounded or unverified statement: " + stmt.getClass().getSimpleName());
     }
@@ -497,6 +526,17 @@ public final class RealtimePrimitiveCompiler {
                 else {
                     out.append("else {\n");
                     emitStatements(out, branch.elseBody(), indent + "  ");
+                    out.append(indent).append("}\n");
+                }
+            } else if (stmt instanceof Ast.ForStmt loop) {
+                CheckedI32UnitLoop.Plan plan=loops.get(loop);
+                if (plan==null) throw invalid("missing checked expansion plan");
+                for (int k=0;k<plan.trips();k++) {
+                    long value=(long)plan.start()+k;
+                    out.append(indent).append("{\n");
+                    out.append(indent).append("  final int ").append(plan.name())
+                            .append(" = ").append(value).append(";\n");
+                    emitStatements(out,loop.body(),indent+"  ");
                     out.append(indent).append("}\n");
                 }
             } else {
