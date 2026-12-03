@@ -260,4 +260,54 @@ final class ZordeSchemaGeneratorTest {
                 "namespace app; type A = string; type A = string with chars ascii_letters;"));
     }
 
+
+    @Test void schemaFirstCharacterPoliciesMatchTypeFirstProjection() {
+        for (String[] policy : new String[][] {
+                {"asciiLetters", "ascii_letters"}, {"asciiUppercase", "ascii_uppercase"},
+                {"asciiLowercase", "ascii_lowercase"}, {"anyCharacters", "any"}}) {
+            String schemaFirst = "namespace app; const S = Zorde.string().minLength(2)."
+                    + policy[0] + "().maxLength(20); type Name = Zorde.infer<S>;";
+            String typeFirst = "namespace app; type Name = string with min_length 2 and max_length 20 and chars "
+                    + policy[1] + ";";
+            var schema = ZordeSchemaGenerator.planSourceWithStringPolicies(schemaFirst);
+            var typed = ZordeSchemaGenerator.planSourceWithStringPolicies(typeFirst);
+            assertEquals(typed.stringPolicy("app.Name"), schema.stringPolicy("app.Name"));
+            assertEquals(typed.stringPolicy("app.Name").candidateFingerprint(),
+                    schema.stringPolicy("app.Name").candidateFingerprint());
+            for (String literal : List.of("", "a", "Ab", "AB", "ab", "A1", "é😀", "A".repeat(21)))
+                assertEquals(typed.acceptsStringPolicyLiteral("app.Name", literal),
+                        schema.acceptsStringPolicyLiteral("app.Name", literal));
+            assertThrows(IllegalArgumentException.class, () -> ZordeSchemaGenerator.planSource(schemaFirst));
+            assertThrows(IllegalArgumentException.class, () -> schema.tryFrom("app.Name", "AB"));
+            assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(schemaFirst));
+        }
+    }
+
+    @Test void staticBuilderRejectsWrongBaseDuplicatePolicyAndExclusions() {
+        var plain = dev.oreslang.types.StaticZordeSchema.string().minLength(2);
+        var letters = plain.asciiLetters().maxLength(20);
+        assertFalse(plain.hasCharacterPolicy());
+        assertTrue(letters.acceptsLiteral("Az"));
+        assertFalse(letters.acceptsLiteral("A1"));
+        assertFalse(letters.acceptsLiteral(42L));
+        assertThrows(IllegalArgumentException.class, () -> letters.descriptor(null, false));
+        assertThrows(IllegalArgumentException.class, () -> letters.asciiLetters());
+        assertThrows(IllegalArgumentException.class, () -> letters.excludingLength(3));
+        assertThrows(IllegalArgumentException.class, () -> plain.excludingLength(3).asciiLetters());
+        assertThrows(IllegalArgumentException.class, () ->
+                dev.oreslang.types.StaticZordeSchema.int64().asciiLetters());
+        assertThrows(IllegalArgumentException.class, () -> ZordeSchemaGenerator.planStaticSchemas(
+                "app", java.util.Map.of("Name", letters), java.util.Set.of()));
+        for (String chain : List.of("Zorde.string().asciiLetters(1)",
+                "Zorde.int().asciiLetters()", "Zorde.string().asciiLetters().asciiLowercase()",
+                "Zorde.string().excludeLength(2).asciiLetters()",
+                "Zorde.string().asciiLetters().excludeLength(2)",
+                "Zorde.string().asciiLetters().minLength(3).maxLength(2)",
+                "Zorde.string().chars(x)", "Zorde.string().minLength(1)".concat(".minLength(1)".repeat(256)))) {
+            String source = "namespace app; const S = " + chain + "; type Name = Zorde.infer<S>;";
+            assertThrows(IllegalArgumentException.class,
+                    () -> ZordeSchemaGenerator.planSourceWithStringPolicies(source), chain);
+        }
+    }
+
 }
