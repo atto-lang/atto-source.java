@@ -7731,6 +7731,8 @@ public final class TypeChecker {
                                 : typeOfAgainstExpected(
                                         arm.value(), expected, armEnv, generics, self);
                         if (armDeclared != null) {
+                            requireStrictNumericSourceAssignment(arm.resultType(), arm.value(),
+                                    armEnv, "value match arm annotation");
                             if (actual == Primitive.VOID || actual == Unknown.INSTANCE) {
                                 throw new IllegalArgumentException("value match arm must produce a known non-void value");
                             }
@@ -7843,6 +7845,17 @@ public final class TypeChecker {
                             "value select arm must produce a value; use 'do select { ... }' for effects only");
                 }
                 if (expected != null) {
+                    // Existing braced select lowering checks its declared lambda
+                    // return statements; a direct expression needs its own
+                    // strict scalar provenance check.
+                    if (!(armValue instanceof Ast.CallExpr call
+                            && call.callee() instanceof Ast.LambdaExpr lambda
+                            && annotation.equals(lambda.declaredReturnType())
+                            && call.arguments().isEmpty() && lambda.parameters().isEmpty()
+                            && lambda.blockBody() != null)) {
+                        requireStrictNumericSourceAssignment(annotation, armValue, armEnv,
+                                "select arm annotation");
+                    }
                     requireReadonlyCapabilityPreserved(actual, expected, "select arm result");
                     requireAssignable(actual, expected, "select arm result");
                     actual = expected;
@@ -9306,7 +9319,9 @@ public final class TypeChecker {
                     ? null : resolve(lambda.declaredReturnType(), generics, self);
             Type result;
             if (lambda.expressionBody() != null) {
-                result = typeOf(lambda.expressionBody(), bodyEnv, generics, self);
+                result = declaredResult == null
+                        ? typeOf(lambda.expressionBody(), bodyEnv, generics, self)
+                        : typeOfAgainstExpected(lambda.expressionBody(), declaredResult, bodyEnv, generics, self);
             } else if (declaredResult != null) {
                 checkCallableBlock(lambda.blockBody(), bodyEnv, generics, declaredResult, self);
                 if (declaredResult != Primitive.VOID && !definitelyReturns(lambda.blockBody())) {
@@ -13056,6 +13071,12 @@ public final class TypeChecker {
                     };
                     width = strictNumericName(payload);
                 } else return null;
+                // Do not manufacture a width witness from an annotation
+                // whose checked contextual literal representation differs.
+                if (arm.resultType() != null
+                        && !java.util.Objects.equals(width, strictNumericName(arm.resultType()))) {
+                    return null;
+                }
                 if (width == null || (common != null && !common.equals(width))) return null;
                 common = width;
             }
