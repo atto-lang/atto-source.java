@@ -129,6 +129,47 @@ final class LambdaCommaPipelineGuestTest {
     }
 
     @Test
+    void leadingAndTrailingResultClausesExecuteWithCompleteBodyScope() throws Exception {
+        assertEquals("42:17:29:65:42", execute("""
+                pub fnc main(): void {
+                    val a = |int x| -> x + 1 as <int>;
+                    val b = |x: int| -> <int> x - 3;
+                    val c = |int x| -> x * 2 + 3 as <int>;
+                    val d = || -> { return (3 + 2) * 13; } as <int>;
+                    val e = || -> <int> { return 42; };
+                    stdio.stdout.write(a(41));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(b(20));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(c(13));
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(d());
+                    stdio.stdout.write(":");
+                    stdio.stdout.write(e());
+                    return;
+                }
+                """));
+    }
+
+    @Test
+    void explicitResultClausesAreCheckedNotCast() {
+        for (String invalid : new String[] {
+                "|| -> true as <int>",
+                "|| -> <int> true",
+                "|| -> { return true; } as <int>",
+                "|| -> {} as <int>",
+                "|| -> 42 as <int",
+                "|| (: int) -> 42 as <int>",
+                "|| -> <int> 42 as <int>",
+                "|| -> 42 as <int> as <int>"
+        }) {
+            String source = "fnc main(): void { val callback = " + invalid + "; return; }";
+            assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source)), invalid);
+        }
+    }
+
+    @Test
     void bothTypedAndInferredSameLineCommaLocalsExecute() throws Exception {
         assertEquals("8:8:42", execute("""
                 pub fnc main(): void {
