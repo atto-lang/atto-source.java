@@ -12,6 +12,7 @@ on:
       - 'src/test/java/dev/oreslang/ActorContract*Test.java'
       - 'src/test/java/dev/oreslang/PinnedNamespaceInventoryTest.java'
       - 'src/test/java/dev/oreslang/NamespaceActorHeaderAdmissionTest.java'
+      - 'src/test/java/dev/oreslang/CrossFileActorReceiverBindingTest.java'
       - 'src/test/java/dev/oreslang/ForwardTypeDeclarationHardeningTest.java'
       - '.github/workflows/actor-contract-signature-reference.yml'
       - 'pom.xml'
@@ -51,8 +52,8 @@ jobs:
           test "$(git hash-object --no-filters formal/ActorContractSignatureWitnessReference.mjs)" = 9c2f7881b27b52b913a784faffdafe828756c2c1
           timeout 60s node formal/ActorContractSignatureWitnessReference.mjs
           rm -rf target/surefire-reports
-          mvn -B -ntp '-P!native-thread-unix' '-Dtest=ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest,NamespaceActorHeaderAdmissionTest,ForwardTypeDeclarationHardeningTest' -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:12 ActorContractKindTest:11 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22 NamespaceActorHeaderAdmissionTest:9 ForwardTypeDeclarationHardeningTest:17; do
+          mvn -B -ntp '-P!native-thread-unix' '-Dtest=ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest,NamespaceActorHeaderAdmissionTest,ForwardTypeDeclarationHardeningTest,CrossFileActorReceiverBindingTest' -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:12 ActorContractKindTest:11 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22 NamespaceActorHeaderAdmissionTest:9 ForwardTypeDeclarationHardeningTest:17 CrossFileActorReceiverBindingTest:24; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
