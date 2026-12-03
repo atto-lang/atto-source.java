@@ -505,7 +505,7 @@ public final class TypeChecker {
                     checker.canonicalStdoutSites);
         } else {
             CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
-        dev.oreslang.ast.CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
+            dev.oreslang.ast.CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
         }
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
@@ -4770,6 +4770,14 @@ public final class TypeChecker {
             if (inner instanceof Borrow)
                 throw new IllegalArgumentException(
                         "trap cannot wrap a borrowed value without a proven Result loan lifetime");
+            // A generic or unresolved success shape cannot select a default
+            // normalization plan from its expected result or a runtime tag.
+            Type staticSuccess = inner instanceof Named r && r.name().equals("Result")
+                    && r.arguments().size() == 2 ? r.arguments().getFirst() : inner;
+            if (!trapped.preserveOptionalSuccess()
+                    && (staticSuccess instanceof Generic || staticSuccess == Unknown.INSTANCE))
+                throw new IllegalArgumentException(
+                        "E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED: unresolved success type requires a specialization-specific plan");
             var mode = dev.oreslang.ast.CheckedTrapPlansV2.Mode.LEGACY;
             Type resultType = trapResultType(inner);
             if (trapHasOptionalSuccess(inner)) {
