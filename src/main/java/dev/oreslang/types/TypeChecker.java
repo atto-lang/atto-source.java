@@ -123,6 +123,9 @@ public final class TypeChecker {
     private final Set<String> importedValues = new HashSet<>();
     /** Imported module aliases whose concrete public functions are typed. */
     private final Set<String> partiallyLinkedModules = new HashSet<>();
+    // Linker-proven public direct-only names are denial metadata, never callable slots.
+    private final Map<String, String> linkedDirectOnlyValueDiagnostics = new HashMap<>();
+    private final Set<String> linkedActorEntryNames = new HashSet<>();
     /** Explicit local import fnc aliases only, never wildcard imports. */
     private final Map<String, Ast.ImportDecl> importedFunctions = new HashMap<>();
     // import fnc bindings whose checked signature is linked; imports::f(...)
@@ -800,6 +803,25 @@ public final class TypeChecker {
                     if (declaration instanceof Ast.FunctionDecl fn
                             && fn.visibility() == Ast.Visibility.PUBLIC) {
                         publicArity.merge(fn.name(), 1, Integer::sum);
+                    }
+                }
+                for (Ast.Decl declaration : module.declarations()) {
+                    if (declaration instanceof Ast.FunctionDecl fn
+                            && fn.visibility() == Ast.Visibility.PUBLIC
+                            && publicArity.get(fn.name()) == 1) {
+                        // Rejection-only metadata: never register a callable slot
+                        // for a routine or scheduler-dispatched actor entry point.
+                        String qualified = alias + "." + fn.name();
+                        if (fn.actorKind() != Ast.ActorKind.NONE) {
+                            checker.linkedActorEntryNames.add(qualified);
+                            checker.linkedDirectOnlyValueDiagnostics.put(qualified,
+                                    "actor callable '" + qualified
+                                            + "' is scheduler-dispatched and cannot be extracted as a function value");
+                        } else if (fn.kind() == Ast.CallableKind.ROUTINE) {
+                            checker.linkedDirectOnlyValueDiagnostics.put(qualified,
+                                    "routine '" + qualified
+                                            + "' is direct-call-only and cannot be used as a first-class callable value");
+                        }
                     }
                 }
                 for (Ast.Decl declaration : module.declarations()) {
@@ -5200,6 +5222,21 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "module init is a lifecycle hook and cannot be called directly; startup invokes it exactly once");
             }
+            // Distinguish a prohibited synchronous actor invocation from
+            // extraction of a scheduler-dispatched callable value.
+            if (currentActorKind != Ast.ActorKind.NONE
+                    && call.origin() == Ast.CallOrigin.DIRECT
+                    && call.callee() instanceof Ast.MemberExpr importedActor
+                    && importedActor.receiver() instanceof Ast.NameExpr importedNamespace
+                    && env.lookup(importedNamespace.name()) == null) {
+                String qualified = importedNamespace.name() + "." + importedActor.member();
+                if (linkedActorEntryNames.contains(qualified)) {
+                    throw new IllegalArgumentException(
+                            "actor callable '" + qualified
+                                    + "' cannot be synchronously invoked from another actor turn; "
+                                    + "use mailbox-oriented actor composition");
+                }
+            }
             // Until compiler-owned sealed-state MIR exists on main, a bare
             // actor handle_state cannot bind an imported/root function. The
             // explicit imports::handle_state target remains a different symbol.
@@ -5217,16 +5254,8 @@ public final class TypeChecker {
             // family before arity selection or file-root/import fallback.
             // The explicit self.method checker enforces all inherited visibility,
             // generic, actor-turn, loan and suspension requirements.
-            if (currentInstanceMethodOwner != null
-                    && currentClassOwner == currentInstanceMethodOwner
-                    && call.origin() == Ast.CallOrigin.DIRECT
-                    && call.callee() instanceof Ast.NameExpr implicit
-                    && !CallableSelector.reservedImplicitReceiverCallName(implicit.name())
-                    && env.lookup(implicit.name()) == null
-                    && env.lookup("self") != null
-                    && !findMethodsByName(
-                            currentInstanceMethodOwner, implicit.name(),
-                            new LinkedHashSet<>()).isEmpty()) {
+            if (call.callee() instanceof Ast.NameExpr implicit
+                    && lexicalMethodOwnsCallName(call, env, implicit.name())) {
                 return typeOf(call.rewrite(
                                 new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
                                 call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
@@ -5292,9 +5321,7 @@ public final class TypeChecker {
                                     target.genericParameters(), call.typeArguments(), label).inferenceHoles());
                     if (strictAttoEquality) {
                         checkStrictNumericCallArguments(target, call.arguments(), env);
-                        if (generics.isEmpty()) {
-                            checkStrictGenericChannelArguments(target, call, env, label);
-                        }
+                        checkStrictGenericChannelArguments(target, call, env, label);
                     }
                     requireSuspendableCall(target.suspends() && !target.generator(), "function '" + target.name() + "'");
                     recordStaticFunctionCall(target);
@@ -6757,6 +6784,12 @@ public final class TypeChecker {
                     // A nullary case value has its enum type, so `let l = E.A; l = E.B;` is valid.
                     return new Named(enumCase.owner(), List.of());
                 }
+            }
+            if (member.receiver() instanceof Ast.NameExpr importedNamespace
+                    && env.lookup(importedNamespace.name()) == null) {
+                String diagnostic = linkedDirectOnlyValueDiagnostics.get(
+                        importedNamespace.name() + "." + member.member());
+                if (diagnostic != null) throw new IllegalArgumentException(diagnostic);
             }
             if (member.receiver() instanceof Ast.NameExpr namespace
                     && (namespace.name().equals(Parser.PKG_ROOT_NAMESPACE)
@@ -8289,6 +8322,14 @@ public final class TypeChecker {
         return null;
     }
 
+    private boolean lexicalMethodOwnsCallName(Ast.CallExpr call, Env env, String name) {
+        return currentInstanceMethodOwner != null && currentClassOwner == currentInstanceMethodOwner
+                && call.origin() == Ast.CallOrigin.DIRECT && env.lookup(name) == null
+                && env.lookup("self") != null
+                && !CallableSelector.reservedImplicitReceiverCallName(name)
+                && !findMethodsByName(currentInstanceMethodOwner, name, new LinkedHashSet<>()).isEmpty();
+    }
+
     // Recover the source-width witness for the narrow, invariant identity
     // transport shape fnc f<T>(Channel<T>): Channel<T>. The ordinary type
     // representation intentionally erases i8/i16/i32/int to Primitive.INT;
@@ -8297,7 +8338,8 @@ public final class TypeChecker {
     // through arbitrary generic functions: effects, multiple parameters and
     // transformed return types require their own explicit refinement rules.
     private Ast.TypeRef strictGenericChannelCallPayloadRef(Ast.CallExpr call, Env env) {
-        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null) return null;
+        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
+                || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
         if (target == null || target.genericParameters().isEmpty()
                 || target.parameters().size() != call.arguments().size()) return null;
@@ -13282,7 +13324,8 @@ public final class TypeChecker {
 
     private Ast.TypeRef strictDirectCallReturnRef(Ast.CallExpr call, Env env) {
         // A lexical callable shadows the module function with the same name.
-        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null) return null;
+        if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
+                || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
         return target == null || !target.genericParameters().isEmpty() ? null : target.returnType();
     }
