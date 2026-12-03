@@ -1,0 +1,53 @@
+name: Checked i32 compound exact gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/test/java/dev/oreslang/CheckedI32*Test.java'
+      - 'formal/CheckedI32*'
+      - '.github/workflows/checked-i32-compound-exact.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Exact compiler and formal qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/CheckedI32BranchRefinement.smt2)" = cd8b0fdca613ba52ff502eb80a50214e9d780e3c
+          test "$(git hash-object formal/CheckedI32PredicateComposition.smt2)" = 85ec32ca3e95cccb3f383e4b7d84466a24ed68ed
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = af10b699352b8f8b01da54ff62b8fe20d12ee2ab
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = b4d221ff12458b5f0f3dbb572f57e7b66f1ef4e8
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32BranchRefinementTest.java)" = 2653ed1863f69a662c1960a0b3def1cf0562758a
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CompoundRefinementTest.java)" = 7082f5e76092f6324a5ac9c704114cc4ddb6239a
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32PrimitiveCompilerTest.java)" = 0fe14616dbcd0b779431ba3bd1df572de0c70021
+          test "$(git hash-object formal/CheckedI32CompoundFiniteReference.mjs)" = 40903e1741739cd6ca6c70807d86ba7acfadaf3f
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32PrimitiveCompilerTest,CheckedI32BranchRefinementTest,CheckedI32CompoundRefinementTest' test | tee "$RUNNER_TEMP/i32.log"
+          grep -F 'Tests run: 11, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/i32.log"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 formal/CheckedI32BranchRefinement.smt2 | tee "$RUNNER_TEMP/branch.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/branch.log"
+          z3 formal/CheckedI32PredicateComposition.smt2 | tee "$RUNNER_TEMP/compound.log"
+          printf '%s\n' unsat sat unsat unsat unsat unsat sat | diff - "$RUNNER_TEMP/compound.log"
+          node formal/CheckedI32CompoundFiniteReference.mjs | tee "$RUNNER_TEMP/finite.log"
+          grep -Fx '{"configs":2099520,"witnesses":3849120,"mutants":{"noFlip":129476,"strictTooFar":45272,"intersectAlternatives":259968}}' "$RUNNER_TEMP/finite.log"
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
