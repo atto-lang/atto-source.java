@@ -291,7 +291,7 @@ public final class OresEvalRootNode extends RootNode {
                 java.util.Collections.synchronizedMap(new IdentityHashMap<>());
         /** Immutable, AST-identity-indexed proof snapshot; no global lock in guest call hot paths. */
         private final Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans;
-        private final Map<Ast.TrapExpr, CheckedTrapPlansV2.Shape> checkedTrapPlans;
+        private final Map<Object, CheckedTrapPlansV2.Shape> checkedTrapPlans;
 
         private int checkedOptionDepth(Ast.CallExpr call) {
             synchronized (optionDepthCache) {
@@ -2182,7 +2182,7 @@ public final class OresEvalRootNode extends RootNode {
                                 : "method " + method.name();
                 Object shaped = shapeReturnedValue(returnType, value, label);
                 return function != null && function.trapped()
-                        ? trapOk(shaped) : shaped;
+                        ? trapExpressionOk(requireTrapShape(function), shaped) : shaped;
             }
         }
 
@@ -7525,12 +7525,14 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object callFunctionBodyRaw(Ast.FunctionDecl fn, List<?> args) {
-            if (!fn.trapped() || functionContainsPotentialSuspension(fn)) {
+            if (!fn.trapped()) return callFunctionBodyUnchecked(fn, args);
+            CheckedTrapPlansV2.Shape shape = requireTrapShape(fn);
+            if (functionContainsPotentialSuspension(fn)) {
                 // SourceTask owns the trap boundary for scheduled execution.
                 return callFunctionBodyUnchecked(fn, args);
             }
             try {
-                return trapOk(callFunctionBodyUnchecked(fn, args));
+                return trapExpressionOk(shape, callFunctionBodyUnchecked(fn, args));
             } catch (RuntimeException failure) {
                 if (!isTrappableFailure(failure)) throw failure;
                 // An ordinary failure becomes Err(Error), sanitized. Control and
@@ -7539,7 +7541,7 @@ public final class OresEvalRootNode extends RootNode {
             }
         }
 
-        private CheckedTrapPlansV2.Shape requireTrapShape(Ast.TrapExpr expression) {
+        private CheckedTrapPlansV2.Shape requireTrapShape(Object expression) {
             CheckedTrapPlansV2.Shape shape = checkedTrapPlans.get(expression);
             // An unchecked/rewritten AST is a host invariant failure, not a
             // guest ordinary throw that an enclosing trap can turn into Err.
@@ -14863,10 +14865,6 @@ public final class OresEvalRootNode extends RootNode {
         };
     }
 
-    /** Legacy trapped callable success; callable specialization is separately gated. */
-    private static Object trapOk(Object value) {
-        return value instanceof ResultValue result ? result : new ResultValue(true, value);
-    }
     /** A typed ordinary guest throw preserves the original Error identity;
      *  legacy host failures retain the separately documented sanitizer path.
      *  Strict source admission remains closed until typed throw lowering.
