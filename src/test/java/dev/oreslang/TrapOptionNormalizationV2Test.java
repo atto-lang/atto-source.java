@@ -121,6 +121,43 @@ final class TrapOptionNormalizationV2Test {
         assertEquals("true", run(source));
     }
 
+    @Test void scalarLocalStatusQueriesUseCheckedProjectionPlans() throws Exception {
+        String source = """
+                pub fnc main(): int {
+                    val Option<int> present_value = Some(42);
+                    val Option<int> absent_value = None;
+                    val bool some_ok = (trap! present_value).is_ok();
+                    val bool some_err = (trap present_value).is_err();
+                    val bool none_ok = (trap! absent_value).is_ok();
+                    val bool none_err = (trap absent_value).is_err();
+                    stdio.stdout.write(some_ok);
+                    stdio.stdout.write(some_err);
+                    stdio.stdout.write(none_ok);
+                    stdio.stdout.write(none_err);
+                    return some_ok ? (some_err ? 1 : (none_ok ? 2 : (none_err ? 42 : 3))) : 4;
+                }
+                """;
+        var program = OresCompiler.parseAndTypeCheck(source);
+        var plans = dev.oreslang.ast.CheckedTrapPlansV2.forProgram(program);
+        assertEquals(4L, plans.values().stream()
+                .filter(dev.oreslang.ast.CheckedTrapPlansV2::isStatus).count());
+        assertEquals("truefalsefalsetrue", run(source));
+    }
+
+    @Test void effectfulOperandRemainsUnfusedAndExecutesOnce() throws Exception {
+        String source = DECLS + """
+                pub fnc main(): void {
+                    stdio.stdout.write((trap! optional(true)).is_ok());
+                    stdio.stdout.write((trap! optional(false)).is_err());
+                    return;
+                }
+                """;
+        var program = OresCompiler.parseAndTypeCheck(source);
+        assertTrue(dev.oreslang.ast.CheckedTrapPlansV2.forProgram(program).values().stream()
+                .noneMatch(dev.oreslang.ast.CheckedTrapPlansV2::isStatus));
+        assertEquals("EtrueEtrue", run(source));
+    }
+
     private static String run(String program) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(OresLanguage.ID, program, "trap-v2.ores")
