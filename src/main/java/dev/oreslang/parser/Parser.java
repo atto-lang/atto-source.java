@@ -5797,7 +5797,7 @@ public final class Parser {
         consume(LPAREN, "expected '('");
         List<Ast.Param> params = parseParametersUntil(RPAREN);
         consume(RPAREN, "expected ')' after lambda parameters");
-        return parseLambdaHeader(params, nonLexical, false);
+        return parseLambdaHeader(params, nonLexical, false, false);
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical) {
@@ -5827,7 +5827,7 @@ public final class Parser {
             } while (match(COMMA));
         }
         consume(PIPE, "expected closing '|' after lambda parameters");
-        return parseLambdaHeader(params, nonLexical, inlinePipelineStage);
+        return parseLambdaHeader(params, nonLexical, inlinePipelineStage, true);
     }
 
     /**
@@ -5838,17 +5838,27 @@ public final class Parser {
      * Never accept the reversed '|x| -> int => expr'.
      */
     private Ast.LambdaExpr parseLambdaHeader(List<Ast.Param> params,
-            boolean nonLexical, boolean inlinePipelineStage) {
-        boolean parenthesized = check(LPAREN) && checkNext(FAT_ARROW);
-        if (match(FAT_ARROW) || (parenthesized && match(LPAREN) && match(FAT_ARROW))) {
+            boolean nonLexical, boolean inlinePipelineStage, boolean pipeHead) {
+        // Only a completed pipe head admits the new colon clauses. Keep
+        // the existing legacy callable paths unchanged; no new parameter grammar.
+        boolean parenthesized = check(LPAREN)
+                && (checkNext(FAT_ARROW) || (pipeHead && checkNext(COLON)));
+        if (parenthesized || check(FAT_ARROW) || (pipeHead && check(COLON))) {
+            if (parenthesized) consume(LPAREN, "expected '(' before lambda result");
+            if (!match(FAT_ARROW)) {
+                consume(COLON, "expected ':' or '=>' in lambda result annotation");
+            }
             Ast.TypeRef returnType = parseTypeRef();
             if (parenthesized) {
                 consume(RPAREN, "expected ')' after parenthesized lambda return annotation");
             }
-            consume(ARROW, "typed inline lambda requires '->' after its '=> Type' annotation");
+            consume(ARROW, "typed lambda requires '->' after its result annotation");
+            if (pipeHead && check(LBRACE)) {
+                return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, returnType);
+            }
             return parseInlineCommaLambda(params, nonLexical, inlinePipelineStage, returnType);
         }
-        consume(ARROW, "lambda requires '->' for the body or '=> Type ->' for a typed inline expression");
+        consume(ARROW, "lambda requires '->' for the body or a result annotation before '->'");
         return parseLambdaBody(params, nonLexical, inlinePipelineStage);
     }
 
