@@ -1,0 +1,48 @@
+name: Linked scalar offline guest C v1
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/test/java/dev/oreslang/LinkedScalarGuestCTest.java'
+      - '.github/workflows/linked-scalar-offline-guest.yml'
+  push:
+    branches: ['integration/current-main-linked-scalar-guest-20261203']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Compile and execute actual C guest artifacts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = efc5d1fa3683b2e5c5cb1405f6b7dca28ca259fc
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 47bb5f9aff8de9eccf9fd8a756e7483eac8c423c
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
+          gcc --version
+          clang --version
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=LinkedScalarGuestCTest,StrictAttoLinkedGraphTest,StrictAttoNumericReturnTest' test | tee "$RUNNER_TEMP/guest.log"
+          grep -F 'Tests run: 24, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/guest.log"
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
