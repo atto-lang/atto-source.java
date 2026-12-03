@@ -80,8 +80,28 @@ public final class CheckedI32PrimitiveCompiler {
      */
     private static Map<String,Range> refine(Ast.Expr predicate, Map<String,Range> input,
                                              boolean truth) {
+        return refine(predicate, input, truth, 0);
+    }
+
+    private static Map<String,Range> refine(Ast.Expr predicate, Map<String,Range> input,
+                                             boolean truth, int depth) {
+        if (depth > 64) throw deny("predicate nesting too deep");
         Map<String,Range> result = new HashMap<>(input);
+        if (predicate instanceof Ast.UnaryExpr u && u.operator().equals("!"))
+            return refine(u.operand(), input, !truth, depth + 1);
         if (!(predicate instanceof Ast.BinaryExpr b)) return result;
+        // Both conditions hold in true AND and false OR. For alternative
+        // paths, use independently sound refinements and their hull. This
+        // deliberately avoids exponential expansion into disjunctive paths.
+        if (b.operator().equals("&&") || b.operator().equals("||")) {
+            Map<String,Range> left = refine(b.left(), input, truth, depth + 1);
+            if (b.operator().equals("&&") == truth)
+                return refine(b.right(), left, truth, depth + 1);
+            Map<String,Range> right = refine(b.right(), input, truth, depth + 1);
+            for (String name : input.keySet())
+                result.put(name, left.get(name).union(right.get(name)));
+            return result;
+        }
         String op = b.operator();
         Ast.Expr left = b.left(), right = b.right();
         // Prefer the non-singleton variable when both operands are named.
@@ -153,7 +173,12 @@ public final class CheckedI32PrimitiveCompiler {
         }
         if (e instanceof Ast.BinaryExpr b) {
             Range l = expression(b.left(),locals,depth+1);
-            Range r = expression(b.right(),locals,depth+1);
+            Map<String,Range> rightLocals = switch (b.operator()) {
+                case "&&" -> refine(b.left(), locals, true);
+                case "||" -> refine(b.left(), locals, false);
+                default -> locals;
+            };
+            Range r = expression(b.right(),rightLocals,depth+1);
             return switch (b.operator()) {
                 case "+" -> Range.checked(l.lo+r.lo,l.hi+r.hi);
                 case "-" -> Range.checked(l.lo-r.hi,l.hi-r.lo);
@@ -179,8 +204,8 @@ public final class CheckedI32PrimitiveCompiler {
         }
         if (e instanceof Ast.ConditionalExpr c) {
             expression(c.condition(),locals,depth+1);
-            return expression(c.whenTrue(),locals,depth+1).union(
-                    expression(c.whenFalse(),locals,depth+1));
+            return expression(c.whenTrue(),refine(c.condition(),locals,true),depth+1).union(
+                    expression(c.whenFalse(),refine(c.condition(),locals,false),depth+1));
         }
         if (e instanceof Ast.CallExpr c && c.callee() instanceof Ast.NameExpr) {
             for (Ast.Expr arg:c.arguments()) expression(arg,locals,depth+1);
