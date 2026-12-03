@@ -58,6 +58,18 @@ public final class ActorSlabTemporalHeap implements AutoCloseable {
         Lease l=new Lease(s,mode);if(mode==Mode.WRITE)s.writer=true;else s.readers++;
         loans++;return l;
     }
+    // Trusted synchronous host scope; no raw lease escape. Escaped views
+    // are revoked by closing the private lease even on an exceptional exit.
+    public final class LoanView {
+        private final Lease lease;
+        private LoanView(Lease lease){this.lease=lease;}
+        public void read(byte[] out){lease.read(out);}
+        public void write(byte[] in){lease.write(in);}
+    }
+    public <R> R withLoan(ActorSlabHeap.ScopedHandle h,Mode mode,java.util.function.Function<LoanView,R> body){
+        java.util.Objects.requireNonNull(body);
+        try(Lease l=acquire(h,mode)){return body.apply(new LoanView(l));}
+    }
     public synchronized void destroy(ActorSlabHeap.ScopedHandle h){check(open,"closed");Slot s=live(h);s.draining=true;settle(s);}
     private void settle(Slot s){
         if(s.draining && s.readers==0 && !s.writer){ok(slab.freeScopedHandle(s.handle));slots[index(s.handle)]=null;}
