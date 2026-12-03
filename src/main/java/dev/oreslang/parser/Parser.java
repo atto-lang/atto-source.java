@@ -4553,6 +4553,9 @@ public final class Parser {
         if (pipeIndex + 1 >= tokens.size() || tokens.get(pipeIndex).type() != PIPE) return false;
         return switch (tokens.get(pipeIndex + 1).type()) {
             case ARROW, COLON, FAT_ARROW -> true;
+            case LPAREN -> pipeIndex + 2 < tokens.size()
+                    && (tokens.get(pipeIndex + 2).type() == COLON
+                        || tokens.get(pipeIndex + 2).type() == FAT_ARROW);
             default -> false;
         };
     }
@@ -11484,7 +11487,9 @@ public final class Parser {
     private Ast.LambdaExpr parseAnnotatedLambdaBody(List<Ast.Param> params,
             boolean nonLexical, boolean inlinePipelineStage, Ast.TypeRef resultType) {
         if (check(LBRACE)) {
-            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, resultType);
+            List<Ast.Stmt> body = parseBlock();
+            return new Ast.LambdaExpr(params, null, body, nonLexical,
+                    parseTrailingValueArmResultType(resultType));
         }
         if (startsImperativeLambdaBody()) {
             localTypeScopes.push(new java.util.HashSet<>());
@@ -11497,9 +11502,9 @@ public final class Parser {
                 localTypeScopes.pop();
             }
         }
-        return new Ast.LambdaExpr(params,
-                inlinePipelineStage ? parseConditional() : parseExpression(),
-                null, nonLexical, resultType);
+        Ast.Expr value = inlinePipelineStage ? parseConditional() : parseExpression();
+        return new Ast.LambdaExpr(params, value, null, nonLexical,
+                parseTrailingValueArmResultType(resultType));
     }
 
     private Ast.LambdaExpr parsePipeLambda(boolean nonLexical) {
@@ -11570,18 +11575,26 @@ public final class Parser {
                         "$ignored_lambda_" + i, param.structural(), param.mutable()));
             }
         }
+        if (startsGroupedValueArmResult()) {
+            Ast.TypeRef declared = parseOptionalValueArmResultType();
+            consume(ARROW, "lambdas use the slim arrow '->'");
+            if (check(LT)) throw error(peek(), "duplicate lambda result annotation");
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
+        }
         if (match(COLON, FAT_ARROW)) {
             // Both prefix result annotations have identical semantics.
             // Preserve the established explicit braceless return path.
             Ast.TypeRef declared = parseTypeRef();
             consume(ARROW, "lambdas use the slim arrow '->'");
             if (check(LBRACE)) {
-                return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, declared);
+                return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, declared);
             }
+            if (check(LT)) throw error(peek(), "duplicate lambda result annotation");
             match(RETURN); // `|n| : bool -> return n > 0;` is the same braceless return body
             Ast.Expr value = inlinePipelineStage ? parseConditional() : parseExpression();
             return new Ast.LambdaExpr(params, null,
-                    List.of(new Ast.ReturnStmt(value)), nonLexical, declared);
+                    List.of(new Ast.ReturnStmt(value)), nonLexical,
+                    parseTrailingValueArmResultType(declared));
         }
         consume(ARROW, "lambdas use the slim arrow '->'");
         return parseLambdaBody(params, nonLexical, inlinePipelineStage);
@@ -11612,7 +11625,7 @@ public final class Parser {
         //   || -> void { cleanup(); }
         //   |x: int| -> int { return x + 1; }
         if (check(LBRACE)) {
-            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical);
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
         }
         // Speculate only on the return type plus a following block opener.
         // A failed type probe cannot consume an expression-bodied lambda.
@@ -11624,7 +11637,7 @@ public final class Parser {
             // Not a type header: parse the existing expression-body grammar.
         }
         if (resultType != null && check(LBRACE)) {
-            return new Ast.LambdaExpr(params, null, parseBlock(), nonLexical, resultType);
+            return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, resultType);
         }
         // Scalar type names are contextual IDENTs, so '|| -> int;' would
         // otherwise be accepted as an expression-bodied lambda returning an
@@ -11644,9 +11657,7 @@ public final class Parser {
         // appears unparenthesized immediately after |>, a following top-level
         // |> belongs to the enclosing pipeline. Group (x |> inner) explicitly
         // to request a nested pipeline inside the lambda.
-        return new Ast.LambdaExpr(
-                params, inlinePipelineStage ? parseConditional() : parseExpression(),
-                null, nonLexical);
+        return parseAnnotatedLambdaBody(params, nonLexical, inlinePipelineStage, null);
     }
 
     private static boolean isBareScalarReturnType(String name) {
