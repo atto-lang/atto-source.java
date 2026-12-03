@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/Compressed32LayoutReference.mjs'
+      - 'formal/Compressed32Layout.smt2'
       - 'tools/formal-standalone/Compressed32LayoutHarness.java'
       - 'src/main/java/dev/oreslang/runtime/ActorCompressed32Reference.java'
       - '.github/workflows/compressed32-layout-reference.yml'
@@ -33,5 +34,11 @@ jobs:
           grep -Fx 'COMPRESSED32_LAYOUT_PASS checked=1800 accepted=183 rejected=1617 roundTrips=12' "$RUNNER_TEMP/codec.log"
           node formal/Compressed32LayoutReference.mjs | tee "$RUNNER_TEMP/ref.log"
           grep -Fx '{"checked":1800,"accepted":183,"rejected":1617,"roundTrips":12}' "$RUNNER_TEMP/ref.log"
+          test "$(git hash-object formal/Compressed32Layout.smt2)" = 2e459a4b33499fe95b8fa1eb123e20961b2a1fbc
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 formal/Compressed32Layout.smt2 | tee "$RUNNER_TEMP/smt.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/smt.log"
           git diff --exit-code HEAD --
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
