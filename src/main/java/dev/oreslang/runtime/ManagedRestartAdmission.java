@@ -6,11 +6,24 @@ import java.util.Optional;
 /** One-shot local restart execution receipt. No user code runs under this monitor. */
 final class ManagedRestartAdmission<T> {
     private boolean admitted;
+    private boolean deferred;
     private T replacement;
 
     synchronized void admit() {
         if (admitted) throw new IllegalStateException("restart already admitted");
         admitted = true;
+        deferred = false;
+    }
+
+    /** Pre-execution capacity rejection only; the caller has not run a factory. */
+    synchronized void defer() {
+        if (admitted) throw new IllegalStateException("restart already admitted");
+        deferred = true;
+    }
+
+    synchronized void requireDeferred() {
+        if (!deferred || admitted)
+            throw new IllegalStateException("restart is not proven deferred");
     }
 
     synchronized void record(T value) {
@@ -25,7 +38,7 @@ final class ManagedRestartAdmission<T> {
     }
 
     synchronized void requireUnmanaged() {
-        if (admitted) throw new IllegalStateException("managed restart requires runtime evidence");
+        if (admitted || deferred) throw new IllegalStateException("managed restart requires runtime evidence");
     }
 
     synchronized void requireExactReplacement(T value) {
