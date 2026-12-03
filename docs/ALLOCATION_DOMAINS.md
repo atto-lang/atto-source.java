@@ -48,3 +48,11 @@ physical allocator implementation.
 
 Opaque host/FFI values have no inferred Oreslang allocation provenance and must
 fail closed for operations whose alias/copy safety cannot be proven.
+
+## Current native-arena correspondence (December 2026)
+
+The actor incarnation's `ActorContext.heap()` is the current owner-checked native allocation surface. SHARED actors do not gain the confined `privateMemory()` interface; PRIVATE and UNTRUSTED retain it. Semantic allocation provenance is independent of the runtime aggregate accounting buckets: native arena charges currently enter the shared aggregate counter even for actor-local storage. Do not interpret that counter as a grant of RUNTIME_SHARED authority.
+
+The landed five-category ActorChargeLedger combines native heap, mailbox, output, private slice, and shard/snapshot charges under one actor-local ceiling. Old and candidate native heaps share this ceiling during migration. Explicit Shared/SyncCell storage remains separate from an actor's lifetime, while the runtime-wide ceiling still accounts for both.
+
+Legacy PR correspondence: #537's allocation-domain identity and #541's combined native heap/mailbox admission are represented by the current runtime and regression tests. The legacy universal localMemory() slice and separate shared-actor-local metric are not restored by this forward-port. #538's compiler-managed copy planning, pre-construction reservation and deterministic payload lifetime integration remain separate work; the old GC-tracked ActorMemoryDomain implementation is not a zero-GC substitute. No full guest AOT or independent physical isolate claim follows from these host tests.
