@@ -383,6 +383,11 @@ public final class LinkedProgramRunner {
                 ? compiler.compileStrictAtto(sources, importResolutions, layout)
                 : compiler.compile(sources, importResolutions, layout);
         Map<String, Ast.Program> programs = parsePrograms(sources, strictStandaloneAtto);
+        Map<String, CheckedLinkedImportAdmission> checkedAdmissions = new LinkedHashMap<>();
+        for (var unit : build.units().values()) {
+            var admission = CheckedLinkedImportAdmission.forUnit(unit, build, units, importResolutions);
+            if (admission != null) checkedAdmissions.put(unit.unitId(), admission);
+        }
         int exitStatus = 0;
         String entryId = unitId(entry);
         MixedSourceUnit entryUnit = units.get(entryId);
@@ -427,12 +432,14 @@ public final class LinkedProgramRunner {
 
                     for (String id : ids) {
                         IncrementalCompiler.CompiledUnit unit = build.units().get(id);
+                        CheckedLinkedImportAdmission admission = checkedAdmissions.get(id);
                         Source source = Source.newBuilder(OresLanguage.ID, unit.sourceText(), id)
                                 .mimeType(OresLanguage.MIME_TYPE)
+                                .cached(admission == null)
                                 .buildLiteral();
-                        try (OresLanguage.PrecheckedProgramScope ignored =
-                                OresLanguage.openPrecheckedProgram(
-                                        id, unit.sourceText(), unit.program())) {
+                        try (OresLanguage.PrecheckedProgramScope ignored = admission == null
+                                ? OresLanguage.openPrecheckedProgram(id, unit.sourceText(), unit.program())
+                                : OresLanguage.openCheckedLinkedProgram(admission)) {
                             parsedUnits.put(id, context.parse(source));
                         }
                     }
