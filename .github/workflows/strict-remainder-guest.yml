@@ -2,6 +2,10 @@ name: Strict remainder compiler and guest qualification
 on:
   pull_request:
     paths:
+      - 'pom.xml'
+      - 'src/test/java/dev/oreslang/StrictIntegerArithmeticTest.java'
+      - 'src/test/java/dev/oreslang/StrictAttoEqualityAdmissionTest.java'
+      - 'src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/AttoEqualityGuestParityTest.java'
       - 'src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java'
