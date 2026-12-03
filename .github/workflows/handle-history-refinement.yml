@@ -1,0 +1,34 @@
+name: Actual Java slab handle history refinement
+on:
+  pull_request:
+    paths:
+      - 'tools/formal-standalone/HandleHistoryHarness.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorSlabHeap.java'
+      - '.github/workflows/handle-history-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute actual Java slab histories
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSlabHeap.java)" = cfed9ec083761716e58fd588cb4d3387b7590ec9
+          test "$(git hash-object tools/formal-standalone/HandleHistoryHarness.java)" = c1625dbafcd896954fe1d83682c34837be5c8405
+          java -version
+          mkdir -p "$RUNNER_TEMP/handle-history"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/handle-history" src/main/java/dev/oreslang/runtime/ActorSlabHeap.java tools/formal-standalone/HandleHistoryHarness.java
+          java -Xmx256m -XX:MaxDirectMemorySize=256m -cp "$RUNNER_TEMP/handle-history" dev.oreslang.runtime.HandleHistoryHarness | tee "$RUNNER_TEMP/handle-history.log"
+          grep -Fx 'HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358' "$RUNNER_TEMP/handle-history.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
