@@ -1,0 +1,44 @@
+name: Actual sequence write frame
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/SequenceWriteFrameTest.java'
+      - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+      - '.github/workflows/sequence-write-frame.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute host and guest sequence regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -P!native-thread-unix -Dtest=SequenceWriteFrameTest,SequenceIndexGuestTest,SequenceIndexRefinementTest,FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
+          for pair in SequenceWriteFrameTest:2 SequenceIndexGuestTest:5 SequenceIndexRefinementTest:3 FixedCollectionWriteSafetyTest:2; do
+            cls="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$cls.xml"
+            test -s "$report"
+            grep '<testsuite ' "$report" | grep -F "tests=\"$count\"" | grep -F 'errors="0"' | grep -F 'skipped="0"' | grep -F 'failures="0"'
+          done
+          grep -F 'SEQUENCE_REJECTED_WRITE_FRAME_PASS cases=44' target/surefire-reports/TEST-dev.oreslang.SequenceWriteFrameTest.xml
+          grep -F 'SEQUENCE_ADMITTED_WRITE_FRAME_PASS cases=4096' target/surefire-reports/TEST-dev.oreslang.SequenceWriteFrameTest.xml
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
