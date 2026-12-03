@@ -8393,7 +8393,7 @@ public final class ActorRuntime implements AutoCloseable {
         long runtimeRemaining = Math.max(0L, policyCeiling.maxHeapBytes() - actorMemoryBytes());
         if (cell.kind == ActorKind.SHARED) {
             requireOwnedSharedHandles(message, new IdentityHashMap<>(), 0);
-            long actorRemaining = Math.max(0L, cell.policy.maxHeapBytes() - cell.sharedMailboxBytes.get());
+            long actorRemaining = cell.sharedChargeLedger.remaining();
             long allowed = Math.min(actorRemaining, runtimeRemaining);
             try {
                 estimateSharedTransportBytes(message, new IdentityHashMap<>(), 0, allowed);
@@ -8596,8 +8596,7 @@ public final class ActorRuntime implements AutoCloseable {
                     Math.max(0L, policyCeiling.maxHeapBytes() - actorMemoryBytes());
             if (cell.kind == ActorKind.SHARED) {
                 requireOwnedSharedHandles(message, new IdentityHashMap<>(), 0);
-                long actorRemaining = Math.max(
-                        0L, cell.policy.maxHeapBytes() - cell.sharedMailboxBytes.get());
+                long actorRemaining = cell.sharedChargeLedger.remaining();
                 long allowed = Math.min(actorRemaining, runtimeRemaining);
                 try {
                     estimateSharedTransportBytes(
@@ -10774,6 +10773,7 @@ public final class ActorRuntime implements AutoCloseable {
         // finalization, even if the original group closes during cancellation.
         private final AtomicReference<ActorGroupId> managedByGroup = new AtomicReference<>();
         private volatile boolean forceKillFenced;
+        private final ActorChargeLedger sharedChargeLedger;
         private final AtomicLong sharedMailboxBytes = new AtomicLong();
         private final AtomicLong outputBytes = new AtomicLong();
         private long nextOutputSequence;
@@ -10890,6 +10890,7 @@ public final class ActorRuntime implements AutoCloseable {
             this.dispatchLane = dispatcherFor(kind) instanceof ActorAffinityDispatcher lanes
                     ? lanes.reserveLane() : -1;
             this.policy = policy;
+            this.sharedChargeLedger = new ActorChargeLedger(policy.maxHeapBytes());
             this.behaviorFactory = behaviorFactory;
             this.trustedFactory = trustedFactory;
             this.codeImage = codeImage;
@@ -10925,6 +10926,12 @@ public final class ActorRuntime implements AutoCloseable {
                     policy.maxHeapBytes(),
                     this::requireHeapOwner,
                     bytes -> {
+                        if (kind == ActorKind.SHARED) {
+                            sharedChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, bytes,
+                                    n -> reserveSharedRuntimeBytes(n, "actor heap"));
+                            return () -> sharedChargeLedger.release(ActorChargeLedger.Kind.HEAP,
+                                    bytes, ActorRuntime.this::releaseSharedRuntimeBytes);
+                        }
                         reserveSharedRuntimeBytes(bytes, "actor heap");
                         return () -> releaseSharedRuntimeBytes(bytes);
                     });
@@ -11986,9 +11993,17 @@ public final class ActorRuntime implements AutoCloseable {
                                     + " available=" + actorAvailable);
                 }
 
-                reserveSharedRuntimeBytes(
-                        bytes,
-                        "actor output stream");
+                if (kind == ActorKind.SHARED) {
+                    try {
+                        sharedChargeLedger.reserve(ActorChargeLedger.Kind.OUTPUT, bytes,
+                                n -> reserveSharedRuntimeBytes(n, "actor output stream"));
+                    } catch (IllegalStateException exceeded) {
+                        throw new IllegalStateException("actor output memory limit exceeded for "
+                                + ref.id() + ": " + exceeded.getMessage(), exceeded);
+                    }
+                } else {
+                    reserveSharedRuntimeBytes(bytes, "actor output stream");
+                }
                 outputBytes.set(next);
             }
         }
@@ -12002,8 +12017,13 @@ public final class ActorRuntime implements AutoCloseable {
                             "actor output memory accounting underflow for "
                                     + ref.id());
                 }
+                if (kind == ActorKind.SHARED) {
+                    sharedChargeLedger.release(ActorChargeLedger.Kind.OUTPUT, bytes,
+                            ActorRuntime.this::releaseSharedRuntimeBytes);
+                } else {
+                    releaseSharedRuntimeBytes(bytes);
+                }
                 outputBytes.set(current - bytes);
-                releaseSharedRuntimeBytes(bytes);
             }
         }
 
@@ -12025,7 +12045,13 @@ public final class ActorRuntime implements AutoCloseable {
                             + ": requested=" + bytes + " used=" + current
                             + " outputUsed=" + outputBytes.get() + " limit=" + policy.maxHeapBytes());
                 }
-                reserveSharedRuntimeBytes(bytes, "shared actor mailbox");
+                try {
+                    sharedChargeLedger.reserve(ActorChargeLedger.Kind.MAILBOX, bytes,
+                            n -> reserveSharedRuntimeBytes(n, "shared actor mailbox"));
+                } catch (IllegalStateException exceeded) {
+                    throw new IllegalStateException("shared actor mailbox memory limit exceeded for "
+                            + ref.id() + ": " + exceeded.getMessage(), exceeded);
+                }
                 sharedMailboxBytes.set(next);
             }
         }
@@ -12040,8 +12066,9 @@ public final class ActorRuntime implements AutoCloseable {
                                     + ref.id()
                                     + ": release=" + bytes + " used=" + current);
                 }
+                sharedChargeLedger.release(ActorChargeLedger.Kind.MAILBOX, bytes,
+                        ActorRuntime.this::releaseSharedRuntimeBytes);
                 sharedMailboxBytes.set(current - bytes);
-                releaseSharedRuntimeBytes(bytes);
             }
         }
 
