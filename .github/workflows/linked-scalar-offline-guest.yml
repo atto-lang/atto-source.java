@@ -13,7 +13,7 @@ on:
       - 'tools/formal-standalone/MirBranchHarness.java'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['integration/2672-mir-budget-branch-stack-20261203']
+    branches: ['fix/2684-constant-v-runtime-overflow-fixture-20261203']
 permissions:
   contents: read
 jobs:
@@ -38,7 +38,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 7a8f1a1edbce1ec106a8e9012fa547d9b958375a
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = a23a41cb915ad67d0ca7c92c56a6793b289f1505
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 51b448eb70c7b2844ae73a520867468119b0deee
           test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = d1bf146e0124828d0907b43a56b9dacc675345ab
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
@@ -60,6 +60,7 @@ jobs:
           java -cp "$RUNNER_TEMP/mir-budget" dev.oreslang.compiler.MirBudgetHarness | tee "$RUNNER_TEMP/budget.log"
           grep -Fx 'MIR_BUDGET_PASS graphs=729 entry_checks=2916 boundaries=5' "$RUNNER_TEMP/budget.log"
       - name: Actual independent native branch oracle
+        if: always()
         run: |
           set -euo pipefail
           test "$(git hash-object tools/formal-standalone/MirBranchHarness.java)" = 9080a2f8a00662747008338113bce46f3445031c
@@ -71,6 +72,7 @@ jobs:
           grep -Fx 'MIR_BRANCH_NATIVE_PASS gcc accepted=252 rejected=42 unselected_trap=36 total=294' branch.log
           grep -Fx 'MIR_BRANCH_NATIVE_PASS clang accepted=252 rejected=42 unselected_trap=36 total=294' branch.log
       - name: Independent finite branch cost reference
+        if: always()
         run: |
           set -euo pipefail
           test "$(git hash-object formal/ScalarMirBranchCostReference.mjs)" = f60a4d1ce1e79c76feac050465348f6322bcfc01
