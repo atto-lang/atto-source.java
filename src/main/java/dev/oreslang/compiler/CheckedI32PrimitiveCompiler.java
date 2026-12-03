@@ -4,6 +4,7 @@ import dev.oreslang.ast.Ast;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -28,6 +29,7 @@ public final class CheckedI32PrimitiveCompiler {
     private final Map<Context,Range> summaries = new HashMap<>();
     private final Set<Signature> active = new HashSet<>();
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops=new IdentityHashMap<>();
+    private final Set<Ast.AssignExpr> writes=Collections.newSetFromMap(new IdentityHashMap<>());
     private int analyzedStatements;
 
     private record Range(long lo, long hi) {
@@ -61,7 +63,7 @@ public final class CheckedI32PrimitiveCompiler {
         }
         // All functions, even unreachable ones, checked at full-domain inputs.
         for (Signature sig:analyzer.functions.keySet()) analyzer.summary(sig);
-        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops);
+        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops, analyzer.writes);
     }
 
     private Ast.FunctionDecl function(Signature sig) {
@@ -130,6 +132,11 @@ public final class CheckedI32PrimitiveCompiler {
     }
 
     private Flow statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
+        return statements(body,locals,depth,new HashSet<>(),Set.of());
+    }
+
+    private Flow statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth,
+                            Set<String> mutable,Set<String> permittedWrites) {
         if (depth > 64) throw deny("control flow too deep");
         Range returns=null;
         boolean fallsThrough=true;
@@ -143,6 +150,17 @@ public final class CheckedI32PrimitiveCompiler {
                 Range range = expression(b.initializer(), locals, depth + 1);
                 if (locals.putIfAbsent(b.name(), range) != null)
                     throw deny("shadowing is not supported");
+                if (b.kind()==Ast.BindingKind.LET && !b.mutableReferent()
+                        && b.declaredType()!=null && b.declaredType().name().equals("i32")
+                        && b.declaredType().arguments().isEmpty() && !b.declaredType().inferArguments())
+                    mutable.add(b.name());
+            } else if (s instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr assign) {
+                if (!(assign.target() instanceof Ast.NameExpr target)
+                        || !permittedWrites.contains(target.name()) || !mutable.contains(target.name()))
+                    throw CheckedI32UnitLoop.deny("write to non-accumulator local");
+                Range value=expression(assign.value(),locals,depth+1);
+                locals.put(target.name(),value);
+                writes.add(assign);
             } else if (s instanceof Ast.IfStmt branch) {
                 Set<String> visible=Set.copyOf(locals.keySet());
                 Map<String,Range> remaining = new HashMap<>(locals);
@@ -150,12 +168,12 @@ public final class CheckedI32PrimitiveCompiler {
                 for (Ast.IfBranch arm : branch.branches()) {
                     expression(arm.condition(), remaining, depth + 1);
                     Map<String,Range> selected=refine(arm.condition(), remaining, true);
-                    Flow flow=statements(arm.body(),selected,depth+1);
+                    Flow flow=statements(arm.body(),selected,depth+1,new HashSet<>(mutable),permittedWrites);
                     returns=joinReturns(returns,flow.returns());
                     if (flow.fallsThrough()) live=joinLive(live,selected,visible);
                     remaining = refine(arm.condition(), remaining, false);
                 }
-                Flow other=statements(branch.elseBody(),remaining,depth+1);
+                Flow other=statements(branch.elseBody(),remaining,depth+1,new HashSet<>(mutable),permittedWrites);
                 returns=joinReturns(returns,other.returns());
                 if (other.fallsThrough()) live=joinLive(live,remaining,visible);
                 fallsThrough=live!=null;
@@ -177,19 +195,27 @@ public final class CheckedI32PrimitiveCompiler {
                 CheckedI32UnitLoop.Plan prior=loops.putIfAbsent(loop,plan);
                 if (prior!=null && !prior.equals(plan))
                     throw CheckedI32UnitLoop.deny("context-dependent loop expansion");
+                Set<String> targets=new HashSet<>(mutable);
+                targets.remove(shape.name());
+                for (Ast.Expr header:List.of(shape.start(),shape.end(),shape.stride()))
+                    if (header instanceof Ast.NameExpr name) targets.remove(name.name());
+                Set<String> visible=Set.copyOf(locals.keySet());
                 // Check even an empty body instance conservatively; never
                 // admit effects by hiding them behind a zero trip count.
                 for (int k=0;k<Math.max(1,plan.trips());k++) {
                     long value=(long)plan.start()+k;
                     Map<String,Range> iteration=new HashMap<>(locals);
                     iteration.put(plan.name(),Range.checked(value,value));
-                    Flow flow=statements(loop.body(),iteration,depth+1);
+                    Flow flow=statements(loop.body(),iteration,depth+1,new HashSet<>(mutable),targets);
                     if (!flow.fallsThrough())
                         throw CheckedI32UnitLoop.deny("unconditional body return");
-                    if (k<plan.trips()) returns=joinReturns(returns,flow.returns());
+                    if (k<plan.trips()) {
+                        returns=joinReturns(returns,flow.returns());
+                        // All concrete continuing states are covered by the
+                        // iteration's live join. Project away loop-local names.
+                        for (String name:visible) locals.put(name,iteration.get(name));
+                    }
                 }
-                // The restricted body cannot modify an enclosing binding.
-                // No loop-local names or facts escape into the successor.
             } else {
                 throw deny("unverified statement: " + s.getClass().getSimpleName());
             }
