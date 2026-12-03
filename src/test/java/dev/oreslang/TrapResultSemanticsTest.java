@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class TrapResultSemanticsTest {
 
     @Test
-    void trapCallsTypeAsResultAndAnOptionIsOrdinaryData() {
+    void trapCallsTypeAsResultAndDirectOptionIsNormalized() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 trap fnc value(): int {
                   return 7;
@@ -39,7 +39,7 @@ final class TrapResultSemanticsTest {
 
                 fnc use(): void {
                   val Result<int, Error> one = value();
-                  val Result<Option<int>, Error> nested = maybe(true);
+                  val Result<int, Error> normalized = maybe(true);
                   val Result<void, Error> finished = done();
                   return;
                 }
@@ -76,17 +76,17 @@ final class TrapResultSemanticsTest {
                 pub fnc main(): void {
                   val Result<Dog, Error> good = as_dog(new Dog());
                   val Result<Dog, Error> bad = as_dog(new Cat());
-                  val Result<Option<int>, Error> nested_some = maybe(true);
-                  val Result<Option<int>, Error> nested_none = maybe(false);
+                  val Result<int, Error> nested_some = maybe(true);
+                  val Result<int, Error> nested_none = maybe(false);
                   val Result<void, Error> finished = done();
 
                   stdio.stdout.write(good.is_ok());
                   stdio.stdout.write(":");
                   stdio.stdout.write(bad.is_err());
                   stdio.stdout.write(":");
-                  stdio.stdout.write(nested_some.unwrap().unwrap());
+                  stdio.stdout.write(nested_some.unwrap());
                   stdio.stdout.write(":");
-                  stdio.stdout.write(nested_none.unwrap().is_none());
+                  stdio.stdout.write(nested_none.is_err());
                   stdio.stdout.write(":");
                   stdio.stdout.write(finished.is_ok());
                   return;
@@ -153,6 +153,7 @@ final class TrapResultSemanticsTest {
                 "val bool unwrapped = truth();",
                 "val int unwrapped = optional();",
                 "val Option<int> flattened = optional();",
+                "val Result<Option<int>, Error> historical = optional();",
                 "val Result<Result<int, Error>, Error> doubled = number();",
                 "val Option<int> wrong_void = done();"
         };
@@ -166,7 +167,7 @@ final class TrapResultSemanticsTest {
                   val Result<int, Error> number_value = number();
                   val Result<bool, Error> truth_value = truth();
                   val Result<void, Error> finished = done();
-                  val Result<Option<int>, Error> nested = optional();
+                  val Result<int, Error> normalized = optional();
                   return;
                 }
                 """));
@@ -225,7 +226,7 @@ final class TrapResultSemanticsTest {
     }
 
     @Test
-    void returnedNoneIsOkNoneAndRuntimeFailureIsErr() throws Exception {
+    void returnedNoneAndRuntimeFailureBothBecomeErr() throws Exception {
         String source = """
                 define class Animal as
                 end
@@ -246,21 +247,21 @@ final class TrapResultSemanticsTest {
                 }
 
                 pub fnc main(): void {
-                  val Result<Option<int>, Error> none_value = optional(false);
-                  val Result<Option<int>, Error> some_value = optional(true);
-                  val Result<Option<int>, Error> failed_value = failed(new Cat());
+                  val Result<int, Error> none_value = optional(false);
+                  val Result<int, Error> some_value = optional(true);
+                  val Result<int, Error> failed_value = failed(new Cat());
                   stdio.stdout.write(none_value.is_ok());
                   stdio.stdout.write(":");
-                  stdio.stdout.write(none_value.unwrap().is_none());
+                  stdio.stdout.write(none_value.is_err());
                   stdio.stdout.write(":");
-                  stdio.stdout.write(some_value.unwrap().unwrap());
+                  stdio.stdout.write(some_value.unwrap());
                   stdio.stdout.write(":");
                   stdio.stdout.write(failed_value.is_err());
                   return;
                 }
                 """;
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
-        assertEquals("true:true:21:true", run(source));
+        assertEquals("false:true:21:true", run(source));
     }
 
     @Test
