@@ -902,7 +902,7 @@ public final class Parser {
 
             if (isContextualIdentifier("declare")) {
                 // Canonical file-level declaration-only actors have no body.
-                // Legacy semicolon define-actor syntax remains a compatibility lane.
+                // Body-free define-actor syntax is rejected in parseActorClass.
                 if (checkNext(ACTOR) || ((checkNext(PUB) || checkNext(PRIVATE))
                         && current + 2 < tokens.size() && tokens.get(current + 2).type() == ACTOR)) {
                     rootDeclarations.add(parseDeclaredActor(annotations, modifiers));
@@ -2991,19 +2991,11 @@ public final class Parser {
         }
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
 
-        // A nominal, semicolon-terminated actor may name contract obligations
-        // without defining an implicit runtime actor, empty class or alias.
-        // Actual actor-contract conformance remains a separate checked gate.
+        // A definition must not be silently treated as a body-free nominal
+        // declaration. Use the explicit, static-only declare actor grammar.
         if (check(SEMICOLON)) {
-            if (!generics.isEmpty() || !parents.isEmpty()
-                    || actorKind != Ast.ActorKind.SHARED
-                    || prefix.transport() != Ast.ActorTransport.GENERIC || prefix.serial()) {
-                throw error(peek(), "semicolon actor declarations require a plain "
-                        + "non-generic actor without transport or inheritance modifiers");
-            }
-            advance();
-            return new Ast.StandaloneActorDecl(
-                    name, null, visibility, actorKind, interfaces);
+            throw error(peek(), "ACTOR_BODY_FREE_USE_DECLARE: use 'declare actor' "
+                    + "for a body-free actor header");
         }
 
         // Standalone actor declaration: retain the receiver-binding name in

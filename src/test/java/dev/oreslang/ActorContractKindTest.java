@@ -73,9 +73,9 @@ final class ActorContractKindTest {
         assertEquals("Worker", actor.name());
         assertEquals(Ast.Visibility.PUBLIC, actor.visibility());
         assertEquals("WorkerApi", actor.implementedContracts().getFirst().name());
-        var legacy = assertInstanceOf(Ast.StandaloneActorDecl.class, Parser.parse(
-                "pub define actor Worker implements WorkerApi;").modules().getFirst().declarations().getFirst());
-        assertEquals(legacy, actor);
+        var legacy = assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                "pub define actor Worker implements WorkerApi;"));
+        assertTrue(legacy.getMessage().contains("ACTOR_BODY_FREE_USE_DECLARE"),legacy.getMessage());
         assertInstanceOf(Ast.StandaloneActorDecl.class, Parser.parse(
                 "declare actor Worker;").modules().getFirst().declarations().getFirst());
     }
