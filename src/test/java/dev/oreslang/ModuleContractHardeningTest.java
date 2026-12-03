@@ -283,7 +283,7 @@ final class ModuleContractHardeningTest {
         IncrementalCompiler compiler = new IncrementalCompiler();
         Map<String, String> sources = new LinkedHashMap<>();
         sources.put("data.ores", """
-                pub define class Box as
+                pub define class WorkerDataBox as
                   pub const int value = 1;
                 end
                 """);
@@ -293,11 +293,11 @@ final class ModuleContractHardeningTest {
                 end
                 """);
         sources.put("worker.ores", """
-                import class Box from "./data.ores";
+                import class WorkerDataBox from "./data.ores";
                 import contract Api as LocalApi from "./api.ores";
                 define module Worker conforms LocalApi as
                   pub fnc run(): int { return 1; }
-                  pub fnc read(Box box): int { return box.value; }
+                  pub fnc read(WorkerDataBox box): int { return box.value; }
                 end
                 """);
         assertDoesNotThrow(() -> compiler.compile(sources));
