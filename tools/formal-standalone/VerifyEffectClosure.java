@@ -141,6 +141,85 @@ public final class VerifyEffectClosure {
             }
             require(denied, "callback invocation accepted unverifiable allowance");
         }
+        // An independent Boolean transitive-closure oracle checks nonempty
+        // paths back to the specialized entry. Its initial callback binding
+        // cannot certify a new recursive invocation of that callable.
+        int contextChecks = 0;
+        for (int edges = 0; edges < 512; edges++) {
+            for (int bound = 0; bound < 3; bound++) {
+                for (boolean trap : new boolean[]{false, true}) {
+                    boolean[][] reach = new boolean[3][3];
+                    var graph = new EffectContracts.Graph();
+                    for (int from = 0; from < 3; from++) {
+                        var calls = new ArrayList<EffectContracts.Call>();
+                        for (int to = 0; to < 3; to++) {
+                            if ((edges & (1 << (from * 3 + to))) != 0) {
+                                calls.add(EffectContracts.Call.direct(SYMBOLS[to]));
+                                reach[from][to] = true;
+                            }
+                        }
+                        if (from == 0) {
+                            calls.add(EffectContracts.Call.callback("slot"));
+                            reach[0][bound] = true;
+                        }
+                        graph.add(new EffectContracts.Callable(SYMBOLS[from],
+                                Set.of(), calls, Set.of(), trap && from == 0));
+                    }
+                    for (int k = 0; k < 3; k++)
+                        for (int i = 0; i < 3; i++)
+                            for (int j = 0; j < 3; j++)
+                                reach[i][j] |= reach[i][k] && reach[k][j];
+
+                    Map<String, String> binding = Map.of("slot", SYMBOLS[bound]);
+                    boolean reentry = reach[0][0];
+                    Set<EffectContracts.Effect> expected = reentry
+                            ? Set.of(EffectContracts.Effect.UNKNOWN_CALL) : Set.of();
+                    require(graph.inferInvocation("f0", binding).equals(expected),
+                            "incorrect invocation context " + edges + "/" + bound + "/" + trap);
+                    boolean accepted;
+                    try {
+                        graph.validateInvocation("f0", binding);
+                        accepted = true;
+                    } catch (IllegalArgumentException denied) {
+                        accepted = false;
+                    }
+                    require(accepted == !reentry, "recursive invocation laundered uncertainty");
+                    require(graph.infer().get("f0").contains(EffectContracts.Effect.UNKNOWN_CALL),
+                            "specialization mutated original graph");
+                    contextChecks += 3;
+                }
+            }
+        }
+
+        int identityChecks = 0;
+        for (String bad : List.of("x\nforged", "x\rforged", "x\u001b", "x\u202e",
+                "x\u200b", "x\u2028", "x\u2029", "x" + (char) 0xd800)) {
+            var graph = new EffectContracts.Graph();
+            graph.add(EffectContracts.Callable.inferred("entry", Set.of(),
+                    List.of(EffectContracts.Call.callback("slot"))));
+            List<Runnable> probes = List.of(
+                    () -> EffectContracts.Call.direct(bad),
+                    () -> EffectContracts.Callable.inferred(bad, Set.of(), List.of()),
+                    () -> graph.inferInvocation(bad, Map.of()),
+                    () -> graph.inferInvocation("entry", Map.of(bad, "entry")),
+                    () -> graph.inferInvocation("entry", Map.of("slot", bad)));
+            for (Runnable probe : probes) {
+                boolean denied = false;
+                try {
+                    probe.run();
+                } catch (IllegalArgumentException expected) {
+                    denied = true;
+                    require(!expected.getMessage().contains(bad),
+                            "untrusted diagnostic identity echoed");
+                }
+                require(denied, "unsafe diagnostic identity admitted");
+                identityChecks++;
+            }
+        }
+        require(EffectContracts.Call.direct("lib::\u03bb").target().equals("lib::\u03bb"),
+                "valid Unicode identity rejected");
+        System.out.println("PASS " + contextChecks + " invocation-context checks");
+        System.out.println("PASS " + identityChecks + " hostile diagnostic identity checks");
         System.out.println("PASS " + admissionChecks + " bounded effect admission decisions");
         System.out.println("PASS " + checked
             + " effect-closure roots + trap/FFI negative control (bounded model only)");
