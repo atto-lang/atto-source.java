@@ -487,6 +487,40 @@ final class ActorSupervisorControlV2Test {
         }
     }
 
+    // Characterizes the current safe-but-stalled ordering, not desired liveness.
+    @Test
+    void managedRestartSuccessorConsumedBeforeHandoffLeavesOriginalQuarantined() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
+            var original = runtime.<String>spawnShared(
+                    () -> (m, c) -> { throw new IllegalStateException("old"); });
+            original.send("fail");
+            assertTrue(original.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+            ActorRuntime.RootControlEffectAttempt attempt;
+            ActorRuntime.ActorRef<String> replacement;
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                attempt = lease.submitDecision(ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+                replacement = lease.startManagedRootRestart(attempt, original,
+                        c -> { throw new IllegalStateException("startup failure"); });
+                assertThrows(ExecutionException.class,
+                        () -> replacement.ready().get(5, TimeUnit.SECONDS));
+                assertTrue(replacement.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+                lease.retry();
+            }
+            try (var successor = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(replacement.id(), successor.notice().actor());
+                successor.ack();
+            }
+            try (var old = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(original.id(), old.notice().actor());
+                assertSame(attempt, old.pendingEffect().orElseThrow());
+                assertThrows(IllegalStateException.class,
+                        () -> old.confirmManagedRootRestartFailed(attempt, replacement));
+                assertThrows(IllegalStateException.class, () -> old.confirmFencedNotApplied(attempt));
+                assertEquals(1, runtime.rootSupervisionStats().reserved());
+            }
+        }
+    }
+
     @Test
     void rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
