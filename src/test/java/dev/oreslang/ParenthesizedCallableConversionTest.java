@@ -79,4 +79,17 @@ final class ParenthesizedCallableConversionTest {
                 .allowAllAccess(false).out(out).build()) { ctx.eval(guest); }
         assertEquals("42\n42\n42\n42", out.toString(java.nio.charset.StandardCharsets.UTF_8).trim().replace("\r", ""));
     }
+
+    @Test void capabilityAdmissionPreservesOperandPolicy() {
+        var policy = dev.oreslang.runtime.IsolatePolicy.untrustedActor();
+        var pure = Parser.parse(binding("<(int) => int> (|int x| -> x + 1)"));
+        assertDoesNotThrow(() -> dev.oreslang.runtime.CapabilityChecker.check(pure, policy));
+        var plain = Parser.parse(binding("|int x| -> { stdio.println(x); return x; }"));
+        var wrapped = Parser.parse(binding("<(int) => int> (|int x| -> { stdio.println(x); return x; })"));
+        var deniedPlain = assertThrows(SecurityException.class,
+                () -> dev.oreslang.runtime.CapabilityChecker.check(plain, policy));
+        var deniedWrapped = assertThrows(SecurityException.class,
+                () -> dev.oreslang.runtime.CapabilityChecker.check(wrapped, policy));
+        assertEquals(deniedPlain.getMessage(), deniedWrapped.getMessage());
+    }
 }
