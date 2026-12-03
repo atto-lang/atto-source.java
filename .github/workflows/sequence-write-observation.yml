@@ -2,6 +2,7 @@ name: Sequence write observation and frame
 on:
   pull_request:
     paths:
+      - 'contracts/sequence-write-recovery-v1/**'
       - 'src/test/java/dev/oreslang/SequenceWriteFrameTest.java'
       - 'src/test/java/dev/oreslang/SequenceWriteObservationTest.java'
       - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'

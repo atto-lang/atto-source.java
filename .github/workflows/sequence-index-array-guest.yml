@@ -2,6 +2,7 @@ name: Sequence index guest and formal store qualification
 on:
   pull_request:
     paths:
+      - 'contracts/sequence-write-recovery-v1/**'
       - 'src/test/java/dev/oreslang/SequenceIndex*Test.java'
       - 'src/test/java/dev/oreslang/SequenceWriteFrameTest.java'
       - 'src/test/java/dev/oreslang/SequenceWriteObservationTest.java'

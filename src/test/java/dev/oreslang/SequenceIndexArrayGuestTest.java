@@ -89,30 +89,33 @@ final class SequenceIndexArrayGuestTest {
     }
 
 
+    private static String sha256(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
     private static String recoverWrite(String index) throws Exception {
-        return execute("""
-                fnc selector(): int { return %s; }
-                pub fnc main(): void {
-                    val Array<int> slots = [11, 22, 33];
-                    val int index = selector();
-                    try {
-                        slots[index] = 42;
-                        stdio.println("accepted");
-                    } catch (err) {
-                        stdio.println("caught");
-                    } finally {
-                        stdio.println("finally");
-                    }
-                    stdio.println(slots[0]);
-                    stdio.println(slots[1]);
-                    stdio.println(slots[2]);
-                    slots[1] = 99;
-                    stdio.println(slots[0]);
-                    stdio.println(slots[1]);
-                    stdio.println(slots[2]);
-                    return;
-                }
-                """.formatted(index));
+        var root = java.nio.file.Path.of("contracts/sequence-write-recovery-v1");
+        byte[] manifest = java.nio.file.Files.readAllBytes(root.resolve("cases.tsv"));
+        assertEquals("63f6a42cdf17f9d760dc0dd5698be4f819b8e36e5f7266a7b0d77478da1434ab", sha256(manifest), "shared corpus identity");
+        var lines = new String(manifest, StandardCharsets.UTF_8).lines().toList();
+        assertEquals(6, lines.size());
+        String[] selected = null;
+        for (String line : lines) {
+            String[] cells = line.split("\\|", -1);
+            assertEquals(4, cells.length);
+            if (cells[1].equals(index)) {
+                assertNull(selected, "duplicate index");
+                selected = cells;
+            }
+        }
+        assertNotNull(selected, "missing corpus index " + index);
+        byte[] source = java.nio.file.Files.readAllBytes(root.resolve(selected[0] + ".atto"));
+        byte[] expected = java.nio.file.Files.readAllBytes(root.resolve(selected[0] + ".stdout"));
+        assertEquals(selected[2], sha256(source), "source identity");
+        assertEquals(selected[3], sha256(expected), "stdout identity");
+        String actual = execute(new String(source, StandardCharsets.UTF_8));
+        assertEquals(new String(expected, StandardCharsets.UTF_8), actual, selected[0]);
+        return actual;
     }
 
     @Test
