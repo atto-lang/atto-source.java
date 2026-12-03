@@ -12916,6 +12916,10 @@ public final class TypeChecker {
             if (recordWidth != null) return Ast.TypeRef.simple(recordWidth);
             Ast.TypeRef receiver = strictSourceRef(member.receiver(), env);
             if (receiver == null || receiver.isBorrow()) return null;
+            // Closed declared rows preserve exact source member widths; never infer from erased INT.
+            if (receiver.isRecordType() && !receiver.inferArguments()) {
+                return receiver.recordMembers().get(member.member());
+            }
             Ast.ClassDecl klass = findClass(receiver.name());
             if (klass == null || !klass.genericParameters().isEmpty()) return null;
             for (Ast.FieldDecl field : klass.fields()) {
