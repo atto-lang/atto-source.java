@@ -5,6 +5,7 @@ on:
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/*Lambda*Test.java'
+      - 'src/test/java/dev/oreslang/LeadingLambdaSharedGuestIT.java'
       - '.github/workflows/leading-lambda-result-heads.yml'
 permissions:
   contents: read
@@ -53,3 +54,23 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=no)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
           echo 'NATIVE_AOT=NOT_EXECUTED'
+      - name: Execute exact shared Java guest corpus
+        run: |
+          set -euo pipefail
+          corpus="$RUNNER_TEMP/leading-corpus"
+          git init "$corpus"
+          git -C "$corpus" fetch --depth=1 --no-tags https://github.com/atto-lang/atto-platform-conformance.git 9d966aad4cca31f030e0a1007c36e7d7bec47ee4
+          test "$(git -C "$corpus" rev-parse FETCH_HEAD)" = 9d966aad4cca31f030e0a1007c36e7d7bec47ee4
+          test "$(git -C "$corpus" rev-parse 'FETCH_HEAD^{tree}')" = 402dd60ee30d5a16efdcec915739bb14fde4a02d
+          git -C "$corpus" fsck --full --strict --no-reflogs FETCH_HEAD
+          git -C "$corpus" checkout --detach FETCH_HEAD
+          test "$(git -C "$corpus" write-tree)" = 402dd60ee30d5a16efdcec915739bb14fde4a02d
+          fixture="$corpus/fixtures/leading-lambda-result-heads-v1"
+          test "$(git hash-object "$fixture/manifest.json")" = ab88f7d3dae1b64e5396a206ceccec4d70dba3d6
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=LeadingLambdaSharedGuestIT -Datto.leading.closure.corpus="$fixture" test
+          report=target/surefire-reports/TEST-dev.oreslang.LeadingLambdaSharedGuestIT.xml
+          test -s "$report"
+          grep -E '^<testsuite .* tests="14"' "$report"
+          grep -E '^<testsuite .* skipped="0"' "$report"
+          grep -E '^<testsuite .* failures="0"' "$report"
+          grep -E '^<testsuite .* errors="0"' "$report"
