@@ -8,7 +8,12 @@ on:
       - 'pom.xml'
       - '.github/workflows/linked-native-host-admission.yml'
   push:
-    branches: ['test/2611-linked-native-host-admission-20261203']
+    branches: [main]
+    paths:
+      - 'scripts/verify-linked-native-host-admission.sh'
+      - 'src/main/java/**'
+      - 'pom.xml'
+      - '.github/workflows/linked-native-host-admission.yml'
 permissions:
   contents: read
 jobs:
