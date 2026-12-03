@@ -93,6 +93,33 @@ public final class ZordeSchemaGenerator {
             return new CheckedString(this, targetName, value.text);
         }
 
+        /**
+         * Analysis-only lowering candidate for an already resolved type receiver.
+         * The caller must resolve scope/shadowing first; this method does NOT
+         * resolve a name or confer executable type authority.
+         * This first slice accepts only an unqualified syntactic receiver.
+         */
+        public StringConstructionPlan planResolvedStringPolicyCall(String qualifiedName, Ast.CallExpr call) {
+            var projection = stringPolicy(qualifiedName);
+            Objects.requireNonNull(call);
+            String localName = qualifiedName.substring(qualifiedName.lastIndexOf('.') + 1);
+            if (call.typeArgumentsPresent() || call.arguments().size() != 1
+                    || !(call.callee() instanceof Ast.MemberExpr member)
+                    || !member.member().equals("try_from")
+                    || !(member.receiver() instanceof Ast.NameExpr receiver)
+                    || !receiver.name().equals(localName))
+                throw new IllegalArgumentException("unsupported checked string call shape");
+            var argument = call.arguments().getFirst();
+            StringConstructionDecision decision = StringConstructionDecision.REQUIRES_TYPECHECK_AND_VALIDATION;
+            if (argument instanceof Ast.LiteralExpr literal) {
+                decision = !(literal.value() instanceof String text)
+                        ? StringConstructionDecision.WRONG_LITERAL_TYPE
+                        : projection.accepts(text) ? StringConstructionDecision.LITERAL_OK
+                                                   : StringConstructionDecision.LITERAL_ERR;
+            }
+            return new StringConstructionPlan(qualifiedName, projection, argument, decision);
+        }
+
         /** This type projection must eventually be installed into TypeChecker. */
         public InferredScalarType inferType(String qualifiedName) {
             InferredScalarType result = inferredTypes.get(qualifiedName);
@@ -209,6 +236,35 @@ public final class ZordeSchemaGenerator {
         public String qualifiedTypeName() { return qualifiedTypeName; }
         public String schemaFingerprint() { return schemaFingerprint; }
         public Object intoInner() { return underlying; }
+    }
+
+    public enum StringConstructionDecision {
+        LITERAL_OK, LITERAL_ERR, WRONG_LITERAL_TYPE, REQUIRES_TYPECHECK_AND_VALIDATION
+    }
+
+    /**
+     * Compiler analysis data only. Does not create a value, lower an expression,
+     * authenticate the caller's resolution, or permit executable admission.
+     * Dynamic arguments retain their original AST for future single evaluation.
+     */
+    public static final class StringConstructionPlan {
+        private final String qualifiedTypeName;
+        private final ZordeStringProjection projection;
+        private final Ast.Expr argument;
+        private final StringConstructionDecision decision;
+
+        private StringConstructionPlan(String qualifiedTypeName, ZordeStringProjection projection,
+                                       Ast.Expr argument, StringConstructionDecision decision) {
+            this.qualifiedTypeName = qualifiedTypeName;
+            this.projection = projection;
+            this.argument = argument;
+            this.decision = decision;
+        }
+
+        public String qualifiedTypeName() { return qualifiedTypeName; }
+        public ZordeStringProjection projection() { return projection; }
+        public Ast.Expr argument() { return argument; }
+        public StringConstructionDecision decision() { return decision; }
     }
 
     /** Immutable host-only checked String. Never a guest type or wire token. */
