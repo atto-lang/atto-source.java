@@ -38,9 +38,10 @@ final class ImmutableCallableConversionTest {
     }
 
     @Test void outerBindingDoesNotAuthorizeAnotherScope() {
-        String body = "const f = |int x| -> x; if true { const f = 42; const g = <(int) => int> (f); }";
-        assertThrows(IllegalArgumentException.class, () -> check(body));
-        String nested = "const f = |int x| -> x; if true { const g = <(int) => int> (f); }";
+        String body = "const f = |int x| -> x; if true then const f = 42; const g = <(int) => int> (f); fi";
+        var shadowed = assertThrows(IllegalArgumentException.class, () -> check(body));
+        assertTrue(shadowed.getMessage().contains("E_PREFIX_CONVERSION"), shadowed.getMessage());
+        String nested = "const f = |int x| -> x; if true then const g = <(int) => int> (f); fi";
         var failure = assertThrows(IllegalArgumentException.class, () -> check(nested));
         assertTrue(failure.getMessage().contains("E_PREFIX_CONVERSION"), failure.getMessage());
     }
