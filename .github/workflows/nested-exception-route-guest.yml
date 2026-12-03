@@ -40,10 +40,10 @@ jobs:
           const xml = readFileSync('target/surefire-reports/TEST-dev.oreslang.NestedExceptionRouteGuestTest.xml', 'utf8');
           const suite = xml.match(/<testsuite\b[^>]*>/)?.[0];
           if (!suite) throw new Error('Missing Surefire suite');
-          for (const [name, value] of Object.entries({tests: '4', failures: '0', errors: '0', skipped: '0'})) {
+          for (const [name, value] of Object.entries({tests: '5', failures: '0', errors: '0', skipped: '0'})) {
             if (!new RegExp('\\b' + name + '="' + value + '"').test(suite)) throw new Error('Unexpected ' + name);
           }
-          console.log('NESTED_EXCEPTION_ROUTE_GUEST_PASS tests=4 compatibility_programs=12 strict_negative_programs=12 strict_admission_checks=24');
+          console.log('NESTED_EXCEPTION_ROUTE_GUEST_PASS tests=5 compatibility_programs=13 strict_negative_programs=12 strict_admission_checks=24');
           JS
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

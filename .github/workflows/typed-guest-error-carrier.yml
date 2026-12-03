@@ -5,6 +5,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/GuestErrorValue.java'
       - 'src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java'
       - 'tools/formal-standalone/VerifyTypedGuestErrorCarrier.java'
+      - 'tools/formal-standalone/VerifyTypedSourceRethrow.java'
       - '.github/workflows/typed-guest-error-carrier.yml'
 permissions:
   contents: read
@@ -31,10 +32,12 @@ jobs:
           javac -version
           temp="$(mktemp -d)"
           trap 'rm -rf "$temp"' EXIT
-          git hash-object src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java
-          javac --release 21 -Xlint:all,-serial -Werror -d "$temp" src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java
+          git hash-object src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java tools/formal-standalone/VerifyTypedSourceRethrow.java
+          javac --release 21 -Xlint:all,-serial -Werror -d "$temp" src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java tools/formal-standalone/VerifyTypedSourceRethrow.java
           java -Xmx256m -cp "$temp" VerifyTypedGuestErrorCarrier | tee "$temp/result.txt"
           grep -Fx 'TYPED_GUEST_ERROR_CARRIER_PASS transfers=81920 kinds=5 message_lengths=4097 rejects=4' "$temp/result.txt"
+          java -Xmx256m -cp "$temp" VerifyTypedSourceRethrow | tee "$temp/rethrow.txt"
+          grep -Fx 'TYPED_SOURCE_RETHROW_PASS transfers=81920 kinds=5 null_rejected=1' "$temp/rethrow.txt"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
