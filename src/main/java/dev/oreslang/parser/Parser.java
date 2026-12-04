@@ -148,6 +148,8 @@ public final class Parser {
     private final java.util.Map<String, Ast.TypeRef> storedTypeSets = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, List<Ast.Pattern>> storedPatternArrays = new java.util.LinkedHashMap<>();
     private final java.util.Set<Integer> patternNameUses = new java.util.HashSet<>();
+    // Parser-private identities; never emit these markers into checked AST.
+    private final java.util.Map<Ast.Pattern, List<Long>> finiteMatchers = new java.util.IdentityHashMap<>();
     // A long chain of contextual ownership prefixes must not exhaust the JVM
     // call stack before the compiler can issue a deterministic parse error.
     // This budget also covers other recursive unary and parenthesized forms.
@@ -8019,6 +8021,7 @@ public final class Parser {
         List<Ast.MatchValueArm> valueArms = new ArrayList<>();
         boolean namedPatternSeen = false;
         boolean namedRangeSeen = false;
+        boolean finiteMatcherSeen = false;
         var namedIntervals = new ArrayList<NamedInterval>();
         boolean seenDefault = false;
         boolean seenUnconditionalWildcard = false;
@@ -8064,6 +8067,10 @@ public final class Parser {
                     if (interval.lo().equals(interval.hi()) && interval.lo().compareTo(NAMED_MIN)>=0 && interval.hi().compareTo(NAMED_MAX)<=0) {
                         pattern = new Ast.LiteralPattern(interval.lo().longValueExact());
                     } else { namedRangeSeen = true; pattern = new Ast.BindingPattern("$named_range_placeholder_" + current); }
+                } else if (!defaultArm && check(IDENT) && (storedPatterns.containsKey(peek().lexeme())
+                        || storedPatternArrays.containsKey(peek().lexeme()))) {
+                    pattern = readDirectStoredPattern(true);
+                    if (finiteMatchers.containsKey(pattern)) finiteMatcherSeen = true;
                 } else pattern = defaultArm ? new Ast.WildcardPattern() : parsePattern();
                 if (!defaultArm && pattern instanceof Ast.WildcardPattern && match(AS)) {
                     // A named catch-all is the existing immutable pattern binding,
@@ -8186,6 +8193,12 @@ public final class Parser {
 
         if (valueArms.isEmpty()) {
             throw error(previous(), "value match requires at least one match arm");
+        }
+        if (finiteMatcherSeen) {
+            if (namedPatternSeen || declaredResult == null || !declaredResult.name().equals("int")
+                    || canonicalFirst || legacyFirst || valueSwitch)
+                throw error(previous(), "finite matcher requires ordinary typed int value match");
+            return lowerFiniteMatcher(subject, valueArms, declaredResult);
         }
         if (namedRangeSeen) return lowerNamedRange(subject, valueArms, namedIntervals, declaredResult);
         if (namedPatternSeen) {
@@ -8714,6 +8727,62 @@ public final class Parser {
         return interval;
     }
 
+    private Ast.Pattern readClosedFiniteMatcher() {
+        consume(PIPE, "expected '|' before matcher parameter");
+        Token parameter = consume(IDENT, "expected matcher parameter");
+        String name = parameter.lexeme();
+        if (name.equals("_") || name.equals("Pattern") || storedPatterns.containsKey(name)
+                || storedPatternArrays.containsKey(name) || namedPatternEnums.containsKey(name))
+            throw error(parameter, "reserved or shadowed matcher parameter");
+        consume(PIPE, "expected '|' after matcher parameter");
+        consume(ARROW, "expected '->' before matcher predicate");
+        var values = new java.util.LinkedHashSet<Long>();
+        do {
+            if (values.size() >= 64) throw error(peek(), "matcher alternatives exceed 64");
+            Token subject = consume(IDENT, "expected matcher subject");
+            if (!subject.lexeme().equals(name)) throw error(subject, "matcher must compare its own subject");
+            if (!match(EQ, EQUAL_EQUAL)) throw error(peek(), "matcher requires exact integer equality");
+            long value = namedPatternI64();
+            if (!values.add(value)) throw error(previous(), "duplicate matcher alternative");
+        } while (matchAdjacentPair(PIPE));
+        var marker = new Ast.LiteralPattern(values.getFirst());
+        finiteMatchers.put(marker, List.copyOf(values));
+        return marker;
+    }
+
+    // Lower only the audited typed scalar value-match slice. Explicit guards,
+    // blocks and mixed structural domains need a separate admission rule.
+    private Ast.MatchExpr lowerFiniteMatcher(Ast.Expr subject, List<Ast.MatchValueArm> arms,
+            Ast.TypeRef resultType) {
+        if (arms.size() > 64) throw error(previous(), "finite matcher arm limit");
+        var seen = new java.util.HashSet<Long>();
+        var lowered = new ArrayList<Ast.MatchValueArm>();
+        String capture = "$finite_matcher_capture_" + current, slot = "$finite_matcher_subject_" + current;
+        boolean fallback = false;
+        for (int i=0; i<arms.size(); i++) {
+            var arm=arms.get(i);
+            if (arm.guard()!=null || !arm.prefixStatements().isEmpty())
+                throw error(previous(), "guarded or block finite matcher unsupported");
+            List<Long> values=finiteMatchers.get(arm.pattern());
+            if (values==null && arm.pattern() instanceof Ast.LiteralPattern literal && literal.value() instanceof Long n)
+                values=List.of(n);
+            Ast.Expr guard=null;
+            if (values!=null) {
+                for (long n: values) {
+                    if (!seen.add(n)) throw error(previous(), "overlapping finite matcher");
+                    var term=new Ast.BinaryExpr("eq",new Ast.NameExpr(slot),new Ast.LiteralExpr(n));
+                    guard=guard==null ? term : new Ast.BinaryExpr("||",guard,term);
+                }
+            } else if (arm.pattern() instanceof Ast.WildcardPattern && i+1==arms.size()) fallback=true;
+            else throw error(previous(), "finite matcher requires integer arms or final wildcard");
+            lowered.add(new Ast.MatchValueArm(new Ast.WildcardPattern(),guard,List.of(),arm.value(),arm.resultType()));
+        }
+        if (!fallback) throw error(previous(), "non-exhaustive finite matcher");
+        var inner=new Ast.MatchExpr(new Ast.NameExpr(slot),lowered,resultType,true);
+        var binding=new Ast.BindingStmt(Ast.BindingKind.VAL,Ast.TypeRef.simple("int"),slot,new Ast.NameExpr(capture),false);
+        return new Ast.MatchExpr(subject,List.of(new Ast.MatchValueArm(new Ast.BindingPattern(capture),null,List.of(binding),inner,resultType)),resultType,true);
+    }
+
     private void parseStoredPatternDeclaration() {
         consume(CONST, "expected const");
         consume(IDENT, "expected Pattern");
@@ -8739,6 +8808,9 @@ public final class Parser {
                     if (members.contains(member)) throw error(previous(), "duplicate canonical type in Pattern[]");
                     members.add(member);
                     element = new Ast.TypePattern(member, null);
+                } else if (match(MATCH)) {
+                    typeOnly = false;
+                    element = readClosedFiniteMatcher();
                 } else if (isClosedOptionHead()) {
                     typeOnly = false;
                     element = readClosedOptionDescriptor(0);
@@ -8762,6 +8834,8 @@ public final class Parser {
             if (match(IS)) {
                 Ast.TypeRef type = matchContextualIdentifier("in") ? parseScalarMatchTypeList() : readStoredScalarType();
                 pattern = new Ast.TypePattern(type, null);
+            } else if (match(MATCH)) {
+                pattern = readClosedFiniteMatcher();
             } else if (isClosedOptionHead()) {
                 pattern = readClosedOptionDescriptor(0);
             } else {
@@ -8847,7 +8921,7 @@ public final class Parser {
                 || storedPatternArrays.containsKey(peek().lexeme()) && checkNext(LBRACKET));
     }
 
-    private Ast.Pattern parsePattern() {
+    private Ast.Pattern readDirectStoredPattern(boolean allowMatcher) {
         if (check(IDENT) && storedPatternArrays.containsKey(peek().lexeme())) {
             Token name = advance();
             int at = current - 1;
@@ -8860,18 +8934,26 @@ public final class Parser {
             List<Ast.Pattern> elements = storedPatternArrays.get(name.lexeme());
             if (value < 0 || value >= elements.size()) throw error(index, "Pattern index out of bounds");
             patternNameUses.add(at);
-            return elements.get((int) value);
+            Ast.Pattern pattern=elements.get((int) value);
+            if (!allowMatcher && finiteMatchers.containsKey(pattern)) throw error(name, "finite matcher requires direct typed value arm");
+            return pattern;
         }
+        Token name=consume(IDENT,"expected stored Pattern");
+        patternNameUses.add(current-1);
+        Ast.Pattern pattern=storedPatterns.get(name.lexeme());
+        if (pattern==null || (!allowMatcher && finiteMatchers.containsKey(pattern)))
+            throw error(name,"finite matcher requires direct typed value arm");
+        return pattern;
+    }
+
+    private Ast.Pattern parsePattern() {
+        if (check(IDENT) && (storedPatterns.containsKey(peek().lexeme()) || storedPatternArrays.containsKey(peek().lexeme())))
+            return readDirectStoredPattern(false);
         if (check(IDENT) && peek().lexeme().equals("List") && current + 3 < tokens.size()
                 && tokens.get(current + 1).type() == DOT && tokens.get(current + 2).lexeme().equals("of")
                 && tokens.get(current + 3).type() == LPAREN) {
             return parseListPattern();
         }
-        if (check(IDENT) && storedPatterns.containsKey(peek().lexeme())) {
-            patternNameUses.add(current);
-            return storedPatterns.get(advance().lexeme());
-        }
-
         if (matchContextualIdentifier("in")) {
             return new Ast.TypePattern(readStoredTypeSet(), null);
         }
