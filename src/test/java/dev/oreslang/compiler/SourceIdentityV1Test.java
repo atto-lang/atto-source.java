@@ -37,4 +37,8 @@ final class SourceIdentityV1Test {
     void indexedCoordinateMappingMatchesScanningReference() {
         SourceIdentityCoordinateIndexCheck.main(new String[0]);
     }
+    @Test
+    void routineScopeAndTypedTraceOverloads() {
+        SourceIdentityScopeCheck.main(new String[0]);
+    }
 }
