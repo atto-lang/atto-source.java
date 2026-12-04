@@ -10,9 +10,7 @@ unique plain functions, integer and Boolean value parameters and literals,
 resolved positional calls, single-return conditional expressions and a
 zero-argument integer main. Each conditional emits separate branch blocks
 and a join with an edge argument from each arm's actual terminal block.
-Arithmetic, local statements, generic/effectful constructs, unsupported
-expressions and ambiguous call targets reject; checked-i64 semantics
-must be independently qualified before adding checked opcodes. Source
+Checked signed-i64 addition, subtraction, multiplication, division and unary negation are projected only under the canonical .atto checked profile. Local statements, generic/effectful constructs, unsupported expressions and ambiguous call targets reject. Actual Graal guest/receipt correlation is required; no native image claim. Source
 and output are each bounded at 1 MiB, with 128 total blocks, 4096
 definitions and 16384 uses. Logical units share the canonical lossless UTF-8 declaration path contract; the overall receipt budget remains enforced. The source SHA-256 is of lossless UTF-8 bytes.
 

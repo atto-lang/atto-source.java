@@ -44,7 +44,7 @@ class AttoIndexCfgV1Test {
     @Test void unsupportedOrMalformedInputsReject() {
         for(String source: new String[]{
             "fnc main(): int { return missing; }",
-            "fnc main(): int { return 1 + 2; }",
+            "fnc main(): int { return 1.0 + 2.0; }",
             "fnc main(): int { return true; }",
             "fnc main(): int { val x = 42; return x; }"})
             assertThrows(RuntimeException.class,()->AttoIndexCfgV1.emit(source,"main.atto"),source);
