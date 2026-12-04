@@ -2414,7 +2414,13 @@ public final class ActorRuntime implements AutoCloseable {
 
         @Override
         public void close() {
-            if (released.compareAndSet(false, true)) slice.release(bytes);
+            // Use the slice's existing accounting monitor. A pre-effect
+            // refund failure leaves this reservation eligible for retry.
+            synchronized (slice) {
+                if (released.get()) return;
+                slice.release(bytes);
+                released.set(true);
+            }
         }
     }
 
