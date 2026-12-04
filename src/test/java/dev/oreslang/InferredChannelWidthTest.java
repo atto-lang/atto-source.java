@@ -106,6 +106,23 @@ final class InferredChannelWidthTest {
         pair(source.formatted("-128"), source.formatted("-129"));
     }
 
+    @Test void proceduralSelectAliasRetainsWidthWithValidVoidArms() {
+        String source = """
+            async fnc compute(): void {
+                val original = Channel.new<i8>(1);
+                val first = original;
+                val second = first;
+                do select {
+                    case writech second, %s: { return; }
+                    default: { return; }
+                }
+                return;
+            }
+            """;
+        pair(source.formatted("-128"), source.formatted("-129"));
+        pair(source.formatted("127"), source.formatted("128"));
+    }
+
     @Test void genericIdentityTransportCannotRetagKnownChannel() {
         var source = """
             fnc carry<T>(Channel<T> input): Channel<T> {
