@@ -30,8 +30,31 @@ final class SourceIdentityMacroValues {
         if (inventory == null) throw invalid();
         this.inventory = inventory;
     }
+    // Called only after the resolver has identified the compiler-owned trace macro family.
+    static Binding traceBinding(List<Argument> args) {
+        if (args == null) throw invalid();
+        return switch (args.size()) {
+            case 0 -> Binding.TRACE;
+            case 1 -> { if (!(args.get(0) instanceof Text)) throw invalid(); yield Binding.TRACE_LABEL; }
+            case 2 -> {
+                if (!(args.get(0) instanceof Text)) throw invalid();
+                if (args.get(1) instanceof Id) yield Binding.TRACE_EXPLICIT;
+                if (args.get(1) instanceof Text) yield Binding.TRACE_LABEL_EXPLICIT;
+                throw invalid();
+            }
+            case 3 -> {
+                if (!(args.get(0) instanceof Text) || !(args.get(1) instanceof Id)
+                        || !(args.get(2) instanceof Text)) throw invalid();
+                yield Binding.TRACE_LABEL_FILE;
+            }
+            default -> throw invalid();
+        };
+    }
     Value evaluate(Binding binding, SourceIdentityContext context, String declaration, List<Argument> args) {
         if (binding == null || context == null || args == null) throw invalid();
+        if (context.routineKey() == null && (binding == Binding.ROUTINE_ID
+                || binding == Binding.TRACE || binding == Binding.TRACE_LABEL))
+            throw new IllegalArgumentException("source identity macro requires an enclosing routine");
         int arity = switch (binding) {
             case FILE_NAME, FILE_PATH, LINE, COLUMN, FILE_ID, ROUTINE_ID, TRACE -> 0;
             case TYPE_ID, NAMED_ID, TRACE_LABEL -> 1;
