@@ -1,10 +1,10 @@
 name: Aggregate escape placement evidence
 on:
   pull_request:
-    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
+    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateCfgLifetimeAdmission.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
   push:
     branches: [main]
-    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
+    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateCfgLifetimeAdmission.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
 permissions:
   contents: read
 jobs:
@@ -35,6 +35,11 @@ jobs:
           test "$(git hash-object formal/AggregateCfgLifetimeReference.mjs)" = 953ff0738582e8a83adf4b34efea2cbb40697f13
           node formal/AggregateCfgLifetimeReference.mjs | tee "$RUNNER_TEMP/cfg.log"
           grep -Fx 'AGGREGATE_CFG_REFERENCE_PASS {"graphs":21,"cases":172032,"admitted":904,"denied":171128,"killed":{"skipExceptional":1208,"skipCleanup":6568,"allowSuspendedLoan":1,"minimumJoin":272},"directed":2}' "$RUNNER_TEMP/cfg.log"
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AggregateCfgLifetimeAdmission.java)" = d99ae3ad5b768e702884d18d01903411a2e45421
+          test "$(git hash-object tools/formal-standalone/AggregateCfgLifetimeHarness.java)" = 63a124539630a93663b15508254bf7cc93a30188
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/AggregateCfgLifetimeAdmission.java tools/formal-standalone/AggregateCfgLifetimeHarness.java
+          java -Xmx256m -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.AggregateCfgLifetimeHarness | tee "$RUNNER_TEMP/cyclic-cfg.log"
+          grep -Fx 'AGGREGATE_CYCLIC_CFG_PASS cases=36864 accepted=1296 denied=35568 directed=16' "$RUNNER_TEMP/cyclic-cfg.log"
           git diff --exit-code HEAD --
       - name: Check formal evidence invariants and witnesses
         run: |
