@@ -51,6 +51,43 @@ final class ActorFfmArenaCurrentIntegrationTest {
     }
 
     @Test
+    void arenaRetirementFailurePrecedenceAcrossAllFatalKindsAndOrders() {
+        for (int kind = 0; kind < 3; kind++) {
+            for (boolean fatalFirst : new boolean[] {false, true}) {
+                Error fatal = switch (kind) {
+                    case 0 -> new OutOfMemoryError("synthetic");
+                    case 1 -> new ThreadDeath();
+                    default -> new LinkageError("synthetic");
+                };
+                var ordinary = new IllegalStateException("ordinary");
+                Throwable first = fatalFirst ? fatal : ordinary;
+                Throwable second = fatalFirst ? ordinary : fatal;
+                Throwable merged = ActorArena.mergeRetirementFailure(first, second);
+                assertSame(fatal, merged);
+                assertArrayEquals(new Throwable[] {ordinary}, fatal.getSuppressed());
+                assertSame(fatal, ActorArena.mergeRetirementFailure(merged, fatal));
+                assertArrayEquals(new Throwable[] {ordinary}, fatal.getSuppressed());
+                assertSame(fatal, assertThrows(Error.class,
+                        () -> ActorArena.rethrowRetirementFailure(merged)));
+            }
+        }
+    }
+
+    @Test
+    void arenaRetirementPreservesFirstOrdinaryOrFirstFatalIdentity() {
+        var ordinary = new IllegalArgumentException("first");
+        var second = new AssertionError("nonfatal error");
+        assertSame(ordinary, ActorArena.mergeRetirementFailure(ordinary, second));
+        assertArrayEquals(new Throwable[] {second}, ordinary.getSuppressed());
+        var fatal = new LinkageError("first fatal");
+        var later = new OutOfMemoryError("second fatal");
+        assertSame(fatal, ActorArena.mergeRetirementFailure(fatal, later));
+        assertArrayEquals(new Throwable[] {later}, fatal.getSuppressed());
+        assertSame(fatal, ActorArena.mergeRetirementFailure(null, fatal));
+        assertDoesNotThrow(() -> ActorArena.rethrowRetirementFailure(null));
+    }
+
+    @Test
     void persistentArenaSurvivesTurnsAndLoanPinsPhysicalRetirement() throws Exception {
         assumeTrue(ExplicitNativeI64Region.isAvailable(), "Java 25 FFM required");
 
