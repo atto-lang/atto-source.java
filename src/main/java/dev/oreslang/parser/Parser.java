@@ -11361,7 +11361,9 @@ public final class Parser {
             return value;
         }
         if (match(MATCH)) return parseValueMatch();
-        if (canonicalAttoSource && match(IF, IFNOT, UNLESS)) return parseValueIf(previous().type());
+        // Value-position if has no legacy statement ambiguity. Use the same
+        // conditional-expression AST in numeric runtime and strict source lanes.
+        if (match(IF, IFNOT, UNLESS)) return parseValueIf(previous().type());
         // Restricted scalar value switch shares checked lexical value joins.
         if (match(SWITCH)) return parseValueMatch(null, true);
         if (match(INT)) {
