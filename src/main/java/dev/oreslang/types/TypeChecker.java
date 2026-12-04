@@ -556,7 +556,9 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "local nominal snapshot requires a fully linked import environment");
         }
+        rejectUnloweredCheckedEffects(program);
         program = AnnotationExpander.expand(program);
+        rejectUnloweredCheckedEffects(program);
         ReturnCleanupChecker.check(program);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(program);
@@ -609,7 +611,9 @@ public final class TypeChecker {
             Ast.Program source, Map<String, Ast.FunctionDecl> linkedFunctions) {
         java.util.Objects.requireNonNull(source, "source");
         java.util.Objects.requireNonNull(linkedFunctions, "linkedFunctions");
+        rejectUnloweredCheckedEffects(source);
         source = AnnotationExpander.expand(source);
+        rejectUnloweredCheckedEffects(source);
         ReturnCleanupChecker.check(source);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(source);
