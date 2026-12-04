@@ -25,4 +25,8 @@ final class SourceIdentityV1Test {
     void boundedIdentityRegistryModelAgreement() {
         SourceIdentityRegistryModelCheck.main(new String[0]);
     }
+    @Test
+    void typedSourceIdentityMacroValues() {
+        SourceIdentityMacroValuesCheck.main(new String[0]);
+    }
 }
