@@ -131,4 +131,15 @@ final class ActorContractSignatureWitnessTest {
         assertEquals(3906,rejected);
         System.out.println("ACTOR_SIGNATURE_DIFFERENTIAL cases="+compared+" accepted="+accepted+" rejected="+rejected);
     }
+
+    @Test void everyOrderedParameterMustMatchBeyondTwoSlots() {
+        String contract = CONTRACT.replace("int x", "int x, bool flag, int mut z");
+        String method = METHOD.replace("int y", "int y, bool enabled, int mut w");
+        var proof = ActorContractSignatureWitness.verify("pkg", sources(ACTOR, contract, method));
+        assertEquals(3, proof.actors().values().iterator().next().getFirst().arity());
+        reject(contract, method.replace("int mut w", "int w"), "signature mismatch");
+        reject(contract, method.replace("bool enabled", "int enabled"), "signature mismatch");
+        reject(contract, method.replace("int y, bool enabled", "bool enabled, int y"), "signature mismatch");
+        reject(contract, method.replace(", int mut w", ""), "missing actor contract implementation");
+    }
 }
