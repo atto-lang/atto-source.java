@@ -855,29 +855,29 @@ public final class OresScheduler implements AutoCloseable {
 
             @Override
             public void run() {
-            if (!claimed.compareAndSet(false, true)) return;
-            ThreadState state = state();
-            boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
-            OresScheduler previousCarrierScheduler = state.carrierScheduler;
-            state.schedulerCarrier = Boolean.TRUE;
-            state.carrierScheduler = this;
-            try {
-                turnExecutor.execute(() -> runBound(turn));
-            } catch (RuntimeException | Error failure) {
-                // Context admission can fail before runTurn starts. Settle the
-                // owning task instead of leaving the host waiting forever.
-                admissionFailure.accept(failure);
-                if (failure instanceof VirtualMachineError fatal) throw fatal;
-                if (failure instanceof ThreadDeath fatal) throw fatal;
-                if (failure instanceof LinkageError fatal) throw fatal;
-            } finally {
+                if (!claimed.compareAndSet(false, true)) return;
+                ThreadState state = state();
+                boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
+                OresScheduler previousCarrierScheduler = state.carrierScheduler;
+                state.schedulerCarrier = Boolean.TRUE;
+                state.carrierScheduler = OresScheduler.this;
                 try {
-                    afterTurn.run();
+                    turnExecutor.execute(() -> runBound(turn));
+                } catch (RuntimeException | Error failure) {
+                    // Context admission can fail before runTurn starts. Settle the
+                    // owning task instead of leaving the host waiting forever.
+                    admissionFailure.accept(failure);
+                    if (failure instanceof VirtualMachineError fatal) throw fatal;
+                    if (failure instanceof ThreadDeath fatal) throw fatal;
+                    if (failure instanceof LinkageError fatal) throw fatal;
                 } finally {
-                    state.carrierScheduler = previousCarrierScheduler;
-                    state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    try {
+                        afterTurn.run();
+                    } finally {
+                        state.carrierScheduler = previousCarrierScheduler;
+                        state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    }
                 }
-            }
             }
         };
         if (localityPool != null) localityPool.executeNear(carrierTurn, preferredCarrier);
