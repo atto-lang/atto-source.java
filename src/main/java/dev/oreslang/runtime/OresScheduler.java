@@ -1743,8 +1743,12 @@ public final class OresScheduler implements AutoCloseable {
          * hasIncompleteCleanup(), but no longer blocking physical quiescence.
          */
         private void quarantineIfStopped() {
+            // Quarantine denies reclamation but is not a physical dispatch
+            // receipt. A queued wrapper or captured revoker can still own
+            // host resources, and a retirement callback can still be active.
             if (!cleanupIncomplete.get() || phase.get() != TERMINAL
-                    || executing.get()) return;
+                    || executing.get() || acceptedDispatches.get() != 0
+                    || quiescenceState.get() == 1) return;
             if (!quarantined.add(this)) return;
             Throwable reason = quiescenceFailure.get();
             physicalRetirementFailure.compareAndSet(null, reason != null
