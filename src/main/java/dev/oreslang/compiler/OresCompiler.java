@@ -213,6 +213,14 @@ public final class OresCompiler {
         return AffineDropPlanV1.lowerChecked(parseAndTypeCheckStrictAtto(source));
     }
 
+    /**
+     * Opt-in, checked-source ownership-token CFG audit for the restricted
+     * affine-drop profile. No physical placement or runtime certification.
+     */
+    public static AffineDropCfgAuditV1.Report auditAffineDropCfgStrictAtto(String source) {
+        return AffineDropCfgAuditV1.audit(elaborateAffineDropsStrictAtto(source));
+    }
+
     /** Experimental checked source -> scalar defer lifetime CFG -> logical frame plan.
      * No executable closure lowering or physical allocation claim. Unsupported
      * source shapes fail closed instead of falling back to a heap closure.
