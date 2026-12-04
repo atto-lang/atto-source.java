@@ -25,4 +25,15 @@ final class SourceIdentityParsedSnapshot {
         var p = position(site);
         return SourceIdentityContext.direct(pkg, path, routine, p.line(), p.column());
     }
+    /** Called only with a resolver-checked binding, semantic keys and typed arguments.
+     *  Membership and coordinate validation happen before inventory registration.
+     */
+    SourceIdentityMacroValues.Value evaluateResolved(SourceIdentityMacroValues adapter,
+            SourceIdentityMacroValues.Binding binding, Ast.SourceSite site,
+            String pkg, String path, String routine, String declaration,
+            java.util.List<SourceIdentityMacroValues.Argument> args) {
+        if (adapter == null) throw new IllegalArgumentException("missing source identity evaluator");
+        var context = directContext(site, pkg, path, routine);
+        return adapter.evaluate(binding, context, declaration, args);
+    }
 }
