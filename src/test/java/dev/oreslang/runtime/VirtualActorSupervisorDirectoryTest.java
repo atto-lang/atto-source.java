@@ -273,6 +273,82 @@ final class VirtualActorSupervisorDirectoryTest {
     }
 
     @Test
+    void synchronousDispatchRejectionAfterStartWaitsForPhysicalRetirement() throws Exception {
+        var controlThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var lockRef = new java.util.concurrent.atomic.AtomicReference<Object>();
+        var calls = new AtomicInteger();
+        var rejected = new java.util.concurrent.RejectedExecutionException("after-start rejection");
+        try (ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "inspection-rejection-control");
+            controlThread.set(thread);
+            return thread;
+        })) {
+            ActorRuntime.ControlDispatcher dispatcher = turn -> {
+                if (calls.getAndIncrement() != 0) return pooled(worker).execute(turn);
+                worker.execute(turn);
+                // The requesting thread holds the actual snapshot monitor. Wait
+                // for this exact carrier to block there, proving phase=running
+                // and that the callback cannot physically retire yet.
+                long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                int monitorId = System.identityHashCode(lockRef.get());
+                var mx = java.lang.management.ManagementFactory.getThreadMXBean();
+                boolean blocked = false;
+                while (System.nanoTime() < end) {
+                    Thread thread = controlThread.get();
+                    if (thread != null) {
+                        var info = mx.getThreadInfo(thread.threadId());
+                        if (info != null && info.getThreadState() == Thread.State.BLOCKED
+                                && info.getLockInfo() != null
+                                && info.getLockInfo().getIdentityHashCode() == monitorId
+                                && info.getLockOwnerId() == Thread.currentThread().threadId()) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    Thread.yield();
+                }
+                assertTrue(blocked, "capture never reached the held snapshot monitor");
+                throw rejected;
+            };
+            try (var runtime = runtime(dispatcher);
+                 var directory = new VirtualActorSupervisorDirectory(
+                         runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+                var logical = directory.resolve("Cart", "sync-reject");
+                Object session = new Object();
+                var grant = directory.issueInspectionGrant(session,
+                        VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+                var field = VirtualActorSupervisorDirectory.class.getDeclaredField("stateLock");
+                field.setAccessible(true);
+                Object monitor = field.get(directory);
+                lockRef.set(monitor);
+                CompletableFuture<VirtualActorSupervisorDirectory.Snapshot> first;
+                try {
+                    synchronized (monitor) {
+                        first = directory.requestInspect(grant, session, logical,
+                                TimeUnit.SECONDS.toNanos(5)).toCompletableFuture();
+                        assertFalse(first.isDone(), "dispatch failure must not precede physical retirement");
+                        assertEquals(1, directory.pendingInspectionCount());
+                        assertThrows(IllegalStateException.class, () ->
+                                directory.requestInspect(grant, session, logical,
+                                        TimeUnit.SECONDS.toNanos(2)));
+                    }
+                } finally {
+                    // Also drain the worker when the baseline assertion fails.
+                    worker.submit(() -> {}).get(3, TimeUnit.SECONDS);
+                }
+                var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> first.get(3, TimeUnit.SECONDS));
+                assertSame(rejected, failure.getCause());
+                assertEquals(0, directory.pendingInspectionCount());
+                var successor = directory.requestInspect(grant, session, logical,
+                        TimeUnit.SECONDS.toNanos(2)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+                assertEquals(logical.identity(), successor.identity());
+                assertEquals(0, directory.pendingInspectionCount());
+            }
+        }
+    }
+
+    @Test
     void grantsAreBoundToSessionTenantAndSupervisorScope() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var supervisor = runtime.createSupervisor();
