@@ -151,4 +151,20 @@ final class PinnedNamespaceInventoryTest {
         assertTrue(ex.getMessage().contains("missing local actor-only contract"),ex.getMessage());
         assertEquals(1,contractAudit(CONTRACT_ACTORS).signatures().actors().size());
     }
+    @Test void completePinnedInventoryRejectsCaseAliasesBeforeAnyParseOrMemoReuse()throws Exception{
+        var original=PinnedNamespaceInventory.prepare(selector("billing"),consumer(SOURCES),MANIFEST,SOURCES,null);
+        var changed=Map.of("src/a.ores",SOURCES.get("src/a.ores"),
+                "SRC/A.ores","intentionally malformed source",
+                "src/c.ores",SOURCES.get("src/c.ores"));
+        var manifest=MANIFEST.replace("src/b.ores","SRC/A.ores");
+        var pins=consumer(changed).replace(hash(MANIFEST),hash(manifest));
+        for(var memo:Arrays.asList(null,original.memo())){
+            var ex=assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.prepare(
+                    selector("billing"),pins,manifest,changed,memo));
+            assertTrue(ex.getMessage().contains("case-insensitive inventory path collision"),ex.getMessage());
+        }
+        var again=PinnedNamespaceInventory.prepare(selector("billing"),consumer(SOURCES),MANIFEST,SOURCES,original.memo());
+        assertEquals(3,again.reused());
+        assertEquals(0,again.parsed());
+    }
 }

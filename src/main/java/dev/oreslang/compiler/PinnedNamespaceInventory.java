@@ -75,8 +75,13 @@ public final class PinnedNamespaceInventory {
         var inventory=pkg.getArray("files");
         if(inventory==null||inventory.size()<1||inventory.size()>128||sourceSnapshot==null||sourceSnapshot.size()!=inventory.size())throw deny("inventory size");
         var sorted=new TreeMap<String,String>();int total=0;
+        // Reject platform-dependent aliases over the entire inventory, including
+        // unnamed and unselected source units, before any parse or memo reuse.
+        var foldedPaths=new HashSet<String>();
         for(int i=0;i<inventory.size();i++){
-            String p=path(inventory.getString(i));String source=sourceSnapshot.get(p);byte[] b=bytes(source,65536);
+            String p=path(inventory.getString(i));
+            if(!foldedPaths.add(p.toLowerCase(Locale.ROOT)))throw deny("case-insensitive inventory path collision");
+            String source=sourceSnapshot.get(p);byte[] b=bytes(source,65536);
             total+=b.length;if(total>4*1024*1024||sorted.putIfAbsent(p,source)!=null)throw deny("inventory duplicate or budget");
         }
         if(!sourceSnapshot.keySet().equals(sorted.keySet()))throw deny("inventory membership");
