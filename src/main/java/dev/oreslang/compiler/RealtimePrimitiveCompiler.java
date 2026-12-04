@@ -222,8 +222,12 @@ public final class RealtimePrimitiveCompiler {
             return added(1, expression(ret.value(), locals));
         }
         if (stmt instanceof Ast.BindingStmt bind) {
+            // A primitive i32/bool has no mutable interior. The VAL referent
+            // flag (also used by const mut) cannot grant root reassignment;
+            // the checked scalar write gate below remains independent.
             if (!primitive(bind.declaredType()) || bind.initializer() == null
-                    || bind.mutableReferent() || bind.inferredTypeName() != null) {
+                    || (bind.mutableReferent() && bind.kind() != Ast.BindingKind.VAL)
+                    || bind.inferredTypeName() != null) {
                 throw invalid("only initialized primitive local bindings are admitted");
             }
             validateIdentifier(bind.name());
