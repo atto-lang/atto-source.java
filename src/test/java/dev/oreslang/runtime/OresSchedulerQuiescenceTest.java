@@ -157,6 +157,104 @@ final class OresSchedulerQuiescenceTest {
     }
 
     @Test
+    void concurrentRunAndDiscardDeliverOnePhysicalReceiptPerCancelledWrapper()
+            throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "run-discard-identity", 1, queued::add)) {
+            for (int round = 0; round < 64; round++) {
+                AtomicInteger retired = new AtomicInteger();
+                AtomicInteger guestEntries = new AtomicInteger();
+                var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                OresFuture<Integer> future = scheduler.start(resume -> {
+                    guestEntries.incrementAndGet();
+                    return OresScheduler.done(7);
+                }, retired::incrementAndGet);
+                Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+                assertTrue(raw instanceof LocalityCarrierPool.DiscardableTurn);
+                var wrapper = (LocalityCarrierPool.DiscardableTurn) raw;
+                assertTrue(future.cancel(false));
+                assertEquals(0, retired.get(), "logical cancellation is not a receipt");
+                CountDownLatch race = new CountDownLatch(1);
+                Thread delivery = Thread.ofPlatform().daemon(true).start(() -> {
+                    try {
+                        race.await();
+                        wrapper.run();
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                Thread discard = Thread.ofPlatform().daemon(true).start(() -> {
+                    try {
+                        race.await();
+                        wrapper.discard();
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                race.countDown();
+                delivery.join(3_000);
+                discard.join(3_000);
+                assertFalse(delivery.isAlive());
+                assertFalse(discard.isAlive());
+                assertEquals(null, failure.get());
+                assertEquals(1, retired.get(), "round " + round + ": exactly one receipt");
+                assertEquals(0, guestEntries.get());
+                assertTrue(future.isCancelled());
+                wrapper.run();
+                wrapper.discard();
+                assertEquals(1, retired.get(), "late duplicate delivery must be inert");
+                awaitPhysicalRetirement(scheduler);
+            }
+        }
+    }
+
+    @Test
+    void duplicateDiscardCannotRetireAnExecutingWrapper() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger retired = new AtomicInteger();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "live-wrapper-discard", 1, queued::add)) {
+            OresFuture<Integer> future = scheduler.start(resume -> {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return OresScheduler.done(42);
+            }, retired::incrementAndGet);
+            Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+            assertTrue(raw instanceof LocalityCarrierPool.DiscardableTurn);
+            var wrapper = (LocalityCarrierPool.DiscardableTurn) raw;
+            Thread running = Thread.ofPlatform().daemon(true).start(() -> {
+                try {
+                    wrapper.run();
+                } catch (Throwable error) {
+                    failure.set(error);
+                }
+            });
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                wrapper.discard();
+                wrapper.run();
+                assertEquals(0, retired.get(), "duplicate cannot retire the winning live lease");
+                assertFalse(future.isDone());
+                assertTrue(scheduler.hasIncompleteCleanup());
+            } finally {
+                release.countDown();
+                running.join(5_000);
+            }
+            assertFalse(running.isAlive());
+            assertEquals(null, failure.get());
+            assertEquals(42, future.get(3, TimeUnit.SECONDS));
+            assertEquals(1, retired.get());
+            wrapper.discard();
+            assertEquals(1, retired.get());
+            awaitPhysicalRetirement(scheduler);
+        }
+    }
+
+    @Test
     void shutdownRetiresDiscardedSharedAndLocalDispatchWithoutGuestEntry()
             throws Exception {
         CountDownLatch queued = new CountDownLatch(1);
