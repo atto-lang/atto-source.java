@@ -138,6 +138,21 @@ public final class MacroExpansionPlanner {
             List<Ast.MacroArgument> arguments,
             Context context,
             Ast.SourceSite site) {
+        // Candidate debug builtin: ordinary compile-time declarations retain
+        // precedence. Until typed lowering and sink admission exist, do not
+        // erase the operand, evaluate it on the host, or emit a runnable artifact.
+        String lookupKey = name.indexOf('.') >= 0 ? name : module + "." + name;
+        if (context == Context.EXPRESSION && !macros.containsKey(lookupKey)
+                && (name.equals("dbg") || name.equals("core.dbg"))) {
+            if (arguments.size() > 1) {
+                throw new IllegalArgumentException("DBG_MACRO_ARITY: dbg expects zero or one argument");
+            }
+            if (!arguments.isEmpty() && !(arguments.getFirst() instanceof Ast.MacroSyntaxExprArgument)) {
+                throw new IllegalArgumentException("DBG_MACRO_ARGUMENT_KIND: dbg expects syntax expr");
+            }
+            throw new IllegalArgumentException(
+                    "DBG_LOWERING_UNAVAILABLE: typed dbg lowering and authorized diagnostic sink are not implemented");
+        }
         Ast.MacroDecl macro = resolve(module, name);
         validateResultContext(macro, context, name);
         validateArguments(macro, arguments, name);

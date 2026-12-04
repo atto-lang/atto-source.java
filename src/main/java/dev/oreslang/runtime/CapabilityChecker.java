@@ -437,6 +437,13 @@ public final class CapabilityChecker {
             if (referenced != null) checkReferencedFunction(referenced, policy);
         }
         else if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+                dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+                // Diagnostics are optional, not an authority grant. The runtime
+                // independently drops output outside the approved root port.
+                for (Ast.Expr argument : runtime.arguments()) checkExpr(argument, policy);
+                return;
+            }
             if (runtime.operation().equals("spawn")) {
                 // Parser-only encoding for source `spawn Actor()`. There is no
                 // guest-visible `rt spawn` spelling: admission is the actor

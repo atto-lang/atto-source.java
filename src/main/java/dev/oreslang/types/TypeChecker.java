@@ -3333,6 +3333,15 @@ public final class TypeChecker {
                     "spread expressions are only valid as arguments to a variadic callable");
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+                var site = dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+                if (site.expression() == null) return Primitive.VOID;
+                Type operand = typeOf(runtime.arguments().getFirst(), env, generics, self);
+                if (operand != Primitive.INT && operand != Primitive.BOOL) {
+                    throw new IllegalArgumentException("DBG_PILOT_UNSUPPORTED: expected exact int or bool");
+                }
+                return operand;
+            }
             if (runtime.operation().equals("spawn")) {
                 if (runtime.arguments().size() != 1
                         || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
@@ -9394,6 +9403,12 @@ public final class TypeChecker {
     }
 
     private String strictNumericSource(Ast.Expr expr, Env env) {
+        if (expr instanceof Ast.RuntimeCallExpr runtime
+                && runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+            var site = dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+            // Debug is transparent to strict source width, not a coercion.
+            return site.expression() == null ? null : strictNumericSource(runtime.arguments().getFirst(), env);
+        }
         if (expr instanceof Ast.LiteralExpr lit) {
             if (lit.value() instanceof Long) return "int";
             if (lit.value() instanceof Double) return "float";

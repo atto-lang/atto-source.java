@@ -19,6 +19,7 @@ public final class Parser {
     }
 
     private final List<Token> tokens;
+    private final List<Ast.SourceTextSpan> sourceSpans;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private int current;
     private boolean suppressRefinementOperators;
@@ -42,8 +43,14 @@ public final class Parser {
     private final java.util.IdentityHashMap<Ast.InterfaceDecl, Token.Type> interfaceKinds =
             new java.util.IdentityHashMap<>();
 
-    public Parser(List<Token> tokens) {
+    public Parser(List<Token> tokens) { this(tokens, List.of()); }
+
+    private Parser(List<Token> tokens, List<Ast.SourceTextSpan> sourceSpans) {
         this.tokens = List.copyOf(tokens);
+        this.sourceSpans = List.copyOf(sourceSpans);
+        if (!this.sourceSpans.isEmpty() && this.sourceSpans.size() != this.tokens.size() - 1) {
+            throw new IllegalArgumentException("lexer source span alignment mismatch");
+        }
         // A public parser must not trust an externally supplied Token stream to
         // have come from Lexer. In particular, a synthesized IDENT("unsafe")
         // must not bypass the same G0 admission gate as ordinary source text.
@@ -57,8 +64,24 @@ public final class Parser {
         }
     }
 
+    private static Parser sourceParser(String source) {
+        Lexer lexer = new Lexer(source, source != null && source.contains("dbg"));
+        List<Token> scanned = lexer.scan();
+        return new Parser(scanned, lexer.sourceSpans());
+    }
+
+    private Ast.SourceTextSpan span(int first, int last) {
+        if (sourceSpans.isEmpty()) return null;
+        if (first < 0 || last < first || last >= sourceSpans.size()) {
+            throw new IllegalArgumentException("invalid macro source span token range");
+        }
+        Ast.SourceTextSpan begin = sourceSpans.get(first);
+        Ast.SourceTextSpan end = sourceSpans.get(last);
+        return new Ast.SourceTextSpan(begin.startOffset(), end.endOffset(), begin.line(), begin.column());
+    }
+
     public static Ast.Program parse(String source) {
-        return new Parser(new Lexer(source).scan()).parseProgram();
+        return sourceParser(source).parseProgram();
     }
 
     /**
@@ -68,7 +91,8 @@ public final class Parser {
      * which would otherwise be reparsed outside the selected source profile.
      */
     public static Ast.Program parseStrictAtto(String source) {
-        List<Token> scanned = new Lexer(source).scan();
+        Lexer lexer = new Lexer(source, source != null && source.contains("dbg"));
+        List<Token> scanned = lexer.scan();
         for (Token token : scanned) {
             if (token.type() == EQUAL_EQUAL || token.type() == BANG_EQUAL) {
                 throw new IllegalArgumentException("ATTO_STRICT_INVALID_EQUALITY_TOKEN at "
@@ -80,7 +104,7 @@ public final class Parser {
                         + ": template interpolation requires profile-preserving typed lowering");
             }
         }
-        return new Parser(scanned).parseProgram();
+        return new Parser(scanned, lexer.sourceSpans()).parseProgram();
     }
 
 
@@ -104,7 +128,7 @@ public final class Parser {
     }
 
     public static ParseResult parseWithWarnings(String source) {
-        Parser parser = new Parser(new Lexer(source).scan());
+        Parser parser = sourceParser(source);
         Ast.Program program = parser.parseProgram();
         return new ParseResult(program, parser.warnings);
     }
@@ -1046,6 +1070,10 @@ public final class Parser {
     }
 
     private List<Ast.MacroArgument> parseMacroInvocationArguments() {
+        return parseMacroInvocationArguments(false);
+    }
+
+    private List<Ast.MacroArgument> parseMacroInvocationArguments(boolean captureOperandSpan) {
         List<Ast.MacroArgument> arguments = new ArrayList<>();
         if (check(RPAREN)) return List.of();
         do {
@@ -1067,7 +1095,7 @@ public final class Parser {
             }
             if (isContextualIdentifier("syntax")) {
                 advance();
-                arguments.add(parseMacroSyntaxArgument());
+                arguments.add(parseMacroSyntaxArgument(captureOperandSpan));
                 continue;
             }
             throw error(peek(),
@@ -1077,10 +1105,13 @@ public final class Parser {
         return List.copyOf(arguments);
     }
 
-    private Ast.MacroArgument parseMacroSyntaxArgument() {
+    private Ast.MacroArgument parseMacroSyntaxArgument(boolean captureOperandSpan) {
         if (isContextualIdentifier("expr")) {
             advance();
-            return new Ast.MacroSyntaxExprArgument(parseExpression());
+            int first = current;
+            Ast.Expr expression = parseExpression();
+            return new Ast.MacroSyntaxExprArgument(expression,
+                    captureOperandSpan ? span(first, current - 1) : null);
         }
         if (match(TYPE)) {
             return new Ast.MacroSyntaxTypeArgument(parseTypeRef());
@@ -6068,6 +6099,7 @@ public final class Parser {
         // Canonical typed macro expansion is 'expand! namespace.name(args)'.
         // Parse it directly as a compiler-only AST node, never a runtime call.
         if (isExpandBangHead()) {
+            int invocationStart = current;
             Token site = advance(); // contextual expand
             consume(BANG, "expected '!' immediately after expand");
             Token first = consume(IDENT, "expected macro name after expand!");
@@ -6077,10 +6109,15 @@ public final class Parser {
                         "expected statically qualified macro name").lexeme());
             }
             consume(LPAREN, "expected '(' after expand! macro name");
-            List<Ast.MacroArgument> arguments = parseMacroInvocationArguments();
+            String macroName = name.toString();
+            // Capture only candidate debug invocations; this is not macro binding
+            // or permission admission. A user macro may have the same spelling.
+            boolean captureDebug = macroName.equals("dbg") || macroName.equals("core.dbg");
+            List<Ast.MacroArgument> arguments = parseMacroInvocationArguments(captureDebug);
             consume(RPAREN, "expected ')' after expand! macro arguments");
-            return new Ast.MacroInvocationExpr(name.toString(), arguments,
-                    new Ast.SourceSite(site.line(), site.column()));
+            return new Ast.MacroInvocationExpr(macroName, arguments,
+                    new Ast.SourceSite(site.line(), site.column()),
+                    captureDebug ? span(invocationStart, current - 1) : null);
         }
         if (match(MATCH)) return parseValueMatch();
         if (match(INT)) return new Ast.LiteralExpr(parseSignedI64(previous()));

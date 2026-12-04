@@ -87,6 +87,7 @@ public final class OresContext implements AutoCloseable {
     private final AtomicLong schedulerSafepoints = new AtomicLong();
     private final AtomicLong sourceLoopCooperates = new AtomicLong();
     private final IsolatePolicy isolatePolicy;
+    private final DebugRootPort debugRootPort;
     private final RuntimePermissions runtimePermissions;
     private final PermissionCheckMode permissionCheckMode;
     private final ExecutionProfile executionProfile;
@@ -123,6 +124,8 @@ public final class OresContext implements AutoCloseable {
         this.input = new BufferedReader(new InputStreamReader(env.in(), StandardCharsets.UTF_8));
         this.output = new PrintWriter(new OutputStreamWriter(env.out(), StandardCharsets.UTF_8), true);
         this.isolatePolicy = IsolatePolicy.fromApplicationArguments(env.getApplicationArguments());
+        this.debugRootPort = new DebugRootPort(!isolatePolicy.adversarial()
+                && isolatePolicy.allows(IsolatePolicy.Capability.STDOUT));
         // No host workflow service may enter an adversarial VM context.
         // Consume a one-shot provision even when forbidden so it cannot leak
         // into a later trusted context on this embedding thread.
@@ -218,6 +221,56 @@ public final class OresContext implements AutoCloseable {
                     "Java host class is not allowlisted or unavailable: " + className,
                     failure);
         }
+    }
+
+    // Internal host seam only. No guest syntax or exported host object can
+    // obtain the port or queue. This pilot deliberately excludes all actor
+    // turns (including foreign runtimes and group mailmen) and adversarial
+    // contexts. Actor-specific sink admission is a separate implementation.
+    private boolean debugRootCallerAllowed() {
+        return !isolatePolicy.adversarial()
+                && isolatePolicy.allows(IsolatePolicy.Capability.STDOUT)
+                && !ActorRuntime.inActorExecution()
+                && !ActorRuntime.inActorGroupMailmanExecution()
+                && !ActorRuntime.isActorCarrierThread();
+    }
+
+    boolean enableRootDebug(int capacity) {
+        return debugRootPort.enable(debugRootCallerAllowed(), capacity);
+    }
+
+    long debugRootInteger(DebugScalarRecord.Site site, long value) {
+        return debugRootPort.integer(debugRootCallerAllowed(), site, value);
+    }
+
+    boolean debugRootBool(DebugScalarRecord.Site site, boolean value) {
+        return debugRootPort.bool(debugRootCallerAllowed(), site, value);
+    }
+
+    void debugRootLocation(DebugScalarRecord.Site site) {
+        debugRootPort.location(debugRootCallerAllowed(), site);
+    }
+
+    byte[] pollRootDebug() {
+        return debugRootPort.poll(debugRootCallerAllowed());
+    }
+
+    /** Internal compiler-node bridge, not a guest-exported method or host sink grant. */
+    public Object applyDebugScalarPilot(Ast.RuntimeCallExpr operation, Object value) {
+        var metadata = dev.oreslang.compiler.DebugMacroPilot.requireSite(operation);
+        if (!debugRootCallerAllowed()) return value;
+        var site = metadata.recordSite();
+        if (metadata.expression() == null) {
+            if (value != null) throw new IllegalStateException("invalid debug marker value");
+            debugRootLocation(site);
+        } else if (value instanceof Long integer) {
+            debugRootInteger(site, integer);
+        } else if (value instanceof Boolean bool) {
+            debugRootBool(site, bool);
+        } else {
+            throw new IllegalStateException("DBG_PILOT_UNSUPPORTED: unexpected scalar runtime layout");
+        }
+        return value;
     }
 
     public void requireCapability(IsolatePolicy.Capability capability, String api) {
@@ -530,6 +583,8 @@ public final class OresContext implements AutoCloseable {
         // Hold the entire actor, scheduler, Truffle code image and GC graph
         // strongly reachable until BOTH physical joins succeed.
         QUARANTINED_CONTEXTS.add(this);
+        // Close debug admission before other resources can retire or fail.
+        debugRootPort.close();
         guestTimers.close();
         // Revoke workflow admission and drain callbacks before JNI teardown.
         // On timeout, retain the context rather than freeing live host state.

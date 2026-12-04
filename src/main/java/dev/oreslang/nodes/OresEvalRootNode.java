@@ -5337,6 +5337,19 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.RuntimeCallExpr runtime,
                 Env env,
                 SourceValueCont continuation) {
+            if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+                // The pilot admits only closed, nonsuspending scalar expressions.
+                // Use the same synchronous evaluator, not a second operand evaluation.
+                Object result;
+                try {
+                    result = eval(runtime, env);
+                } catch (RuntimeException | Error failure) {
+                    continuation.accept(task, null, failure);
+                    return;
+                }
+                continuation.accept(task, result, null);
+                return;
+            }
             if (runtime.operation().equals("cooperate")) {
                 if (!runtime.arguments().isEmpty()) {
                     continuation.accept(
@@ -8162,6 +8175,11 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("spread expressions are only valid inside call argument lists");
             }
             if (expr instanceof Ast.RuntimeCallExpr runtime) {
+                if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
+                    dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+                    Object value = runtime.arguments().isEmpty() ? null : eval(runtime.arguments().getFirst(), env);
+                    return context.applyDebugScalarPilot(runtime, value);
+                }
                 if (runtime.operation().equals("spawn")) {
                     if (runtime.arguments().size() != 1
                             || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
