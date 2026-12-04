@@ -240,7 +240,7 @@ final class VirtualActorSupervisorDirectoryTest {
              var directory = new VirtualActorSupervisorDirectory(
                      runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
             Object session = new Object();
-            var grant = directory.issueInspectionGrant(session, TimeUnit.SECONDS.toNanos(10));
+            var grant = directory.issueInspectionGrant(session, VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
             var logical = directory.resolve("Cart", "callback-timeout");
             var first = directory.requestInspect(grant, session, logical,
                     TimeUnit.MILLISECONDS.toNanos(100)).toCompletableFuture();
