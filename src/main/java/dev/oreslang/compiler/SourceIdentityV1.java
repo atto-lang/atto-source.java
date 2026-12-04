@@ -1,5 +1,6 @@
 package dev.oreslang.compiler;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -70,24 +71,28 @@ public final class SourceIdentityV1 {
     }
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("invalid source identity field"); }
     public static UUID generate(Domain domain, String packageId, Object... fields) {
+        return uuidOf(encode(domain, packageId, fields));
+    }
+    static byte[] encode(Domain domain, String packageId, Object... fields) {
         if (domain == null || fields == null || fields.length != domain.schema.length()) throw invalid();
+        var out = new ByteArrayOutputStream();
+        out.writeBytes(PREFIX);
+        frame(out, text(domain.tag));
+        frame(out, text(packageId));
+        for (int i = 0; i < fields.length; i++) frame(out, field(domain.schema.charAt(i), fields[i]));
+        return out.toByteArray();
+    }
+    static UUID uuidOf(byte[] preimage) {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            digest.update(PREFIX);
-            int total = PREFIX.length;
-            total = frame(digest, total, text(domain.tag));
-            total = frame(digest, total, text(packageId));
-            for (int i = 0; i < fields.length; i++) total = frame(digest, total, field(domain.schema.charAt(i), fields[i]));
-            byte[] hash = digest.digest();
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(preimage);
             hash[6] = (byte)((hash[6] & 15) | 128);
             hash[8] = (byte)((hash[8] & 63) | 128);
             ByteBuffer b = ByteBuffer.wrap(hash);
             return new UUID(b.getLong(), b.getLong());
         } catch (NoSuchAlgorithmException e) { throw new IllegalStateException("SHA-256 unavailable", e); }
     }
-    private static int frame(MessageDigest digest, int total, byte[] field) {
-        if (field.length > MAX_PREIMAGE_BYTES - total - 4) throw invalid();
-        digest.update(ByteBuffer.allocate(4).putInt(field.length).array()); digest.update(field);
-        return total + 4 + field.length;
+    private static void frame(ByteArrayOutputStream out, byte[] field) {
+        if (field.length > MAX_PREIMAGE_BYTES - out.size() - 4) throw invalid();
+        out.writeBytes(ByteBuffer.allocate(4).putInt(field.length).array()); out.writeBytes(field);
     }
 }
