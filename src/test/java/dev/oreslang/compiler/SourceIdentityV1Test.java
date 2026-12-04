@@ -1,0 +1,16 @@
+package dev.oreslang.compiler;
+
+import org.junit.jupiter.api.Test;
+
+/** Runs the standalone host codec checks during the ordinary Java test suite. */
+final class SourceIdentityV1Test {
+    @Test
+    void sharedKnownAnswersAndRejectedFields() {
+        SourceIdentityV1Check.main(new String[0]);
+    }
+
+    @Test
+    void portablePathsAndCoordinateIdentity() {
+        SourceIdentityPathCheck.main(new String[0]);
+    }
+}
