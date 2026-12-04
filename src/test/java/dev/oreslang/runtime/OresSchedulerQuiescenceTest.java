@@ -1100,6 +1100,68 @@ final class OresSchedulerQuiescenceTest {
     }
 
     @Test
+    void staleDeadlineCannotReserveAfterTerminalRetirement()
+            throws Exception {
+        int before = OresScheduler.availableWallDeadlineAdmissions();
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var retired = new AtomicInteger();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var borrowed = new OresFuture<Integer>();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "deadline-retirement-fence", 1, queued::add)) {
+            OresFuture<Integer> result = scheduler.startWithWallDeadline(
+                    resume -> OresScheduler.await(borrowed), retired::incrementAndGet,
+                    TimeUnit.SECONDS.toNanos(30), new IllegalStateException("unexpected deadline"));
+            Runnable initial = queued.poll(3, TimeUnit.SECONDS);
+            assertTrue(initial != null);
+            initial.run();
+            var tasksField = OresScheduler.class.getDeclaredField("tasks");
+            tasksField.setAccessible(true);
+            Object runner = ((java.util.Set<?>) tasksField.get(scheduler)).iterator().next();
+            var gateField = runner.getClass().getDeclaredField("pendingResume");
+            gateField.setAccessible(true);
+            Object gate = gateField.get(runner);
+            var debtField = runner.getClass().getDeclaredField("acceptedDispatches");
+            debtField.setAccessible(true);
+            var debt = (AtomicInteger) debtField.get(runner);
+            var expiry = runner.getClass().getDeclaredMethod("expireFromWallDeadline", Throwable.class);
+            expiry.setAccessible(true);
+            var entered = new CountDownLatch(1);
+            Thread timer;
+            synchronized (gate) {
+                timer = Thread.ofPlatform().daemon(true).start(() -> {
+                    entered.countDown();
+                    try {
+                        expiry.invoke(runner, new IllegalStateException("stale expiry"));
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (timer.isAlive() && timer.getState() != Thread.State.BLOCKED
+                        && System.nanoTime() < until) Thread.sleep(1);
+                assertEquals(Thread.State.BLOCKED, timer.getState(),
+                        "timer must acquire the retirement reservation gate before claiming debt");
+                assertEquals(0, debt.get());
+                // Reentrant test-only ownership of the short gate selects
+                // the cancellation winner before the stale timer can enter.
+                assertTrue(result.cancel(false));
+                assertEquals(1, retired.get());
+                assertEquals(0, debt.get());
+            }
+            timer.join(3_000);
+            assertFalse(timer.isAlive());
+            assertNull(failure.get());
+            assertTrue(result.isCancelled());
+            assertEquals(0, debt.get());
+            assertEquals(1, retired.get());
+            assertEquals(before, OresScheduler.availableWallDeadlineAdmissions());
+            awaitPhysicalRetirement(scheduler);
+        }
+    }
+
+    @Test
     void blockedOwnedProducerRevokersCannotOccupySharedDeadlineWorkers()
             throws Exception {
         int before = OresScheduler.availableWallDeadlineAdmissions();
