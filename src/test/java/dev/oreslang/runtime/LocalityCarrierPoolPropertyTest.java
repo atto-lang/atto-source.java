@@ -214,8 +214,22 @@ final class LocalityCarrierPoolPropertyTest {
         assertEquals(0, both, "seed " + seed + ": a drained task also ran");
         assertEquals(0, ranAfterStop.get(), "seed " + seed + ": a task ran twice");
         Thread.sleep(50); // nothing may run once terminated
+        assertFalse(producer.isAlive(), "producer must finish before accounting");
         assertEquals(acceptedTasks.size(), ran.size() + drained.size(),
                 "seed " + seed + ": accepted != ran + drained");
+        // Cardinality alone can hide one missing task and one unexpected task.
+        Map<Runnable, Boolean> acceptedSet = new IdentityHashMap<>();
+        for (Runnable task : acceptedTasks) {
+            assertNull(acceptedSet.put(task, Boolean.TRUE), "duplicate accepted identity");
+            assertTrue(ran.containsKey(task) ^ drainedSet.containsKey(task),
+                    "accepted task must run or drain exactly once");
+        }
+        for (Runnable task : ran.keySet()) {
+            assertTrue(acceptedSet.containsKey(task), "executed task was not accepted");
+        }
+        for (Runnable task : drainedSet.keySet()) {
+            assertTrue(acceptedSet.containsKey(task), "drained task was not accepted");
+        }
     }
 
     @org.junit.jupiter.api.Test
