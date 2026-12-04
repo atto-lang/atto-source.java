@@ -82,6 +82,7 @@ public final class ActorSlabHeap implements AutoCloseable {
     private long[] bitmap = new long[0]; // BITMAP_BITS / 64 words per page
     // Only mixed Handle32 heaps need the second page-indexed ownership bitmap.
     private final boolean tracksHandleOwnership;
+    private final boolean fixedOwnershipMetadata;
     private long[] handleOwned = new long[0];
     private final int[] partial = new int[CLASSES];
     private int handleBase, handleCapacity, slotBits, maxGen, freeSlotHead, freeSlotTail, quarantined;
@@ -91,15 +92,32 @@ public final class ActorSlabHeap implements AutoCloseable {
     public ActorSlabHeap(long reserveBytes, long budgetBytes) { this(reserveBytes, budgetBytes, 64 * 1024, 0, 0); }
 
     public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity, int handleGenerationBits) {
+        this(reserveBytes, budgetBytes, commitGranule, handleCapacity, handleGenerationBits, Long.MAX_VALUE);
+    }
+
+    /** Separate conservative cap for the ownership bitmap payload, not guest committed memory. */
+    public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity,
+                         int handleGenerationBits, long ownershipMetadataBudget) {
+        this(reserveBytes, budgetBytes, commitGranule, handleCapacity, handleGenerationBits, ownershipMetadataBudget, false);
+    }
+
+    /** Fixed mode allocates the entire sidecar once, eliminating replacement bitmap peaks. */
+    public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity,
+                         int handleGenerationBits, long ownershipMetadataBudget, boolean fixedOwnershipMetadata) {
         long reserveL = reserveBytes / PAGE_BYTES * PAGE_BYTES;
         if (reserveL == 0 || budgetBytes <= 0 || budgetBytes > reserveL || reserveL > MAX_SPAN)
             throw new IllegalArgumentException("invalid actor slab heap configuration");
         tracksHandleOwnership = handleCapacity != 0;
+        this.fixedOwnershipMetadata = fixedOwnershipMetadata;
         reserve = (int) reserveL;
         budget = (int) budgetBytes;
         granule = Math.max(commitGranule, PAGE_BYTES) / PAGE_BYTES * PAGE_BYTES;
         maxPages = reserve / PAGE_BYTES;
         metadataBytes = maxPages;
+        if (ownershipMetadataBudget < 0 || ownershipMetadataReservationBytes() > ownershipMetadataBudget)
+            throw new IllegalArgumentException("handle ownership metadata budget exceeded");
+        if (tracksHandleOwnership && fixedOwnershipMetadata)
+            handleOwned = new long[maxPages * (BITMAP_BITS / 64)];
         if (handleCapacity != 0) {
             Status s = initHandles(handleCapacity, handleGenerationBits);
             if (s != Status.OK) throw new IllegalArgumentException("invalid Handle32 profile: " + s);
@@ -142,6 +160,12 @@ public final class ActorSlabHeap implements AutoCloseable {
     public long committedBytes() { return committed; }
     public long liveBlockBytes() { return liveBlockBytes; }
     public long metadataBytes() { return metadataBytes; }
+    /** Worst-case sidecar payload reservation; excludes Java array headers and GC overhead. */
+    public long ownershipMetadataReservationBytes() {
+        return retired || !tracksHandleOwnership ? 0 : (long) maxPages * (BITMAP_BITS / 8);
+    }
+    /** Current sidecar array payload (not a process RSS measurement). */
+    public long ownershipMetadataBytes() { return (long) handleOwned.length * Long.BYTES; }
     public int quarantinedHandles() { return quarantined; }
     public int handleSlotBits() { return slotBits; }
     public int handleMaxGeneration() { return maxGen; }
@@ -179,7 +203,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         next = java.util.Arrays.copyOf(next, slots);
         run = java.util.Arrays.copyOf(run, slots);
         bitmap = java.util.Arrays.copyOf(bitmap, slots * (BITMAP_BITS / 64));
-        if (tracksHandleOwnership)
+        if (tracksHandleOwnership && !fixedOwnershipMetadata)
             handleOwned = java.util.Arrays.copyOf(handleOwned, slots * (BITMAP_BITS / 64));
         pageSlots = slots;
     }
@@ -466,6 +490,36 @@ public final class ActorSlabHeap implements AutoCloseable {
         return pack(Status.OK, (gen << slotBits) | (slot + 1));
     }
 
+    // Host authority is separate from the four-byte storage word. One issuer
+    // object per heap; no reference to the backing heap is retained by a ticket.
+    private final Object handleIssuer = new Object();
+    public static final class ScopedHandle {
+        private final Object issuer;
+        private int word;
+        private ScopedHandle(Object issuer, int word) { this.issuer = issuer; this.word = word; }
+        public int word() { return word; }
+    }
+    public record ScopedResult(Status status, ScopedHandle handle) {}
+    public ScopedResult allocateScopedHandle(long bytes, long align) {
+        // Preallocate the envelope and success result before mutation.
+        ScopedHandle ticket = new ScopedHandle(handleIssuer, 0);
+        ScopedResult success = new ScopedResult(Status.OK, ticket);
+        long result = allocateHandlePacked(bytes, align);
+        if (packedStatus(result) != Status.OK) return new ScopedResult(packedStatus(result), null);
+        ticket.word = packedWord(result);
+        return success;
+    }
+    public Result resolveScopedHandle(ScopedHandle handle) {
+        if (retired) return new Result(Status.RETIRED, 0);
+        if (handle == null || handle.issuer != handleIssuer) return new Result(Status.INVALID_REF, 0);
+        return resolveHandle(handle.word);
+    }
+    public Status freeScopedHandle(ScopedHandle handle) {
+        if (retired) return Status.RETIRED;
+        if (handle == null || handle.issuer != handleIssuer) return Status.INVALID_REF;
+        return freeHandle(handle.word);
+    }
+
     public Result resolveHandle(int handle) { return unpack(resolveHandlePacked(handle)); }
 
     /** Primitive lookup result; does not allocate a Result object. */
@@ -506,6 +560,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         if (!retired) zero(0, committed);
         mem = ByteBuffer.allocateDirect(0);
         committed = 0;
+        handleOwned = new long[0];
         retired = true;
         liveObjects = liveBlockBytes = livePages = freePages = metadataBytes = 0;
     }
