@@ -81,6 +81,8 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final AtomicInteger liveWorkers = new AtomicInteger();
     private final CountDownLatch terminated;
     private final Object startLock = new Object();
+    // Orders admission, STOP drain and exiting-carrier queue handoff.
+    private final Object admissionLock = new Object();
     private boolean startClosed;
     private int startedWorkers;
 
@@ -184,6 +186,12 @@ final class LocalityCarrierPool extends AbstractExecutorService {
      */
     void executeNear(Runnable task, int preferred) {
         Objects.requireNonNull(task, "task");
+        synchronized (admissionLock) {
+            enqueueWhileRunning(task, preferred);
+        }
+    }
+
+    private void enqueueWhileRunning(Runnable task, int preferred) {
         if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
         if (!queueSlots.tryAcquire()) throw new RejectedExecutionException("carrier pool queue is full");
         Worker home = preferred >= 0 && preferred < workers.length ? workers[preferred] : null;
@@ -244,25 +252,31 @@ final class LocalityCarrierPool extends AbstractExecutorService {
 
     @Override
     public void shutdown() {
-        runState.compareAndSet(RUNNING, SHUTDOWN);
+        synchronized (admissionLock) {
+            runState.compareAndSet(RUNNING, SHUTDOWN);
+        }
         closeStartWithoutCarriers();
         wakeAll(false);
     }
 
     @Override
     public List<Runnable> shutdownNow() {
-        runState.set(STOP);
+        synchronized (admissionLock) {
+            runState.set(STOP);
+        }
         closeStartWithoutCarriers();
         List<Runnable> drained = new ArrayList<>();
-        for (Entry entry; (entry = shared.poll()) != null; ) {
-            queueSlots.release();
-            drained.add(entry.task);
-        }
-        for (Worker worker : workers) {
-            for (Entry entry; (entry = worker.local.pollFirst()) != null; ) {
-                worker.localSize.decrementAndGet();
+        synchronized (admissionLock) {
+            for (Entry entry; (entry = shared.poll()) != null; ) {
                 queueSlots.release();
                 drained.add(entry.task);
+            }
+            for (Worker worker : workers) {
+                for (Entry entry; (entry = worker.local.pollFirst()) != null; ) {
+                    worker.localSize.decrementAndGet();
+                    queueSlots.release();
+                    drained.add(entry.task);
+                }
             }
         }
         wakeAll(true);
@@ -343,14 +357,15 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                     }
                 }
             } finally {
-                exited = true;
-                // A carrier that stops while others drain hands its queue on.
-                for (Entry entry; (entry = local.pollFirst()) != null; ) {
-                    localSize.decrementAndGet();
-                    if (runState.get() == STOP) {
-                        queueSlots.release();
-                    } else {
-                        shared.offer(entry); // keeps its submission order
+                synchronized (admissionLock) {
+                    exited = true;
+                    // STOP leaves queued entries for shutdownNow's sole drain.
+                    // Never silently discard accepted tasks or move them behind that drain.
+                    if (runState.get() != STOP) {
+                        for (Entry entry; (entry = local.pollFirst()) != null; ) {
+                            localSize.decrementAndGet();
+                            shared.offer(entry); // keeps its submission order
+                        }
                     }
                 }
                 CURRENT.remove();
