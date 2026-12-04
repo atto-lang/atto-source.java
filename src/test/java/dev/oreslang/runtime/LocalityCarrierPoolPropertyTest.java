@@ -263,6 +263,76 @@ final class LocalityCarrierPoolPropertyTest {
         assertEquals(0, ran.get(), "drained work also ran");
     }
 
+    @org.junit.jupiter.api.Test
+    void stopRaceConservesIdentityOfEveryAcceptedLocalTask() throws Exception {
+        // Race the sole worker's exit, producer publication and STOP drain.
+        // Identity accounting detects lost entries even if a duplicate masks the total.
+        for (int round = 0; round < 64; round++) {
+            final int count = 96;
+            LocalityCarrierPool pool = new LocalityCarrierPool(1, 128,
+                    carriers(new ConcurrentHashMap<>()), TimeUnit.SECONDS.toNanos(1), 128);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch race = new CountDownLatch(1);
+            AtomicIntegerArray runs = new AtomicIntegerArray(count);
+            boolean[] accepted = new boolean[count];
+            Runnable[] tasks = new Runnable[count];
+            for (int i = 0; i < count; i++) {
+                int id = i;
+                tasks[i] = () -> runs.incrementAndGet(id);
+            }
+            pool.prestartAll();
+            Thread producer = null;
+            try {
+                pool.execute(() -> {
+                    entered.countDown();
+                    try {
+                        race.await();
+                    } catch (InterruptedException expected) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                for (int i = 0; i < 32; i++) {
+                    pool.executeNear(tasks[i], 0);
+                    accepted[i] = true;
+                }
+                producer = Thread.ofPlatform().start(() -> {
+                    try {
+                        race.await();
+                        for (int i = 32; i < count; i++) {
+                            try {
+                                pool.executeNear(tasks[i], 0);
+                                accepted[i] = true;
+                            } catch (RejectedExecutionException stopped) {
+                                return;
+                            }
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                race.countDown();
+                List<Runnable> drained = pool.shutdownNow();
+                producer.join(5_000);
+                assertFalse(producer.isAlive(), "producer did not terminate");
+                assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+                Map<Runnable, Integer> returned = new IdentityHashMap<>();
+                for (Runnable task : drained) returned.merge(task, 1, Integer::sum);
+                for (int i = 0; i < count; i++) {
+                    int returnedCount = returned.getOrDefault(tasks[i], 0);
+                    assertEquals(accepted[i] ? 1 : 0, runs.get(i) + returnedCount,
+                            "round " + round + ", task " + i);
+                }
+                assertTrue(returned.keySet().stream().allMatch(task ->
+                        java.util.Arrays.stream(tasks).anyMatch(candidate -> candidate == task)));
+            } finally {
+                race.countDown();
+                if (producer != null) producer.join(5_000);
+                close(pool);
+            }
+        }
+    }
+
     @ParameterizedTest(name = "seed {0}")
     @ValueSource(longs = {5L, 17L, 123L})
     void queuesAreBoundedForAnyMixOfHints(long seed) throws Exception {
