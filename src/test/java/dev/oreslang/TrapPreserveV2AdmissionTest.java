@@ -41,11 +41,13 @@ final class TrapPreserveV2AdmissionTest {
             assertEquals(42L, context.eval(OresLanguage.ID, src).asLong());
         }
         for (String spelling : List.of("trap", "trap!")) {
-            String invalid = OPTIONAL + "pub fnc main(): int { val Result<int, Error> v = "
-                    + spelling + " maybe(); return 42; }";
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> TypeChecker.check(Parser.parse(invalid)));
-            assertTrue(error.getMessage().contains("E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED"));
+            String valid = OPTIONAL + "pub fnc main(): int { val Result<int, Error> v = "
+                    + spelling + " maybe(); return v.is_err() ? 42 : 1; }";
+            try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
+                assertEquals(42L, context.eval(OresLanguage.ID, valid).asLong());
+            }
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
+                    valid.replace("Result<int, Error>", "Result<Option<int>, Error>"))));
         }
         assertThrows(IllegalArgumentException.class, () -> Parser.parse(
                 OPTIONAL + "pub fnc main(): int { val a = trap! ? maybe(); return 42; }"));
