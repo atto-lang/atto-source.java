@@ -94,4 +94,25 @@ final class ActorContractKindTest {
                 () -> Parser.parse("declare pub interface WorkerApi; " + CONTRACT));
         assertTrue(error.getMessage().contains("actor-only contracts"), error.getMessage());
     }
+
+    @Test void structuralProjectionRejectsActorOnlyContractEvenWithoutOrdinaryAdmission() throws Exception {
+        // Exercise the projection boundary directly, before any ordinary checker
+        // admission. Include a forged field obligation which parser v1 denies.
+        var shape = TypeChecker.class.getDeclaredMethod("interfaceShape",
+                Ast.InterfaceDecl.class, java.util.Set.class, java.util.Set.class);
+        shape.setAccessible(true);
+        var forged = new Ast.InterfaceDecl("WorkerState", Ast.Visibility.PUBLIC,
+                java.util.List.of(), java.util.List.of(),
+                java.util.List.of(new Ast.InterfaceFieldDecl("counter", Ast.TypeRef.simple("int"),
+                        Ast.BindingKind.LET, false)), false, Ast.InterfaceKind.ACTOR_CONTRACT);
+        for (var contract : java.util.List.of(parse(CONTRACT), forged)) {
+            var visiting = new java.util.LinkedHashSet<Ast.InterfaceDecl>();
+            var error = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> shape.invoke(new TypeChecker(), contract, java.util.Set.of(), visiting));
+            var cause = assertInstanceOf(IllegalArgumentException.class, error.getCause());
+            assertTrue(cause.getMessage().contains("actor-only contract cannot project a structural shape"),
+                    cause.getMessage());
+            assertTrue(visiting.isEmpty(), "denied projection must not mutate traversal state");
+        }
+    }
 }

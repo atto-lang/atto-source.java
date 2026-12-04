@@ -1,0 +1,37 @@
+name: Shared checked i32 full-domain guard proof
+on:
+  pull_request:
+    paths:
+      - formal/CheckedI32SharedGuestGuards.smt2
+      - src/test/resources/conformance/checked-i32-guarded-guest-v1.json
+      - .github/workflows/checked-i32-guard-proof.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Execute exact-head guarded arithmetic proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/test/resources/conformance/checked-i32-guarded-guest-v1.json)" = feb5b7b3ddeb226af4a96005c87be33821390470
+          test "$(git hash-object formal/CheckedI32SharedGuestGuards.smt2)" = ae382a30af7772783fa6aa316094fbd9841221e8
+          d="$(mktemp -d)"
+          for i in $(seq 1 10); do echo unsat; done > "$d/expected"
+          for i in $(seq 1 21); do echo sat; done >> "$d/expected"
+          z3 formal/CheckedI32SharedGuestGuards.smt2 | tee "$d/actual"
+          diff -u "$d/expected" "$d/actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'REFERENCE_ONLY; NO_COMPILER_REFINEMENT_CLAIM'

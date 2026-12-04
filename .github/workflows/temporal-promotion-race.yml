@@ -1,0 +1,25 @@
+name: Java cross-heap promotion race
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/ActorSlabHeap.java','src/main/java/dev/oreslang/runtime/ActorSlabTemporalHeap.java','tools/formal-standalone/ActorSlabPromotionRaceProbe.java','.github/workflows/temporal-promotion-race.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object tools/formal-standalone/ActorSlabPromotionRaceProbe.java)" = a4e97463ece911ffc229f22d7549310122146ea1
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          mkdir "$RUNNER_TEMP/classes"
+          javac --release 21 -Xlint:all,-try -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/{ActorSlabHeap,ActorSlabTemporalHeap}.java tools/formal-standalone/ActorSlabPromotionRaceProbe.java
+          timeout 180 java -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.ActorSlabPromotionRaceProbe | tee "$RUNNER_TEMP/results"
+          grep -Fx 'JAVA_PROMOTION_RACE_PASS trials=256 single_winner=192 both_denied_retry=64' "$RUNNER_TEMP/results"
+          git diff --exit-code HEAD --

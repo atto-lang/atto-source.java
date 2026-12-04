@@ -31,8 +31,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rm -rf target/surefire-reports
-          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true test
-          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:9 ActorContractSignatureWitnessTest:11; do
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:12 ActorContractSignatureWitnessTest:13; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
