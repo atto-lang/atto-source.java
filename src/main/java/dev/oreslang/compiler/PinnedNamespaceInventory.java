@@ -143,6 +143,17 @@ public final class PinnedNamespaceInventory {
         return new ContractAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), signatures);
     }
 
+    /** Pin-verified inline state metadata only; not contract or executable admission. */
+    public record InlineStateAudit(String manifestSha256, String sourceInventorySha256,
+            String snapshotIdentity, dev.oreslang.types.ActorInlineStateWitness.Result state) { }
+
+    public static InlineStateAudit auditInlineActorState(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot);
+        var state = dev.oreslang.types.ActorInlineStateWitness.verify(snapshot.identity(), snapshot.named());
+        return new InlineStateAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), state);
+    }
+
     private record ActorAuditSnapshot(String manifestSha, String sourceSha, String identity,
                                       Map<String,Ast.Program> named) {
         private ActorAuditSnapshot { named = Map.copyOf(named); }
