@@ -32,7 +32,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rm -rf target/surefire-reports
           mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PinnedNamespaceInventoryTest,NamespaceReceiverOwnershipTest,ActorReceiverBinderTest,ActorContractKindTest,ActorContractSignatureWitnessTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:11 ActorContractSignatureWitnessTest:13; do
+          for pair in PinnedNamespaceInventoryTest:14 NamespaceReceiverOwnershipTest:22 ActorReceiverBinderTest:29 ActorContractKindTest:12 ActorContractSignatureWitnessTest:13; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
