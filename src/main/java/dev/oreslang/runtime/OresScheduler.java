@@ -1668,43 +1668,49 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         /**
-         * A host deadline must not depend on a runnable guest continuation.
-         * Revoke task authority and retire only quiescent resources on the
-         * timer worker; Future subscribers are invoked on a separate virtual
-         * host notifier because they are synchronous and can block forever.
-         * An executing carrier still owns terminal publication after unwind.
+         * The shared timer arbitrates terminal authority only. Neither a
+         * producer revoker nor retirement/notification may run on its workers.
          */
         private void expireFromWallDeadline(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
-            if (task instanceof CleanupAwareTask<?>
-                    && cleanupCancellationInjected.get()) {
-                cleanupIncomplete.set(true);
-                failure = new CleanupIncompleteError(
-                        "deadline terminated in-progress source cleanup; quarantine loans",
-                        failure);
-            }
-            detachActiveAwaitRegistration();
+            if (phase.get() == TERMINAL) return;
+            // Reserve before arbitration: the winning expiration owns a
+            // physical finalization obligation until all captured work exits.
+            acceptedDispatches.incrementAndGet();
             int observed;
+            boolean won = false;
             do {
                 observed = phase.get();
-                if (observed == TERMINAL) return;
-            } while (!phase.compareAndSet(observed, TERMINAL));
-            pendingResume.set(null);
-            terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
-            if (!executing.get()) {
-                // Quiescence retirement can acquire an actor lifecycle lock,
-                // which might be held indefinitely by a stuck host callback.
-                // Keep BOTH resource retirement and Future notification off
-                // the shared timer worker. Global timed admission bounds the
-                // number of virtual host finalizers, including blocked ones.
+                if (observed == TERMINAL) break;
+                won = phase.compareAndSet(observed, TERMINAL);
+            } while (!won);
+            if (won) {
+                if (task instanceof CleanupAwareTask<?>
+                        && cleanupCancellationInjected.get()) {
+                    cleanupIncomplete.set(true);
+                    failure = new CleanupIncompleteError(
+                            "deadline terminated in-progress source cleanup; quarantine loans",
+                            failure);
+                }
+                pendingResume.set(null);
+                terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
+            }
+            final boolean expired = won;
+            try {
+                // Even a losing reservation may be the final physical receipt.
+                // Its release can run arbitrary host retirement/notification.
                 Thread.ofVirtual().name("ores-source-wall-expiry-finalize")
                         .start(() -> {
                             try {
-                                retireWhenQuiescent();
+                                if (expired) detachActiveAwaitRegistration();
                             } finally {
-                                publishTerminalIfReady();
+                                releaseAcceptedDispatch();
                             }
                         });
+            } catch (RuntimeException | Error launchFailure) {
+                // Cannot safely issue a receipt for work we never dispatched.
+                physicalRetirementFailure.compareAndSet(null, launchFailure);
+                throw launchFailure;
             }
         }
 
