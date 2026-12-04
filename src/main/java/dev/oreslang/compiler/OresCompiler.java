@@ -213,6 +213,14 @@ public final class OresCompiler {
         return AffineDropPlanV1.lowerChecked(parseAndTypeCheckStrictAtto(source));
     }
 
+    /**
+     * Opt-in, checked-source ownership-token CFG audit for the restricted
+     * affine-drop profile. No physical placement or runtime certification.
+     */
+    public static AffineDropCfgAuditV1.Report auditAffineDropCfgStrictAtto(String source) {
+        return AffineDropCfgAuditV1.audit(elaborateAffineDropsStrictAtto(source));
+    }
+
     /** Strict source-profile front end for closed-world build optimization. */
     public static TreeShaker.Result compileForBuildStrictAtto(
             String source, BuildOptions options) {
