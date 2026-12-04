@@ -1945,6 +1945,10 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorChargeLedger actorChargeLedger;
         private final AtomicLong usedBytes = new AtomicLong();
         private final AtomicBoolean sliceClosed = new AtomicBoolean();
+        // Guarded by this monitor. Logical close is irreversible, but a
+        // pre-effect ledger refund failure must retain a retryable debt.
+        private long bulkRefundDebt;
+        private boolean bulkCleanupComplete;
         private final Set<PrivateMemoryBlock> blocks = ConcurrentHashMap.newKeySet();
         /** Closed with the owner slice; outstanding host leases defer payload drops. */
         private final Set<ActorOwnedGraphArena<?>> ownedGraphs = ConcurrentHashMap.newKeySet();
@@ -2111,16 +2115,20 @@ public final class ActorRuntime implements AutoCloseable {
             final List<ActorOwnedGraphArena<?>> graphs;
             final List<PrivateMemoryBlock> ownedBlocks;
             final List<PrivateLinearArena> ownedArenas;
-            final long bytes;
             synchronized (this) {
-                if (!sliceClosed.compareAndSet(false, true)) return;
+                if (!sliceClosed.compareAndSet(false, true)) {
+                    // An overlapping close during cleanup remains a no-op.
+                    // A later close may retry the exact outstanding refund.
+                    if (bulkCleanupComplete) settleBulkRefund();
+                    return;
+                }
                 graphs = List.copyOf(ownedGraphs);
                 ownedGraphs.clear();
                 ownedBlocks = List.copyOf(blocks);
                 blocks.clear();
                 ownedArenas = List.copyOf(linearArenas);
                 linearArenas.clear();
-                bytes = usedBytes.getAndSet(0);
+                bulkRefundDebt = usedBytes.getAndSet(0);
             }
             // Do not hold the slice monitor while invoking graph drop hooks:
             // graph.close() can invoke a reservation refund through this slice.
@@ -2138,14 +2146,28 @@ public final class ActorRuntime implements AutoCloseable {
                 catch (Throwable problem) { failure = recordTeardownFailure(failure, problem); }
             }
             try {
-                if (bytes != 0) actorChargeLedger.release(ActorChargeLedger.Kind.SLICE, bytes,
-                        n -> releasePrivateRuntimeBytes(n, owner));
+                synchronized (this) {
+                    bulkCleanupComplete = true;
+                    settleBulkRefund();
+                }
             } catch (Throwable problem) {
                 failure = recordTeardownFailure(failure, problem);
             }
             if (failure instanceof Error fatal) throw fatal;
             if (failure instanceof RuntimeException problem) throw problem;
             if (failure != null) throw new IllegalStateException("actor slice retirement failed", failure);
+        }
+
+        /** Called only under the slice monitor, after the original cleanup pass.
+         * The existing ledger callback rejects underflow before mutating balances.
+         * A successful return consumes the debt; a pre-effect rejection retains it.
+         * This does not retry physical cleanup or promise post-effect recovery.
+         */
+        private void settleBulkRefund() {
+            if (bulkRefundDebt == 0) return;
+            actorChargeLedger.release(ActorChargeLedger.Kind.SLICE, bulkRefundDebt,
+                    n -> releasePrivateRuntimeBytes(n, owner));
+            bulkRefundDebt = 0;
         }
 
         private static Throwable recordTeardownFailure(Throwable previous, Throwable next) {
