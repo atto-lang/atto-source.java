@@ -108,4 +108,24 @@ final class CheckedI32CallSummaryTest {
             pub fnc main(i32 x): i32 { return x; }
             """);
     }
+
+    @Test
+    void cachedCallSummaryCannotHideOverDepthUnreachableChain() {
+        StringBuilder source = new StringBuilder("pub fnc main(i32 x): i32 { return x; }\n");
+        // A 33-function chain is outside the checked admission profile,
+        // even if its leaf is memoized first or no entry path reaches it.
+        for (int i = 32; i >= 0; i--) {
+            source.append("pub fnc chain_").append(i).append("(i32 x): i32 { return ");
+            if (i == 32) source.append("x");
+            else source.append("chain_").append(i + 1).append("(x)");
+            source.append("; }\n");
+        }
+        Path output = root.resolve("over-depth");
+        var error = assertThrows(IllegalArgumentException.class, () ->
+                CheckedI32PrimitiveCompiler.compile(source.toString(), "main", 1,
+                        new RealtimePrimitiveCompiler.Budget(10000,64), output));
+        assertTrue(error.getMessage().contains("RT-CHECKED-I32: recursive or deep call graph"),
+                error::getMessage);
+        assertFalse(Files.exists(output));
+    }
 }
