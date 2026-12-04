@@ -64,4 +64,16 @@ final class MacroSourceOffsetTest {
                 source.indexOf("nb-select"), source.indexOf("select"), source.length()),
                 tokens.stream().map(Token::utf16Offset).toList());
     }
+    @Test
+    void standaloneOffsetConversion() {
+        OffsetTokenCheck.main(new String[0]);
+    }
+
+    @Test
+    void declarationPositionExpansionRetainsPrefixOffset() {
+        String source = "/*😀*/ expand! emit(type User);";
+        var decl = Parser.parse(source).modules().getFirst().declarations().getFirst();
+        var invocation = assertInstanceOf(Ast.MacroInvocationDecl.class, decl);
+        assertEquals(source.indexOf("expand!"), invocation.site().utf16Offset());
+    }
 }
