@@ -374,9 +374,10 @@ public final class Ast {
     public record SourceSite(int line, int column, int utf16Offset) {
         public SourceSite(int line, int column) { this(line, column, -1); }
         public SourceSite {
-            if (line < 1 || column < 1 || utf16Offset < -1) {
-                throw new IllegalArgumentException("invalid source site coordinates");
+            if (line < 1 || column < 1) {
+                throw new IllegalArgumentException("source site coordinates are 1-based");
             }
+            if (utf16Offset < -1) throw new IllegalArgumentException("invalid source site offset");
         }
     }
 
