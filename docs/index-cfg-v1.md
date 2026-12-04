@@ -14,8 +14,7 @@ Arithmetic, local statements, generic/effectful constructs, unsupported
 expressions and ambiguous call targets reject; checked-i64 semantics
 must be independently qualified before adding checked opcodes. Source
 and output are each bounded at 1 MiB, with 128 total blocks, 4096
-definitions and 16384 uses; logical units use the restricted .atto
-suffix and 1024-byte limit. The source SHA-256 is of lossless UTF-8 bytes.
+definitions and 16384 uses. Logical units share the canonical lossless UTF-8 declaration path contract; the overall receipt budget remains enforced. The source SHA-256 is of lossless UTF-8 bytes.
 
 Local JDK 21 component execution of the byte-exact projector
 (c695a701335556fdee07b8cbc98b3f89450d3ccc) against synthetic AST interface
