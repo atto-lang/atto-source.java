@@ -1,6 +1,8 @@
 package dev.oreslang.runtime;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,29 +47,49 @@ final class ActorMemorySliceFailureFoldTest {
     void actualFoldMatchesIndependentOracleForAllHistoriesThroughLengthFive() throws Exception {
         int histories = 0;
         int prefixes = 0;
+        int suppressionChecks = 0;
         for (int length = 1, count = 6; length <= 5; length++, count *= 6) {
             for (int code = 0; code < count; code++) {
                 int encoded = code;
                 int best = -1;
                 Throwable expected = null;
                 Throwable actual = null;
+                List<Throwable> seen = new ArrayList<>();
+                List<List<Throwable>> edges = new ArrayList<>();
+                int primary = -1;
                 for (int step = 0; step < length; step++) {
                     int kind = encoded % 6;
                     encoded /= 6;
                     Throwable next = failure(kind);
+                    seen.add(next);
+                    edges.add(new ArrayList<>());
                     if (severity(kind) > best) {
+                        if (primary >= 0) edges.get(step).add(seen.get(primary));
+                        primary = step;
                         best = severity(kind);
                         expected = next;
+                    } else {
+                        edges.get(primary).add(next);
                     }
                     actual = fold(actual, next);
                     assertSame(expected, actual, "length=" + length + " code=" + code + " step=" + step);
                     prefixes++;
+                    for (int node = 0; node <= step; node++) {
+                        Throwable[] suppressed = seen.get(node).getSuppressed();
+                        List<Throwable> expectedEdges = edges.get(node);
+                        assertEquals(expectedEdges.size(), suppressed.length);
+                        for (int edge = 0; edge < suppressed.length; edge++) {
+                            assertSame(expectedEdges.get(edge), suppressed[edge]);
+                        }
+                        suppressionChecks++;
+                    }
                 }
                 histories++;
             }
         }
         assertEquals(9330, histories);
         assertEquals(44790, prefixes);
+        assertEquals(131010, suppressionChecks);
     }
 
     @Test
