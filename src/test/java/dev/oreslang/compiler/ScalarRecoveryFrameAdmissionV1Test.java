@@ -63,6 +63,10 @@ final class ScalarRecoveryFrameAdmissionV1Test {
     }
     @Test void sourceCannotSilentlyWidenRecoveryOrStorageProfile() {
         assertThrows(IllegalArgumentException.class,()->ScalarRecoveryFrameAdmissionV1.lower(PREFIX+"return 42; }",15));
+        assertThrows(IllegalArgumentException.class,()->ScalarRecoveryFrameAdmissionV1.lower(
+                "pub fnc unrelated(): int { return 1; } "+PREFIX+"return 42; }",16));
+        assertThrows(IllegalArgumentException.class,()->ScalarRecoveryFrameAdmissionV1.lower(
+                "define class Error as pub let string message; pub let int extra; end "+PREFIX+"return 42; }",16));
         for(String end:List.of("throw! new Error(\"original\"); }","panic! new Error(\"original\"); }"))
             assertThrows(IllegalArgumentException.class,()->ScalarRecoveryFrameAdmissionV1.lower(PREFIX+end,16));
         assertThrows(IllegalArgumentException.class,()->ScalarRecoveryFrameAdmissionV1.lower(

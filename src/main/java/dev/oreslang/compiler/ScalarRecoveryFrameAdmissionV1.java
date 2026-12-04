@@ -82,9 +82,20 @@ public final class ScalarRecoveryFrameAdmissionV1 {
         if (!program.imports().isEmpty() || !program.exports().isEmpty()
                 || program.modules().size()!=1) throw deny("closed module required");
         var module=program.modules().getFirst();
+        // The parser injects the built-in Error product for recover/raise.
+        // Admit exactly that canonical declaration, not arbitrary named Error
+        // classes or other executable declarations.
+        var canonical = dev.oreslang.parser.Parser.parse(
+                "pub fnc main(): int { raise! new Error(\"canonical\"); }")
+                .modules().getFirst().declarations().stream()
+                .filter(d -> d instanceof Ast.ClassDecl c && c.name().equals("Error"))
+                .findFirst().orElseThrow(() -> deny("canonical Error unavailable"));
+        var functions = module.declarations().stream()
+                .filter(d -> d instanceof Ast.FunctionDecl).toList();
         if (!module.annotations().isEmpty() || !module.contracts().isEmpty()
-                || module.declarations().size()!=1
-                || !(module.declarations().getFirst() instanceof Ast.FunctionDecl fn)
+                || module.declarations().size()!=2 || functions.size()!=1
+                || module.declarations().stream().filter(canonical::equals).count()!=1
+                || !(functions.getFirst() instanceof Ast.FunctionDecl fn)
                 || !fn.name().equals("main") || fn.kind()!=Ast.CallableKind.FNC
                 || fn.actorKind()!=Ast.ActorKind.NONE || fn.async() || fn.suspends()
                 || fn.generator() || fn.structural() || fn.nonLexical() || fn.trapped()
