@@ -32,8 +32,6 @@ jobs:
           timeout 120 java -cp "$RUNNER_TEMP/classes" LedgerConcurrentOracle | tee "$RUNNER_TEMP/actual"
           grep -E '^CONCURRENT_LEDGER_PASS histories=1200 events=28800 overlaps=[0-9]+ competing_refund_histories=1200 reserve=[0-9]+ refund=[0-9]+ denied=[0-9]+ reads=7200 impossible_read_mutants=1200$' "$RUNNER_TEMP/actual"
           timeout 120 java -cp "$RUNNER_TEMP/classes" LedgerU64ConcurrentOracle | tee "$RUNNER_TEMP/u64"
-          grep -E '^U64_CONCURRENT_LEDGER_PASS histories=1800 events=43200 overlaps=[0-9]+ competing_refund_histories=1800 reserve=[0-9]+ refund=[0-9]+ denied=[0-9]+ reads=10800 impossible_read_mutants=1800
-          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
- "$RUNNER_TEMP/u64"
+          grep -E '^U64_CONCURRENT_LEDGER_PASS histories=1800 events=43200 overlaps=[0-9]+ competing_refund_histories=1800 reserve=[0-9]+ refund=[0-9]+ denied=[0-9]+ reads=10800 impossible_read_mutants=1800$' "$RUNNER_TEMP/u64"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
