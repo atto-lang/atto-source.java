@@ -221,6 +221,11 @@ public final class OresCompiler {
         return AffineDropCfgAuditV1.audit(elaborateAffineDropsStrictAtto(source));
     }
 
+    /** Opt-in checked-source cyclic ownership audit; not a native allocation certificate. */
+    public static CheckedLoopLifetimeCfgV1.Report auditLoopLifetimeCfgStrictAtto(String source) {
+        return CheckedLoopLifetimeCfgV1.lowerChecked(parseAndTypeCheckStrictAtto(source));
+    }
+
     /** Experimental checked source -> scalar defer lifetime CFG -> logical frame plan.
      * No executable closure lowering or physical allocation claim. Unsupported
      * source shapes fail closed instead of falling back to a heap closure.
