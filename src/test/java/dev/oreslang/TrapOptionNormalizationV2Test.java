@@ -144,6 +144,25 @@ final class TrapOptionNormalizationV2Test {
         assertEquals("truefalsefalsetrue", run(source));
     }
 
+    @Test void canonicalStatusQueryFixtureReturns42WithoutOutput() throws Exception {
+        String source;
+        try (var input = getClass().getResourceAsStream("/trap-v2/status-query.atto")) {
+            assertNotNull(input, "missing canonical status-query resource");
+            source = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        var program = OresCompiler.parseAndTypeCheck(source);
+        assertEquals(4L, dev.oreslang.ast.CheckedTrapPlansV2.forProgram(program)
+                .values().stream().filter(dev.oreslang.ast.CheckedTrapPlansV2::isStatus).count());
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Source guest = Source.newBuilder(OresLanguage.ID, source, "status-query.atto")
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(output).build()) {
+            assertEquals(42L, context.eval(guest).asLong());
+        }
+        assertEquals("", output.toString(StandardCharsets.UTF_8));
+    }
+
     @Test void effectfulOperandRemainsUnfusedAndExecutesOnce() throws Exception {
         String source = DECLS + """
                 pub fnc main(): void {
