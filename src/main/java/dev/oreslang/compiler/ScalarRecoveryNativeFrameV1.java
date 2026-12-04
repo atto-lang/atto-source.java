@@ -52,7 +52,7 @@ public final class ScalarRecoveryNativeFrameV1 {
         // the visited order was verified before emission. Unvisited captures
         // are retired too. Do not replace the selected capture read with an
         // unrelated literal: the emitted program must consume its frame slot.
-        if(resolved<0)c.append("  const int64_t result = ").append(literal(plan.result())).append(";\n");
+        if(resolved<0)c.append("  (void)captures;\n  const int64_t result = ").append(literal(plan.result())).append(";\n");
         else c.append("  const int64_t result = captures[").append(resolved).append("];\n");
         for(int i=n-1;i>=0;i--)
             c.append("  captures[").append(i).append("] = INT64_C(0);\n");
