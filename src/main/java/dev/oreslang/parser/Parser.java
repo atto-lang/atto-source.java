@@ -8979,6 +8979,46 @@ public final class Parser {
         return pattern;
     }
 
+    // Distinguish a named field list from the existing brace-delimited arm body.
+    // This slice accepts qualified enum cases and shorthand scalar field bindings
+    // only. Whole-case aliases and arbitrary nested field patterns are deferred.
+    private boolean startsQualifiedEnumFieldList() {
+        if (!check(LBRACE)) return false;
+        int i = current + 1;
+        while (i < tokens.size() && tokens.get(i).type() == IDENT) {
+            ++i;
+            if (i >= tokens.size()) return false;
+            if (tokens.get(i).type() == RBRACE) {
+                if (++i >= tokens.size()) return false;
+                Token next = tokens.get(i);
+                return next.type() == ARROW || next.type() == LBRACE
+                        || next.type() == WHEN
+                        || next.type() == IDENT && next.lexeme().equals("when");
+            }
+            if (tokens.get(i++).type() != COMMA) return false;
+        }
+        return false;
+    }
+
+    private Ast.ConstructorPattern parseQualifiedEnumFields(String variant) {
+        consume(LBRACE, "expected enum field list");
+        List<Ast.RecordFieldPattern> fields = new ArrayList<>();
+        java.util.Set<String> names = new java.util.HashSet<>();
+        do {
+            Token field = consume(IDENT, "expected enum payload field name");
+            if (field.lexeme().equals("_") || !names.add(field.lexeme())) {
+                throw error(field, "invalid or duplicate enum pattern field '" + field.lexeme() + "'");
+            }
+            if (fields.size() >= 64) throw error(field, "enum pattern exceeds 64 fields");
+            fields.add(new Ast.RecordFieldPattern(field.lexeme(),
+                    new Ast.BindingPattern(field.lexeme())));
+        } while (match(COMMA));
+        consume(RBRACE, "expected '}' after enum pattern fields");
+        // Reuse the existing statically checked copy-only record projection.
+        return new Ast.ConstructorPattern(variant,
+                List.of(new Ast.RecordPattern(false, fields)));
+    }
+
     private Ast.Pattern parsePattern() {
         if (check(IDENT) && (storedPatterns.containsKey(peek().lexeme()) || storedPatternArrays.containsKey(peek().lexeme())))
             return readDirectStoredPattern(false);
@@ -9124,6 +9164,9 @@ public final class Parser {
                 variant.append('.').append(consume(IDENT,
                         "expected variant member after '.'").lexeme());
             } while (check(DOT));
+            if (startsQualifiedEnumFieldList()) {
+                return parseQualifiedEnumFields(variant.toString());
+            }
             // Canonical nominal enum patterns: bare `E.Case` (nullary) and
             // `E.Case(binding)`; `E.Case as (a, b)` remains accepted.
             if (!check(AS) && (!check(LPAREN) || startsGroupedValueArmResult())) {
