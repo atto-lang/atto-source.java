@@ -87,6 +87,7 @@ final class LocalityCarrierPoolPropertyTest {
         AtomicInteger violations = new AtomicInteger();
         Map<Integer, Thread> submitter = new ConcurrentHashMap<>();
         CountDownLatch go = new CountDownLatch(1);
+        CountDownLatch rootDone = new CountDownLatch(producers * perProducer);
         try {
             List<Thread> threads = new ArrayList<>();
             for (int p = 0; p < producers; p++) {
@@ -100,12 +101,19 @@ final class LocalityCarrierPoolPropertyTest {
                     }
                     for (int i = 0; i < perProducer; i++) {
                         submit(pool, random, carriers, runs, nextId, accepted, violations,
-                                submitter, carrierThreads, nestedEvery);
+                                submitter, carrierThreads, nestedEvery, rootDone);
                     }
                 }));
             }
             go.countDown();
-            for (Thread t : threads) t.join(TimeUnit.SECONDS.toMillis(SEEDS_TIMEOUT_SECONDS));
+            for (Thread t : threads) {
+                t.join(TimeUnit.SECONDS.toMillis(SEEDS_TIMEOUT_SECONDS));
+                assertFalse(t.isAlive(), "producer did not complete");
+            }
+            // Root tasks can issue nested submissions after incrementing runs.
+            // Wait for all root bodies before comparing issued/accepted totals.
+            assertTrue(rootDone.await(SEEDS_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "seed " + seed + ": root submissions did not settle");
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SEEDS_TIMEOUT_SECONDS);
             while (sum(runs, nextId.get()) < accepted.get() && System.nanoTime() < deadline) {
                 Thread.sleep(5);
@@ -132,7 +140,7 @@ final class LocalityCarrierPoolPropertyTest {
     private static void submit(LocalityCarrierPool pool, Random random, int carriers,
             AtomicIntegerArray runs, AtomicInteger nextId, AtomicInteger accepted,
             AtomicInteger violations, Map<Integer, Thread> submitter,
-            Map<Thread, Boolean> carrierThreads, int nestedEvery) {
+            Map<Thread, Boolean> carrierThreads, int nestedEvery, CountDownLatch rootDone) {
         int id = nextId.getAndIncrement();
         Thread self = Thread.currentThread();
         submitter.put(id, self);
@@ -160,6 +168,7 @@ final class LocalityCarrierPoolPropertyTest {
                 }, hint);
                 accepted.incrementAndGet();
             }
+            rootDone.countDown();
         }, randomHint(random, carriers));
         accepted.incrementAndGet();
     }
