@@ -20,10 +20,13 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           mkdir "$RUNNER_TEMP/classes"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java src/main/java/dev/oreslang/compiler/AggregateStackLayout.java tools/formal-standalone/AggregateEscapePlacementHarness.java tools/formal-standalone/AggregateLifetimePlacementHarness.java tools/formal-standalone/AggregateAdmissionLimitsHarness.java tools/formal-standalone/AggregateEscapeRefinementHarness.java
-          for h in AggregateEscapePlacementHarness AggregateLifetimePlacementHarness AggregateAdmissionLimitsHarness AggregateEscapeRefinementHarness; do
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java src/main/java/dev/oreslang/compiler/AggregateStackLayout.java tools/formal-standalone/AggregateEscapePlacementHarness.java tools/formal-standalone/AggregateLifetimePlacementHarness.java tools/formal-standalone/AggregateAdmissionLimitsHarness.java tools/formal-standalone/AggregateEscapeRefinementHarness.java tools/formal-standalone/AggregateMultiOwnerEscapeHarness.java
+          for h in AggregateEscapePlacementHarness AggregateLifetimePlacementHarness AggregateAdmissionLimitsHarness AggregateEscapeRefinementHarness AggregateMultiOwnerEscapeHarness; do
             java -Xmx256m -cp "$RUNNER_TEMP/classes" "dev.oreslang.compiler.$h"
           done | tee "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4' "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_ESCAPE_REFINEMENT_PASS cases=1176480 admitted=740 denied=1175740' "$RUNNER_TEMP/log"
+          grep -Fx 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=273966 stack=56 continuation=81 heap=411 negatives=4' "$RUNNER_TEMP/log"
+          grep -Fx 'AGGREGATE_ADMISSION_LIMITS_PASS denials=12 valid=2' "$RUNNER_TEMP/log"
+          grep -Fx 'AGGREGATE_MULTI_OWNER_ESCAPE_PASS traces=402234 valid=224 cases=578522 admitted=8000 denied=570522 directed=5' "$RUNNER_TEMP/log"
           git diff --exit-code HEAD --
