@@ -320,6 +320,66 @@ final class UntrustedLogicalQuotaTest {
     }
 
     @Test
+    void foreignCarrierCannotChargeSampleOrReleaseActiveSegment() throws Exception {
+        AtomicLong wall = new AtomicLong();
+        AtomicInteger samples = new AtomicInteger();
+        ThreadLocal<Long> cpu = ThreadLocal.withInitial(() -> 100L);
+        var quota = new ActorRuntime.UntrustedLogicalQuota(
+                10, 3, 0, 0, wall::get, () -> {
+                    samples.incrementAndGet();
+                    return cpu.get();
+                });
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        quota.enter();
+        try {
+            int before = samples.get();
+            Thread foreign = Thread.ofPlatform().start(() -> {
+                try {
+                    cpu.set(1_000L);
+                    assertThrows(IllegalStateException.class, quota::check);
+                    assertThrows(IllegalStateException.class, quota::chargeSafepoint);
+                    assertThrows(IllegalStateException.class, quota::leave);
+                    assertThrows(IllegalStateException.class, quota::enter);
+                } catch (Throwable unexpected) {
+                    failure.set(unexpected);
+                } finally { cpu.remove(); }
+            });
+            foreign.join(3_000);
+            assertTrue(!foreign.isAlive(), "foreign carrier must not block");
+            if (failure.get() != null) throw new AssertionError(failure.get());
+            assertEquals(before, samples.get(), "foreign carrier must not sample CPU");
+            cpu.set(106L);
+            quota.chargeSafepoint();
+        } finally { quota.leave(); cpu.remove(); }
+
+        // A legitimate handoff starts a fresh carrier-local CPU sample, but
+        // preserves consumed CPU and fuel from the previous segment.
+        Thread next = Thread.ofPlatform().start(() -> {
+            try {
+                cpu.set(900L);
+                quota.enter();
+                try {
+                    cpu.set(904L);
+                    quota.chargeSafepoint();
+                    quota.chargeSafepoint();
+                    assertEquals(ActorRuntime.UntrustedActorQuotaExceededException.Resource.FUEL,
+                            assertThrows(ActorRuntime.UntrustedActorQuotaExceededException.class,
+                                    quota::chargeSafepoint).resource());
+                    cpu.set(905L);
+                    assertEquals(ActorRuntime.UntrustedActorQuotaExceededException.Resource.CPU_TIME,
+                            assertThrows(ActorRuntime.UntrustedActorQuotaExceededException.class,
+                                    quota::check).resource());
+                } finally { quota.leave(); }
+            } catch (Throwable unexpected) {
+                failure.set(unexpected);
+            } finally { cpu.remove(); }
+        });
+        next.join(3_000);
+        assertTrue(!next.isAlive(), "legitimate handoff must complete");
+        if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    @Test
     void untrustedActorCannotMintSiblingRootQuotasWhileTaskIsSuspended()
             throws Exception {
         AtomicReference<OresFuture<Integer>> retained = new AtomicReference<>();
