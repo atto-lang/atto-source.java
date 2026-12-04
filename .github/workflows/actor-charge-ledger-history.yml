@@ -28,6 +28,8 @@ jobs:
           export JAVA_HOME="${JAVA_HOME_21_X64:?JDK21 unavailable}"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorChargeLedger.java)" = 9b68d8c532fcfd87399ea8027c3039ad17db1292
+          test "$(git hash-object ci/formal/ActorChargeLedgerHistoryCheck.java)" = 6bbc02deacdb24c8a14f5f6a2a2226104b5072de
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           javac --release 21 -Xlint:all -Werror -d "$tmp" src/main/java/dev/oreslang/runtime/ActorChargeLedger.java ci/formal/ActorChargeLedgerHistoryCheck.java

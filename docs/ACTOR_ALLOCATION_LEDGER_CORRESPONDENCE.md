@@ -1,6 +1,6 @@
 # Actor allocation ledger correspondence
 
-Pinned Java main e8c6f3c0479b18e03247c382347481fe8410caa8. Production ledger Git blob 9b68d8c532fcfd87399ea8027c3039ad17db1292. Shared abstract requirements: atto-platform-conformance #910.
+Forward-ported from #2662 onto Java main e6f9d44360682332a9b03fb566e364fab18491d4; ledger blob unchanged from the historical sample. Production ledger Git blob 9b68d8c532fcfd87399ea8027c3039ad17db1292. Shared abstract requirements: atto-platform-conformance #910.
 
 ## Implementation mapping
 
@@ -16,4 +16,4 @@ The history checker explores serial orders consistent with recorded wrapper invo
 
 ## Outstanding
 
-Actual ActorRuntime tests ActorAllocationModelCorrespondenceTest and ActorUpgradeBudgetCorrespondenceTest, real runtime global accounting and lock-order audit, receipt provenance and retirement/retained-output lifetime refinement, and backend parity remain separate admission gates. No private mirror or source export authorized. Hosted CI pending.
+Actual ActorRuntime tests ActorAllocationModelCorrespondenceTest and ActorUpgradeBudgetCorrespondenceTest, real runtime global accounting and lock-order audit, receipt provenance and retirement/retained-output lifetime refinement, and backend parity remain separate admission gates. No private mirror or source export authorized. Exact new-tree hosted CI pending.
