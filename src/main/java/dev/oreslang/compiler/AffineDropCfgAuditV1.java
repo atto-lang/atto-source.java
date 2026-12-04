@@ -30,17 +30,18 @@ public final class AffineDropCfgAuditV1 {
         for (var parameter : plan.owners()) {
             roots.put(parameter.slot(), roots.size());
         }
+        int ownerCount = roots.size();
         // Keep a single entry and explicit creation events for each token.
         // Construct the root chain before unfolding the plan's branch tree.
-        for (int i = 0; i < roots.size(); i++) {
+        for (int i = 0; i < ownerCount; i++) {
             int node = builder.reserve();
             builder.put(node, Op.CREATE, i, Exit.NONE, List.of(node + 1));
         }
         int entry = builder.emit(plan.entry(), roots);
-        if (entry != roots.size()) throw denied("entry identity");
+        if (entry != ownerCount) throw denied("entry identity");
         var checked = AggregateCfgLifetimeAdmission.verify(
-                Collections.nCopies(roots.size(), false), builder.nodes, true);
-        return new Report(roots.size(), builder.nodes.size(), checked.reachableStates());
+                Collections.nCopies(ownerCount, false), builder.nodes, true);
+        return new Report(ownerCount, builder.nodes.size(), checked.reachableStates());
     }
 
     private static final class Builder {
