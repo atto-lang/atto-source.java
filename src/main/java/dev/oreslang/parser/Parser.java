@@ -4089,8 +4089,41 @@ public final class Parser {
                 params, returns, List.of(), body));
     }
 
+    /**
+     * Brace-delimited enum declarations use local declaration-order tags.
+     * Explicit stable tags and enum methods retain the existing as/end syntax.
+     * Both forms enter the same nominal enum registry and payload checks.
+     */
+    private Ast.EnumDecl parseCanonicalEnum(String name) {
+        List<Ast.EnumCase> cases = new ArrayList<>();
+        java.util.Set<String> names = new java.util.HashSet<>();
+        while (!check(RBRACE) && !check(EOF)) {
+            Token start = consume(IDENT, "expected enum case name");
+            if (!names.add(start.lexeme())) {
+                throw error(start, "duplicate enum case " + start.lexeme());
+            }
+            if (cases.size() >= 4096) {
+                throw error(start, "enum exceeds 4096 cases");
+            }
+            Ast.TypeRef payload = check(LBRACE) ? parseTypeRef() : null;
+            if (payload != null && !payload.isRecordType()) {
+                throw error(start, "canonical enum payload must be a closed record type");
+            }
+            cases.add(new Ast.EnumCase(start.lexeme(), payload, cases.size() + 1));
+            if (!match(COMMA) && !check(RBRACE)) {
+                throw error(peek(), "canonical enum cases require commas");
+            }
+        }
+        consume(RBRACE, "expected '}' after enum " + name);
+        if (cases.isEmpty()) {
+            throw error(previous(), "enum must declare at least one case");
+        }
+        return new Ast.EnumDecl(name, cases);
+    }
+
     private Ast.EnumDecl parseTaggedEnum() {
         String name = consume(IDENT, "expected enum name").lexeme();
+        if (match(LBRACE)) return parseCanonicalEnum(name);
         consume(AS, "expected 'as' after enum name");
         List<Ast.EnumCase> cases = new ArrayList<>();
         java.util.Set<String> names = new java.util.HashSet<>();
