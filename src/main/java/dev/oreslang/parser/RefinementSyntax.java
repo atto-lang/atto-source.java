@@ -111,8 +111,25 @@ public final class RefinementSyntax {
         if (cursor.accept("with")) {
             do {
                 String prop = cursor.take();
-                if (!prop.equals(expected)) bad("property " + prop + " not valid for " + base.name());
-                String cmp = operator(cursor.take());
+                if (prop.equals("chars")) {
+                    if (!expected.equals("length")) bad("chars requires string");
+                    // Preserve policy in existing metadata so legacy normalizers
+                    // reject rather than silently erase a character restriction.
+                    int policy = switch (cursor.take()) {
+                        case "any" -> 0;
+                        case "ascii_letters" -> 1;
+                        case "ascii_uppercase" -> 2;
+                        case "ascii_lowercase" -> 3;
+                        default -> throw new IllegalArgumentException("refinement: unsupported character policy");
+                    };
+                    bounds.add(new Ast.RefinementBound("chars", "eq", policy));
+                    continue;
+                }
+                boolean shorthand = prop.equals("min_length") || prop.equals("max_length");
+                if (shorthand && !expected.equals("length")) bad("length shorthand requires string");
+                if (!shorthand && !prop.equals(expected)) bad("property " + prop + " not valid for " + base.name());
+                String cmp = shorthand ? (prop.equals("min_length") ? "gte" : "lte") : operator(cursor.take());
+                if (shorthand) prop = "length";
                 boolean neg = cursor.accept("-");
                 String literal = cursor.take();
                 if (!literal.matches("[0-9]+(?:_[0-9]+)*")) {
@@ -126,6 +143,7 @@ public final class RefinementSyntax {
                 } catch (NumberFormatException exc) {
                     throw new IllegalArgumentException("refinement bound overflow", exc);
                 }
+                if (shorthand && value < 0) bad("length shorthand must be nonnegative");
                 bounds.add(new Ast.RefinementBound(prop, cmp, value));
             } while (cursor.accept("and"));
             if (cursor.has()) bad("with accepts only 'and' of built-in comparisons; use where for expressions");
@@ -151,9 +169,14 @@ public final class RefinementSyntax {
                     case "lt" -> 4;
                     default -> 5;
                 }).thenComparingLong(Ast.RefinementBound::constant));
-        verifyBounds(base, bounds);
         if (bounds.isEmpty() && where == null && !nominal) return null;
-        return new Ast.RefinementSpec(bounds, where, nominal);
+        var refinement = new Ast.RefinementSpec(bounds, where, nominal);
+        if (bounds.stream().anyMatch(b -> b.property().equals("chars"))) {
+            dev.oreslang.types.ZordeStringProjection.from(base, refinement);
+        } else {
+            verifyBounds(base, bounds);
+        }
+        return refinement;
     }
 
     private static long positionalBound(Ast.Annotation annotation) {

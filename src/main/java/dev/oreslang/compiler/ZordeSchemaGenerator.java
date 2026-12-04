@@ -4,6 +4,7 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.RefinementRules;
 import dev.oreslang.types.StaticZordeSchema;
+import dev.oreslang.types.ZordeStringProjection;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -30,15 +31,94 @@ public final class ZordeSchemaGenerator {
     public static final class Plan {
         private final Map<String, RefinementRules.Descriptor> schemas;
         private final Map<String, InferredScalarType> inferredTypes;
+        private final Map<String, ZordeStringProjection> stringPolicies;
 
         private Plan(Map<String, RefinementRules.Descriptor> schemas,
                      Map<String, InferredScalarType> inferredTypes) {
+            this(schemas, inferredTypes, Map.of());
+        }
+
+        private Plan(Map<String, RefinementRules.Descriptor> schemas,
+                     Map<String, InferredScalarType> inferredTypes,
+                     Map<String, ZordeStringProjection> stringPolicies) {
+            this.stringPolicies = Collections.unmodifiableMap(new LinkedHashMap<>(stringPolicies));
             this.schemas = Collections.unmodifiableMap(new LinkedHashMap<>(schemas));
             this.inferredTypes = Collections.unmodifiableMap(new LinkedHashMap<>(inferredTypes));
         }
 
-        public Map<String, RefinementRules.Descriptor> schemas() { return schemas; }
-        public Map<String, InferredScalarType> inferredTypes() { return inferredTypes; }
+        private void requireLegacyOnly() {
+            if (!stringPolicies.isEmpty())
+                throw new IllegalStateException("legacy aggregate cannot represent string policies");
+        }
+        public Map<String, RefinementRules.Descriptor> schemas() { requireLegacyOnly(); return schemas; }
+        public Map<String, InferredScalarType> inferredTypes() { requireLegacyOnly(); return inferredTypes; }
+
+        /** Host analysis metadata, never a checked value or executable ABI. */
+        public Map<String, ZordeStringProjection> stringPolicies() { return stringPolicies; }
+
+        public ZordeStringProjection stringPolicy(String qualifiedName) {
+            var projection = stringPolicies.get(qualifiedName);
+            if (projection == null) throw new IllegalArgumentException("no string policy projection");
+            return projection;
+        }
+
+        /** Analysis only: does not manufacture a checked scalar. */
+        public boolean acceptsStringPolicyLiteral(String qualifiedName, Object raw) {
+            return stringPolicy(qualifiedName).accepts(raw);
+        }
+
+        /**
+         * Explicit host reference for checked construction of a structural
+         * string. No guest authority, ABI, or allocation-free claim.
+         * The exact immutable String tested is the one retained.
+         */
+        public StringConversion tryFromStringPolicy(String qualifiedName, Object raw) {
+            var projection = stringPolicy(qualifiedName);
+            if (!(raw instanceof String text) || !projection.accepts(text))
+                return new StringConversion(null, new ConstraintError(
+                        "constraint_violation", qualifiedName, projection.candidateFingerprint()));
+            return new StringConversion(new CheckedString(this, qualifiedName, text), null);
+        }
+
+        /**
+         * Reference for proof-based widening without rescanning. Evidence
+         * belongs to this exact plan, not merely an equal schema digest.
+         * Incomparable predicates must use fresh checked construction.
+         */
+        public CheckedString widenStringPolicy(CheckedString value, String targetName) {
+            Objects.requireNonNull(value);
+            var target = stringPolicy(targetName);
+            if (value.owner != this || !stringPolicy(value.qualifiedName).entails(target))
+                throw new IllegalArgumentException("no same-plan structural entailment");
+            return new CheckedString(this, targetName, value.text);
+        }
+
+        /**
+         * Analysis-only lowering candidate for an already resolved type receiver.
+         * The caller must resolve scope/shadowing first; this method does NOT
+         * resolve a name or confer executable type authority.
+         * This first slice accepts only an unqualified syntactic receiver.
+         */
+        public StringConstructionPlan planResolvedStringPolicyCall(String qualifiedName, Ast.CallExpr call) {
+            var projection = stringPolicy(qualifiedName);
+            Objects.requireNonNull(call);
+            String localName = qualifiedName.substring(qualifiedName.lastIndexOf('.') + 1);
+            if (call.typeArgumentsPresent() || call.arguments().size() != 1
+                    || !(call.callee() instanceof Ast.MemberExpr member)
+                    || !member.member().equals("try_from")
+                    || !(member.receiver() instanceof Ast.NameExpr receiver)
+                    || !receiver.name().equals(localName))
+                throw new IllegalArgumentException("unsupported checked string call shape");
+            var argument = call.arguments().getFirst();
+            StringConstructionDecision decision = StringConstructionDecision.REQUIRES_TYPECHECK_AND_VALIDATION;
+            if (argument instanceof Ast.LiteralExpr literal) {
+                decision = !(literal.value() instanceof String text)
+                        ? StringConstructionDecision.WRONG_LITERAL_TYPE
+                        : projection.accepts(text) ? StringConstructionDecision.LITERAL_OK
+                                                   : StringConstructionDecision.LITERAL_ERR;
+            }
+            return new StringConstructionPlan(qualifiedName, projection, argument, decision);
+        }
 
         /** This type projection must eventually be installed into TypeChecker. */
         public InferredScalarType inferType(String qualifiedName) {
@@ -158,6 +238,75 @@ public final class ZordeSchemaGenerator {
         public Object intoInner() { return underlying; }
     }
 
+    public enum StringConstructionDecision {
+        LITERAL_OK, LITERAL_ERR, WRONG_LITERAL_TYPE, REQUIRES_TYPECHECK_AND_VALIDATION
+    }
+
+    /**
+     * Compiler analysis data only. Does not create a value, lower an expression,
+     * authenticate the caller's resolution, or permit executable admission.
+     * Dynamic arguments retain their original AST for future single evaluation.
+     */
+    public static final class StringConstructionPlan {
+        private final String qualifiedTypeName;
+        private final ZordeStringProjection projection;
+        private final Ast.Expr argument;
+        private final StringConstructionDecision decision;
+
+        private StringConstructionPlan(String qualifiedTypeName, ZordeStringProjection projection,
+                                       Ast.Expr argument, StringConstructionDecision decision) {
+            this.qualifiedTypeName = qualifiedTypeName;
+            this.projection = projection;
+            this.argument = argument;
+            this.decision = decision;
+        }
+
+        public String qualifiedTypeName() { return qualifiedTypeName; }
+        public ZordeStringProjection projection() { return projection; }
+        public Ast.Expr argument() { return argument; }
+        public StringConstructionDecision decision() { return decision; }
+    }
+
+    /** Immutable host-only checked String. Never a guest type or wire token. */
+    public static final class CheckedString {
+        private final Plan owner;
+        private final String qualifiedName;
+        private final String text;
+
+        private CheckedString(Plan owner, String qualifiedName, String text) {
+            this.owner = owner;
+            this.qualifiedName = qualifiedName;
+            this.text = text;
+        }
+
+        public String qualifiedTypeName() { return qualifiedName; }
+        public String candidateFingerprint() {
+            return owner.stringPolicy(qualifiedName).candidateFingerprint();
+        }
+        public String intoInner() { return text; }
+    }
+
+    /** Success and refusal are disjoint; neither can be constructed by clients. */
+    public static final class StringConversion {
+        private final CheckedString value;
+        private final ConstraintError error;
+
+        private StringConversion(CheckedString value, ConstraintError error) {
+            this.value = value;
+            this.error = error;
+        }
+
+        public boolean ok() { return value != null; }
+        public CheckedString value() {
+            if (value == null) throw new IllegalStateException("checked string conversion failed");
+            return value;
+        }
+        public ConstraintError error() {
+            if (error == null) throw new IllegalStateException("checked string conversion succeeded");
+            return error;
+        }
+    }
+
     /** Result<T,E> substrate for the compiler, not the guest Oreslang API. */
     public static final class Conversion {
         private final CheckedScalar value;
@@ -190,7 +339,9 @@ public final class ZordeSchemaGenerator {
      * variables, arbitrary function calls, reflection or runtime evaluation.
      * This is analysis-only; the ordinary TypeChecker still fails closed.
      */
-    private static StaticZordeSchema evaluateStaticExpression(Ast.Expr expr) {
+    private static StaticZordeSchema evaluateStaticExpression(Ast.Expr expr, int depth) {
+        if (depth >= 256)
+            throw new IllegalArgumentException("static schema builder depth limit");
         if (!(expr instanceof Ast.CallExpr call)
                 || call.typeArgumentsPresent()
                 || !(call.callee() instanceof Ast.MemberExpr member)) {
@@ -206,6 +357,18 @@ public final class ZordeSchemaGenerator {
                 case "string" -> StaticZordeSchema.string();
                 default -> throw new IllegalArgumentException(
                         "unsupported Zorde schema constructor " + member.member());
+            };
+        }
+        if (Set.of("asciiLetters", "asciiUppercase", "asciiLowercase", "anyCharacters").contains(member.member())) {
+            if (!call.arguments().isEmpty())
+                throw new IllegalArgumentException("character-policy builder takes no arguments");
+            var base = evaluateStaticExpression(member.receiver(), depth + 1);
+            return switch (member.member()) {
+                case "asciiLetters" -> base.asciiLetters();
+                case "asciiUppercase" -> base.asciiUppercase();
+                case "asciiLowercase" -> base.asciiLowercase();
+                case "anyCharacters" -> base.anyCharacters();
+                default -> throw new IllegalArgumentException("unsupported character policy");
             };
         }
         if (call.arguments().size() != 1)
@@ -224,7 +387,7 @@ public final class ZordeSchemaGenerator {
             throw new IllegalArgumentException(
                     "Zorde inferred bounds must be compile-time signed int64 literals");
         }
-        StaticZordeSchema base = evaluateStaticExpression(member.receiver());
+        StaticZordeSchema base = evaluateStaticExpression(member.receiver(), depth + 1);
         return switch (member.member()) {
             case "min" -> base.min(number);
             case "max" -> base.max(number);
@@ -266,7 +429,7 @@ public final class ZordeSchemaGenerator {
             throw new IllegalArgumentException(
                     "Zorde.infer only accepts immutable const schema definitions");
         }
-        return evaluateStaticExpression(field.initializer());
+        return evaluateStaticExpression(field.initializer(), 0);
     }
 
     /**
@@ -279,6 +442,15 @@ public final class ZordeSchemaGenerator {
     }
 
     public static Plan plan(Ast.Program program) {
+        return plan(program, false);
+    }
+
+    /** Explicit opt-in analysis only; legacy planSource continues to refuse chars. */
+    public static Plan planSourceWithStringPolicies(String source) {
+        return plan(Parser.parse(source), true);
+    }
+
+    private static Plan plan(Ast.Program program, boolean allowStringPolicies) {
         Objects.requireNonNull(program, "program");
         // Import resolution and external schema fingerprints are not yet
         // integrated. Reject rather than issue potentially ambiguous schemas.
@@ -293,6 +465,8 @@ public final class ZordeSchemaGenerator {
 
         Map<String, RefinementRules.Descriptor> collected = new TreeMap<>();
         Map<String, InferredScalarType> inferred = new TreeMap<>();
+        Map<String, ZordeStringProjection> stringPolicies = new TreeMap<>();
+        Set<String> declaredTypes = new java.util.HashSet<>();
         for (Ast.ModuleDecl module : program.modules()) {
             String moduleName = module.name();
             if (!moduleName.matches("[A-Za-z_][A-Za-z_0-9]*")) {
@@ -324,10 +498,10 @@ public final class ZordeSchemaGenerator {
                         "core Zorde schema intrinsic cannot be shadowed by a source declaration");
             }
             for (Ast.Decl declaration : module.declarations()) {
-                if (!(declaration instanceof Ast.TypeAliasDecl alias)
-                        || (alias.refinement() == null && !isInferredSchemaAlias(alias))) {
-                    continue;
-                }
+                if (!(declaration instanceof Ast.TypeAliasDecl alias)) continue;
+                if (!declaredTypes.add(prefix + alias.name()))
+                    throw new IllegalArgumentException("duplicate type declaration in schema plan");
+                if (alias.refinement() == null && !isInferredSchemaAlias(alias)) continue;
                 if (!alias.name().matches("[A-Za-z_][A-Za-z_0-9]*")) {
                     throw new IllegalArgumentException("invalid refined type name");
                 }
@@ -346,14 +520,28 @@ public final class ZordeSchemaGenerator {
                     throw new IllegalArgumentException(
                             "nominal Zorde schema requires a namespace: " + alias.name());
                 }
+                if (!inferredFromSource && alias.refinement().bounds().stream()
+                        .anyMatch(b -> b.property().equals("chars"))) {
+                    if (!allowStringPolicies)
+                        throw new IllegalArgumentException("character policy requires explicit projection plan");
+                    stringPolicies.put(qualifiedName,
+                            ZordeStringProjection.from(alias.target(), alias.refinement()));
+                    continue;
+                }
                 // Annotation-first and schema-first MUST lower through the
                 // same pure schema builder, descriptor and acceptance kernel.
                 StaticZordeSchema staticSchema = inferredFromSource
                         ? schemaOfSourceAlias(alias, schemaBindings)
                         : StaticZordeSchema.fromRefinement(alias.target(), alias.refinement());
+                if (staticSchema.hasCharacterPolicy()) {
+                    if (!allowStringPolicies || nominal)
+                        throw new IllegalArgumentException("character policy requires explicit structural projection plan");
+                    stringPolicies.put(qualifiedName, staticSchema.stringProjection());
+                    continue;
+                }
                 insertSchema(collected, inferred, qualifiedName, staticSchema, nominal);
             }
         }
-        return new Plan(collected, inferred);
+        return new Plan(collected, inferred, stringPolicies);
     }
 }

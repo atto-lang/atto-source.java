@@ -20,7 +20,11 @@ public final class StaticZordeSchema {
     private StaticZordeSchema(Ast.TypeRef base, List<Ast.RefinementBound> bounds) {
         this.base = Objects.requireNonNull(base);
         this.bounds = List.copyOf(bounds);
-        RefinementRules.normalize(base, this.bounds); // fail closed immediately
+        if (hasCharacterPolicy()) {
+            ZordeStringProjection.from(base, new Ast.RefinementSpec(this.bounds, null, false));
+        } else {
+            RefinementRules.normalize(base, this.bounds); // fail closed immediately
+        }
     }
 
     public static StaticZordeSchema int64() {
@@ -39,6 +43,8 @@ public final class StaticZordeSchema {
                     "runtime where predicates cannot infer a statically checked Zorde type");
         if (!base.arguments().isEmpty() || base.inferArguments())
             throw new IllegalArgumentException("static schema needs a concrete scalar base");
+        if (refinement.bounds().stream().anyMatch(b -> b.property().equals("chars")))
+            throw new IllegalArgumentException("character policy requires explicit projection");
         return new StaticZordeSchema(base, refinement.bounds());
     }
 
@@ -68,6 +74,32 @@ public final class StaticZordeSchema {
     public StaticZordeSchema exactLength(long bound) { return add("string", "eq", bound); }
     public StaticZordeSchema excludingLength(long bound) { return add("string", "ne", bound); }
 
+    private StaticZordeSchema withCharacterPolicy(int policy) {
+        if (!base.name().equals("string") && !base.name().equals("String"))
+            throw new IllegalArgumentException("character policy requires string");
+        if (hasCharacterPolicy())
+            throw new IllegalArgumentException("duplicate character policy");
+        var clauses = new ArrayList<>(bounds);
+        clauses.add(new Ast.RefinementBound("chars", "eq", policy));
+        return new StaticZordeSchema(base, clauses);
+    }
+
+    public StaticZordeSchema asciiLetters() { return withCharacterPolicy(1); }
+    public StaticZordeSchema asciiUppercase() { return withCharacterPolicy(2); }
+    public StaticZordeSchema asciiLowercase() { return withCharacterPolicy(3); }
+    public StaticZordeSchema anyCharacters() { return withCharacterPolicy(0); }
+
+    public boolean hasCharacterPolicy() {
+        return bounds.stream().anyMatch(b -> b.property().equals("chars"));
+    }
+
+    /** Explicit structural analysis only; no nominal conversion or old ABI. */
+    public ZordeStringProjection stringProjection() {
+        if (!hasCharacterPolicy())
+            throw new IllegalArgumentException("schema has no explicit character policy");
+        return ZordeStringProjection.from(base, refinement(false));
+    }
+
     public Ast.TypeRef baseType() { return base; }
     public List<Ast.RefinementBound> constraints() { return bounds; }
 
@@ -82,6 +114,8 @@ public final class StaticZordeSchema {
     }
 
     public RefinementRules.Descriptor descriptor(String qualifiedIdentity, boolean nominal) {
+        if (hasCharacterPolicy())
+            throw new IllegalArgumentException("legacy descriptor cannot represent character policy");
         Ast.RefinementSpec spec = refinement(nominal);
         if (spec == null) {
             // An unbounded scalar still has a schema; it does not acquire
@@ -96,6 +130,6 @@ public final class StaticZordeSchema {
 
     /** Compile-time and runtime reference checks consume the SAME descriptor. */
     public boolean acceptsLiteral(Object raw) {
-        return descriptor(null, false).accepts(raw);
+        return hasCharacterPolicy() ? stringProjection().accepts(raw) : descriptor(null, false).accepts(raw);
     }
 }
