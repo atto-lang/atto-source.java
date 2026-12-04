@@ -167,4 +167,97 @@ final class PinnedNamespaceInventoryTest {
         assertEquals(3,again.reused());
         assertEquals(0,again.parsed());
     }
+
+    private static final Map<String,String> INLINE_STATE=Map.of(
+            "src/a.ores","namespace billing; pub define actor Worker as state { let int counter = 0; val bool ready = true; } end",
+            "src/b.ores","namespace billing; pub fnc b(): int { return 2; }",
+            "src/c.ores","namespace other; define actor Worker as state { let bool counter = false; } end");
+    private static PinnedNamespaceInventory.InlineStateAudit stateAudit(Map<String,String> sources)throws Exception{
+        return PinnedNamespaceInventory.auditInlineActorState(selector("billing"),consumer(sources),MANIFEST,sources);
+    }
+    @Test void pinnedInlineStateDerivesTypedSchemaFromCompleteSourceSet()throws Exception{
+        var audit=stateAudit(INLINE_STATE);
+        assertEquals(2,audit.state().schemas().size());
+        var key=new dev.oreslang.types.ActorInlineStateWitness.Key(audit.snapshotIdentity(),"billing","Worker");
+        var schema=audit.state().schemas().get(key);
+        assertEquals("src/a.ores",schema.sourceUnit());
+        assertEquals(List.of(new dev.oreslang.types.ActorInlineStateWitness.Slot("counter","int","let"),
+                new dev.oreslang.types.ActorInlineStateWitness.Slot("ready","bool","val")),schema.fields());
+        assertThrows(UnsupportedOperationException.class,()->schema.fields().clear());
+        assertThrows(UnsupportedOperationException.class,()->audit.state().schemas().clear());
+        assertEquals(audit.state(),stateAudit(new TreeMap<>(INLINE_STATE)).state());
+        var error=assertThrows(IllegalArgumentException.class,()->dev.oreslang.compiler.OresCompiler.analyze(Parser.parse(INLINE_STATE.get("src/a.ores"))));
+        assertTrue(error.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"),error.getMessage());
+    }
+    @Test void inlineStatePinAndNominalCollisionFailClosed()throws Exception{
+        var edited=new HashMap<>(INLINE_STATE);
+        edited.put("src/a.ores",INLINE_STATE.get("src/a.ores").replace("counter = 0","counter = 1"));
+        var stale=assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.auditInlineActorState(
+                selector("billing"),consumer(INLINE_STATE),MANIFEST,edited));
+        assertTrue(stale.getMessage().contains("source pin mismatch"));
+        assertNotEquals(stateAudit(INLINE_STATE).snapshotIdentity(),stateAudit(edited).snapshotIdentity());
+        edited.put("src/b.ores","namespace billing; define class Worker as end");
+        var duplicate=assertThrows(IllegalArgumentException.class,()->stateAudit(edited));
+        assertTrue(duplicate.getMessage().contains("duplicate actor/type identity"),duplicate.getMessage());
+    }
+    @Test void inlineStateRejectsExternalMethodNameCollision()throws Exception{
+        var edited=new HashMap<>(INLINE_STATE);
+        edited.put("src/b.ores","namespace billing; pub mtd (Worker self) counter(): int { return 1; }");
+        var conflict=assertThrows(IllegalArgumentException.class,()->stateAudit(edited));
+        assertTrue(conflict.getMessage().contains("invalid or conflicting schema"),conflict.getMessage());
+    }
+
+    private static final Map<String,String> ATTACHED_STATE=Map.of(
+            "src/a.ores","namespace billing; declare pub actor Worker;",
+            "src/b.ores","namespace billing; define state on actor Worker as { let int counter: 0; val bool ready: true; }",
+            "src/c.ores","namespace other; pub fnc c(): int { return 3; }");
+    private static PinnedNamespaceInventory.AttachedStateAudit attachedAudit(Map<String,String> sources)throws Exception{
+        return PinnedNamespaceInventory.auditAttachedActorState(selector("billing"),consumer(sources),MANIFEST,sources);
+    }
+    @Test void attachedStateUsesExactCrossFileOriginsAndCannotLower()throws Exception{
+        var result=attachedAudit(ATTACHED_STATE);
+        var key=new dev.oreslang.types.ActorAttachedStateWitness.Key(result.snapshotIdentity(),"billing","Worker");
+        var schema=result.state().schemas().get(key);
+        assertEquals(1,result.state().schemas().size());
+        assertEquals("src/a.ores",schema.actorUnit());
+        assertEquals("src/b.ores",schema.stateUnit());
+        assertEquals(List.of(new dev.oreslang.types.ActorAttachedStateWitness.Slot("counter","int","let"),
+                new dev.oreslang.types.ActorAttachedStateWitness.Slot("ready","bool","val")),schema.fields());
+        assertThrows(UnsupportedOperationException.class,()->schema.fields().clear());
+        assertThrows(UnsupportedOperationException.class,()->result.state().schemas().clear());
+        assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.admit(
+                selector("billing"),consumer(ATTACHED_STATE),MANIFEST,ATTACHED_STATE));
+        var ast=Parser.parseAttachedStateAudit(ATTACHED_STATE.get("src/b.ores"));
+        var denied=assertThrows(IllegalArgumentException.class,()->dev.oreslang.types.TypeChecker.checkTypes(ast));
+        assertTrue(denied.getMessage().contains("ATTACHED_STATE_LOWERING_UNSUPPORTED"),denied.getMessage());
+    }
+    @Test void attachedStateRejectsWrongNamespaceOrdinaryClassAndInlineActor()throws Exception{
+        for(var replacement:List.of("namespace other; declare pub actor Worker;",
+                "namespace billing; pub define class Worker as end","namespace billing; pub define actor Worker as end")){
+            var edited=new HashMap<>(ATTACHED_STATE);
+            edited.put("src/a.ores",replacement);
+            var ex=assertThrows(IllegalArgumentException.class,()->attachedAudit(edited));
+            assertTrue(ex.getMessage().contains("missing canonical local declare actor"),ex.getMessage());
+        }
+    }
+    @Test void attachedStateRejectsDuplicateAndMethodCollision()throws Exception{
+        var duplicate=new HashMap<>(ATTACHED_STATE);
+        duplicate.put("src/c.ores",ATTACHED_STATE.get("src/b.ores"));
+        assertTrue(assertThrows(IllegalArgumentException.class,()->attachedAudit(duplicate)).getMessage().contains("duplicate actor attachment"));
+        var collision=new HashMap<>(ATTACHED_STATE);
+        collision.put("src/c.ores","namespace billing; pub mtd (Worker self) counter(): int { return 1; }");
+        assertTrue(assertThrows(IllegalArgumentException.class,()->attachedAudit(collision)).getMessage().contains("invalid or conflicting schema"));
+    }
+    @Test void attachedStateRejectsStalePinAndMalformedFields()throws Exception{
+        var edited=new HashMap<>(ATTACHED_STATE);
+        edited.put("src/b.ores",ATTACHED_STATE.get("src/b.ores").replace("counter: 0","counter: 1"));
+        var ex=assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.auditAttachedActorState(
+                selector("billing"),consumer(ATTACHED_STATE),MANIFEST,edited));
+        assertTrue(ex.getMessage().contains("source pin mismatch"));
+        assertNotEquals(attachedAudit(ATTACHED_STATE).snapshotIdentity(),attachedAudit(edited).snapshotIdentity());
+        for(var fields:List.of("let int x: true;","let int x: call();","let int x: 0; let int x: 1;","pub let int x: 0;","")){
+            edited.put("src/b.ores","namespace billing; define state on actor Worker as { "+fields+" }");
+            assertThrows(IllegalArgumentException.class,()->attachedAudit(edited));
+        }
+    }
 }
