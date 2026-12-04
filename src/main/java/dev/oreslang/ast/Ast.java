@@ -367,11 +367,15 @@ public final class Ast {
         }
     }
 
-    /** Source location retained for macro diagnostics/provenance only. */
-    public record SourceSite(int line, int column) {
+    /** Source location retained for macro diagnostics/provenance only.
+     *  The optional raw UTF-16 offset is snapshot-relative, never a canonical UUID input.
+     *  Existing line/column coordinates retain lexer semantics.
+     */
+    public record SourceSite(int line, int column, int utf16Offset) {
+        public SourceSite(int line, int column) { this(line, column, -1); }
         public SourceSite {
-            if (line < 1 || column < 1) {
-                throw new IllegalArgumentException("source site coordinates are 1-based");
+            if (line < 1 || column < 1 || utf16Offset < -1) {
+                throw new IllegalArgumentException("invalid source site coordinates");
             }
         }
     }
