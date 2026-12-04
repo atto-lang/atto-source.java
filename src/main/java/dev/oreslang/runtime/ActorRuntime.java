@@ -2946,32 +2946,42 @@ public final class ActorRuntime implements AutoCloseable {
          * Runtime shutdown seals observation under runtimeLifecycleLock.
          */
         public Optional<ActorOutput<M>> tryNext() {
-            synchronized (runtimeLifecycleLock) {
+            // The observation decision and channel commit remain under R.
+            // Refund and notification publication run after leaving R, so
+            // neither a release callback nor the global channel pump's
+            // notifications execute while the observation monitor is held.
+            try (var publication = new ChannelRuntime.DeferredCommit()) {
+                ActorOutputEnvelope envelope = null;
                 try {
-                    if (ActorRuntime.this.closed.get()) return Optional.empty();
-                    Optional<ActorOutputEnvelope> candidate;
-                    try {
-                        candidate = channel.tryRead();
-                    } catch (java.util.concurrent.CompletionException failure) {
-                        Throwable terminal = OresFuture.unwrap(failure);
-                        if (terminal instanceof ChannelRuntime.ChannelClosedException closed) {
-                            if (closed.getCause() == null) return Optional.empty();
-                            throw new java.util.concurrent.CompletionException(closed.getCause());
+                    synchronized (runtimeLifecycleLock) {
+                        if (ActorRuntime.this.closed.get()) return Optional.empty();
+                        Optional<ActorOutputEnvelope> candidate;
+                        try {
+                            candidate = channel.tryReadDeferred(publication);
+                        } catch (java.util.concurrent.CompletionException failure) {
+                            Throwable terminal = OresFuture.unwrap(failure);
+                            if (terminal instanceof ChannelRuntime.ChannelClosedException closed) {
+                                if (closed.getCause() == null) return Optional.empty();
+                                throw new java.util.concurrent.CompletionException(closed.getCause());
+                            }
+                            throw failure;
                         }
-                        throw failure;
+                        if (candidate.isEmpty()) return Optional.empty();
+                        envelope = candidate.orElseThrow();
                     }
-                    if (candidate.isEmpty()) return Optional.empty();
-                    ActorOutputEnvelope envelope = candidate.orElseThrow();
-                    try {
-                        @SuppressWarnings("unchecked")
-                        ActorOutput<M> output = (ActorOutput<M>) envelope.output();
-                        return Optional.of(output);
-                    } finally {
-                        // One committed output consumes exactly one reservation.
-                        envelope.close();
-                    }
+                    // An observation committed before sealing may return after
+                    // sealing, just as the asynchronous observation path does.
+                    @SuppressWarnings("unchecked")
+                    ActorOutput<M> output = (ActorOutput<M>) envelope.output();
+                    return Optional.of(output);
                 } finally {
-                    if (isDone()) actorOutputStreams.remove(this);
+                    try {
+                        if (envelope != null) envelope.close();
+                    } finally {
+                        // Logical shutdown is not physical drain. Retain any
+                        // unread buffered output for physical runtime teardown.
+                        if (physicallyDrained()) actorOutputStreams.remove(this);
+                    }
                 }
             }
         }
@@ -3454,46 +3464,51 @@ public final class ActorRuntime implements AutoCloseable {
 
         ActorOutputEnvelope envelope = null;
         boolean admitted = false;
-        try {
-            synchronized (cell.lifecycleLock) {
-                if (!cell.acceptsActorOutputLocked()) {
-                    throw terminated(cell.ref);
-                }
-                if (cell.forceKillFenced) {
-                    throw new IllegalStateException(
-                            "actor " + cell.ref.id()
-                                    + " is fenced while force cancellation is pending");
-                }
+        // Publication must outlive the authority critical section. A committed
+        // reader may need runtimeLifecycleLock, which host sends take before
+        // the actor lock. The resource also preserves a primary failure.
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
+            try {
+                synchronized (cell.lifecycleLock) {
+                    if (!cell.acceptsActorOutputLocked()) {
+                        throw terminated(cell.ref);
+                    }
+                    if (cell.forceKillFenced) {
+                        throw new IllegalStateException(
+                                "actor " + cell.ref.id()
+                                        + " is fenced while force cancellation is pending");
+                    }
 
-                long sequence = cell.nextOutputSequence;
-                long nextSequence;
-                try {
-                    nextSequence = Math.addExact(sequence, 1L);
-                } catch (ArithmeticException exhausted) {
-                    throw new IllegalStateException(
-                            "actor output sequence exhausted for "
-                                    + cell.ref.id(),
-                            exhausted);
-                }
+                    long sequence = cell.nextOutputSequence;
+                    long nextSequence;
+                    try {
+                        nextSequence = Math.addExact(sequence, 1L);
+                    } catch (ArithmeticException exhausted) {
+                        throw new IllegalStateException(
+                                "actor output sequence exhausted for "
+                                        + cell.ref.id(),
+                                exhausted);
+                    }
 
-                envelope = new ActorOutputEnvelope(
-                        new ActorOutput<>(
-                                cell.ref.id(),
-                                sequence,
-                                prepared),
-                        () -> cell.releaseOutput(bytes));
-                if (!cell.outputChannel.tryWrite(envelope)) {
-                    throw new IllegalStateException(
-                            "actor output stream limit exceeded for "
-                                    + cell.ref.id());
+                    envelope = new ActorOutputEnvelope(
+                            new ActorOutput<>(
+                                    cell.ref.id(),
+                                    sequence,
+                                    prepared),
+                            () -> cell.releaseOutput(bytes));
+                    if (!cell.outputChannel.tryWriteDeferred(envelope, publication)) {
+                        throw new IllegalStateException(
+                                "actor output stream limit exceeded for "
+                                        + cell.ref.id());
+                    }
+                    cell.nextOutputSequence = nextSequence;
+                    admitted = true;
                 }
-                cell.nextOutputSequence = nextSequence;
-                admitted = true;
-            }
-        } finally {
-            if (!admitted) {
-                if (envelope != null) envelope.close();
-                else cell.releaseOutput(bytes);
+            } finally {
+                if (!admitted) {
+                    if (envelope != null) envelope.close();
+                    else cell.releaseOutput(bytes);
+                }
             }
         }
     }
