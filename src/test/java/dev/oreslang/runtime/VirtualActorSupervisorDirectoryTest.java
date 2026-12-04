@@ -519,8 +519,15 @@ final class VirtualActorSupervisorDirectoryTest {
                 var logical = directory.resolve("Cart", "failure-42");
                 directory.bindActivation(logical, actor);
                 actor.send("fail");
-                assertThrows(java.util.concurrent.ExecutionException.class,
+                var doneFailure = assertThrows(java.util.concurrent.ExecutionException.class,
                         () -> actor.done().get(5, TimeUnit.SECONDS));
+                var terminalNotice = assertInstanceOf(ActorRuntime.ActorFailureSnapshotException.class,
+                        doneFailure.getCause());
+                assertNull(terminalNotice.getCause());
+                assertEquals(actor.id(), terminalNotice.notice().actor());
+                assertEquals(actor.generation(), terminalNotice.notice().generation());
+                assertEquals("java.lang.IllegalStateException", terminalNotice.notice().diagnosticType());
+                assertFalse(terminalNotice.getMessage().contains("private guest failure message"));
 
                 Object lastSession = new Object();
                 var grant = directory.issueInspectionGrant(lastSession, TimeUnit.SECONDS.toNanos(4));
@@ -548,26 +555,25 @@ final class VirtualActorSupervisorDirectoryTest {
     void actorTurnCannotAcquireSupervisorVirtualActorDirectory() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var supervisor = runtime.createSupervisor();
-            var group = runtime.createActorGroup(supervisor);
-            var denied = new java.util.concurrent.atomic.AtomicBoolean();
-            ActorRuntime.BehaviorFactory<String> behavior = factory ->
-                    (message, context) -> {
-                        try {
-                            supervisor.virtualActorDirectory(TENANT, 8, 4);
-                        } catch (SecurityException expected) {
-                            denied.set(true);
-                        }
-                    };
-            var actor = group.spawnWorker(ActorRuntime.ActorKind.SHARED,
-                    IsolatePolicy.developer(), behavior);
-            actor.getReady().get(5, TimeUnit.SECONDS);
-            actor.send("check");
-            actor.drain().get(5, TimeUnit.SECONDS);
-            assertTrue(denied.get());
-            actor.stop();
-            actor.done().get(5, TimeUnit.SECONDS);
-            group.close();
+            try (var group = runtime.createActorGroup(supervisor)) {
+                ActorRuntime.BehaviorFactory<String> captured = factory ->
+                        (message, context) -> supervisor.virtualActorDirectory(TENANT, 8, 4);
+                assertThrows(SecurityException.class, () -> group.spawnWorker(
+                        ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), captured));
+
+                // Construct a genuinely stateless behavior, then attempt the
+                // supervisor authority lookup from the actual guest turn.
+                ActorRuntime.BehaviorFactory<String> behavior = factory ->
+                        (message, context) -> assertThrows(SecurityException.class,
+                                () -> context.runtime().rootSupervisor().virtualActorDirectory(TENANT, 8, 4));
+                var actor = group.spawnWorker(ActorRuntime.ActorKind.SHARED,
+                        IsolatePolicy.developer(), behavior);
+                actor.getReady().get(5, TimeUnit.SECONDS);
+                actor.send("check");
+                actor.drain().get(5, TimeUnit.SECONDS);
+                actor.stop();
+                actor.done().get(5, TimeUnit.SECONDS);
+            }
         }
     }
-
 }
