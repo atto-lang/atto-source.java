@@ -658,10 +658,15 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                 else if (captured) result.complete(observed);
             });
         } catch (RuntimeException | Error failure) {
-            if (phase.compareAndSet(0, 3) || phase.compareAndSet(2, 3) || phase.get() == 3)
+            // A dispatcher can start the callback on another carrier and then
+            // throw (or return null). Record failure before examining phase,
+            // just as for an asynchronously rejected dispatch. A running turn
+            // still owns the grant and physical reservation until its finally.
+            dispatchFailure.compareAndSet(null, failure);
+            if (phase.compareAndSet(0, 3) || phase.compareAndSet(2, 3) || phase.get() == 3) {
                 releaseSlot.run();
-            // Completion may invoke dependent stages inline: release first.
-            result.completeExceptionally(failure);
+                result.completeExceptionally(failure);
+            }
             return result.minimalCompletionStage();
         } finally {
             dispatchCallActive.set(false);
