@@ -11,9 +11,9 @@ final class AggregateEscapeInterleavingHarness {
             {2,3,0,1},{2,0,3,1},{2,0,1,3}};
     private static void require(boolean ok){if(!ok)throw new AssertionError("placement mismatch");}
     private static Event event(Kind k,int i){return new Event(k,i,-1);}
-    private static void reject(List<Shape> shapes,List<Event> trace,int[] facts){
+    private static void reject(List<Shape> shapes,List<Event> trace,int[] facts,String reason){
         try {planWithEscapeFacts(shapes,trace,64,64,facts,true);}
-        catch(IllegalArgumentException expected){return;}
+        catch(IllegalArgumentException expected){require(expected.getMessage().equals("E_AGGREGATE_LIFETIME_PLACEMENT_V1: "+reason));return;}
         throw new AssertionError("invalid trace admitted");
     }
     public static void main(String[] args){
@@ -65,8 +65,11 @@ final class AggregateEscapeInterleavingHarness {
         }
         var shapes=List.of(new Shape(16,8,false),new Shape(24,8,false));
         var start=List.of(event(Kind.CREATE,0),event(Kind.CREATE,1),new Event(Kind.BORROW,0,7));
-        for(var bad:List.of(new Event(Kind.RELEASE,1,7),new Event(Kind.BORROW,1,7),event(Kind.SUSPEND,-1),event(Kind.DROP,0),event(Kind.ESCAPE,0))){
-            var trace=new ArrayList<>(start);trace.add(bad);trace.add(new Event(Kind.RELEASE,0,7));trace.add(event(Kind.DROP,0));trace.add(event(Kind.DROP,1));reject(shapes,trace,new int[]{0,0});
+        var badEvents=List.of(new Event(Kind.RELEASE,1,7),new Event(Kind.BORROW,1,7),event(Kind.SUSPEND,-1),event(Kind.DROP,0),event(Kind.ESCAPE,0));
+        var reasons=List.of("unmatched loan release","duplicate loan identity","loan across suspension","retirement with live loan","retirement with live loan");
+        for(int i=0;i<badEvents.size();i++){
+            var bad=badEvents.get(i);
+            var trace=new ArrayList<>(start);trace.add(bad);trace.add(new Event(Kind.RELEASE,0,7));trace.add(event(Kind.DROP,0));trace.add(event(Kind.DROP,1));reject(shapes,trace,new int[]{0,0},reasons.get(i));
         }
         var good=new ArrayList<>(start);good.add(new Event(Kind.RELEASE,0,7));good.add(event(Kind.SUSPEND,-1));good.add(event(Kind.DROP,0));good.add(event(Kind.ESCAPE,1));
         require(planWithEscapeFacts(shapes,good,64,64,new int[]{4,5},true).placements().get(0).storage()==Storage.CONTINUATION);
