@@ -223,6 +223,67 @@ final class MatchArmCompletion534GuestTest {
         }
     }
 
+    @Test
+    void checkedArmWidthDoesNotWidenShadowedOrMutableLocals() {
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool flag): int {
+                    val int local = 9;
+                    val int result = match flag over
+                        on true -> { val i8 local = 7; return local; }
+                        on false -> { return 42; }
+                    end;
+                    return result;
+                }
+                """));
+        assertThrows(IllegalArgumentException.class, () ->
+            OresCompiler.parseAndTypeCheckStrictAtto("""
+                fnc choose(bool flag): int {
+                    val int result = match flag over
+                        on true -> { let int local = 7; return local; }
+                        on false -> { return 42; }
+                    end;
+                    return result;
+                }
+                """));
+    }
+
+    @Test
+    void fixedScalarValAndConstAgreeAtArmJoin() throws Exception {
+        String source = """
+                fnc choose(bool flag): int {
+                    val int result = match flag over
+                        on true -> { val int local = 7; return local; }
+                        on false -> { const int local = 9; return local; }
+                    end;
+                    return result;
+                }
+                pub routine main(): void {
+                    stdio.stdout.write(choose(true));
+                    stdio.stdout.write(choose(false));
+                }
+                """;
+        assertEquals("79", run(source, false));
+        assertEquals("79", run(source, true));
+    }
+
+    @Test
+    void fixedConstCannotLaunderNarrowArmWidth() {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheckStrictAtto("""
+                    fnc choose(bool flag): int {
+                        val int result = match flag over
+                            on true -> { const i8 local = 7; return local; }
+                            on false -> { return 3; }
+                        end;
+                        return result;
+                    }
+                    """));
+        assertTrue(failure.getMessage().contains("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH")
+                || failure.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                failure::getMessage);
+    }
+
     private static String run(String source, boolean optimize) throws Exception {
         dev.oreslang.ast.Ast.Program program;
         if (optimize) {
