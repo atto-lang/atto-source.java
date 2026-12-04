@@ -116,7 +116,45 @@ public final class OresEvalRootNode extends RootNode {
 
     @Override
     public Object execute(VirtualFrame frame) {
-        return executeBoundary(OresContext.get(this), frame.getArguments());
+        try {
+            return executeBoundary(OresContext.get(this), frame.getArguments());
+        } catch (RuntimeException failure) {
+            // The root scheduler reports a failed Future through one
+            // CompletionException. Source-call diagnostics add stackless
+            // SourceBoundaryTrace markers. Neither is a host fault by itself.
+            // Do not traverse arbitrary cause chains or discard cleanup errors.
+            SequenceIndexDenial denial = classifiedSequenceDenial(failure);
+            if (denial == null) throw failure;
+            var guest = new SequenceIndexGuestException(denial.getMessage());
+            for (Throwable trace : denial.getSuppressed()) guest.addSuppressed(trace);
+            throw guest;
+        }
+    }
+
+    private static SequenceIndexDenial classifiedSequenceDenial(RuntimeException failure) {
+        Throwable candidate = failure;
+        if (failure.getClass() == java.util.concurrent.CompletionException.class) {
+            if (failure.getSuppressed().length != 0) return null;
+            candidate = failure.getCause();
+        }
+        if (!(candidate instanceof SequenceIndexDenial denial) || denial.getCause() != null) {
+            return null;
+        }
+        for (Throwable trace : denial.getSuppressed()) {
+            if (!(trace instanceof dev.oreslang.runtime.SourceBoundaryTrace)) return null;
+        }
+        return denial;
+    }
+
+    /** Ordinary internal range denial; existing evaluator catch/trap policy is preserved. */
+    private static final class SequenceIndexDenial extends IllegalArgumentException {
+        private SequenceIndexDenial(String message) { super(message); }
+    }
+
+    /** Guest-facing classification only; not a new typed Error or arithmetic trap. */
+    private static final class SequenceIndexGuestException
+            extends com.oracle.truffle.api.exception.AbstractTruffleException {
+        private SequenceIndexGuestException(String message) { super(message); }
     }
 
     @TruffleBoundary
@@ -243,6 +281,37 @@ public final class OresEvalRootNode extends RootNode {
         private void releaseWrite() {
             if (!accessState.compareAndSet(-1, 0)) {
                 throw new IllegalStateException("unbalanced collection write loan");
+            }
+        }
+
+        // No comparator callbacks or backing-array replacement. Validate the
+        // complete bounded domain under a single nonparking writer admission.
+        private void sortSignedI64(boolean descending) {
+            acquireWrite();
+            try {
+                if (!kind.equals("Array") || super.size() > 16) {
+                    throw new IllegalArgumentException("bounded sort requires Array<int> of at most 16 elements");
+                }
+                int n = super.size();
+                for (int i = 0; i < n; i++) {
+                    Object value = super.get(i);
+                    if (!(value instanceof Long || value instanceof Integer
+                            || value instanceof Short || value instanceof Byte)) {
+                        throw new IllegalArgumentException("bounded sort requires signed integer elements");
+                    }
+                }
+                for (int pass = 1; pass < n; pass++) {
+                    for (int j = 0; j < n - pass; j++) {
+                        Object left = super.get(j), right = super.get(j + 1);
+                        long a = ((Number) left).longValue(), b = ((Number) right).longValue();
+                        if (descending ? a < b : a > b) {
+                            super.set(j, right);
+                            super.set(j + 1, left);
+                        }
+                    }
+                }
+            } finally {
+                releaseWrite();
             }
         }
 
@@ -7217,7 +7286,7 @@ public final class OresEvalRootNode extends RootNode {
             // arithmetic overflow. Do not attach an internal ArithmeticException:
             // the catch/trap classifier must keep actual arithmetic faults terminal.
             if (raw < Integer.MIN_VALUE || raw > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException(
+                throw new SequenceIndexDenial(
                         "array/list index outside supported signed 32-bit range: " + raw);
             }
             return (int) raw;
@@ -7226,7 +7295,7 @@ public final class OresEvalRootNode extends RootNode {
         private static int checkedSequenceIndex(Object value, int length) {
             int index = sequenceIndex(value);
             if (index < 0 || index >= length) {
-                throw new IllegalArgumentException(
+                throw new SequenceIndexDenial(
                         "array/list/tuple index " + index + " outside length " + length);
             }
             return index;
@@ -12481,6 +12550,14 @@ public final class OresEvalRootNode extends RootNode {
                         // Only the immutable scalar VALUE crosses this call;
                         // no interior array pointer or ReadLoan escapes.
                         return new OptionValue(true, ((Number) value).longValue());
+                    };
+                    case "sort", "sort_desc" -> (Invokable) args -> {
+                        requireZero(args, "Array<int>." + name);
+                        if (!(rawList instanceof NativeAttoSequence sequence)) {
+                            throw new IllegalArgumentException("bounded sort requires native owned Array<int> storage");
+                        }
+                        sequence.sortSignedI64(name.equals("sort_desc"));
+                        return null;
                     };
                     case "add" -> (Invokable) args -> {
                         requireOne(args, "List.add");
