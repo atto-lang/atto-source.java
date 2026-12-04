@@ -13,4 +13,8 @@ final class SourceIdentityV1Test {
     void portablePathsAndCoordinateIdentity() {
         SourceIdentityPathCheck.main(new String[0]);
     }
+    @Test
+    void resolvedContextForwardingAndStableTraceIds() {
+        SourceIdentityContextCheck.main(new String[0]);
+    }
 }
