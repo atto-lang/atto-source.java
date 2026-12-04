@@ -949,6 +949,8 @@ public final class OresScheduler implements AutoCloseable {
         // 3=callback failed. The publication path cannot overtake state 1.
         private final AtomicInteger quiescenceState = new AtomicInteger();
         private final AtomicReference<Throwable> quiescenceFailure = new AtomicReference<>();
+        // A deadline winner must latch quarantine before retirement can claim TERMINAL.
+        private final Object deadlineRetirementLock = new Object();
         private final java.util.Map<String, dev.oreslang.interop.MixedInteropBridge.Invoker>
                 interopScope = dev.oreslang.interop.MixedInteropBridge.capture();
         private final AtomicInteger phase = new AtomicInteger(NEW);
@@ -1645,19 +1647,30 @@ public final class OresScheduler implements AutoCloseable {
          */
         private void expireFromWallDeadline(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
-            if (task instanceof CleanupAwareTask<?>
-                    && cleanupCancellationInjected.get()) {
-                cleanupIncomplete.set(true);
-                failure = new CleanupIncompleteError(
-                        "deadline terminated in-progress source cleanup; quarantine loans",
-                        failure);
+            synchronized (deadlineRetirementLock) {
+                int observed;
+                do {
+                    observed = phase.get();
+                    if (observed == TERMINAL) return;
+                } while (!phase.compareAndSet(observed, TERMINAL));
+
+                Resume queued = pendingResume.get();
+                // A wall timer cannot execute a source defer/finally. A running,
+                // suspended or resumed task may still own lexical resources even
+                // if cancellation has never been injected. Only the winning
+                // terminal transition may classify this deadline.
+                boolean lexicalFramesPossible = observed == RUNNING || observed == WAITING
+                        || (observed == QUEUED && (queued == null || !queued.initial()));
+                if (task instanceof CleanupAwareTask<?> && lexicalFramesPossible) {
+                    cleanupIncomplete.set(true);
+                    failure = new CleanupIncompleteError(
+                            "deadline terminated live source continuation; quarantine loans",
+                            failure);
+                }
             }
+            // Producer revocation may invoke callbacks; never do it under the
+            // retirement gate. Epoch authentication remains in pendingResume.
             detachActiveAwaitRegistration();
-            int observed;
-            do {
-                observed = phase.get();
-                if (observed == TERMINAL) return;
-            } while (!phase.compareAndSet(observed, TERMINAL));
             pendingResume.set(null);
             terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
             if (!executing.get()) {
@@ -1739,14 +1752,17 @@ public final class OresScheduler implements AutoCloseable {
         private void retireWhenQuiescent() {
             // Never run physical retirement while a source defer/finally/FFI
             // obligation remains incomplete, or while a guest carrier runs.
-            if (cleanupIncomplete.get()) {
+            final boolean quarantine;
+            synchronized (deadlineRetirementLock) {
+                quarantine = cleanupIncomplete.get();
+                if (!quarantine && (phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || !quiescenceState.compareAndSet(0, 1))) return;
+            }
+            if (quarantine) {
                 quarantineIfStopped();
                 return;
             }
-            if (phase.get() != TERMINAL
-                    || executing.get() || acceptedDispatches.get() != 0
-                    || !quiescenceState.compareAndSet(0, 1))
-                return;
             // Also retire a producer published concurrently with terminal phase
             // arbitration, after the last physical turn has fully unwound.
             detachActiveAwaitRegistration();
