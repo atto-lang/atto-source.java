@@ -107,4 +107,24 @@ final class MacroSourceOffsetTest {
     void standaloneSnapshotAssociation() {
         dev.oreslang.parser.SourceSnapshotOffsetsCheck.main(new String[0]);
     }
+    @Test
+    void resolvedEvaluationChecksSiteMembershipBeforeInventoryMutation() {
+        String source = "pub fnc main() -> int { return expand! literal(const 42); }";
+        var parsed = Parser.parseWithSourceSnapshot(source);
+        var snapshot = new SourceIdentityParsedSnapshot(parsed);
+        var site = invocation(parsed.program()).site();
+        var foreign = invocation(Parser.parseWithSourceSnapshot(source).program()).site();
+        var registry = new SourceIdentityRegistry(16, 65536);
+        var adapter = new SourceIdentityMacroValues(registry);
+        var binding = SourceIdentityMacroValues.Binding.FILE_ID;
+        var args = List.<SourceIdentityMacroValues.Argument>of();
+        assertThrows(IllegalArgumentException.class, () -> snapshot.evaluateResolved(
+                adapter, binding, foreign, "pkg", "src/main.atto", null, null, args));
+        assertEquals(0, registry.size());
+        var result = snapshot.evaluateResolved(adapter, binding, site,
+                "pkg", "src/main.atto", null, null, args);
+        assertEquals(SourceIdentityMacroValues.UuidValue.from(
+                SourceIdentityV1.generate(SourceIdentityV1.Domain.FILE, "pkg", "src/main.atto")), result);
+        assertEquals(1, registry.size());
+    }
 }
