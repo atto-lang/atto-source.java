@@ -837,7 +837,25 @@ public final class OresScheduler implements AutoCloseable {
         Objects.requireNonNull(turn, "turn");
         Objects.requireNonNull(afterTurn, "afterTurn");
         ensureOpen();
-        Runnable carrierTurn = () -> {
+        LocalityCarrierPool.DiscardableTurn carrierTurn = new LocalityCarrierPool.DiscardableTurn() {
+            private final AtomicBoolean claimed = new AtomicBoolean();
+
+            @Override
+            public void discard() {
+                if (!claimed.compareAndSet(false, true)) return;
+                // No guest/context admission occurred. The removed wrapper
+                // still owns exactly one accepted-dispatch reservation.
+                try {
+                    admissionFailure.accept(new RejectedExecutionException(
+                            "scheduler carrier discarded before admission"));
+                } finally {
+                    afterTurn.run();
+                }
+            }
+
+            @Override
+            public void run() {
+            if (!claimed.compareAndSet(false, true)) return;
             ThreadState state = state();
             boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
             OresScheduler previousCarrierScheduler = state.carrierScheduler;
@@ -859,6 +877,7 @@ public final class OresScheduler implements AutoCloseable {
                     state.carrierScheduler = previousCarrierScheduler;
                     state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
                 }
+            }
             }
         };
         if (localityPool != null) localityPool.executeNear(carrierTurn, preferredCarrier);

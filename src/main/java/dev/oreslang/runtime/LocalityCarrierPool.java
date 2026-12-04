@@ -41,6 +41,28 @@ import java.util.concurrent.locks.LockSupport;
  * re-queueing work for itself cannot starve shared submissions.</p>
  */
 final class LocalityCarrierPool extends AbstractExecutorService {
+    /** Runtime-owned wrapper with a non-guest retirement path on queue discard. */
+    interface DiscardableTurn extends Runnable {
+        void discard();
+    }
+
+    private static void retireDiscarded(Runnable task) {
+        if (task instanceof DiscardableTurn turn) {
+            try {
+                turn.discard();
+            } catch (Throwable failure) {
+                // A bad retirement callback must not strand other queue debt.
+                Thread thread = Thread.currentThread();
+                try {
+                    var handler = thread.getUncaughtExceptionHandler();
+                    if (handler != null) handler.uncaughtException(thread, failure);
+                } catch (Throwable ignored) {
+                    // Keep draining the remaining accepted wrappers.
+                }
+            }
+        }
+    }
+
     /** No carrier preference: the task goes to the shared queue. */
     static final int NO_PREFERENCE = -1;
     static final int DEFAULT_LOCAL_SLACK = 2;
@@ -269,6 +291,9 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             }
         }
         wakeAll(true);
+        // shutdownNow exclusively owns physically removed entries. Deliver
+        // their host-only retirement receipt, never their guest body.
+        for (Runnable task : drained) retireDiscarded(task);
         return drained;
     }
 
