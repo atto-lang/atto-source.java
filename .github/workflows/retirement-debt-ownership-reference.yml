@@ -1,0 +1,57 @@
+name: Retirement debt ownership reference
+on:
+  pull_request:
+    paths:
+      - 'formal/RetirementDebtOwnership.smt2'
+      - '.github/workflows/retirement-debt-ownership-reference.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify ownership transfer and eight mutated models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/RetirementDebtOwnership.smt2)" = 'a0ad9dc7c27129b04fcecdc9444fca501f4825ea'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 formal/RetirementDebtOwnership.smt2 > "$RUNNER_TEMP/debt.log" 2> "$RUNNER_TEMP/debt.stderr"
+          test ! -s "$RUNNER_TEMP/debt.stderr"
+          cat "$RUNNER_TEMP/debt.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/debt.log"
+          check_mutant() {
+            local name="$1" from="$2" to="$3" query="$4"
+            node --input-type=commonjs - "formal/RetirementDebtOwnership.smt2" "$RUNNER_TEMP/$name.smt2" "$from" "$to" <<'JS'
+          const fs = require('node:fs');
+          const [original, output, old, replacement] = process.argv.slice(2);
+          const text = fs.readFileSync(original, 'utf8');
+          if (text.split(old).length !== 2) throw new Error('mutation target must occur exactly once');
+          fs.writeFileSync(output, text.replace(old, () => replacement));
+          JS
+            timeout 60s z3 "$RUNNER_TEMP/$name.smt2" > "$RUNNER_TEMP/$name.log" 2> "$RUNNER_TEMP/$name.stderr"
+            test ! -s "$RUNNER_TEMP/$name.stderr"
+            awk '$0 !~ /^(sat|unsat)$/ {bad=1} END {exit (bad || NR != 13)}' "$RUNNER_TEMP/$name.log"
+            test "$(sed -n "${query}p" "$RUNNER_TEMP/$name.log")" = sat
+            echo "DEBT_OWNERSHIP_MUTANT_DETECTED $name"
+          }
+          check_mutant early_handoff '(and (= op 1) (= p 0) (= pending 0))' '(and (= op 1) (= p 0))' 3
+          check_mutant early_deregister '(and (= op 2) (> p 0) (not removed))' '(and (= op 2) (not removed))' 4
+          check_mutant wrong_generation '(= requestedGeneration generation)' 'true' 5
+          check_mutant wrong_owner '(= requestedOwner owner)' 'true' 5
+          check_mutant fault_consumes '(= requestedGeneration generation) (not fault)' '(= requestedGeneration generation)' 6
+          check_mutant lost_refund '(ite recover (+ refunded debt) refunded)' 'refunded' 7
+          check_mutant duplicate_recovery '(and (= op 3) (= p 1)' '(and (= op 3) (>= p 1)' 7
+          check_mutant revive '(or removed deregister)' 'deregister' 9
+          echo RETIREMENT_DEBT_OWNERSHIP_PASS
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
