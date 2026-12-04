@@ -1117,8 +1117,14 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         private void scheduleInitial() {
-            acceptedDispatches.incrementAndGet();
-            if (!phase.compareAndSet(NEW, QUEUED)) {
+            final boolean admitted;
+            synchronized (pendingResume) {
+                if (phase.get() != NEW)
+                    throw new IllegalStateException("scheduler task was already started");
+                acceptedDispatches.incrementAndGet();
+                admitted = phase.compareAndSet(NEW, QUEUED);
+            }
+            if (!admitted) {
                 releaseAcceptedDispatch();
                 throw new IllegalStateException("scheduler task was already started");
             }
@@ -1673,17 +1679,20 @@ public final class OresScheduler implements AutoCloseable {
          */
         private void expireFromWallDeadline(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
-            if (phase.get() == TERMINAL) return;
-            // Reserve before arbitration: the winning expiration owns a
-            // physical finalization obligation until all captured work exits.
-            acceptedDispatches.incrementAndGet();
-            int observed;
             boolean won = false;
-            do {
-                observed = phase.get();
-                if (observed == TERMINAL) break;
-                won = phase.compareAndSet(observed, TERMINAL);
-            } while (!won);
+            synchronized (pendingResume) {
+                if (phase.get() == TERMINAL) return;
+                // Reserve before arbitration, under the same short gate as
+                // physical retirement. A losing timer cannot resurrect debt
+                // after retirement has already claimed the task.
+                acceptedDispatches.incrementAndGet();
+                int observed;
+                do {
+                    observed = phase.get();
+                    if (observed == TERMINAL) break;
+                    won = phase.compareAndSet(observed, TERMINAL);
+                } while (!won);
+            }
             if (won) {
                 if (task instanceof CleanupAwareTask<?>
                         && cleanupCancellationInjected.get()) {
@@ -1764,10 +1773,12 @@ public final class OresScheduler implements AutoCloseable {
             // Quarantine denies reclamation but is not a physical dispatch
             // receipt. A queued wrapper or captured revoker can still own
             // host resources, and a retirement callback can still be active.
-            if (!cleanupIncomplete.get() || phase.get() != TERMINAL
-                    || executing.get() || acceptedDispatches.get() != 0
-                    || quiescenceState.get() == 1) return;
-            if (!quarantined.add(this)) return;
+            synchronized (pendingResume) {
+                if (!cleanupIncomplete.get() || phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || quiescenceState.get() == 1) return;
+                if (!quarantined.add(this)) return;
+            }
             Throwable reason = quiescenceFailure.get();
             physicalRetirementFailure.compareAndSet(null, reason != null
                     ? reason : new CleanupIncompleteError(
@@ -1784,10 +1795,12 @@ public final class OresScheduler implements AutoCloseable {
                 quarantineIfStopped();
                 return;
             }
-            if (phase.get() != TERMINAL
-                    || executing.get() || acceptedDispatches.get() != 0
-                    || !quiescenceState.compareAndSet(0, 1))
-                return;
+            synchronized (pendingResume) {
+                if (phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || !quiescenceState.compareAndSet(0, 1))
+                    return;
+            }
             // Also retire a producer published concurrently with terminal phase
             // arbitration, after the last physical turn has fully unwound.
             detachActiveAwaitRegistration();
