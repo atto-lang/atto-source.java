@@ -90,4 +90,66 @@ final class ScalarLinkedStackInlineTest {
         var rejected=assertThrows(IllegalArgumentException.class,()->emit(many.toString(),1));
         assertTrue(rejected.getMessage().contains("expanded arithmetic budget"),rejected::getMessage);
     }
+
+    @Test void sourceDerivedLinkedPressureIsBoundedNativeLeaf() throws Exception {
+        // This is a sample-specific toolchain gate, not an actor-stack certificate.
+        assertEquals("amd64", System.getProperty("os.arch"));
+        var source = new StringBuilder("pub fnc evaluate(int a): int { ");
+        for (int i=0;i<32;i++) {
+            source.append("const int v").append(i).append(" = bump(a+").append(i).append("); ");
+        }
+        source.append("return v0");
+        for (int i=1;i<32;i++) source.append("+v").append(i);
+        source.append("; }");
+        String c = emit(source.toString(),1);
+        assertEquals(c,emit(source.toString(),1));
+        assertTrue(c.contains("atto_block_guest"));
+        var driver = new StringBuilder("#include <stdint.h>\n#include <stdio.h>\n#include <inttypes.h>\n"
+                +"extern int atto_block_guest(int64_t *out,int64_t a);\n"
+                +"int main(void){ int64_t out; int status;\n");
+        var expected = new StringBuilder();
+        long[] samples={Long.MIN_VALUE,Long.MIN_VALUE+1,-1024,-32,-17,-16,-1,0,1,32,1024,
+                Long.MAX_VALUE/32-32,Long.MAX_VALUE/32,Long.MAX_VALUE-32,Long.MAX_VALUE-1,Long.MAX_VALUE};
+        for(long a:samples) {
+            driver.append("out=99; status=atto_block_guest(&out,").append(literal(a))
+                    .append("); printf(\"%d:%\" PRId64 \"\\n\",status,out);\n");
+            try {
+                var values=new long[32];
+                for(int i=0;i<32;i++) values[i]=BigInteger.valueOf(a).add(BigInteger.valueOf(i))
+                        .longValueExact();
+                for(int i=0;i<32;i++) values[i]=BigInteger.valueOf(values[i]).add(BigInteger.ONE)
+                        .longValueExact();
+                long sum=values[0];
+                for(int i=1;i<32;i++) sum=BigInteger.valueOf(sum).add(BigInteger.valueOf(values[i])).longValueExact();
+                expected.append("0:").append(sum).append('\n');
+            } catch(ArithmeticException overflow) { expected.append("70:99\n"); }
+        }
+        driver.append("return 0;}\n");
+        int reports=0,outcomes=0;
+        for(String cc:List.of("gcc","clang")) for(String opt:List.of("0","2")) {
+            Path dir=Files.createTempDirectory(temp,cc+"-O"+opt);
+            Files.writeString(dir.resolve("guest.c"),c);
+            Files.writeString(dir.resolve("driver.c"),driver);
+            run(dir,List.of(cc,"-std=c11","-O"+opt,"-Wall","-Wextra","-Werror","-pedantic",
+                    "-mno-red-zone","-fno-stack-protector","-fstack-usage","-c","guest.c","-o","guest.o"));
+            var lines=Files.readAllLines(dir.resolve("guest.su"));
+            assertEquals(1,lines.size(),lines::toString);
+            String[] report=lines.get(0).split("\\t");
+            assertEquals(3,report.length);
+            assertTrue(report[0].endsWith(":atto_block_guest"),lines::toString);
+            assertEquals("static",report[2]);
+            int bytes=Integer.parseInt(report[1]);
+            assertTrue(bytes>=0 && bytes<=4096,lines::toString);
+            assertEquals("",run(dir,List.of("nm","-u","guest.o")).strip());
+            String asm=run(dir,List.of("objdump","-d","guest.o"));
+            assertTrue(asm.contains("<atto_block_guest>:"));
+            assertFalse(java.util.regex.Pattern.compile("\\bcall[q|l]?\\s").matcher(asm).find(),asm);
+            run(dir,List.of(cc,"-std=c11","-O"+opt,"-Wall","-Wextra","-Werror","driver.c","guest.o","-o","guest"));
+            assertEquals(expected.toString(),run(dir,List.of("./guest")));
+            System.out.printf("SOURCE_LINKED_FRAME compiler=%s opt=%s static_bytes=%d outcomes=%d%n",cc,opt,bytes,samples.length);
+            reports++; outcomes+=samples.length;
+        }
+        assertEquals(4,reports); assertEquals(64,outcomes);
+        System.out.println("SOURCE_LINKED_FRAME_PASS reports=4 outcomes=64 bound_bytes=4096");
+    }
 }
