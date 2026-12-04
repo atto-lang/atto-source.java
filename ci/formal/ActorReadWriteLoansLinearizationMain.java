@@ -58,11 +58,12 @@ public final class ActorReadWriteLoansLinearizationMain {
             Object root=new Object(), a=new Object(), b=s.sameOwner()?a:new Object();
             var seed=s.initial()==0?null:s.initial()==1?gate.tryRead(root):gate.tryWrite(root);
             require((seed==null)==(s.initial()==0),"seed admission");
+            Runnable stopGate=gate::close;
             AtomicInteger clock=new AtomicInteger();
             CyclicBarrier start=new CyclicBarrier(3);
             Future<Observation> fa=pool.submit(()->{start.await(5,TimeUnit.SECONDS);return perform(clock,()->gate.tryRead(a),false);});
             Future<Observation> fb=pool.submit(()->{start.await(5,TimeUnit.SECONDS);return perform(clock,()->gate.tryWrite(b),false);});
-            Future<Observation> fc=pool.submit(()->{start.await(5,TimeUnit.SECONDS);return perform(clock,()->{if(s.stop())gate.close();else seed.close();return null;},true);});
+            Future<Observation> fc=pool.submit(()->{start.await(5,TimeUnit.SECONDS);return perform(clock,()->{if(s.stop())stopGate.run();else seed.close();return null;},true);});
             Observation[] obs={fa.get(10,TimeUnit.SECONDS),fb.get(10,TimeUnit.SECONDS),fc.get(10,TimeUnit.SECONDS)};
             Snapshot snapshot=new Snapshot(gate.readerCount(),gate.activeCount(),gate.hasWriter(),seed!=null&&seed.heldBy(root),
                 obs[0].ticket()!=null&&obs[0].ticket().heldBy(a),obs[1].ticket()!=null&&obs[1].ticket().heldBy(b));
