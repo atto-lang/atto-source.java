@@ -50,7 +50,7 @@ final class GuestScalarSortPrimitivesTest {
         int executed = 0;
         for (long[] values : cases) for (boolean descending : new boolean[]{false, true}) {
             String program = guest(values, descending);
-            TypeChecker.check(Parser.parse(program));
+            TypeChecker.check(Parser.parseStrictAtto(program));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
                 context.eval(Source.newBuilder(OresLanguage.ID, program, "guest-scalar-sort.atto")
