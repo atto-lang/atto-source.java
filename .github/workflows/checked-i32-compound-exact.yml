@@ -36,7 +36,8 @@ jobs:
           test "$(git hash-object formal/CheckedI32ReturnFlow.smt2)" = 4345290730db03f360b7e45202507a0b5fe93e1c
           test "$(git hash-object formal/CheckedI32UnitStrideLoop.smt2)" = 2fa32b730bda8f1299d39dbfea35473fc7631c23
           test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = b61dd5140ff9645c6c757c4389f9380fc639b18e
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = b65be001a7597c67a4659fdf8c779d0048826ae8
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = bff8076a6dc4a02416fa6dd81f5b173b96c6a3e1
+          test "$(git hash-object src/test/java/dev/oreslang/RealtimePrimitiveValueMatchTest.java)" = 7bba75e1c3c5fbb1635e1daadce94c07adcfcbcf
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32BranchRefinementTest.java)" = 2653ed1863f69a662c1960a0b3def1cf0562758a
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CallSummaryTest.java)" = 7528dc795577220447d5179a8c5c1c4e0c19540b
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CompoundRefinementTest.java)" = 7082f5e76092f6324a5ac9c704114cc4ddb6239a
@@ -86,11 +87,11 @@ jobs:
           test "$(git hash-object src/test/java/dev/oreslang/CopyPolicyCompilerTest.java)" = 019e30e0f527e8c96b2e9e3263305ded0216c0f2
           test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorLocalHeapCorrespondenceTest.java)" = 96dce1c4af1d3de73f366a45ad998f745c5b4780
           test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorNativeRegionCopyTest.java)" = 67c6292a42ccb1bf91c7a936170ac1808579c6d1
-          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true '-Dtest=CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest,CopyPolicyCompilerTest,ActorLocalHeapCorrespondenceTest,ActorNativeRegionCopyTest' test
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true '-Dtest=CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest,RealtimePrimitiveValueMatchTest,CopyPolicyCompilerTest,ActorLocalHeapCorrespondenceTest,ActorNativeRegionCopyTest' test
           # Require a nonempty report for every selected suite, no failures/errors/skips.
           node --input-type=module <<'JS'
           import fs from 'node:fs';
-          const names = 'CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest,CopyPolicyCompilerTest,ActorLocalHeapCorrespondenceTest,ActorNativeRegionCopyTest'.split(',');
+          const names = 'CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest,RealtimePrimitiveValueMatchTest,CopyPolicyCompilerTest,ActorLocalHeapCorrespondenceTest,ActorNativeRegionCopyTest'.split(',');
           const dir='target/surefire-reports';
           let total=0;
           for (const name of names) {

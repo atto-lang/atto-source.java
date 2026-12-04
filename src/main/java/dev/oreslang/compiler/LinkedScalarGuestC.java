@@ -31,7 +31,7 @@ public final class LinkedScalarGuestC {
 
     /** Returns complete C only after every source unit and function is admitted. */
     public static String emit(Map<String,String> sources, String entry) {
-        return emit(sources, entry, "main", 0, false, false);
+        return emit(sources, entry, "main", 0, false, 0);
     }
 
     /**
@@ -42,7 +42,7 @@ public final class LinkedScalarGuestC {
     public static String emitFunction(Map<String,String> sources, String entry,
                                       String function, int arity) {
         if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
-        return emit(sources, entry, function, arity, true, false);
+        return emit(sources, entry, function, arity, true, 0);
     }
 
     /**
@@ -53,11 +53,18 @@ public final class LinkedScalarGuestC {
     public static String emitStackFunction(Map<String,String> sources, String entry,
                                            String function, int arity) {
         if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
-        return emit(sources, entry, function, arity, true, true);
+        return emit(sources, entry, function, arity, true, 1);
+    }
+
+    /** Opt-in linked stack profile: bounded inline expansion of straight-line callees. */
+    public static String emitLinkedStackFunction(Map<String,String> sources,String entry,
+                                                 String function,int arity) {
+        if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
+        return emit(sources,entry,function,arity,true,2);
     }
 
     private static String emit(Map<String,String> sources, String entry,
-                               String function, int arity, boolean library, boolean stack) {
+                               String function, int arity, boolean library, int stack) {
         if (sources == null || sources.isEmpty() || sources.size() > 32 || entry == null)
             throw deny("bounded source inventory required");
         var input = new TreeMap<String,String>();
@@ -176,8 +183,9 @@ public final class LinkedScalarGuestC {
                 } else throw deny("terminal return or two-way returning branch required");
             }
         }
-        if (stack) {
+        if (stack != 0) {
             LinkedScalarMir.verify(bodies,start.id,arity);
+            if (stack==2) return ScalarBlockSourceBridge.emit(ScalarLinkedStackInline.expand(bodies,start.id,arity));
             if (bodies.size()!=1) throw deny("stack profile requires a single function");
             return ScalarBlockSourceBridge.emit(bodies.get(start.id));
         }
