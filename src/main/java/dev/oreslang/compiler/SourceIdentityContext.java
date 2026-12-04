@@ -15,8 +15,8 @@ record SourceIdentityContext(String packageId, String path, String routineKey,
             if (index == null || index < 0 || index > 0xffffffffL)
                 throw new IllegalArgumentException("invalid expansion index");
         expansionPath = List.copyOf(expansionPath);
-        // Validate the entire context against the existing schema and preimage budget.
-        SourceIdentityV1.generate(TRACE_SITE, packageId, path, routineKey, line, column,
+        // Absence of an enclosing routine is valid for file/named/explicit identities.
+        SourceIdentityV1.validateContext(packageId, path, routineKey, line, column,
                 indices(expansionPath));
     }
 
