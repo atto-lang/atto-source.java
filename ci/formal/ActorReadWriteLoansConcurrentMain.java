@@ -44,8 +44,8 @@ public final class ActorReadWriteLoansConcurrentMain {
                     Object owner = new Object();
                     var a = new AtomicReference<ActorReadWriteLoans.Ticket>();
                     var b = new AtomicReference<ActorReadWriteLoans.Ticket>();
-                    Runnable first = () -> { try { a.set(gate.tryRead(owner)); } catch (IllegalStateException expected) {} };
-                    Runnable second = () -> { try { b.set(gate.tryRead(owner)); } catch (IllegalStateException expected) {} };
+                    Runnable first = () -> { try { a.set(gate.tryRead(owner)); require(a.get() != null, "unexpected contention result"); } catch (IllegalStateException expected) {} };
+                    Runnable second = () -> { try { b.set(gate.tryRead(owner)); require(b.get() != null, "unexpected contention result"); } catch (IllegalStateException expected) {} };
                     race(pool, first, second);
                     require((a.get() == null) != (b.get() == null), "one loan per owner");
                     require(gate.activeCount() == 1 && gate.readerCount() == 1, "owner conservation");
@@ -63,7 +63,7 @@ public final class ActorReadWriteLoansConcurrentMain {
                     Object owner = new Object();
                     var ticket = new AtomicReference<ActorReadWriteLoans.Ticket>();
                     race(pool, gate::close, () -> {
-                        try { ticket.set(gate.tryRead(owner)); } catch (IllegalStateException expected) {}
+                        try { ticket.set(gate.tryRead(owner)); require(ticket.get() != null, "unexpected contention result"); } catch (IllegalStateException expected) {}
                     });
                     require(gate.activeCount() == (ticket.get() == null ? 0 : 1), "STOP preserves physical tickets");
                     require(!gate.hasWriter(), "no writer");
