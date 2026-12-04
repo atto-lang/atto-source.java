@@ -17,4 +17,8 @@ final class SourceIdentityV1Test {
     void resolvedContextForwardingAndStableTraceIds() {
         SourceIdentityContextCheck.main(new String[0]);
     }
+    @Test
+    void boundedIdentityRegistryRejectsDuplicatesAndCollisions() {
+        SourceIdentityRegistryCheck.main(new String[0]);
+    }
 }
