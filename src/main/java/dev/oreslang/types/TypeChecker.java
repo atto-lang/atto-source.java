@@ -5202,15 +5202,18 @@ public final class TypeChecker {
             if (call.callee() instanceof Ast.MemberExpr console
                     && console.receiver() instanceof Ast.NameExpr namespace
                     && namespace.name().equals("stdio") && env.lookup("stdio") == null
-                    && (console.member().equals("print") || console.member().equals("println"))) {
-                if (call.typeArgumentsPresent() || call.arguments().isEmpty()
-                        || call.arguments().size() > 32) {
+                    && (console.member().equals("print") || console.member().equals("println")
+                            || console.member().equals("log"))) {
+                if (call.typeArgumentsPresent() || call.arguments().size() > 32) {
                     throw new IllegalArgumentException("stdio." + console.member()
-                            + " requires 1 to 32 positional values and no type arguments");
+                            + " requires 0 to 32 positional values and no type arguments");
                 }
                 for (Ast.Expr argument : call.arguments()) {
                     if (argument instanceof Ast.SpreadExpr) {
                         throw new IllegalArgumentException("stdio console spread is unsupported; use stdio.stdout.log");
+                    }
+                    if (argument instanceof Ast.NamedArgExpr) {
+                        throw new IllegalArgumentException("stdio console requires positional values");
                     }
                     requireRuntimeValue(typeOf(argument, env, generics, self), "stdio console argument");
                 }
@@ -6966,6 +6969,8 @@ public final class TypeChecker {
                 if (member.member().equals("print") || member.member().equals("print_blocking")
                         || member.member().equals("println") || member.member().equals("println_blocking"))
                     return new Function(List.of(Unknown.INSTANCE), Primitive.VOID);
+                if (member.member().equals("log"))
+                    throw new IllegalArgumentException("stdio.log is direct-call-only; use an explicit lambda");
                 if (member.member().equals("println_async"))
                     return new Function(List.of(Unknown.INSTANCE), new Named("Future", List.of(Primitive.VOID)));
                 if (member.member().equals("flush_async_logs"))
