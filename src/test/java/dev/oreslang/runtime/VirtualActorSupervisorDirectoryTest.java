@@ -626,6 +626,87 @@ final class VirtualActorSupervisorDirectoryTest {
     }
 
     @Test
+    void replacedDirectoryDeniesOldGrantAndIgnoresOldControlReplay() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var rawTurns = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        ActorRuntime.ControlDispatcher dispatcher = turn ->
+                OresFuture.fromCallback(done -> {
+                    rawTurns.add(turn);
+                    queued.add(() -> {
+                        try {
+                            turn.run();
+                            done.resolve(null);
+                        } catch (Throwable failure) {
+                            done.reject(failure);
+                        }
+                    });
+                });
+        try (ExecutorService worker = Executors.newSingleThreadExecutor();
+             var runtime = runtime(dispatcher);
+             var old = new VirtualActorSupervisorDirectory(
+                     runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+            var logical = old.resolve("Cart", "facade-replacement");
+            Object session = new Object();
+            var oldGrant = old.issueInspectionGrant(session,
+                    VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+            try {
+                var timedOut = old.requestInspect(oldGrant, session, logical,
+                        TimeUnit.MILLISECONDS.toNanos(30)).toCompletableFuture();
+                var oldRaw = rawTurns.poll(2, TimeUnit.SECONDS);
+                assertNotNull(oldRaw);
+                var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> timedOut.get(3, TimeUnit.SECONDS));
+                assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());
+                assertEquals(1, old.pendingInspectionCount());
+                assertThrows(IllegalStateException.class, old::close);
+                var oldTurn = queued.poll(2, TimeUnit.SECONDS);
+                assertNotNull(oldTurn);
+                worker.submit(oldTurn).get(3, TimeUnit.SECONDS);
+                assertEquals(0, old.pendingInspectionCount());
+                old.close();
+
+                try (var replacement = new VirtualActorSupervisorDirectory(
+                        runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+                    assertThrows(SecurityException.class, () ->
+                            old.requestInspect(oldGrant, session, logical,
+                                    TimeUnit.SECONDS.toNanos(2)));
+                    assertThrows(SecurityException.class, () ->
+                            replacement.requestInspect(oldGrant, session, logical,
+                                    TimeUnit.SECONDS.toNanos(2)));
+                    assertTrue(queued.isEmpty());
+                    assertEquals(0, replacement.pendingInspectionCount());
+                    var currentGrant = replacement.issueInspectionGrant(session,
+                            VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+                    var next = replacement.requestInspect(currentGrant, session, logical,
+                            TimeUnit.SECONDS.toNanos(4)).toCompletableFuture();
+                    assertEquals(1, replacement.pendingInspectionCount());
+                    try {
+                        // Replay the original CONTROL Runnable, not the future's
+                        // transport wrapper: its phase is already physically retired.
+                        worker.submit(oldRaw).get(3, TimeUnit.SECONDS);
+                        assertEquals(0, old.pendingInspectionCount());
+                        assertEquals(1, replacement.pendingInspectionCount());
+                        assertFalse(next.isDone());
+                        assertThrows(IllegalStateException.class, () ->
+                                replacement.requestInspect(currentGrant, session, logical,
+                                        TimeUnit.SECONDS.toNanos(2)));
+                    } finally {
+                        Runnable turn;
+                        while ((turn = queued.poll()) != null)
+                            worker.submit(turn).get(3, TimeUnit.SECONDS);
+                    }
+                    assertEquals(logical.identity(), next.get(3, TimeUnit.SECONDS).identity());
+                    assertEquals(0, replacement.pendingInspectionCount());
+                }
+            } finally {
+                Runnable turn;
+                while ((turn = queued.poll()) != null)
+                    worker.submit(turn).get(3, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
     void activationOrAdmissionChangeInvalidatesPreviouslyIssuedPageRevision() throws Exception {
         try (ExecutorService pool = Executors.newSingleThreadExecutor();
              var runtime = runtime(pooled(pool))) {
