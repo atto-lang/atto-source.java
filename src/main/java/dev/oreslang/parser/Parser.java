@@ -3393,7 +3393,23 @@ public final class Parser {
         consume(AS, "expected 'as' before actor contract signatures");
         List<Ast.InterfaceMember> members = new ArrayList<>();
         java.util.Set<String> slots = new java.util.HashSet<>();
+        java.util.Set<String> fieldNames = new java.util.HashSet<>();
+        java.util.Set<String> methodNames = new java.util.HashSet<>();
         while (!check(END) && !check(EOF)) {
+            if (attachedStateAuditOnly && (check(LET) || check(VAL))) {
+                Ast.BindingKind binding = match(LET) ? Ast.BindingKind.LET : Ast.BindingKind.VAL;
+                if (binding == Ast.BindingKind.VAL) consume(VAL, "expected val");
+                Ast.TypeRef type = parseTypeRef();
+                if (type.inferArguments() || !type.arguments().isEmpty()
+                        || (!type.name().equals("int") && !type.name().equals("bool")))
+                    throw error(previous(), "actor contract fields require scalar int/bool");
+                String field = consume(IDENT, "expected actor contract field name").lexeme();
+                if (!fieldNames.add(field) || methodNames.contains(field))
+                    throw error(previous(), "duplicate or conflicting actor contract field: " + field);
+                consume(SEMICOLON, "actor contract field must be an uninitialized requirement");
+                members.add(new Ast.InterfaceFieldDecl(field,type,binding,false));
+                continue;
+            }
             if (!isContextualIdentifier("mtd"))
                 throw error(peek(), "actor contracts accept only mtd signatures");
             advance();
@@ -3413,10 +3429,13 @@ public final class Parser {
             consume(SEMICOLON, "actor contract method must be a signature ending with ';'");
             if (!slots.add(method + "/" + params.size()))
                 throw error(previous(), "duplicate actor contract method slot: " + method);
+            if (fieldNames.contains(method))
+                throw error(previous(), "actor contract field/method collision: " + method);
+            methodNames.add(method);
             members.add(new Ast.InterfaceFunctionDecl(method, false, List.of(), params, returns));
         }
         consume(END, "expected 'end' after actor contract");
-        if (members.isEmpty()) throw error(previous(), "actor contract requires at least one method");
+        if (members.isEmpty()) throw error(previous(), "actor contract requires at least one member");
         return new Ast.InterfaceDecl(name, visibility, List.of(), List.of(), members,
                 false, Ast.InterfaceKind.ACTOR_CONTRACT);
     }

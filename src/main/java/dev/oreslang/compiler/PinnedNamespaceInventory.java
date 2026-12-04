@@ -169,6 +169,17 @@ public final class PinnedNamespaceInventory {
         return new AttachedStateAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), state);
     }
 
+    /** Pin-derived combined signature and sealed-field witness; not runtime authority. */
+    public record CombinedContractAudit(String manifestSha256,String sourceInventorySha256,
+            String snapshotIdentity,dev.oreslang.types.ActorContractSignatureWitness.CombinedResult contracts) { }
+
+    public static CombinedContractAudit auditActorContractsWithAttachedState(Ast.ImportDecl selector,
+            String consumerManifest,String providerManifest,Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector,consumerManifest,providerManifest,sourceSnapshot,true);
+        var witness = dev.oreslang.types.ActorContractSignatureWitness.verifyWithAttachedState(snapshot.identity(),snapshot.named());
+        return new CombinedContractAudit(snapshot.manifestSha(),snapshot.sourceSha(),snapshot.identity(),witness);
+    }
+
     private record ActorAuditSnapshot(String manifestSha, String sourceSha, String identity,
                                       Map<String,Ast.Program> named) {
         private ActorAuditSnapshot { named = Map.copyOf(named); }
