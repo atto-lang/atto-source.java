@@ -1,10 +1,10 @@
 name: Aggregate escape placement evidence
 on:
   pull_request:
-    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','.github/workflows/aggregate-escape-placement.yml']
+    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
   push:
     branches: [main]
-    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','.github/workflows/aggregate-escape-placement.yml']
+    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
 permissions:
   contents: read
 jobs:
@@ -20,9 +20,20 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           mkdir "$RUNNER_TEMP/classes"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java src/main/java/dev/oreslang/compiler/AggregateStackLayout.java tools/formal-standalone/AggregateEscapePlacementHarness.java tools/formal-standalone/AggregateLifetimePlacementHarness.java tools/formal-standalone/AggregateAdmissionLimitsHarness.java
-          for h in AggregateEscapePlacementHarness AggregateLifetimePlacementHarness AggregateAdmissionLimitsHarness; do
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java src/main/java/dev/oreslang/compiler/AggregateStackLayout.java tools/formal-standalone/AggregateEscapePlacementHarness.java tools/formal-standalone/AggregateLifetimePlacementHarness.java tools/formal-standalone/AggregateAdmissionLimitsHarness.java tools/formal-standalone/AggregateEscapeInterleavingHarness.java
+          for h in AggregateEscapePlacementHarness AggregateLifetimePlacementHarness AggregateAdmissionLimitsHarness AggregateEscapeInterleavingHarness; do
             java -cp "$RUNNER_TEMP/classes" "dev.oreslang.compiler.$h"
           done | tee "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4' "$RUNNER_TEMP/log"
+          grep -Fx 'AGGREGATE_ESCAPE_INTERLEAVING_PASS cases=30720 accepted=5400 denied=25320 invalid_loans=5 valid_loan=1' "$RUNNER_TEMP/log"
+          git diff --exit-code HEAD --
+      - name: Check formal evidence invariants and witnesses
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          z3 formal/AggregateEscapeEvidence.smt2 | tee "$RUNNER_TEMP/escape-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/escape-expected.log"
+          diff -u "$RUNNER_TEMP/escape-expected.log" "$RUNNER_TEMP/escape-proof.log"
           git diff --exit-code HEAD --
