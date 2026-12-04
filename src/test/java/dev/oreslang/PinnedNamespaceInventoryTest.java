@@ -151,7 +151,6 @@ final class PinnedNamespaceInventoryTest {
         assertTrue(ex.getMessage().contains("missing local actor-only contract"),ex.getMessage());
         assertEquals(1,contractAudit(CONTRACT_ACTORS).signatures().actors().size());
     }
-
     @Test void completePinnedInventoryRejectsCaseAliasesBeforeAnyParseOrMemoReuse()throws Exception{
         var original=PinnedNamespaceInventory.prepare(selector("billing"),consumer(SOURCES),MANIFEST,SOURCES,null);
         var changed=Map.of("src/a.ores",SOURCES.get("src/a.ores"),
