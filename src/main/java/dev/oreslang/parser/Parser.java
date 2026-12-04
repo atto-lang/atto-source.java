@@ -19,6 +19,20 @@ public final class Parser {
     }
 
     private final List<Token> tokens;
+    private final boolean directSourceOffsets;
+    private java.util.IdentityHashMap<Ast.SourceSite, Integer> snapshotSites;
+
+    /** Parser-issued program and its exact direct-source site association. */
+    public static final class ParsedSource {
+        private final Ast.Program program;
+        private final SourceSnapshotOffsets<Ast.SourceSite> offsets;
+        private ParsedSource(Ast.Program program, SourceSnapshotOffsets<Ast.SourceSite> offsets) {
+            this.program = program;
+            this.offsets = offsets;
+        }
+        public Ast.Program program() { return program; }
+        public SourceSnapshotOffsets<Ast.SourceSite> offsets() { return offsets; }
+    }
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private int current;
     private boolean suppressRefinementOperators;
@@ -43,7 +57,12 @@ public final class Parser {
             new java.util.IdentityHashMap<>();
 
     public Parser(List<Token> tokens) {
+        this(tokens, false);
+    }
+
+    private Parser(List<Token> tokens, boolean directSourceOffsets) {
         this.tokens = List.copyOf(tokens);
+        this.directSourceOffsets = directSourceOffsets;
         // A public parser must not trust an externally supplied Token stream to
         // have come from Lexer. In particular, a synthesized IDENT("unsafe")
         // must not bypass the same G0 admission gate as ordinary source text.
@@ -58,7 +77,17 @@ public final class Parser {
     }
 
     public static Ast.Program parse(String source) {
-        return new Parser(new Lexer(source).scan()).parseProgram();
+        return new Parser(new Lexer(source).scan(), true).parseProgram();
+    }
+
+    /** Opt-in direct source binding; ordinary parser entry points remain compatible. */
+    public static ParsedSource parseWithSourceSnapshot(String source) {
+        if (source == null || source.length() > SourceSnapshotOffsets.MAX_SOURCE_UNITS)
+            throw SourceSnapshotOffsets.invalid();
+        Parser parser = new Parser(new Lexer(source).scan(), true);
+        parser.snapshotSites = new java.util.IdentityHashMap<>();
+        Ast.Program program = parser.parseProgram();
+        return new ParsedSource(program, new SourceSnapshotOffsets<>(source, parser.snapshotSites));
     }
 
     /**
@@ -80,7 +109,7 @@ public final class Parser {
                         + ": template interpolation requires profile-preserving typed lowering");
             }
         }
-        return new Parser(scanned).parseProgram();
+        return new Parser(scanned, true).parseProgram();
     }
 
 
@@ -104,7 +133,7 @@ public final class Parser {
     }
 
     public static ParseResult parseWithWarnings(String source) {
-        Parser parser = new Parser(new Lexer(source).scan());
+        Parser parser = new Parser(new Lexer(source).scan(), true);
         Ast.Program program = parser.parseProgram();
         return new ParseResult(program, parser.warnings);
     }
@@ -723,7 +752,7 @@ public final class Parser {
                 parameters,
                 resultKind,
                 body,
-                new Ast.SourceSite(macroName.line(), macroName.column()));
+                sourceSite(macroName));
     }
 
     /**
@@ -1000,8 +1029,17 @@ public final class Parser {
         return false;
     }
 
+    // 'expand!' is contextual: plain 'expand' remains a legal identifier.
+    // The sigil must be adjacent, just like the ownership operators.
+    private boolean isExpandBangHead() {
+        return isContextualIdentifier("expand")
+                && checkNext(BANG)
+                && adjacent(peek(), tokens.get(current + 1));
+    }
+
     private boolean looksLikeMacroInvocationDeclaration() {
-        int i = current;
+        boolean canonical = isExpandBangHead();
+        int i = current + (canonical ? 2 : 0);
         if (i >= tokens.size() || tokens.get(i).type() != IDENT) return false;
         i++;
         while (i + 1 < tokens.size()
@@ -1009,24 +1047,31 @@ public final class Parser {
                 && tokens.get(i + 1).type() == IDENT) {
             i += 2;
         }
-        return i + 1 < tokens.size()
-                && tokens.get(i).type() == BANG
-                && tokens.get(i + 1).type() == LPAREN;
+        // Keep legacy 'name!(...)' temporarily while fixtures migrate.
+        return canonical
+                ? i < tokens.size() && tokens.get(i).type() == LPAREN
+                : i + 1 < tokens.size()
+                    && tokens.get(i).type() == BANG
+                    && tokens.get(i + 1).type() == LPAREN;
     }
 
     private Ast.MacroInvocationDecl parseMacroInvocationDeclaration() {
+        boolean canonical = isExpandBangHead();
+        Token start = canonical ? advance() : null;
+        if (canonical) consume(BANG, "expected '!' immediately after expand");
         Token first = consume(IDENT, "expected macro name");
         StringBuilder name = new StringBuilder(first.lexeme());
         while (match(DOT, DOUBLE_COLON)) {
             name.append('.').append(consume(IDENT, "expected macro name after namespace qualifier").lexeme());
         }
-        consume(BANG, "macro invocation requires '!'");
-        consume(LPAREN, "macro invocation requires '(' after '!'");
+        if (!canonical) consume(BANG, "legacy macro invocation requires '!'");
+        consume(LPAREN, "macro invocation requires '(' after its name");
         List<Ast.MacroArgument> arguments = parseMacroInvocationArguments();
         consume(RPAREN, "expected ')' after macro arguments");
         consume(SEMICOLON, "declaration-position macro invocation must end with ';'");
+        Token site = canonical ? start : first;
         return new Ast.MacroInvocationDecl(
-                name.toString(), arguments, new Ast.SourceSite(first.line(), first.column()));
+                name.toString(), arguments, sourceSite(site));
     }
 
     private List<Ast.MacroArgument> parseMacroInvocationArguments() {
@@ -1046,7 +1091,7 @@ public final class Parser {
                 Token identifier = consume(IDENT,
                         "macro 'ident' argument requires a call-site identifier name");
                 arguments.add(new Ast.MacroIdentifierArgument(
-                        identifier.lexeme(), new Ast.SourceSite(identifier.line(), identifier.column())));
+                        identifier.lexeme(), sourceSite(identifier)));
                 continue;
             }
             if (isContextualIdentifier("syntax")) {
@@ -5843,7 +5888,7 @@ public final class Parser {
                 List<Ast.MacroArgument> args = parseMacroInvocationArguments();
                 consume(RPAREN, "expected ')' after macro arguments");
                 expr = new Ast.MacroInvocationExpr(
-                        macroName, args, new Ast.SourceSite(bang.line(), bang.column()));
+                        macroName, args, sourceSite(bang));
             } else if (check(LT) && adjacent(previous(), peek()) && looksLikeTypeArgumentCall()) {
                 List<Ast.TypeRef> typeArguments = parseCallTypeArguments();
                 consume(LPAREN, "expected '(' after call type arguments");
@@ -6048,6 +6093,23 @@ public final class Parser {
             throw error(previous(), "~" + kind
                     + "(...) requires reviewed compiler-owned aggregate lowering; "
                     + "no host fallback is allowed");
+        }
+        // Canonical typed macro expansion is 'expand! namespace.name(args)'.
+        // Parse it directly as a compiler-only AST node, never a runtime call.
+        if (isExpandBangHead()) {
+            Token site = advance(); // contextual expand
+            consume(BANG, "expected '!' immediately after expand");
+            Token first = consume(IDENT, "expected macro name after expand!");
+            StringBuilder name = new StringBuilder(first.lexeme());
+            while (match(DOT, DOUBLE_COLON)) {
+                name.append('.').append(consume(IDENT,
+                        "expected statically qualified macro name").lexeme());
+            }
+            consume(LPAREN, "expected '(' after expand! macro name");
+            List<Ast.MacroArgument> arguments = parseMacroInvocationArguments();
+            consume(RPAREN, "expected ')' after expand! macro arguments");
+            return new Ast.MacroInvocationExpr(name.toString(), arguments,
+                    sourceSite(site));
         }
         if (match(MATCH)) return parseValueMatch();
         if (match(INT)) return new Ast.LiteralExpr(parseSignedI64(previous()));
@@ -6849,6 +6911,19 @@ public final class Parser {
                 : peek().type() == type;
     }
     private boolean checkNext(Token.Type type) { return current + 1 < tokens.size() && tokens.get(current + 1).type() == type; }
+
+    // Only parser-owned top-level lexer streams carry direct snapshot offsets.
+    // Token-list callers and reparsed template fragments are deliberately unbound.
+    private Ast.SourceSite sourceSite(Token token) {
+        var site = new Ast.SourceSite(token.line(), token.column(),
+                directSourceOffsets ? token.utf16Offset() : Token.UNKNOWN_OFFSET);
+        if (snapshotSites != null) {
+            if (site.utf16Offset() < 0 || snapshotSites.size() >= SourceSnapshotOffsets.MAX_SITES)
+                throw SourceSnapshotOffsets.invalid();
+            snapshotSites.put(site, site.utf16Offset());
+        }
+        return site;
+    }
 
     private boolean adjacent(Token left, Token right) {
         return left.line() == right.line() && right.column() == left.column() + left.lexeme().length();

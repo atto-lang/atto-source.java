@@ -65,7 +65,7 @@ public final class Lexer {
             startColumn = column;
             scanToken();
         }
-        tokens.add(new Token(EOF, "", line, column));
+        tokens.add(new Token(EOF, "", line, column, current));
         return List.copyOf(tokens);
     }
 
@@ -134,7 +134,7 @@ public final class Lexer {
         if (current - nameStart > 128) {
             throw error("unquoted Symbol literal exceeds 128 ASCII bytes");
         }
-        tokens.add(new Token(SYMBOL_LITERAL, source.substring(nameStart, current), line, startColumn));
+        tokens.add(new Token(SYMBOL_LITERAL, source.substring(nameStart, current), line, startColumn, start));
     }
 
     /** Quoted Symbol escapes are strict, unlike legacy ordinary string escapes. */
@@ -162,7 +162,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated quoted Symbol literal");
         advance();
         String key = dev.oreslang.runtime.OresSymbol.normalizeAndValidate(value.toString());
-        tokens.add(new Token(SYMBOL_LITERAL, key, line, startColumn));
+        tokens.add(new Token(SYMBOL_LITERAL, key, line, startColumn, start));
     }
 
     private static boolean asciiSymbolStart(char c) {
@@ -196,7 +196,7 @@ public final class Lexer {
             if (c == '\r') { match('\n'); newline(); }
             else if (c == '\n') newline();
         }
-        tokens.add(new Token(TEMPLATE_LITERAL, contents, tokenLine, startColumn));
+        tokens.add(new Token(TEMPLATE_LITERAL, contents, tokenLine, startColumn, start));
     }
 
     private void string(char quote) {
@@ -222,7 +222,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated string");
         advance();
         validateDecodedUnicode(value, "string");
-        tokens.add(new Token(STRING, value.toString(), line, startColumn));
+        tokens.add(new Token(STRING, value.toString(), line, startColumn, start));
     }
 
     private void validateDecodedUnicode(CharSequence value, String kind) {
@@ -301,8 +301,9 @@ public final class Lexer {
             add(NB);
             advance(); // ASCII hyphen-minus, U+002D
             int keywordColumn = column;
+            int keywordOffset = current;
             for (int i = 0; i < 6; i++) advance();
-            tokens.add(new Token(SELECT, "select", line, keywordColumn));
+            tokens.add(new Token(SELECT, "select", line, keywordColumn, keywordOffset));
             return;
         }
         add(KEYWORDS.getOrDefault(text, IDENT));
@@ -317,7 +318,7 @@ public final class Lexer {
     private char peek() { return isAtEnd() ? '\0' : source.charAt(current); }
     private char peekNext() { return current + 1 >= source.length() ? '\0' : source.charAt(current + 1); }
     private void newline() { line++; column = 1; }
-    private void add(Token.Type type) { tokens.add(new Token(type, source.substring(start, current), line, startColumn)); }
+    private void add(Token.Type type) { tokens.add(new Token(type, source.substring(start, current), line, startColumn, start)); }
     private boolean isDigit(char c) { return c >= '0' && c <= '9'; }
     private boolean isIdentStart(char c) { return Character.isLetter(c) || c == '_'; }
     private boolean isIdentPart(char c) { return isIdentStart(c) || isDigit(c); }

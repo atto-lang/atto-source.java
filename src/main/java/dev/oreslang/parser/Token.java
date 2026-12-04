@@ -1,6 +1,17 @@
 package dev.oreslang.parser;
 
-public record Token(Type type, String lexeme, int line, int column) {
+public record Token(Type type, String lexeme, int line, int column, int utf16Offset) {
+    /** Unknown source offset for synthetic or legacy tokens. */
+    public static final int UNKNOWN_OFFSET = -1;
+
+    public Token(Type type, String lexeme, int line, int column) {
+        this(type, lexeme, line, column, UNKNOWN_OFFSET);
+    }
+
+    public Token {
+        if (utf16Offset < UNKNOWN_OFFSET) throw new IllegalArgumentException("invalid token source offset");
+    }
+
     public enum Type {
         IDENT,
         INT,
