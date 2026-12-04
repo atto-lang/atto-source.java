@@ -26,7 +26,23 @@ final class AggregateLifetimePlacement {
     private static IllegalArgumentException deny(String reason) {
         return new IllegalArgumentException("E_AGGREGATE_LIFETIME_PLACEMENT_V1: "+reason);
     }
+    // Seven boundary bits match the index reference contract. This adapter
+    // checks supplied evidence, not its completeness or source provenance.
+    static final int RETURN=1, LONGER_STORE=2, SUSPENSION=4, ACTOR_TASK=8,
+            FOREIGN_OPAQUE=16, UNKNOWN=32, DEFERRED=64;
+    static Plan planWithEscapeFacts(List<Shape> input,List<Event> trace,int stackBudget,
+                                    int continuationBudget,int[] masks,boolean complete) {
+        if(input==null||masks==null||!complete||input.size()>AggregateStackLayout.MAX_VALUES
+                ||masks.length!=input.size())throw deny("incomplete escape inventory");
+        int[] snapshot=masks.clone();
+        for(int m:snapshot)if((m&~127)!=0||(m&(ACTOR_TASK|FOREIGN_OPAQUE|UNKNOWN|DEFERRED))!=0)
+            throw deny("unsupported escape boundary");
+        return planInternal(input,trace,stackBudget,continuationBudget,snapshot);
+    }
     static Plan plan(List<Shape> input,List<Event> trace,int stackBudget,int continuationBudget) {
+        return planInternal(input,trace,stackBudget,continuationBudget,null);
+    }
+    private static Plan planInternal(List<Shape> input,List<Event> trace,int stackBudget,int continuationBudget,int[] masks) {
         if(input==null||trace==null)throw deny("null inventory");
         if(stackBudget<0||stackBudget>AggregateStackLayout.MAX_BYTES
                 ||continuationBudget<0||continuationBudget>AggregateStackLayout.MAX_BYTES
@@ -40,7 +56,7 @@ final class AggregateLifetimePlacement {
             throw deny("null inventory entry");
         }
         int n=shapes.size();
-        if(n>AggregateStackLayout.MAX_VALUES||events.size()>MAX_EVENTS)throw deny("inventory");
+        if(n>AggregateStackLayout.MAX_VALUES||events.size()>MAX_EVENTS||(masks!=null&&masks.length!=n))throw deny("inventory");
         for(Shape s:shapes)if(s.bytes()<=0||s.bytes()>AggregateStackLayout.MAX_BYTES
                 ||s.alignment()<=0||s.alignment()>AggregateStackLayout.MAX_ALIGNMENT
                 ||Integer.bitCount(s.alignment())!=1)throw deny("shape");
@@ -89,6 +105,11 @@ final class AggregateLifetimePlacement {
         var continuation=new ArrayList<AggregateStackLayout.Lifetime>();
         for(int i=0;i<n;i++){
             if(begin[i]<0||end[i]<0||loans[i]!=0)throw deny("incomplete lifetime");
+            if(masks!=null){
+                int m=masks[i];
+                if((m&(RETURN|LONGER_STORE))!=0&&!escaped[i])throw deny("escape facts contradict terminal event");
+                if((m&SUSPENSION)!=0&&!crossed[i])throw deny("escape facts contradict suspension trace");
+            }
             Shape s=shapes.get(i);
             Storage storage=s.dynamic()||escaped[i]?Storage.ACTOR_HEAP:crossed[i]?Storage.CONTINUATION:Storage.STACK;
             var life=new AggregateStackLayout.Lifetime(begin[i],end[i],s.bytes(),s.alignment());
