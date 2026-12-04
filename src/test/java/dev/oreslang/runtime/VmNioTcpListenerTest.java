@@ -6,6 +6,8 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -13,6 +15,15 @@ import org.junit.jupiter.api.Timeout;
 
 @Timeout(20)
 final class VmNioTcpListenerTest {
+    private static <T> T awaitDrained(OresFuture<T> future) throws Exception {
+        CountDownLatch drained = new CountDownLatch(1);
+        future.whenNotificationsDrainedRuntime(drained::countDown);
+        T value = future.get(5, TimeUnit.SECONDS);
+        assertTrue(drained.await(5, TimeUnit.SECONDS),
+                "terminal value is not a physical notification-drain receipt");
+        return value;
+    }
+
     @Test
     void twoVmOwnedListenersShareOneSelectorAndEcho() throws Exception {
         OresVM vm = OresVM.create(Runnable::run);
@@ -38,30 +49,26 @@ final class VmNioTcpListenerTest {
                 peer2.setSoTimeout(3_000);
 
                 VmNioTcpListener.Connection server1 =
-                        firstAccept.get(5, TimeUnit.SECONDS);
+                        awaitDrained(firstAccept);
                 VmNioTcpListener.Connection server2 =
-                        secondAccept.get(5, TimeUnit.SECONDS);
+                        awaitDrained(secondAccept);
                 try {
                     peer1.getOutputStream().write(71);
                     assertEquals(
                             List.of(71L),
-                            server1.readBytesAsync(64)
-                                    .get(5, TimeUnit.SECONDS));
+                            awaitDrained(server1.readBytesAsync(64)));
                     assertEquals(
                             1,
-                            server1.writeBytesAsync(List.of(72L))
-                                    .get(5, TimeUnit.SECONDS));
+                            awaitDrained(server1.writeBytesAsync(List.of(72L))));
                     assertEquals(72, peer1.getInputStream().read());
 
                     peer2.getOutputStream().write(73);
                     assertEquals(
                             List.of(73L),
-                            server2.readBytesAsync(64)
-                                    .get(5, TimeUnit.SECONDS));
+                            awaitDrained(server2.readBytesAsync(64)));
                     assertEquals(
                             1,
-                            server2.writeBytesAsync(List.of(74L))
-                                    .get(5, TimeUnit.SECONDS));
+                            awaitDrained(server2.writeBytesAsync(List.of(74L))));
                     assertEquals(74, peer2.getInputStream().read());
 
                     assertEquals(1, vm.nioReactorCount(),
@@ -103,7 +110,7 @@ final class VmNioTcpListenerTest {
                     InetAddress.getByName("127.0.0.1"),
                     listener.localPort())) {
                 VmNioTcpListener.Connection accepted =
-                        armed.get(5, TimeUnit.SECONDS);
+                        awaitDrained(armed);
                 accepted.closeAsync().get(5, TimeUnit.SECONDS);
             }
 
@@ -129,7 +136,7 @@ final class VmNioTcpListenerTest {
                     listener.localPort())) {
                 peer.setSoTimeout(3_000);
                 VmNioTcpListener.Connection connection =
-                        accepting.get(5, TimeUnit.SECONDS);
+                        awaitDrained(accepting);
 
                 OresFuture<List<Long>> pending =
                         connection.readBytesAsync(1);
@@ -155,8 +162,7 @@ final class VmNioTcpListenerTest {
 
                 assertEquals(
                         1,
-                        connection.writeBytesAsync(List.of(18L))
-                                .get(5, TimeUnit.SECONDS));
+                        awaitDrained(connection.writeBytesAsync(List.of(18L))));
                 assertEquals(18, peer.getInputStream().read());
                 connection.closeAsync().get(5, TimeUnit.SECONDS);
             }
@@ -179,7 +185,7 @@ final class VmNioTcpListenerTest {
             OresFuture<VmNioTcpListener.Connection> accepting =
                     listener.acceptAsync();
             VmNioTcpListener.Connection connection =
-                    accepting.get(5, TimeUnit.SECONDS);
+                    awaitDrained(accepting);
             pendingRead = connection.readBytesAsync(1);
 
             vm.close();
@@ -213,7 +219,7 @@ final class VmNioTcpListenerTest {
                     InetAddress.getByName("127.0.0.1"),
                     listener.localPort())) {
                 VmNioTcpListener.Connection connection =
-                        accepting.get(5, TimeUnit.SECONDS);
+                        awaitDrained(accepting);
 
                 ExecutionException readFailure = assertThrows(
                         ExecutionException.class,
@@ -240,4 +246,100 @@ final class VmNioTcpListenerTest {
             vm.close();
         }
     }
+
+    @Test
+    void acceptTerminalValueDoesNotReturnCreditBeforeNotificationDrain() throws Exception {
+        OresVM vm = OresVM.create(Runnable::run);
+        VmNioTcpListener listener = vm.openNioTcpLoopback(0, 8, 1, 1);
+        CountDownLatch callbackEntered = new CountDownLatch(1);
+        CountDownLatch releaseCallback = new CountDownLatch(1);
+        CountDownLatch drained = new CountDownLatch(1);
+        try {
+            OresFuture<VmNioTcpListener.Connection> accepting = listener.acceptAsync();
+            accepting.whenCompleteRuntime((value, failure) -> {
+                callbackEntered.countDown();
+                try {
+                    releaseCallback.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            accepting.whenNotificationsDrainedRuntime(drained::countDown);
+            try (Socket peer = new Socket(InetAddress.getByName("127.0.0.1"),
+                    listener.localPort())) {
+                try {
+                    assertTrue(callbackEntered.await(5, TimeUnit.SECONDS));
+                    var connection = accepting.get(5, TimeUnit.SECONDS);
+                    assertEquals(1, listener.pendingOperations());
+                    assertEquals(1, drained.getCount());
+                    var denial = assertThrows(ExecutionException.class,
+                            () -> connection.writeBytesAsync(List.of(71L))
+                                    .get(2, TimeUnit.SECONDS));
+                    assertInstanceOf(RejectedExecutionException.class, denial.getCause());
+                    releaseCallback.countDown();
+                    assertTrue(drained.await(5, TimeUnit.SECONDS));
+                    assertEquals(0, listener.pendingOperations());
+                    peer.setSoTimeout(3000);
+                    assertEquals(1, awaitDrained(connection.writeBytesAsync(List.of(72L))));
+                    assertEquals(72, peer.getInputStream().read());
+                    connection.closeAsync().get(5, TimeUnit.SECONDS);
+                } finally {
+                    releaseCallback.countDown();
+                }
+            }
+        } finally {
+            releaseCallback.countDown();
+            listener.close();
+            vm.close();
+        }
+    }
+
+    @Test
+    void listenerCloseCallbackObservesRetiredVmInventory() throws Exception {
+        OresVM vm = OresVM.create(Runnable::run);
+        VmNioTcpListener listener = vm.openNioTcpLoopback(0, 8, 1, 4);
+        try {
+            // A pending socket read prevents close publication until the
+            // notification drain. Attach the close observer before releasing
+            // that drain, so it executes at actual terminal publication.
+            var accepting = listener.acceptAsync();
+            try (Socket peer = new Socket(InetAddress.getByName("127.0.0.1"),
+                    listener.localPort())) {
+                var connection = awaitDrained(accepting);
+                var pending = connection.readBytesAsync(1);
+                CountDownLatch entered = new CountDownLatch(1);
+                CountDownLatch release = new CountDownLatch(1);
+                pending.whenCompleteRuntime((value, failure) -> {
+                    entered.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                try {
+                    peer.getOutputStream().write(42);
+                    assertTrue(entered.await(5, TimeUnit.SECONDS));
+                    var closed = listener.closeAsync();
+                    assertFalse(closed.isDone());
+                    java.util.concurrent.CompletableFuture<Integer> observed =
+                            new java.util.concurrent.CompletableFuture<>();
+                    closed.whenCompleteRuntime((value, failure) -> {
+                        if (failure != null) observed.completeExceptionally(failure);
+                        else observed.complete(vm.nioTcpListenerCount());
+                    });
+                    release.countDown();
+                    assertEquals(0, observed.get(5, TimeUnit.SECONDS));
+                    awaitDrained(closed);
+                    assertTrue(listener.isTerminated());
+                } finally {
+                    release.countDown();
+                }
+            }
+        } finally {
+            listener.close();
+            vm.close();
+        }
+    }
+
 }
