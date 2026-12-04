@@ -180,11 +180,15 @@ public final class VmNioTcpListener implements AutoCloseable {
         }
         if (!report) return;
 
+        // The close receipt includes removal from the VM's listener inventory.
+        // Do not wake observers while the terminated listener is still registered.
         try {
-            listenerClosed.completeFromRuntime(null);
-        } finally {
             onTerminated.run();
+        } catch (RuntimeException | Error failure) {
+            listenerClosed.failFromRuntime(failure);
+            throw failure;
         }
+        listenerClosed.completeFromRuntime(null);
     }
 
     public OresFuture<Connection> acceptAsync() {
