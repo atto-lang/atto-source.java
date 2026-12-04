@@ -144,7 +144,7 @@ public final class Parser {
     // Exact token index of the standalone subject's closing single bar.
     private int delimitedSubjectEnd = -1;
     private final java.util.Map<String, Ast.Pattern> storedPatterns = new java.util.LinkedHashMap<>();
-    private final java.util.Map<String, java.util.Map<String, NamedInterval>> namedPatternEnums = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, java.util.Map<String, NamedTemplate>> namedPatternEnums = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, Ast.TypeRef> storedTypeSets = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, List<Ast.Pattern>> storedPatternArrays = new java.util.LinkedHashMap<>();
     private final java.util.Set<Integer> patternNameUses = new java.util.HashSet<>();
@@ -8519,6 +8519,8 @@ public final class Parser {
     private static final java.math.BigInteger NAMED_MIN = java.math.BigInteger.valueOf(Long.MIN_VALUE);
     private static final java.math.BigInteger NAMED_MAX = java.math.BigInteger.valueOf(Long.MAX_VALUE);
     private record NamedInterval(java.math.BigInteger lo, java.math.BigInteger hi) {}
+    private enum NamedOp { CLOSED, EXACT, BETWEEN, BELOW, ABOVE, AT_MOST, AT_LEAST }
+    private record NamedTemplate(NamedOp op, NamedInterval interval) {}
 
     // Admission is proven on widened endpoints. Only then lower into an
     // ordered guarded match with a final residual arm. The outer binding
@@ -8610,51 +8612,74 @@ public final class Parser {
                 || namedPatternEnums.containsKey(namespace) || namedPatternEnums.size() >= 64)
             throw error(name, "duplicate, reserved or excessive named pattern enum");
         patternNameUses.add(at);
-        var members = new java.util.LinkedHashMap<String, NamedInterval>();
+        var members = new java.util.LinkedHashMap<String, NamedTemplate>();
         namedPatternEnums.put(namespace, members);
         consume(AS, "expected as");
         while (!match(END)) {
             Token member = consume(IDENT, "expected named pattern member");
             if (member.lexeme().equals(namespace) || members.containsKey(member.lexeme()) || members.size() >= 64)
                 throw error(member, "duplicate, reserved or excessive named pattern member");
-            String parameter = null;
+            var params = new ArrayList<String>();
             if (match(LPAREN)) {
-                if (!peek().lexeme().equals("int")) throw error(peek(), "named parameter requires int");
-                advance();
-                parameter = consume(IDENT, "expected named pattern parameter").lexeme();
-                if (parameter.equals(namespace)) throw error(previous(), "pattern parameter shadows namespace");
-                consume(RPAREN, "expected ')' after named pattern parameter");
+                do {
+                    if (!peek().lexeme().equals("int")) throw error(peek(), "named parameter requires int");
+                    advance();
+                    Token param = consume(IDENT, "expected named pattern parameter");
+                    if (params.size()>=2 || params.contains(param.lexeme()) || param.lexeme().equals(namespace) || param.lexeme().equals(member.lexeme()))
+                        throw error(param, "invalid or duplicate named pattern parameter");
+                    params.add(param.lexeme());
+                } while (match(COMMA));
+                consume(RPAREN, "expected ')' after named pattern parameters");
             }
             consume(ARROW, "expected '->' in named pattern declaration");
-            NamedInterval value;
-            if (parameter != null) {
+            NamedTemplate value;
+            if (!params.isEmpty()) {
                 if (!matchContextualIdentifier("on")) throw error(peek(), "parameter pattern requires on");
-                Token body = consume(IDENT, "expected named pattern parameter");
-                if (!body.lexeme().equals(parameter)) throw error(body, "pattern body must use its bound input");
-                value = new NamedInterval(null, null);
+                NamedOp op;
+                if (params.size()==2) {
+                    requireNamedParameter(params.get(0));
+                    consume(RANGE_DOTS, "expected '..' in parameterized range");
+                    requireNamedParameter(params.get(1));
+                    op=NamedOp.BETWEEN;
+                } else {
+                    op=switch(peek().type()) {
+                        case LT -> NamedOp.BELOW;
+                        case GT -> NamedOp.ABOVE;
+                        case LTE -> NamedOp.AT_MOST;
+                        case GTE -> NamedOp.AT_LEAST;
+                        default -> NamedOp.EXACT;
+                    };
+                    if (op!=NamedOp.EXACT) advance();
+                    requireNamedParameter(params.get(0));
+                }
+                value=new NamedTemplate(op,null);
             } else if (matchContextualIdentifier("on")) {
-                Token.Type op = peek().type();
-                if (op == LT || op == LTE || op == GT || op == GTE) {
+                Token.Type op=peek().type();
+                NamedInterval interval;
+                if(op==LT||op==LTE||op==GT||op==GTE) {
                     advance();
-                    var n = java.math.BigInteger.valueOf(namedPatternI64());
-                    value = switch (op) {
-                        case LT -> new NamedInterval(NAMED_MIN, n.subtract(java.math.BigInteger.ONE));
-                        case LTE -> new NamedInterval(NAMED_MIN, n);
-                        case GT -> new NamedInterval(n.add(java.math.BigInteger.ONE), NAMED_MAX);
-                        default -> new NamedInterval(n, NAMED_MAX);
+                    var n=java.math.BigInteger.valueOf(namedPatternI64());
+                    interval=switch(op) {
+                        case LT -> new NamedInterval(NAMED_MIN,n.subtract(java.math.BigInteger.ONE));
+                        case LTE -> new NamedInterval(NAMED_MIN,n);
+                        case GT -> new NamedInterval(n.add(java.math.BigInteger.ONE),NAMED_MAX);
+                        default -> new NamedInterval(n,NAMED_MAX);
                     };
                 } else {
-                    var n = java.math.BigInteger.valueOf(namedPatternI64());
-                    if (match(RANGE_DOTS)) { value = new NamedInterval(n, java.math.BigInteger.valueOf(namedPatternI64())); }
-                    else value = new NamedInterval(n, n);
+                    var n=java.math.BigInteger.valueOf(namedPatternI64());
+                    interval=match(RANGE_DOTS) ? new NamedInterval(n,java.math.BigInteger.valueOf(namedPatternI64())) : new NamedInterval(n,n);
                 }
-            } else {
-                value = readNamedPattern(false);
-            }
+                value=new NamedTemplate(NamedOp.CLOSED,interval);
+            } else value=new NamedTemplate(NamedOp.CLOSED,readNamedPattern(false));
             members.put(member.lexeme(), value);
             match(SEMICOLON);
         }
         if (members.isEmpty()) throw error(name, "empty named pattern enum");
+    }
+
+    private void requireNamedParameter(String expected) {
+        Token body=consume(IDENT,"expected bound pattern parameter");
+        if(!body.lexeme().equals(expected)) throw error(body,"pattern body must use its bound input");
     }
 
     private NamedInterval readNamedPattern(boolean allowParameter) {
@@ -8666,16 +8691,27 @@ public final class Parser {
         var value = entries == null ? null : entries.get(member.lexeme());
         if (value == null) throw error(member, "unknown or forward/cyclic named pattern member");
         patternNameUses.add(at);
-        if (value.lo() != null) {
+        if (value.op()==NamedOp.CLOSED) {
             if (check(LPAREN)) throw error(peek(), "closed named pattern takes no arguments");
-            return value;
+            return value.interval();
         }
         if (!allowParameter) throw error(member, "parameterized named alias unsupported");
         consume(LPAREN, "expected '(' before named input");
-        long input = namedPatternI64();
+        var n=java.math.BigInteger.valueOf(namedPatternI64());
+        var interval=switch(value.op()) {
+            case EXACT -> new NamedInterval(n,n);
+            case BETWEEN -> {
+                consume(COMMA,"expected ',' between named inputs");
+                yield new NamedInterval(n,java.math.BigInteger.valueOf(namedPatternI64()));
+            }
+            case BELOW -> new NamedInterval(NAMED_MIN,n.subtract(java.math.BigInteger.ONE));
+            case ABOVE -> new NamedInterval(n.add(java.math.BigInteger.ONE),NAMED_MAX);
+            case AT_MOST -> new NamedInterval(NAMED_MIN,n);
+            case AT_LEAST -> new NamedInterval(n,NAMED_MAX);
+            case CLOSED -> throw new IllegalStateException("closed template already resolved");
+        };
         consume(RPAREN, "expected ')' after named input");
-        var n = java.math.BigInteger.valueOf(input);
-        return new NamedInterval(n, n);
+        return interval;
     }
 
     private void parseStoredPatternDeclaration() {
