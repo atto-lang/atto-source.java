@@ -239,6 +239,11 @@ final class ActorSupervisorControlV2Test {
             assertTrue(userSeen.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("CONTROL", "user"), order);
 
+            // userSeen is signalled inside the behavior, before the runtime
+            // commits the processed sequence. Wait for the real admission
+            // watermark, not a sleep or a relaxed diagnostic assertion.
+            parent.drain().get(5, TimeUnit.SECONDS);
+
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(1, stats.published());
             assertEquals(1, stats.acknowledged());
@@ -446,6 +451,13 @@ final class ActorSupervisorControlV2Test {
                     "exactly one healthy turn must run after the bounded 64-CONTROL burst");
             assertEquals(children + 1, order.size());
 
+            // The callback signals before its CONTROL lease is acknowledged.
+            // Wait for the observable acknowledgment watermark, not callback entry.
+            long acknowledgmentDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (runtime.supervisionStatsFor(parent).acknowledged() < children
+                    && System.nanoTime() - acknowledgmentDeadline < 0) {
+                Thread.sleep(1);
+            }
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(children, stats.published());
             assertEquals(children, stats.acknowledged());
