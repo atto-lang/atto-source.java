@@ -82,6 +82,18 @@ public final class SourceIdentityV1 {
         for (int i = 0; i < fields.length; i++) frame(out, field(domain.schema.charAt(i), fields[i]));
         return out.toByteArray();
     }
+    // Validate context fields without producing an identity or inventing a routine key.
+    static void validateContext(String pkg, String path, String routine, long line, long column, long[] children) {
+        var out = new ByteArrayOutputStream();
+        out.writeBytes(PREFIX);
+        frame(out, text(Domain.TRACE_SITE.tag));
+        frame(out, text(pkg));
+        frame(out, logicalPath(path));
+        if (routine != null) frame(out, text(routine));
+        frame(out, field('c', line));
+        frame(out, field('c', column));
+        frame(out, field('p', children));
+    }
     static UUID uuidOf(byte[] preimage) {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(preimage);
