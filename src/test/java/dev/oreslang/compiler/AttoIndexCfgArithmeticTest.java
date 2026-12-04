@@ -19,8 +19,8 @@ class AttoIndexCfgArithmeticTest {
         String[] operators={"+","-","*","/"};
         String[] names={"CheckedAdd","CheckedSubtract","CheckedMultiply","CheckedDivide"};
         int ok=0,overflow=0,zero=0;
-        try(Context context=Context.newBuilder("ores").allowAllAccess(false).build()) {
-            for(int k=0;k<operators.length;k++) for(long a:points) for(long b:points) {
+        for(int k=0;k<operators.length;k++) for(long a:points) for(long b:points) {
+            try(Context context=Context.newBuilder("ores").allowAllAccess(false).build()) {
                 String src="fnc calculate(int a,int b):int{return a"+operators[k]+"b;}\n"
                     +"pub fnc main():int{return calculate("+literal(a)+","+literal(b)+");}\n";
                 String receipt=AttoIndexCfgV1.emit(src,"logical/日本😀");
@@ -53,7 +53,7 @@ class AttoIndexCfgArithmeticTest {
         try(Context context=Context.newBuilder("ores").allowAllAccess(false).build()) {
             Source guest=Source.newBuilder("ores",src,"intermediate.atto").build();
             assertTrue(assertThrows(PolyglotException.class,()->context.eval(guest)).getMessage().contains("ORES_I64_OVERFLOW"));
-            String branch="pub fnc main():int{return if true then 42 else 42/0 fi;}";
+            String branch="pub fnc main():int{return true ? 42 : 42/0;}";
             assertTrue(AttoIndexCfgV1.emit(branch,"logical").contains("\"op\":\"CheckedDivide\""));
             assertEquals(42L,context.eval(Source.newBuilder("ores",branch,"branch.atto").build()).asLong());
         }
