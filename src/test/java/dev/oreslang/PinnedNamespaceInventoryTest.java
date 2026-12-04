@@ -169,7 +169,7 @@ final class PinnedNamespaceInventoryTest {
     }
 
     private static final Map<String,String> INLINE_STATE=Map.of(
-            "src/a.ores","namespace billing; define actor Worker as state { let int counter = 0; val bool ready = true; } end",
+            "src/a.ores","namespace billing; pub define actor Worker as state { let int counter = 0; val bool ready = true; } end",
             "src/b.ores","namespace billing; pub fnc b(): int { return 2; }",
             "src/c.ores","namespace other; define actor Worker as state { let bool counter = false; } end");
     private static PinnedNamespaceInventory.InlineStateAudit stateAudit(Map<String,String> sources)throws Exception{
@@ -202,7 +202,7 @@ final class PinnedNamespaceInventoryTest {
     }
     @Test void inlineStateRejectsExternalMethodNameCollision()throws Exception{
         var edited=new HashMap<>(INLINE_STATE);
-        edited.put("src/b.ores","namespace billing; mtd (Worker self) counter(): int { return 1; }");
+        edited.put("src/b.ores","namespace billing; pub mtd (Worker self) counter(): int { return 1; }");
         var conflict=assertThrows(IllegalArgumentException.class,()->stateAudit(edited));
         assertTrue(conflict.getMessage().contains("invalid or conflicting schema"),conflict.getMessage());
     }
