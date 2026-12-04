@@ -2,8 +2,12 @@ package dev.oreslang;
 
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
-import org.graalvm.polyglot.Context;
-import org.graalvm.polyglot.Source;
+import dev.oreslang.runtime.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -13,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Guest-written compare/exchange using existing checked Array<int> operations.
  * This is not admission of Integer.sort or Array.sort and is not native AOT. */
 final class GuestScalarSortPrimitivesTest {
+    @TempDir Path directory;
     private static String guest(long[] values, boolean descending) {
         StringBuilder source = new StringBuilder("pub fnc main(): void { let mut Array<int> slots = new Array<int>();\n");
         for (long value : values) source.append("slots.add(").append(value).append(");\n");
@@ -52,10 +57,14 @@ final class GuestScalarSortPrimitivesTest {
             String program = guest(values, descending);
             TypeChecker.check(Parser.parseStrictAtto(program));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
-                context.eval(Source.newBuilder(OresLanguage.ID, program, "guest-scalar-sort.atto")
-                    .mimeType(OresLanguage.MIME_TYPE).build());
-            }
+            Path file = directory.resolve("sort-" + executed + ".atto");
+            Files.writeString(file, program);
+            var policy = IsolatePolicy.developer();
+            var result = LinkedProgramRunner.runStrictStandaloneAtto(file, policy,
+                    RuntimePermissions.fromCapabilities(policy.capabilities()), PermissionCheckMode.COMPILE,
+                    ExecutionProfile.parse("jit", "server"), Set.of(), Map.of(), null, out,
+                    new ByteArrayOutputStream());
+            assertEquals(0, result.exitStatus());
             assertEquals(oracle(values, descending), out.toString(StandardCharsets.UTF_8), program);
             executed++;
         }
