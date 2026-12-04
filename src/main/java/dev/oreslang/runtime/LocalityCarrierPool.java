@@ -84,6 +84,8 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     // Serializes admission publication, stop transitions and exit handoff.
     // Never hold this lock while running tasks, starting threads or waiting for termination.
     private final Object admissionLock = new Object();
+    // Guarded by admissionLock: no accepted work before all carriers start.
+    private boolean admissionReady;
     private boolean startClosed;
     private int startedWorkers;
 
@@ -115,6 +117,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     /**
      * Start every carrier. Returns the number started by this call. If any
      * carrier fails to start, the pool is stopped and the failure rethrown.
+     * Submission is rejected until every carrier has started successfully.
      */
     int prestartAll() {
         synchronized (startLock) {
@@ -149,6 +152,12 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 throw failure;
             }
             startClosed = true;
+            synchronized (admissionLock) {
+                if (runState.get() != RUNNING) {
+                    throw new RejectedExecutionException("carrier pool shut down during startup");
+                }
+                admissionReady = true;
+            }
             return startedWorkers - before;
         }
     }
@@ -195,6 +204,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             // A successful admission must be published before either shutdown
             // transition can make workers exit or the stop caller drain queues.
             if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
+            if (!admissionReady) throw new RejectedExecutionException("carrier pool not started");
             if (!queueSlots.tryAcquire()) throw new RejectedExecutionException("carrier pool queue is full");
             Worker home = preferred >= 0 && preferred < workers.length ? workers[preferred] : null;
             if (home != null && graceNanos > 0 && home.thread != null && !home.exited) {
