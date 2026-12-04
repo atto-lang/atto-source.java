@@ -22,7 +22,7 @@ final class CheckedLoopLifetimeCfgV1Test {
         var r = OresCompiler.auditLoopLifetimeCfgStrictAtto("""
                 fnc compute(Array<int> a, bool flag): void {
                     loop {
-                        if flag { break; } fi
+                        if flag { break; }
                     }
                     return;
                 }
