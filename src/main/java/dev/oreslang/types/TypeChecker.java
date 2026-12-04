@@ -13330,10 +13330,12 @@ public final class TypeChecker {
                     && checkedIntMatchScopes.get(nested) == armEnv)
                 || (value instanceof Ast.NameExpr name
                     && armEnv.bindings.containsKey(name.name())
+                    && (armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.VAL
+                        || armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.CONST)
                     && arm.prefixStatements().stream().anyMatch(stmt ->
                         stmt instanceof Ast.BindingStmt local
                         && local.name().equals(name.name())
-                        && local.kind() == Ast.BindingKind.VAL
+                        && local.kind() == armEnv.bindings.get(name.name()).kind()
                         && "int".equals(strictNumericName(local.declaredType()))));
     }
 
