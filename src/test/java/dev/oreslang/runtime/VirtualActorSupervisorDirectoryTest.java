@@ -224,6 +224,55 @@ final class VirtualActorSupervisorDirectoryTest {
     }
 
     @Test
+    void queuedTimeoutCallbackCanReuseGrantBeforeOldControlDrains() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        ActorRuntime.ControlDispatcher queuedControl = turn ->
+                OresFuture.fromCallback(done -> queued.add(() -> {
+                    try {
+                        turn.run();
+                        done.resolve(null);
+                    } catch (Throwable failure) {
+                        done.reject(failure);
+                    }
+                }));
+        try (ExecutorService worker = Executors.newSingleThreadExecutor();
+             var runtime = runtime(queuedControl);
+             var directory = new VirtualActorSupervisorDirectory(
+                     runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+            Object session = new Object();
+            var grant = directory.issueInspectionGrant(session, TimeUnit.SECONDS.toNanos(10));
+            var logical = directory.resolve("Cart", "callback-timeout");
+            var first = directory.requestInspect(grant, session, logical,
+                    TimeUnit.MILLISECONDS.toNanos(100)).toCompletableFuture();
+            try {
+                var next = first.handle((value, failure) -> {
+                    assertNull(value);
+                    var cause = failure instanceof java.util.concurrent.CompletionException
+                            ? failure.getCause() : failure;
+                    assertInstanceOf(java.util.concurrent.TimeoutException.class, cause);
+                    assertEquals(1, directory.pendingInspectionCount());
+                    return directory.requestInspect(grant, session, logical,
+                            TimeUnit.SECONDS.toNanos(5)).toCompletableFuture();
+                }).get(3, TimeUnit.SECONDS);
+                assertEquals(2, directory.pendingInspectionCount());
+                Runnable oldTurn = queued.poll(2, TimeUnit.SECONDS);
+                assertNotNull(oldTurn);
+                worker.submit(oldTurn).get(3, TimeUnit.SECONDS);
+                assertEquals(1, directory.pendingInspectionCount());
+                Runnable newTurn = queued.poll(2, TimeUnit.SECONDS);
+                assertNotNull(newTurn);
+                worker.submit(newTurn).get(3, TimeUnit.SECONDS);
+                assertEquals(logical.identity(), next.get(3, TimeUnit.SECONDS).identity());
+                assertEquals(0, directory.pendingInspectionCount());
+            } finally {
+                Runnable turn;
+                while ((turn = queued.poll()) != null)
+                    worker.submit(turn).get(3, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
     void grantsAreBoundToSessionTenantAndSupervisorScope() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var supervisor = runtime.createSupervisor();
