@@ -2,7 +2,6 @@ package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 import static dev.oreslang.compiler.AggregateCfgLifetimeAdmission.*;
@@ -98,14 +97,9 @@ public final class ScalarDeferFrameAdmissionV1 {
         // cleanup call may succeed or fail. Both outcomes retire this logical
         // capture; an earlier failure is retained as a pending-exception bit
         // while all older cleanup obligations are traversed in LIFO order.
-        var builder = new Builder(count);
-        int cleanup = builder.cleanup(count - 1, false);
-        for (int i = 0; i < count; i++) {
-            builder.nodes.set(i, node(Op.CREATE, i, Exit.NONE,
-                    i + 1 == count ? cleanup : i + 1));
-        }
+        var cfg = ScalarDeferCleanupCfg.build(count, 3 * count + 1);
         var layout = AggregateCfgFrameLayout.plan(caps,
-                java.util.Collections.nCopies(count, false), builder.nodes, true, stackBudget, 0);
+                java.util.Collections.nCopies(count, false), cfg.nodes(), true, stackBudget, 0);
         var slots = new ArrayList<CaptureSlot>();
         var order = new ArrayList<Integer>();
         for (int i = 0; i < count; i++) {
@@ -115,41 +109,5 @@ public final class ScalarDeferFrameAdmissionV1 {
             order.add(count - 1 - i);
         }
         return new Plan(slots, order, result, layout.stackBytes(), layout.reachableStates());
-    }
-    private static Node node(Op op, int owner, Exit exit, Integer... successors) {
-        return new Node(op, owner, -1, exit, List.of(successors));
-    }
-    private static final class Builder {
-        final ArrayList<Node> nodes = new ArrayList<>();
-        final int[][] entries;
-        Builder(int count) {
-            for (int i = 0; i < count; i++) nodes.add(null);
-            entries = new int[count + 1][2];
-            for (int[] row : entries) Arrays.fill(row, -1);
-        }
-        int add(Node n) {
-            if (nodes.size() >= MAX_NODES) throw deny("CFG budget");
-            nodes.add(n);
-            return nodes.size() - 1;
-        }
-        int cleanup(int owner, boolean failed) {
-            int bit = failed ? 1 : 0;
-            int cached = entries[owner + 1][bit];
-            if (cached >= 0) return cached;
-            if (owner < 0) {
-                int end = add(node(Op.NOP, -1, failed ? Exit.EXCEPTIONAL : Exit.NORMAL));
-                entries[0][bit] = end;
-                return end;
-            }
-            int ok = add(node(Op.DROP, owner, Exit.NONE, cleanup(owner - 1, failed)));
-            // Once a pending error exists, success and failure have identical
-            // abstract lifetime/exit state. Merge those two outcomes here.
-            int id = failed
-                    ? add(node(Op.READ, owner, Exit.NONE, ok))
-                    : add(node(Op.READ, owner, Exit.NONE, ok,
-                        add(node(Op.DROP, owner, Exit.NONE, cleanup(owner - 1, true)))));
-            entries[owner + 1][bit] = id;
-            return id;
-        }
     }
 }
