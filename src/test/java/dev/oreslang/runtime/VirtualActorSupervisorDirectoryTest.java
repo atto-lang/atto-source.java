@@ -349,6 +349,81 @@ final class VirtualActorSupervisorDirectoryTest {
     }
 
     @Test
+    void closeFencePreventsInspectionAdmissionBeforeFacadeRelease() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var requesterThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        ActorRuntime.ControlDispatcher dispatcher = turn ->
+                OresFuture.fromCallback(done -> queued.add(() -> {
+                    try {
+                        turn.run();
+                        done.resolve(null);
+                    } catch (Throwable failure) {
+                        done.reject(failure);
+                    }
+                }));
+        try (ExecutorService requester = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "inspection-close-requester");
+            requesterThread.set(thread);
+            return thread;
+        }); ExecutorService control = Executors.newSingleThreadExecutor();
+             var runtime = runtime(dispatcher);
+             var directory = new VirtualActorSupervisorDirectory(
+                     runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+            Object session = new Object();
+            var logical = directory.resolve("Cart", "close-fence");
+            var grant = directory.issueInspectionGrant(session,
+                    VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+            var field = VirtualActorSupervisorDirectory.class.getDeclaredField("stateLock");
+            field.setAccessible(true);
+            Object monitor = field.get(directory);
+            java.util.concurrent.Future<java.util.concurrent.CompletionStage<VirtualActorSupervisorDirectory.Snapshot>> submitted;
+            try {
+                synchronized (monitor) {
+                    submitted = requester.submit(() -> {
+                        started.countDown();
+                        return directory.requestInspect(grant, session, logical,
+                                TimeUnit.SECONDS.toNanos(4));
+                    });
+                    assertTrue(started.await(2, TimeUnit.SECONDS));
+                    var mx = java.lang.management.ManagementFactory.getThreadMXBean();
+                    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                    boolean blocked = false;
+                    while (System.nanoTime() < end && queued.isEmpty() && !submitted.isDone()) {
+                        Thread t = requesterThread.get();
+                        if (t != null) {
+                            var info = mx.getThreadInfo(t.threadId());
+                            if (info != null && info.getThreadState() == Thread.State.BLOCKED
+                                    && info.getLockInfo() != null
+                                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(monitor)
+                                    && info.getLockOwnerId() == Thread.currentThread().threadId()) {
+                                blocked = true;
+                                break;
+                            }
+                        }
+                        Thread.yield();
+                    }
+                    assertTrue(blocked && queued.isEmpty(),
+                            "inspection admission bypassed directory close fence");
+                    assertEquals(0, directory.pendingInspectionCount());
+                    directory.close();
+                }
+                var denied = assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> submitted.get(3, TimeUnit.SECONDS));
+                assertInstanceOf(SecurityException.class, denied.getCause());
+                assertEquals(0, directory.pendingInspectionCount());
+                assertTrue(queued.isEmpty());
+            } finally {
+                // On the original implementation, drain the illegally admitted
+                // turn before the facade's automatic close.
+                Runnable turn;
+                while ((turn = queued.poll()) != null)
+                    control.submit(turn).get(3, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
     void grantsAreBoundToSessionTenantAndSupervisorScope() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var supervisor = runtime.createSupervisor();
