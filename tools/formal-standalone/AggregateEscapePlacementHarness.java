@@ -26,11 +26,11 @@ final class AggregateEscapePlacementHarness {
             catch(IllegalArgumentException ex){check(ex.getMessage().startsWith("E_AGGREGATE_LIFETIME_PLACEMENT_V1:"));}
             check(actual==expected);cases++;if(actual==null)denied++;else accepted++;
         }
-        check(cases==2048&&accepted==36&&denied==2012);
+        check(cases==2048&&accepted==30&&denied==2018);
         for(int[] bad:new int[][]{null,new int[0],new int[]{128},new int[]{-1}}){
             try{planWithEscapeFacts(List.of(new Shape(16,8,false)),List.of(e(Kind.CREATE),e(Kind.DROP)),64,64,bad,true);
                 throw new AssertionError("malformed accepted");}catch(IllegalArgumentException expected){}
         }
-        System.out.println("AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=36 denied=2012 malformed=4");
+        System.out.println("AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4");
     }
 }

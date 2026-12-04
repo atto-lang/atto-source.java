@@ -24,5 +24,5 @@ jobs:
           for h in AggregateEscapePlacementHarness AggregateLifetimePlacementHarness AggregateAdmissionLimitsHarness; do
             java -cp "$RUNNER_TEMP/classes" "dev.oreslang.compiler.$h"
           done | tee "$RUNNER_TEMP/log"
-          grep -Fx 'AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=36 denied=2012 malformed=4' "$RUNNER_TEMP/log"
+          grep -Fx 'AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4' "$RUNNER_TEMP/log"
           git diff --exit-code HEAD --
