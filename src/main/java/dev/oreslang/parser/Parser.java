@@ -20,6 +20,19 @@ public final class Parser {
 
     private final List<Token> tokens;
     private final boolean directSourceOffsets;
+    private java.util.IdentityHashMap<Ast.SourceSite, Integer> snapshotSites;
+
+    /** Parser-issued program and its exact direct-source site association. */
+    public static final class ParsedSource {
+        private final Ast.Program program;
+        private final SourceSnapshotOffsets<Ast.SourceSite> offsets;
+        private ParsedSource(Ast.Program program, SourceSnapshotOffsets<Ast.SourceSite> offsets) {
+            this.program = program;
+            this.offsets = offsets;
+        }
+        public Ast.Program program() { return program; }
+        public SourceSnapshotOffsets<Ast.SourceSite> offsets() { return offsets; }
+    }
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private int current;
     private boolean suppressRefinementOperators;
@@ -65,6 +78,16 @@ public final class Parser {
 
     public static Ast.Program parse(String source) {
         return new Parser(new Lexer(source).scan(), true).parseProgram();
+    }
+
+    /** Opt-in direct source binding; ordinary parser entry points remain compatible. */
+    public static ParsedSource parseWithSourceSnapshot(String source) {
+        if (source == null || source.length() > SourceSnapshotOffsets.MAX_SOURCE_UNITS)
+            throw SourceSnapshotOffsets.invalid();
+        Parser parser = new Parser(new Lexer(source).scan(), true);
+        parser.snapshotSites = new java.util.IdentityHashMap<>();
+        Ast.Program program = parser.parseProgram();
+        return new ParsedSource(program, new SourceSnapshotOffsets<>(source, parser.snapshotSites));
     }
 
     /**
@@ -6892,8 +6915,14 @@ public final class Parser {
     // Only parser-owned top-level lexer streams carry direct snapshot offsets.
     // Token-list callers and reparsed template fragments are deliberately unbound.
     private Ast.SourceSite sourceSite(Token token) {
-        return new Ast.SourceSite(token.line(), token.column(),
+        var site = new Ast.SourceSite(token.line(), token.column(),
                 directSourceOffsets ? token.utf16Offset() : Token.UNKNOWN_OFFSET);
+        if (snapshotSites != null) {
+            if (site.utf16Offset() < 0 || snapshotSites.size() >= SourceSnapshotOffsets.MAX_SITES)
+                throw SourceSnapshotOffsets.invalid();
+            snapshotSites.put(site, site.utf16Offset());
+        }
+        return site;
     }
 
     private boolean adjacent(Token left, Token right) {
