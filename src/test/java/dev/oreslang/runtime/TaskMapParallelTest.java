@@ -396,20 +396,29 @@ public class TaskMapParallelTest {
     @Test void failureDiagnosticsCannotBeCancelledAsFalseQuiescence()
             throws Exception {
         OresFuture<Integer> stillRunning = new OresFuture<>();
-        CountDownLatch admitted = new CountDownLatch(1);
+        CountDownLatch childEntered = new CountDownLatch(1);
         try (OresScheduler scheduler = new OresScheduler(2)) {
             var handle = TaskMapParallel.mapLimit(scheduler, List.of(7), 1, n -> {
-                admitted.countDown();
-                return awaitValue(stillRunning);
+                OresScheduler.Task<Integer> child = awaitValue(stillRunning);
+                return resume -> {
+                    // Construction is not admission. Wait for the actual child turn.
+                    childEntered.countDown();
+                    return child.resume(resume);
+                };
             });
-            assertTrue(admitted.await(3, TimeUnit.SECONDS));
+            assertTrue(childEntered.await(3, TimeUnit.SECONDS));
             assertFalse(handle.childFailures().cancel(false),
                     "failure diagnostics are an observation-only Future");
             assertFalse(handle.getDone().cancel(false),
                     "physical completion cannot be forged by observer cancellation");
-            handle.cancel("end");
+            assertTrue(handle.cancel("end"));
             assertNull(handle.getDone().get(3, TimeUnit.SECONDS));
-            assertEquals(1, handle.childFailures().get(3, TimeUnit.SECONDS).size());
+            var diagnostics = handle.childFailures().get(3, TimeUnit.SECONDS);
+            assertEquals(1, diagnostics.size());
+            assertEquals(0, diagnostics.get(0).index());
+            assertTrue(diagnostics.get(0).cancelled());
+            assertInstanceOf(java.util.concurrent.CancellationException.class,
+                    diagnostics.get(0).cause());
         }
     }
 
