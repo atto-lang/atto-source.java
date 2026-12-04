@@ -1100,6 +1100,90 @@ final class OresSchedulerQuiescenceTest {
     }
 
     @Test
+    void blockedOwnedProducerRevokersCannotOccupySharedDeadlineWorkers()
+            throws Exception {
+        int before = OresScheduler.availableWallDeadlineAdmissions();
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var revokersEntered = new CountDownLatch(2);
+        var releaseRevokers = new CountDownLatch(1);
+        var retired = new AtomicInteger();
+        var results = new java.util.ArrayList<OresFuture<Integer>>();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "deadline-revoker-isolation", 1, queued::add)) {
+            try {
+                for (int i = 0; i < 2; i++) {
+                    var borrowed = new OresFuture<Integer>();
+                    var owned = new OresFuture<Void>(() -> {
+                        revokersEntered.countDown();
+                        try {
+                            if (!releaseRevokers.await(10, TimeUnit.SECONDS))
+                                failure.compareAndSet(null, new AssertionError("revoker timeout"));
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            failure.compareAndSet(null, interrupted);
+                        }
+                    });
+                    OresFuture<Integer> result = scheduler.startWithWallDeadline(
+                            resume -> OresScheduler.await(borrowed), retired::incrementAndGet,
+                            TimeUnit.SECONDS.toNanos(2), new IllegalStateException("blocked deadline"));
+                    results.add(result);
+                    Runnable initial = queued.poll(3, TimeUnit.SECONDS);
+                    assertTrue(initial != null);
+                    initial.run();
+                    assertEquals(1, borrowed.pendingRuntimeWaiterCount());
+                    // Trusted slot fault injection, as in the close-race test.
+                    var tasksField = OresScheduler.class.getDeclaredField("tasks");
+                    tasksField.setAccessible(true);
+                    boolean installed = false;
+                    for (Object runner : (java.util.Set<?>) tasksField.get(scheduler)) {
+                        var completionField = runner.getClass().getDeclaredField("completion");
+                        completionField.setAccessible(true);
+                        if (completionField.get(runner) != result) continue;
+                        var ownedField = runner.getClass().getDeclaredField("activeOwnedProducer");
+                        ownedField.setAccessible(true);
+                        @SuppressWarnings("unchecked")
+                        var slot = (java.util.concurrent.atomic.AtomicReference<OresFuture<Void>>)
+                                ownedField.get(runner);
+                        installed = slot.compareAndSet(null, owned);
+                    }
+                    assertTrue(installed);
+                }
+                assertTrue(revokersEntered.await(5, TimeUnit.SECONDS));
+                assertEquals(0, retired.get());
+                assertEquals(before - 2, OresScheduler.availableWallDeadlineAdmissions());
+                var thirdFailure = new IllegalStateException("independent deadline");
+                var third = scheduler.startWithWallDeadline(
+                        resume -> OresScheduler.await(new OresFuture<Integer>()),
+                        () -> { }, TimeUnit.MILLISECONDS.toNanos(100), thirdFailure);
+                Runnable thirdInitial = queued.poll(3, TimeUnit.SECONDS);
+                assertTrue(thirdInitial != null);
+                thirdInitial.run();
+                var error = org.junit.jupiter.api.Assertions.assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> third.get(2, TimeUnit.SECONDS));
+                assertTrue(error.getCause() == thirdFailure);
+                assertEquals(0, retired.get(), "blocked revokers still own their receipts");
+                assertEquals(before - 2, OresScheduler.availableWallDeadlineAdmissions());
+            } finally {
+                releaseRevokers.countDown();
+            }
+            for (var result : results) {
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> result.get(3, TimeUnit.SECONDS));
+            }
+            assertEquals(2, retired.get());
+            assertNull(failure.get());
+            awaitPhysicalRetirement(scheduler);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (OresScheduler.availableWallDeadlineAdmissions() != before
+                    && System.nanoTime() < until) Thread.sleep(1);
+            assertEquals(before, OresScheduler.availableWallDeadlineAdmissions());
+        }
+    }
+
+    @Test
     void closeCannotRetireTaskWhileCapturedOwnedProducerRevokerIsBlocked()
             throws Exception {
         var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
