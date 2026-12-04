@@ -487,12 +487,78 @@ final class ActorSupervisorControlV2Test {
         }
     }
 
-    // Characterizes the current safe-but-stalled ordering, not desired liveness.
     @Test
-    void managedRestartSuccessorConsumedBeforeHandoffLeavesOriginalQuarantined() throws Exception {
+    void managedRestartRejectedFactoryReoffersOriginalWithoutConstruction() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
             var original = runtime.<String>spawnShared(
                     () -> (m, c) -> { throw new IllegalStateException("old"); });
+            original.send("fail");
+            assertTrue(original.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+            ActorRuntime.RootControlEffectAttempt rejected;
+            var factoryCalls = new java.util.concurrent.atomic.AtomicInteger();
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                rejected = lease.submitDecision(ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+                assertThrows(SecurityException.class, () -> lease.startManagedRootRestart(rejected, original,
+                        c -> { factoryCalls.incrementAndGet(); return (m, ctx) -> { }; }));
+                assertEquals(0, factoryCalls.get());
+                assertEquals(ManagedRestartConstructionFailure.FACTORY_REJECTED,
+                        lease.managedRestartConstructionFailure(rejected).orElseThrow());
+                assertTrue(lease.managedRestartReplacement(rejected).isEmpty());
+                assertEquals(1, runtime.rootSupervisionStats().reserved());
+                assertThrows(IllegalStateException.class, () -> lease.confirmFencedNotApplied(rejected));
+                lease.retry();
+            }
+            try (var recovered = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertSame(rejected, recovered.pendingEffect().orElseThrow());
+                recovered.confirmManagedRootRestartConstructionFailure(rejected);
+            }
+            try (var fresh = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(original.id(), fresh.notice().actor());
+                assertFalse(fresh.requiresReconciliation());
+                var next = fresh.submitDecision(ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+                assertNotSame(rejected, next);
+                var replacement = fresh.startManagedRootRestart(next, original, c -> (m, ctx) -> { });
+                replacement.ready().get(5, TimeUnit.SECONDS);
+                fresh.confirmManagedRootRestart(next, replacement);
+                replacement.stop();
+            }
+        }
+    }
+
+    @Test
+    void managedRestartAfterShutdownSealHasPreconstructionReceipt() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
+            var original = runtime.<String>spawnShared(
+                    () -> (m, c) -> { throw new IllegalStateException("old"); });
+            original.send("fail");
+            assertTrue(original.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+            runtime.sealShutdownAdmission();
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                var attempt = lease.submitDecision(ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+                assertThrows(IllegalStateException.class,
+                        () -> lease.startManagedRootRestart(attempt, original, c -> (m, ctx) -> { }));
+                assertEquals(ManagedRestartConstructionFailure.RUNTIME_SEALED,
+                        lease.managedRestartConstructionFailure(attempt).orElseThrow());
+                assertTrue(lease.managedRestartReplacement(attempt).isEmpty());
+                assertEquals(1, runtime.rootSupervisionStats().reserved());
+                lease.confirmManagedRootRestartConstructionFailure(attempt);
+            }
+            try (var fresh = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(original.id(), fresh.notice().actor());
+                assertFalse(fresh.requiresReconciliation());
+                fresh.ack();
+            }
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
+    void managedRestartSuccessorPinnedUntilFailedHandoff() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 3)) {
+            var original = runtime.<String>spawnShared(
+                    () -> (m, c) -> { throw new IllegalStateException("old"); });
+            var unrelated = runtime.<String>spawnShared(
+                    () -> (m, c) -> { throw new IllegalStateException("unrelated"); });
             original.send("fail");
             assertTrue(original.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
             ActorRuntime.RootControlEffectAttempt attempt;
@@ -504,20 +570,60 @@ final class ActorSupervisorControlV2Test {
                 assertThrows(ExecutionException.class,
                         () -> replacement.ready().get(5, TimeUnit.SECONDS));
                 assertTrue(replacement.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+                unrelated.send("fail");
+                assertTrue(unrelated.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
                 lease.retry();
+            }
+            // Queue is successor, unrelated, predecessor. Preserve FIFO
+            // among eligible notices without dropping the pinned head.
+            try (var independent = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(unrelated.id(), independent.notice().actor());
+                independent.ack();
+            }
+            try (var old = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(original.id(), old.notice().actor());
+                assertSame(attempt, old.pendingEffect().orElseThrow());
+                assertEquals(2, runtime.rootSupervisionStats().reserved());
+                old.confirmManagedRootRestartFailed(attempt, replacement);
+            }
+            try (var successor = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(replacement.id(), successor.notice().actor());
+                assertFalse(successor.requiresReconciliation());
+                successor.ack();
+            }
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
+        }
+    }
+
+    @Test
+    void readyManagedReplacementFailureRemainsPinnedUntilSuccessSettlement() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
+            var original = runtime.<String>spawnShared(
+                    () -> (m, c) -> { throw new IllegalStateException("old"); });
+            original.send("fail");
+            assertTrue(original.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+            ActorRuntime.RootControlEffectAttempt attempt;
+            ActorRuntime.ActorRef<String> replacement;
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                attempt = lease.submitDecision(ActorRuntime.RootControlDecision.RESTART).orElseThrow();
+                replacement = lease.startManagedRootRestart(attempt, original,
+                        c -> (m, ctx) -> { throw new IllegalStateException("after readiness"); });
+                replacement.ready().get(5, TimeUnit.SECONDS);
+                replacement.send("fail");
+                assertTrue(replacement.awaitQualifiedSubtreeRetirement(5, TimeUnit.SECONDS));
+                lease.retry();
+            }
+            try (var old = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(original.id(), old.notice().actor());
+                assertThrows(IllegalStateException.class,
+                        () -> old.confirmManagedRootRestartFailed(attempt, replacement));
+                old.confirmManagedRootRestart(attempt, replacement);
             }
             try (var successor = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
                 assertEquals(replacement.id(), successor.notice().actor());
                 successor.ack();
             }
-            try (var old = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
-                assertEquals(original.id(), old.notice().actor());
-                assertSame(attempt, old.pendingEffect().orElseThrow());
-                assertThrows(IllegalStateException.class,
-                        () -> old.confirmManagedRootRestartFailed(attempt, replacement));
-                assertThrows(IllegalStateException.class, () -> old.confirmFencedNotApplied(attempt));
-                assertEquals(1, runtime.rootSupervisionStats().reserved());
-            }
+            assertEquals(0, runtime.rootSupervisionStats().reserved());
         }
     }
 

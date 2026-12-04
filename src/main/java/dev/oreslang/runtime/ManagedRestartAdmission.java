@@ -8,6 +8,7 @@ final class ManagedRestartAdmission<T> {
     private boolean admitted;
     private boolean deferred;
     private T replacement;
+    private ManagedRestartConstructionFailure constructionFailure;
 
     synchronized void admit() {
         if (admitted) throw new IllegalStateException("restart already admitted");
@@ -26,11 +27,30 @@ final class ManagedRestartAdmission<T> {
             throw new IllegalStateException("restart is not proven deferred");
     }
 
+    synchronized void requireAdmittedUnrecorded() {
+        if (!admitted || replacement != null || constructionFailure != null)
+            throw new IllegalStateException("restart has no unrecorded execution admission");
+    }
+
     synchronized void record(T value) {
         Objects.requireNonNull(value, "replacement");
-        if (!admitted || replacement != null)
-            throw new IllegalStateException("restart replacement cannot be recorded");
+        requireAdmittedUnrecorded();
         replacement = value;
+    }
+
+    synchronized void rejectBeforeConstruction(ManagedRestartConstructionFailure reason) {
+        Objects.requireNonNull(reason, "reason");
+        requireAdmittedUnrecorded();
+        constructionFailure = reason;
+    }
+
+    synchronized Optional<ManagedRestartConstructionFailure> constructionFailure() {
+        return Optional.ofNullable(constructionFailure);
+    }
+
+    synchronized void requireConstructionFailure() {
+        if (constructionFailure == null)
+            throw new IllegalStateException("no fenced preconstruction rejection");
     }
 
     synchronized Optional<T> replacement() {
