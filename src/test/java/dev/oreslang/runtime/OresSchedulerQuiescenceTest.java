@@ -327,6 +327,12 @@ final class OresSchedulerQuiescenceTest {
                 java.lang.reflect.Method enqueue =
                         taskRunner.getClass().getDeclaredMethod("enqueueTurn");
                 enqueue.setAccessible(true);
+                // This test injects a distinct dispatch, not a duplicate
+                // delivery of the same wrapper. Reserve its physical debt
+                // just as scheduleInitial/scheduleReadyResume do.
+                var debtField = taskRunner.getClass().getDeclaredField("acceptedDispatches");
+                debtField.setAccessible(true);
+                ((AtomicInteger) debtField.get(taskRunner)).incrementAndGet();
                 enqueue.invoke(taskRunner);
 
                 // Same second carrier executes a FIFO barrier after the
