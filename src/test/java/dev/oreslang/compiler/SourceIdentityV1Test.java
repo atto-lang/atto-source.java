@@ -29,4 +29,8 @@ final class SourceIdentityV1Test {
     void typedSourceIdentityMacroValues() {
         SourceIdentityMacroValuesCheck.main(new String[0]);
     }
+    @Test
+    void logicalSourceCoordinateMapping() {
+        SourceIdentityCoordinatesCheck.main(new String[0]);
+    }
 }
