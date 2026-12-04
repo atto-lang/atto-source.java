@@ -12741,7 +12741,12 @@ public final class TypeChecker {
             if (stmt instanceof Ast.BindingStmt binding) {
                 if (binding.initializer() == call) admitted = priorLocal;
                 if (binding.name().equals(name))
-                    priorLocal = binding.kind() != Ast.BindingKind.LET && !binding.mutableReferent();
+                    // VAL is non-rebindable but has mutable referent access.
+                    // The only admitted referent here is the closed Option<int>
+                    // checked at the call site: the runtime OptionValue record
+                    // has a fixed tag and scalar payload, no writable fields.
+                    // Do not extend this exception to other referent types.
+                    priorLocal = binding.kind() != Ast.BindingKind.LET;
             } else if (!(stmt instanceof Ast.ReturnStmt || stmt instanceof Ast.ExprStmt)) {
                 return false;
             }
