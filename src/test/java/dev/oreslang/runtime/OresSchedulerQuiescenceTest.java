@@ -1016,6 +1016,88 @@ final class OresSchedulerQuiescenceTest {
     }
 
     @Test
+    void timedQueuedCancellationRequiresBothPhysicalAndNotificationReceipts()
+            throws Exception {
+        int before = OresScheduler.availableWallDeadlineAdmissions();
+        assertTrue(before > 0);
+        // Exercise both receipt orders without depending on a real timer or
+        // an executor worker's scheduling. The accepted wrapper belongs to
+        // a trusted controlled executor until it is explicitly discarded.
+        for (boolean physicalFirst : new boolean[]{true, false}) {
+            var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+            var subscriberEntered = new CountDownLatch(1);
+            var releaseSubscriber = new CountDownLatch(1);
+            var guestEntries = new AtomicInteger();
+            var retirements = new AtomicInteger();
+            var notificationReceipts = new AtomicInteger();
+            var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                    "timed-receipt-order", 1, queued::add)) {
+                OresFuture<Integer> result = scheduler.startWithWallDeadline(resume -> {
+                    guestEntries.incrementAndGet();
+                    return OresScheduler.done(7);
+                }, retirements::incrementAndGet, TimeUnit.SECONDS.toNanos(30),
+                        new IllegalStateException("unexpected deadline"),
+                        notificationReceipts::incrementAndGet);
+                Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+                assertInstanceOf(LocalityCarrierPool.DiscardableTurn.class, raw);
+                var wrapper = (LocalityCarrierPool.DiscardableTurn) raw;
+                assertEquals(before - 1, OresScheduler.availableWallDeadlineAdmissions());
+                result.whenCompleteRuntime((value, error) -> {
+                    subscriberEntered.countDown();
+                    try {
+                        if (!releaseSubscriber.await(5, TimeUnit.SECONDS))
+                            failure.compareAndSet(null, new AssertionError("subscriber timeout"));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        failure.compareAndSet(null, interrupted);
+                    }
+                });
+                Thread canceller = Thread.ofPlatform().daemon(true).start(() -> {
+                    try {
+                        assertTrue(result.cancel(false));
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                try {
+                    assertTrue(subscriberEntered.await(3, TimeUnit.SECONDS));
+                    assertTrue(result.isCancelled());
+                    assertEquals(0, retirements.get());
+                    assertEquals(0, notificationReceipts.get());
+                    if (physicalFirst) {
+                        wrapper.discard();
+                        assertEquals(1, retirements.get());
+                        assertEquals(0, notificationReceipts.get());
+                    } else {
+                        releaseSubscriber.countDown();
+                        canceller.join(3_000);
+                        assertFalse(canceller.isAlive());
+                        assertEquals(1, notificationReceipts.get());
+                        assertEquals(0, retirements.get());
+                    }
+                    assertEquals(before - 1, OresScheduler.availableWallDeadlineAdmissions(),
+                            "one receipt cannot release a timed reservation");
+                    assertFalse(scheduler.actorStopPhysicallyQuiescent());
+                } finally {
+                    releaseSubscriber.countDown();
+                    wrapper.discard();
+                    canceller.join(5_000);
+                }
+                assertFalse(canceller.isAlive());
+                assertNull(failure.get());
+                wrapper.run();
+                wrapper.discard();
+                assertEquals(0, guestEntries.get());
+                assertEquals(1, retirements.get());
+                assertEquals(1, notificationReceipts.get());
+                assertEquals(before, OresScheduler.availableWallDeadlineAdmissions());
+                awaitPhysicalRetirement(scheduler);
+            }
+        }
+    }
+
+    @Test
     void directCancellationRevokesAwaitBeforeBlockedSubscriberDelivery()
             throws Exception {
         OresFuture<Integer> neverSettles = new OresFuture<>();
