@@ -226,6 +226,20 @@ public final class OresCompiler {
         return CheckedLoopLifetimeCfgV1.lowerChecked(parseAndTypeCheckStrictAtto(source));
     }
 
+    /** Experimental checked source -> scalar defer lifetime CFG -> logical frame plan.
+     * No executable closure lowering or physical allocation claim. Unsupported
+     * source shapes fail closed instead of falling back to a heap closure.
+     */
+    public static ScalarDeferFrameAdmissionV1.Plan elaborateScalarDeferFrameV1(
+            String source, int stackBudget) {
+        if (source == null || source.length() > 65536)
+            throw new IllegalArgumentException("E_SCALAR_DEFER_FRAME_V1: source budget");
+        Ast.Program parsed = Parser.parse(source);
+        if (!parsed.imports().isEmpty())
+            throw new IllegalArgumentException("E_SCALAR_DEFER_FRAME_V1: imports unsupported");
+        return ScalarDeferFrameAdmissionV1.lowerChecked(analyze(parsed), stackBudget);
+    }
+
     /** Strict source-profile front end for closed-world build optimization. */
     public static TreeShaker.Result compileForBuildStrictAtto(
             String source, BuildOptions options) {
