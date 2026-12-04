@@ -1,0 +1,31 @@
+name: Sealed field obligation reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorSealedFieldObligation.smt2'
+      - '.github/workflows/actor-sealed-field-obligation-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Check reference proof and mutation witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          z3 --version
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          z3 -T:30 formal/ActorSealedFieldObligation.smt2 | tee "$out/actual"
+          { for i in {1..6}; do echo unsat; done; for i in {1..8}; do echo sat; done; } > "$out/expected"
+          diff -u "$out/expected" "$out/actual"
+          test -z "$(git status --porcelain)"
