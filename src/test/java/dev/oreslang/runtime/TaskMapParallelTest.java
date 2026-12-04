@@ -250,8 +250,10 @@ public class TaskMapParallelTest {
         try (OresScheduler scheduler = new OresScheduler(2)) {
             var handle = TaskMapParallel.mapLimit(
                     scheduler, List.of(1), 1, value -> {
-                        started.countDown();
-                        return awaitValue(never);
+                        return resume -> {
+                            started.countDown();
+                            return OresScheduler.await(never);
+                        };
                     });
             assertTrue(started.await(3, TimeUnit.SECONDS));
             assertTrue(handle.cancel("requested by owner"));
@@ -270,6 +272,40 @@ public class TaskMapParallelTest {
                     details.get(0).cause());
             assertFalse(never.isCancelled(),
                     "cancel owned child Task, not its independent Future");
+        }
+    }
+
+    @Test void ownerCancellationWhileFactoryIsBuildingDoesNotAdmitChild() throws Exception {
+        CountDownLatch factoryEntered = new CountDownLatch(1);
+        CountDownLatch factoryRelease = new CountDownLatch(1);
+        AtomicInteger childEntries = new AtomicInteger();
+        try (OresScheduler scheduler = new OresScheduler(2)) {
+            var handle = TaskMapParallel.mapLimit(scheduler, List.of(1, 2), 2, i -> {
+                factoryEntered.countDown();
+                try {
+                    if (!factoryRelease.await(5, TimeUnit.SECONDS))
+                        throw new IllegalStateException("factory test timeout");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                return resume -> {
+                    childEntries.incrementAndGet();
+                    return OresScheduler.done(i);
+                };
+            });
+            try {
+                assertTrue(factoryEntered.await(3, TimeUnit.SECONDS));
+                assertTrue(handle.cancel("owner sealed during factory"));
+            } finally {
+                factoryRelease.countDown();
+            }
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> handle.result().get(3, TimeUnit.SECONDS));
+            assertTrue(handle.result().isCancelled());
+            assertNull(handle.getDone().get(3, TimeUnit.SECONDS));
+            assertTrue(handle.childFailures().get(3, TimeUnit.SECONDS).isEmpty());
+            assertEquals(0, childEntries.get());
         }
     }
 
