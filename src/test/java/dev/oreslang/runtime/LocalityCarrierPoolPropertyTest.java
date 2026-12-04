@@ -2,6 +2,7 @@ package dev.oreslang.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -84,6 +85,8 @@ final class LocalityCarrierPoolPropertyTest {
         AtomicIntegerArray runs = new AtomicIntegerArray(total);
         AtomicInteger nextId = new AtomicInteger();
         AtomicInteger accepted = new AtomicInteger();
+        // Reserve before publication, release only after all nested submissions finish.
+        AtomicInteger outstanding = new AtomicInteger();
         AtomicInteger violations = new AtomicInteger();
         Map<Integer, Thread> submitter = new ConcurrentHashMap<>();
         CountDownLatch go = new CountDownLatch(1);
@@ -99,17 +102,21 @@ final class LocalityCarrierPoolPropertyTest {
                         return;
                     }
                     for (int i = 0; i < perProducer; i++) {
-                        submit(pool, random, carriers, runs, nextId, accepted, violations,
+                        submit(pool, random, carriers, runs, nextId, accepted, outstanding, violations,
                                 submitter, carrierThreads, nestedEvery);
                     }
                 }));
             }
             go.countDown();
-            for (Thread t : threads) t.join(TimeUnit.SECONDS.toMillis(SEEDS_TIMEOUT_SECONDS));
+            for (Thread t : threads) {
+                t.join(TimeUnit.SECONDS.toMillis(SEEDS_TIMEOUT_SECONDS));
+                assertFalse(t.isAlive(), "producer did not complete");
+            }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SEEDS_TIMEOUT_SECONDS);
-            while (sum(runs, nextId.get()) < accepted.get() && System.nanoTime() < deadline) {
+            while (outstanding.get() != 0 && System.nanoTime() < deadline) {
                 Thread.sleep(5);
             }
+            assertEquals(0, outstanding.get(), "seed " + seed + ": outstanding work did not quiesce");
             int issued = nextId.get();
             assertEquals(accepted.get(), issued, "seed " + seed + ": a submission was rejected");
             for (int id = 0; id < issued; id++) {
@@ -131,37 +138,57 @@ final class LocalityCarrierPoolPropertyTest {
 
     private static void submit(LocalityCarrierPool pool, Random random, int carriers,
             AtomicIntegerArray runs, AtomicInteger nextId, AtomicInteger accepted,
-            AtomicInteger violations, Map<Integer, Thread> submitter,
+            AtomicInteger outstanding, AtomicInteger violations, Map<Integer, Thread> submitter,
             Map<Thread, Boolean> carrierThreads, int nestedEvery) {
         int id = nextId.getAndIncrement();
         Thread self = Thread.currentThread();
         submitter.put(id, self);
         boolean nest = id % nestedEvery == 0;
         long nestSeed = random.nextLong();
-        pool.executeNear(() -> {
-            Thread runner = Thread.currentThread();
-            if (runner == submitter.get(id) || !carrierThreads.containsKey(runner)
-                    || pool.currentSlot() < 0) {
-                violations.incrementAndGet();
-            }
-            runs.incrementAndGet(id);
-            if (nest) {
-                // A carrier submitting follow-up work (a child task or resumed
-                // continuation) with a hint at itself or elsewhere.
-                Random nested = new Random(nestSeed);
-                int hint = nested.nextBoolean() ? pool.currentSlot() : randomHint(nested, carriers);
-                int child = nextId.getAndIncrement();
-                submitter.put(child, runner);
-                pool.executeNear(() -> {
-                    if (!carrierThreads.containsKey(Thread.currentThread())) {
+        outstanding.incrementAndGet();
+        try {
+            pool.executeNear(() -> {
+                try {
+                    Thread runner = Thread.currentThread();
+                    if (runner == submitter.get(id) || !carrierThreads.containsKey(runner)
+                            || pool.currentSlot() < 0) {
                         violations.incrementAndGet();
                     }
-                    runs.incrementAndGet(child);
-                }, hint);
-                accepted.incrementAndGet();
-            }
-        }, randomHint(random, carriers));
-        accepted.incrementAndGet();
+                    runs.incrementAndGet(id);
+                    if (nest) {
+                        Random nested = new Random(nestSeed);
+                        int hint = nested.nextBoolean() ? pool.currentSlot() : randomHint(nested, carriers);
+                        int child = nextId.getAndIncrement();
+                        submitter.put(child, runner);
+                        outstanding.incrementAndGet();
+                        try {
+                            pool.executeNear(() -> {
+                                try {
+                                    if (!carrierThreads.containsKey(Thread.currentThread())) {
+                                        violations.incrementAndGet();
+                                    }
+                                    runs.incrementAndGet(child);
+                                } finally {
+                                    outstanding.decrementAndGet();
+                                }
+                            }, hint);
+                            accepted.incrementAndGet();
+                        } catch (RuntimeException | Error failure) {
+                            outstanding.decrementAndGet();
+                            violations.incrementAndGet();
+                            throw failure;
+                        }
+                    }
+                } finally {
+                    outstanding.decrementAndGet();
+                }
+            }, randomHint(random, carriers));
+            accepted.incrementAndGet();
+        } catch (RuntimeException | Error failure) {
+            outstanding.decrementAndGet();
+            violations.incrementAndGet();
+            throw failure;
+        }
     }
 
     private static int sum(AtomicIntegerArray runs, int upTo) {
@@ -214,8 +241,22 @@ final class LocalityCarrierPoolPropertyTest {
         assertEquals(0, both, "seed " + seed + ": a drained task also ran");
         assertEquals(0, ranAfterStop.get(), "seed " + seed + ": a task ran twice");
         Thread.sleep(50); // nothing may run once terminated
+        assertFalse(producer.isAlive(), "producer must finish before accounting");
         assertEquals(acceptedTasks.size(), ran.size() + drained.size(),
                 "seed " + seed + ": accepted != ran + drained");
+        // Cardinality alone can hide one missing task and one unexpected task.
+        Map<Runnable, Boolean> acceptedSet = new IdentityHashMap<>();
+        for (Runnable task : acceptedTasks) {
+            assertNull(acceptedSet.put(task, Boolean.TRUE), "duplicate accepted identity");
+            assertTrue(ran.containsKey(task) ^ drainedSet.containsKey(task),
+                    "accepted task must run or drain exactly once");
+        }
+        for (Runnable task : ran.keySet()) {
+            assertTrue(acceptedSet.containsKey(task), "executed task was not accepted");
+        }
+        for (Runnable task : drainedSet.keySet()) {
+            assertTrue(acceptedSet.containsKey(task), "drained task was not accepted");
+        }
     }
 
     @org.junit.jupiter.api.Test
