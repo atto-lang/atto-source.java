@@ -239,6 +239,9 @@ final class ActorSupervisorControlV2Test {
             assertTrue(userSeen.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("CONTROL", "user"), order);
 
+            // The user callback signals before its processed watermark commits.
+            parent.drain().get(5, TimeUnit.SECONDS);
+
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(1, stats.published());
             assertEquals(1, stats.acknowledged());
@@ -445,6 +448,11 @@ final class ActorSupervisorControlV2Test {
             assertEquals(64, userIndex,
                     "exactly one healthy turn must run after the bounded 64-CONTROL burst");
             assertEquals(children + 1, order.size());
+
+            // The final CONTROL callback signals before its delivery is acknowledged.
+            // A subsequent ordinary turn cannot complete before that acknowledgement.
+            parent.send("ack-barrier");
+            parent.drain().get(5, TimeUnit.SECONDS);
 
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(children, stats.published());
