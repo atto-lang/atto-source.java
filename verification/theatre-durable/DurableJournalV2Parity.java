@@ -16,6 +16,8 @@ public final class DurableJournalV2Parity {
     private static void field(MessageDigest h, byte[] b) { number(h, b.length); h.update(b); }
     private static void field(MessageDigest h, String s) { field(h, s.getBytes(StandardCharsets.US_ASCII)); }
     private static void scope(MessageDigest h, String tenant, String timeline) {
+        if (!tenant.matches("[A-Za-z0-9_.-]{1,128}") || !timeline.matches("[A-Za-z0-9_.-]{1,128}"))
+            throw new IllegalArgumentException("invalid scope");
         field(h, tenant); field(h, "a"); field(h, "s"); field(h, timeline);
     }
     private static byte[] genesis(String tenant, String timeline) throws Exception {
@@ -33,6 +35,11 @@ public final class DurableJournalV2Parity {
     }
     private static int checks;
     private static void require(boolean ok) { if (!ok) throw new AssertionError("journal parity"); checks++; }
+    @FunctionalInterface private interface Attempt { void run() throws Exception; }
+    private static void rejects(Attempt attempt) throws Exception {
+        try { attempt.run(); } catch (IllegalArgumentException expected) { checks++; return; }
+        throw new AssertionError("expected invalid input");
+    }
     public static void main(String[] args) throws Exception {
         byte[] g = genesis("t", "line");
         byte[] a = event(g, 1, 7, new byte[]{97,98,99});
@@ -46,6 +53,19 @@ public final class DurableJournalV2Parity {
         require(!Arrays.equals(c, event(b, 3, 9, new byte[]{(byte)0xbb})));
         require(!Arrays.equals(c, event(b, 3, 8, new byte[]{(byte)0xaa})));
         require(!Arrays.equals(c, event(b, 4, 9, new byte[]{(byte)0xaa})));
+        require(hex.formatHex(event(g, 9007199254740992L, 1, new byte[0])).equals("343ba54007823101f33f4033c966f846d1b2bc4c56dad386cf2a71620fb04024"));
+        require(hex.formatHex(event(g, 9007199254740993L, 1, new byte[0])).equals("f7210034d9e22ffe733da7818523cc4966a6d3e528d9453b8f3ad4463ad60f4d"));
+        require(hex.formatHex(event(g, Long.MAX_VALUE, 0xffffffffL, new byte[0])).equals("f3d59f61919b4be12b2cc57502f0d8cf884871a188c64aaf546075011aad60f3"));
+        rejects(() -> event(g, 0, 1, new byte[0]));
+        rejects(() -> event(g, Long.MIN_VALUE, 1, new byte[0]));
+        rejects(() -> event(g, 1, 0, new byte[0]));
+        rejects(() -> event(g, 1, 0x100000000L, new byte[0]));
+        rejects(() -> event(g, 1, 1, new byte[65537]));
+        rejects(() -> event(new byte[31], 1, 1, new byte[0]));
+        rejects(() -> snapshot("t", "line", 1, 1, g, new byte[1048577]));
+        rejects(() -> genesis("bad key", "line"));
+        rejects(() -> genesis("t", ""));
+        rejects(() -> genesis("\u00e9", "line"));
         byte[] prefix = g;
         for (int n = 1; n <= 1024; n++) {
             byte[] payload = ByteBuffer.allocate(4).putInt(n).array();

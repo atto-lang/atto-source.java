@@ -3,8 +3,12 @@ package dev.oreslang.compiler;
 import dev.oreslang.ast.Ast;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -18,12 +22,19 @@ import java.util.Set;
 public final class CheckedI32PrimitiveCompiler {
     private CheckedI32PrimitiveCompiler() {}
     private record Signature(String name, int arity) {}
-    private final Map<Signature,Ast.FunctionDecl> functions = new HashMap<>();
+    private record Context(Signature signature, List<Range> arguments) {
+        Context { arguments=List.copyOf(arguments); }
+    }
+    private static final int MAX_CONTEXTS=512;
+    private static final int MAX_CALL_HEIGHT=32;
     private record Summary(Range range, int height) {}
-    private static final int MAX_CALL_HEIGHT = 32;
-    private final Map<Signature,Summary> summaries = new HashMap<>();
+    private final Map<Signature,Ast.FunctionDecl> functions = new LinkedHashMap<>();
+    private final Map<Context,Summary> summaries = new HashMap<>();
     private final ArrayDeque<Integer> heights = new ArrayDeque<>();
     private final Set<Signature> active = new HashSet<>();
+    private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops=new IdentityHashMap<>();
+    private final Set<Ast.AssignExpr> writes=Collections.newSetFromMap(new IdentityHashMap<>());
+    private int analyzedStatements;
 
     private record Range(long lo, long hi) {
         static final Range FULL = new Range(Integer.MIN_VALUE, Integer.MAX_VALUE);
@@ -56,31 +67,57 @@ public final class CheckedI32PrimitiveCompiler {
         }
         // All functions, even unreachable ones, checked at full-domain inputs.
         for (Signature sig:analyzer.functions.keySet()) analyzer.summary(sig);
-        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output);
+        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops, analyzer.writes);
+    }
+
+    private Ast.FunctionDecl function(Signature sig) {
+        Ast.FunctionDecl fn=functions.get(sig);
+        if (fn==null) throw deny("unknown static function: "+sig.name());
+        return fn;
+    }
+
+    private static Range domain(Ast.Param p) {
+        return p.type().name().equals("bool")?Range.BOOL:Range.FULL;
     }
 
     private Summary summary(Signature sig) {
-        Summary cached=summaries.get(sig);
+        return summary(sig,function(sig).parameters().stream()
+                .map(CheckedI32PrimitiveCompiler::domain).toList());
+    }
+
+    private Summary summary(Signature sig,List<Range> arguments) {
+        Ast.FunctionDecl fn=function(sig);
+        if (arguments.size()!=fn.parameters().size()) throw deny("argument arity mismatch");
+        if (active.contains(sig)) throw deny("recursive or deep call graph");
+        Context context=new Context(sig,arguments);
+        Summary cached=summaries.get(context);
         if (cached!=null) {
             if (active.size()+cached.height()>MAX_CALL_HEIGHT)
                 throw deny("recursive or deep call graph");
             return cached;
         }
-        Ast.FunctionDecl fn=functions.get(sig);
-        if (fn==null) throw deny("unknown static function: "+sig.name());
-        if (active.size()>=MAX_CALL_HEIGHT || !active.add(sig)) throw deny("recursive or deep call graph");
+        if (active.size()>=MAX_CALL_HEIGHT) throw deny("recursive or deep call graph");
+        if (summaries.size()+active.size()>=MAX_CONTEXTS)
+            throw deny("interval context limit exceeded");
+        active.add(sig);
         heights.push(1);
         try {
             Map<String,Range> locals=new HashMap<>();
-            for (Ast.Param p:fn.parameters()) {
-                if (locals.putIfAbsent(p.name(),p.type().name().equals("bool")?Range.BOOL:Range.FULL)!=null)
+            for (int i=0;i<arguments.size();i++) {
+                Ast.Param p=fn.parameters().get(i);
+                Range actual=arguments.get(i), allowed=domain(p);
+                // A conservative bool expression can have a wider abstract
+                // interval; intersect it with its checked declared domain.
+                long lo=Math.max(actual.lo,allowed.lo), hi=Math.min(actual.hi,allowed.hi);
+                if (lo>hi) throw deny("argument outside declared domain");
+                if (locals.putIfAbsent(p.name(),Range.checked(lo,hi))!=null)
                     throw deny("duplicate parameter");
             }
-            Range result=statements(fn.body(),locals,0);
-            if (result==null) throw deny("missing return summary");
-            // Publish only after all syntactic returns have been checked.
+            Flow flow=statements(fn.body(),locals,0);
+            Range result=flow.returns();
+            if (result==null || flow.fallsThrough()) throw deny("missing return summary");
             Summary completed=new Summary(result,heights.peek());
-            summaries.put(sig,completed);
+            summaries.put(context,completed);
             return completed;
         } finally {
             heights.pop();
@@ -92,34 +129,114 @@ public final class CheckedI32PrimitiveCompiler {
         return a==null?b:b==null?a:a.union(b);
     }
 
-    private Range statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
+    private record Flow(Range returns, boolean fallsThrough) {}
+
+    // Only names visible before the conditional may survive its lexical join.
+    private static Map<String,Range> joinLive(Map<String,Range> accumulated,
+            Map<String,Range> incoming, Set<String> visible) {
+        Map<String,Range> joined=new HashMap<>();
+        for (String name:visible) {
+            Range range=incoming.get(name);
+            joined.put(name,accumulated==null?range:accumulated.get(name).union(range));
+        }
+        return joined;
+    }
+
+    private Flow statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
+        return statements(body,locals,depth,new HashSet<>(),Set.of());
+    }
+
+    private Flow statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth,
+                            Set<String> mutable,Set<String> permittedWrites) {
         if (depth > 64) throw deny("control flow too deep");
         Range returns=null;
+        boolean fallsThrough=true;
         for (Ast.Stmt s : body) {
+            if (++analyzedStatements>65536) throw deny("expanded analysis statement budget exceeded");
+            if (!fallsThrough) throw deny("statement after guaranteed return");
             if (s instanceof Ast.ReturnStmt r) {
                 returns=joinReturns(returns,expression(r.value(), locals, depth + 1));
+                fallsThrough=false;
             } else if (s instanceof Ast.BindingStmt b) {
                 Range range = expression(b.initializer(), locals, depth + 1);
                 if (locals.putIfAbsent(b.name(), range) != null)
                     throw deny("shadowing is not supported");
+                if (b.kind()==Ast.BindingKind.LET && !b.mutableReferent()
+                        && b.declaredType()!=null && b.declaredType().name().equals("i32")
+                        && b.declaredType().arguments().isEmpty() && !b.declaredType().inferArguments())
+                    mutable.add(b.name());
+            } else if (s instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr assign) {
+                if (!(assign.target() instanceof Ast.NameExpr target)
+                        || !permittedWrites.contains(target.name()) || !mutable.contains(target.name()))
+                    throw CheckedI32UnitLoop.deny("write to non-accumulator local");
+                Range value=expression(assign.value(),locals,depth+1);
+                locals.put(target.name(),value);
+                writes.add(assign);
             } else if (s instanceof Ast.IfStmt branch) {
+                Set<String> visible=Set.copyOf(locals.keySet());
                 Map<String,Range> remaining = new HashMap<>(locals);
+                Map<String,Range> live=null;
                 for (Ast.IfBranch arm : branch.branches()) {
                     expression(arm.condition(), remaining, depth + 1);
-                    returns=joinReturns(returns,statements(arm.body(), refine(arm.condition(), remaining, true), depth + 1));
+                    Map<String,Range> selected=refine(arm.condition(), remaining, true);
+                    Flow flow=statements(arm.body(),selected,depth+1,new HashSet<>(mutable),permittedWrites);
+                    returns=joinReturns(returns,flow.returns());
+                    if (flow.fallsThrough()) live=joinLive(live,selected,visible);
                     remaining = refine(arm.condition(), remaining, false);
                 }
-                returns=joinReturns(returns,statements(branch.elseBody(), remaining, depth + 1));
+                Flow other=statements(branch.elseBody(),remaining,depth+1,new HashSet<>(mutable),permittedWrites);
+                returns=joinReturns(returns,other.returns());
+                if (other.fallsThrough()) live=joinLive(live,remaining,visible);
+                fallsThrough=live!=null;
+                if (fallsThrough) {
+                    locals.clear();
+                    locals.putAll(live);
+                }
+            } else if (s instanceof Ast.ForStmt loop) {
+                CheckedI32UnitLoop.Shape shape=CheckedI32UnitLoop.shape(loop);
+                if (locals.containsKey(shape.name())) throw deny("induction binding shadows local");
+                Range start=expression(shape.start(),locals,depth+1);
+                Range end=expression(shape.end(),locals,depth+1);
+                Range stride=expression(shape.stride(),locals,depth+1);
+                if (stride.lo!=stride.hi)
+                    throw CheckedI32UnitLoop.deny("non-singleton stride");
+                if (start.lo!=start.hi || end.lo!=end.hi)
+                    throw CheckedI32UnitLoop.deny("non-singleton endpoint");
+                CheckedI32UnitLoop.Plan plan=CheckedI32UnitLoop.plan(shape,start.lo,end.lo,stride.lo);
+                CheckedI32UnitLoop.Plan prior=loops.putIfAbsent(loop,plan);
+                if (prior!=null && !prior.equals(plan))
+                    throw CheckedI32UnitLoop.deny("context-dependent loop expansion");
+                Set<String> targets=new HashSet<>(mutable);
+                targets.remove(shape.name());
+                for (Ast.Expr header:List.of(shape.start(),shape.end(),shape.stride()))
+                    if (header instanceof Ast.NameExpr name) targets.remove(name.name());
+                Set<String> visible=Set.copyOf(locals.keySet());
+                // Check even an empty body instance conservatively; never
+                // admit effects by hiding them behind a zero trip count.
+                for (int k=0;k<Math.max(1,plan.trips());k++) {
+                    long value=plan.value(k);
+                    Map<String,Range> iteration=new HashMap<>(locals);
+                    iteration.put(plan.name(),Range.checked(value,value));
+                    Flow flow=statements(loop.body(),iteration,depth+1,new HashSet<>(mutable),targets);
+                    if (!flow.fallsThrough())
+                        throw CheckedI32UnitLoop.deny("unconditional body return");
+                    if (k<plan.trips()) {
+                        returns=joinReturns(returns,flow.returns());
+                        // All concrete continuing states are covered by the
+                        // iteration's live join. Project away loop-local names.
+                        for (String name:visible) locals.put(name,iteration.get(name));
+                    }
+                }
             } else {
                 throw deny("unverified statement: " + s.getClass().getSimpleName());
             }
         }
-        return returns;
+        return new Flow(returns,fallsThrough);
     }
 
     /**
      * Refine one immutable local against an exact singleton operand. Facts are
-     * confined to the selected branch; no fact is exported at a join.
+     * confined to selected paths and joined only for paths that fall through.
      * Unrecognized predicates and empty intersections retain the old interval:
      * even syntactically unreachable bodies are still checked conservatively.
      */
@@ -253,13 +370,21 @@ public final class CheckedI32PrimitiveCompiler {
                     expression(c.whenFalse(),refine(c.condition(),locals,false),depth+1));
         }
         if (e instanceof Ast.CallExpr c && c.callee() instanceof Ast.NameExpr) {
-            for (Ast.Expr arg:c.arguments()) expression(arg,locals,depth+1);
             if (c.typeArgumentsPresent() || !c.typeArguments().isEmpty())
                 throw deny("generic call is not admitted");
             Ast.NameExpr name=(Ast.NameExpr)c.callee();
-            Summary callee=summary(new Signature(name.name(),c.arguments().size()));
-            heights.push(Math.max(heights.pop(),1+callee.height()));
-            return callee.range();
+            Signature sig=new Signature(name.name(),c.arguments().size());
+            List<Range> arguments=new ArrayList<>();
+            for (Ast.Expr arg:c.arguments()) arguments.add(expression(arg,locals,depth+1));
+            // Always retain the full-domain admission requirement. A narrow
+            // call cannot authorize a function unsafe at another invocation.
+            Summary fullSummary=summary(sig);
+            Summary narrowSummary=summary(sig,arguments);
+            heights.push(Math.max(heights.pop(),1+Math.max(fullSummary.height(),narrowSummary.height())));
+            Range full=fullSummary.range(), narrow=narrowSummary.range();
+            long lo=Math.max(full.lo,narrow.lo), hi=Math.min(full.hi,narrow.hi);
+            if (lo>hi) throw deny("inconsistent call summary");
+            return Range.checked(lo,hi);
         }
         throw deny("unverified expression: "+e.getClass().getSimpleName());
     }
