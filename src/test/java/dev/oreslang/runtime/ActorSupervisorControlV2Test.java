@@ -239,6 +239,11 @@ final class ActorSupervisorControlV2Test {
             assertTrue(userSeen.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("CONTROL", "user"), order);
 
+            // userSeen is signalled inside the behavior, before the runtime
+            // commits the processed sequence. Wait for the real admission
+            // watermark, not a sleep or a relaxed diagnostic assertion.
+            parent.drain().get(5, TimeUnit.SECONDS);
+
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(1, stats.published());
             assertEquals(1, stats.acknowledged());
