@@ -8916,7 +8916,9 @@ public final class ActorRuntime implements AutoCloseable {
         private long fuelRemaining;
         private long cpuUsedNanos;
         private long segmentCpuStarted = -1L;
-        private boolean segmentActive;
+        // Identity, not just an active bit: a foreign carrier must not
+        // sample its unrelated CPU clock or release the current segment.
+        private Thread segmentCarrier;
 
         // Test-only deterministic constructor; production always binds owner.
         UntrustedLogicalQuota(
@@ -8974,12 +8976,12 @@ public final class ActorRuntime implements AutoCloseable {
                             "untrusted source-task quota entered outside its actor");
                 }
             }
-            if (segmentActive) {
+            if (segmentCarrier != null) {
                 throw new IllegalStateException(
                         "untrusted task tried overlapping carrier segments");
             }
             segmentCpuStarted = cpuClock.getAsLong();
-            segmentActive = true;
+            segmentCarrier = Thread.currentThread();
         }
 
         synchronized void chargeSafepoint() {
@@ -9022,7 +9024,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // Even an unexpected JVM CPU-counter failure must not strand
                 // the quota's execution lease on the old carrier.
                 segmentCpuStarted = -1L;
-                segmentActive = false;
+                segmentCarrier = null;
             }
         }
 
@@ -9035,9 +9037,9 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private void requireActive() {
-            if (!segmentActive) {
+            if (segmentCarrier != Thread.currentThread()) {
                 throw new IllegalStateException(
-                        "untrusted logical quota used outside carrier segment");
+                        "untrusted logical quota used outside its owning carrier segment");
             }
         }
 
