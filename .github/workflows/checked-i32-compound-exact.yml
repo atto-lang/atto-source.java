@@ -81,7 +81,30 @@ jobs:
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32StridedLoopTest.java)" = 78230a02eae44fcaa8951b62efad0b0a88f5ce95
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32UnitLoopTest.java)" = 4f2eb40f816cd947fd25b1d39d78714c8dbd78c6
           test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32StridePlanDifferentialTest.java)" = 6debedb9ded41820456f3cdb08ab07cedf708245
-          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true '-Dtest=CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest' test
+          test "$(git hash-object docs/ALLOCATION_DOMAINS.md)" = 2683407a7c8cc6fe9b41ad235792ef569bff425b
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorNativeArena.java)" = cc18823d49ad55d128145465ef3bd7130d5ead7d
+          test "$(git hash-object src/test/java/dev/oreslang/CopyPolicyCompilerTest.java)" = 019e30e0f527e8c96b2e9e3263305ded0216c0f2
+          test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorLocalHeapCorrespondenceTest.java)" = 96dce1c4af1d3de73f366a45ad998f745c5b4780
+          test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorNativeRegionCopyTest.java)" = 67c6292a42ccb1bf91c7a936170ac1808579c6d1
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true '-Dtest=CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest,CopyPolicyCompilerTest,ActorLocalHeapCorrespondenceTest,ActorNativeRegionCopyTest' test
+          # Require a nonempty report for every selected suite, no failures/errors/skips.
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const names = 'CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest,CopyPolicyCompilerTest,ActorLocalHeapCorrespondenceTest,ActorNativeRegionCopyTest'.split(',');
+          const dir='target/surefire-reports';
+          let total=0;
+          for (const name of names) {
+            const matches=fs.readdirSync(dir).filter(f=>f.startsWith('TEST-') && f.endsWith('.'+name+'.xml'));
+            if(matches.length!==1) throw Error('missing or ambiguous suite '+name);
+            const xml=fs.readFileSync(dir+'/'+matches[0],'utf8'), root=xml.match(/<testsuite\b[^>]*>/)?.[0];
+            if(!root) throw Error('missing testsuite '+name);
+            const attr=k=>{const m=root.match(new RegExp('\\b'+k+'="([0-9]+)"'));if(!m)throw Error('missing '+k+' '+name);return Number(m[1]);};
+            const n=attr('tests');
+            if(!Number.isSafeInteger(n)||n===0||attr('errors')||attr('failures')||attr('skipped'))throw Error('unqualified '+name);
+            total+=n;
+          }
+          console.log('QUALIFIED_JUNIT_SUITES='+names.length+' TESTS='+total);
+          JS
           git diff --exit-code HEAD --
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
