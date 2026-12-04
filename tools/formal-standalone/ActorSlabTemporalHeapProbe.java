@@ -53,6 +53,32 @@ public final class ActorSlabTemporalHeapProbe {
             }catch(RuntimeException e){check(e==marker);}
             check(h.liveObjects()==0 && h.activeLoans()==0);deny(()->escaped.get().write(new byte[]{0}));
         }
+        for(int i=0;i<64;i++)try(var h=heap()){
+            final byte value=(byte)i;
+            byte[] original=new byte[16];java.util.Arrays.fill(original,value);
+            var source=new ActorSlabTemporalHeap.PromotionSource(original);
+            original[0]=(byte)(value^255);source.snapshot()[0]=0;
+            var a=h.promoteBytes(source);deny(source::snapshot);deny(()->h.promoteBytes(source));
+            var peer=h.allocate(16);
+            var denied=new ActorSlabTemporalHeap.PromotionSource(new byte[]{(byte)(value^255)});
+            deny(()->h.promoteBytes(denied));check(denied.snapshot()[0]==(byte)(value^255));
+            try(var r=h.acquire(a,ActorSlabTemporalHeap.Mode.READ)){
+                byte[] out=new byte[16];r.read(out);
+                for(byte b:out)check(b==value);
+                h.destroy(peer);var b=h.promoteBytes(denied);deny(denied::snapshot);
+                h.withLoan(b,ActorSlabTemporalHeap.Mode.READ,x->{byte[] v=new byte[1];x.read(v);check(v[0]==(byte)(value^255));return 0;});
+                h.close();check(h.liveObjects()==1 && h.activeLoans()==1);r.read(out);check(out[15]==value);
+                var closed=new ActorSlabTemporalHeap.PromotionSource(new byte[]{value});
+                deny(()->h.promoteBytes(closed));check(closed.snapshot()[0]==value);
+            }
+            check(h.liveObjects()==0 && h.activeLoans()==0);
+        }
+        try(var h=heap()){
+            var big=new ActorSlabTemporalHeap.PromotionSource(new byte[65536]);
+            deny(()->h.promoteBytes(big));check(big.snapshot().length==65536);
+            deny(()->new ActorSlabTemporalHeap.PromotionSource(new byte[0]));
+        }
+        System.out.println("JAVA_PROMOTE_BYTES_PASS success_retry=64 full_denials=64 closed_denials=64 oversize_denial=1");
         System.out.println("JAVA_TEMPORAL_PASS dual_reader_stop=100 nested_stop_unwind=128");
     }
 }
