@@ -142,9 +142,12 @@ final class RealtimePrimitiveValueMatchTest {
         // Local const v2 (spec #307; Java #2145) allows eager runtime-once
         // initialization. Preserve short-circuit, single subject evaluation and
         // separate scratch slots for explicit val, const, and implicit const.
-        for (String binding : new String[] {"val bool hit", "const bool hit", "bool hit"}) {
+        for (String binding : new String[] {"val bool hit", "const bool hit", "bool hit", "const mut bool hit"}) {
             String variant = source.replace("val bool hit", binding);
-            var artifact = compile(variant, 2, 100, 2);
+            var artifact = assertDoesNotThrow(() -> compile(variant, 2, 100, 2), binding);
+            assertThrows(IllegalArgumentException.class, () -> compile(
+                    variant.replace("return hit ||", "set hit = false; return hit ||"), 2, 100, 2),
+                    "fixed root reassignment must remain denied: " + binding);
             assertEquals(2, artifact.classfileReport().verifiedMethods());
             String generated = java.nio.file.Files.readString(
                     output.resolve(RealtimePrimitiveCompiler.CLASS_NAME + ".java"));
