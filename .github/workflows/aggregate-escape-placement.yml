@@ -1,10 +1,10 @@
 name: Aggregate escape placement evidence
 on:
   pull_request:
-    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','.github/workflows/aggregate-escape-placement.yml']
+    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','.github/workflows/aggregate-escape-placement.yml']
   push:
     branches: [main]
-    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','.github/workflows/aggregate-escape-placement.yml']
+    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','.github/workflows/aggregate-escape-placement.yml']
 permissions:
   contents: read
 jobs:
@@ -29,4 +29,7 @@ jobs:
           grep -Fx 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=273966 stack=56 continuation=81 heap=411 negatives=4' "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_ADMISSION_LIMITS_PASS denials=12 valid=2' "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_MULTI_OWNER_ESCAPE_PASS traces=402234 valid=224 cases=578522 admitted=8000 denied=570522 directed=5' "$RUNNER_TEMP/log"
+          test "$(git hash-object formal/AggregateCfgLifetimeReference.mjs)" = 953ff0738582e8a83adf4b34efea2cbb40697f13
+          node formal/AggregateCfgLifetimeReference.mjs | tee "$RUNNER_TEMP/cfg.log"
+          grep -Fx 'AGGREGATE_CFG_REFERENCE_PASS {"graphs":21,"cases":172032,"admitted":904,"denied":171128,"killed":{"skipExceptional":1208,"skipCleanup":6568,"allowSuspendedLoan":1,"minimumJoin":272},"directed":2}' "$RUNNER_TEMP/cfg.log"
           git diff --exit-code HEAD --
