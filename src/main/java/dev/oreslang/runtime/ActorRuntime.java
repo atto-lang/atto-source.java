@@ -1700,6 +1700,36 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
+        /**
+         * Runtime evidence of an admitted restart rejected before replacement
+         * construction. Empty does not establish that construction was safe.
+         */
+        public Optional<ManagedRestartConstructionFailure> managedRestartConstructionFailure(
+                RootControlEffectAttempt attempt) {
+            requireSupervisorContext("inspect managed restart construction failure");
+            requireCallerRuntimeAffinity("inspect managed restart construction failure");
+            requireBlockingHostContext("inspect managed restart construction failure");
+            return rootSupervisionControl.managedConstructionFailure(delivery, attempt);
+        }
+
+        /**
+         * Retire a proven preconstruction failure and reoffer the original
+         * notice. Does not assert rollback of arbitrary host effects.
+         */
+        public void confirmManagedRootRestartConstructionFailure(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("confirm managed restart construction failure");
+            requireCallerRuntimeAffinity("confirm managed restart construction failure");
+            requireBlockingHostContext("confirm managed restart construction failure");
+            if (!settled.compareAndSet(false, true))
+                throw new IllegalStateException("root CONTROL lease already settled");
+            try {
+                rootSupervisionControl.confirmManagedConstructionFailure(delivery, attempt);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
         private void settleReconciliation(RootControlEffectAttempt attempt, boolean applied) {
             if (!settled.compareAndSet(false, true)) {
                 throw new IllegalStateException("root CONTROL lease already settled");
@@ -7791,17 +7821,24 @@ public final class ActorRuntime implements AutoCloseable {
         }
         policy = effectivePolicy;
         if (behaviorFactory != null && !trustedFactory) {
-            if (behaviorFactory instanceof SupervisorStrategy.SupervisorFactory<?> supervisor) {
-                // A runtime-owned restart supervisor carries its child specs, not
-                // host state. Every child factory was proven stateless when the
-                // supervisor was built; adversarial policies still get none of it.
-                if (effectivePolicy.adversarial()) {
-                    throw new SecurityException(
-                            "adversarial actors cannot host a restart supervisor");
+            try {
+                if (behaviorFactory instanceof SupervisorStrategy.SupervisorFactory<?> supervisor) {
+                    // Runtime-owned supervisor factories carry stateless child specs.
+                    if (effectivePolicy.adversarial()) {
+                        throw new SecurityException(
+                                "adversarial actors cannot host a restart supervisor");
+                    }
+                    supervisor.requireStatelessChildren();
+                } else {
+                    requireStatelessActorFactory(behaviorFactory);
                 }
-                supervisor.requireStatelessChildren();
-            } else {
-                requireStatelessActorFactory(behaviorFactory);
+            } catch (SecurityException rejected) {
+                if (restartAttempt != null) {
+                    rootSupervisionControl.recordManagedConstructionFailure(
+                            restartDelivery, restartAttempt,
+                            ManagedRestartConstructionFailure.FACTORY_REJECTED);
+                }
+                throw rejected;
             }
         }
 
@@ -7813,8 +7850,22 @@ public final class ActorRuntime implements AutoCloseable {
         synchronized (runtimeLifecycleLock) {
             // After linked exit is sealed only a draining actor's own turn may spawn
             // (its child is drained in a later round); root spawns stay rejected.
-            if (closed.get() || (linkedExitSealed && parent == null))
+            if (closed.get() || (linkedExitSealed && parent == null)) {
+                if (restartAttempt != null) {
+                    rootSupervisionControl.recordManagedConstructionFailure(
+                            restartDelivery, restartAttempt,
+                            ManagedRestartConstructionFailure.RUNTIME_SEALED);
+                }
                 throw new IllegalStateException("actor runtime is closed");
+            }
+            // All actor-slot increments use this lifecycle monitor; decrements
+            // may race but cannot make an observed rejection unsafe to report.
+            if (restartAttempt != null && actorCount.get() >= dispatcherConfig.maxActors()) {
+                rootSupervisionControl.recordManagedConstructionFailure(
+                        restartDelivery, restartAttempt,
+                        ManagedRestartConstructionFailure.ACTOR_CAPACITY);
+                throw new IllegalStateException("actor runtime limit exceeded");
+            }
             reserveActorSlot();
 
             ActorCell<M> cell = null;
