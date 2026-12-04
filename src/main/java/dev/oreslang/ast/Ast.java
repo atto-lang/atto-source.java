@@ -117,12 +117,22 @@ public final class Ast {
         }
     }
 
-    public record ProtectedStateField(String name, TypeRef type, Expr initializer) {
+    public record ProtectedStateField(String name, TypeRef type, Expr initializer,
+                                      BindingKind bindingKind) {
+        /** Existing protected containers retain their original mutable scalar slots. */
+        public ProtectedStateField(String name, TypeRef type, Expr initializer) {
+            this(name, type, initializer, BindingKind.LET);
+        }
         public ProtectedStateField {
             java.util.Objects.requireNonNull(name, "state field name");
             java.util.Objects.requireNonNull(type, "state field type");
             java.util.Objects.requireNonNull(initializer, "state field initializer");
+            if (bindingKind != BindingKind.LET && bindingKind != BindingKind.VAL) {
+                throw new IllegalArgumentException("protected state requires let or val binding");
+            }
         }
+        /** Scalar val has no mutable referent and cannot be rebound. */
+        public boolean rebindable() { return bindingKind == BindingKind.LET; }
     }
 
     /**
@@ -879,7 +889,7 @@ public final class Ast {
     }
 
     /** Lexical protocol identity survives parsing, linking and ABI hashing. */
-    public enum InterfaceKind { INTERFACE, TRAIT, CONTRACT }
+    public enum InterfaceKind { INTERFACE, TRAIT, CONTRACT, ACTOR_CONTRACT }
 
     public record InterfaceDecl(
             String name,

@@ -837,27 +837,46 @@ public final class OresScheduler implements AutoCloseable {
         Objects.requireNonNull(turn, "turn");
         Objects.requireNonNull(afterTurn, "afterTurn");
         ensureOpen();
-        Runnable carrierTurn = () -> {
-            ThreadState state = state();
-            boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
-            OresScheduler previousCarrierScheduler = state.carrierScheduler;
-            state.schedulerCarrier = Boolean.TRUE;
-            state.carrierScheduler = this;
-            try {
-                turnExecutor.execute(() -> runBound(turn));
-            } catch (RuntimeException | Error failure) {
-                // Context admission can fail before runTurn starts. Settle the
-                // owning task instead of leaving the host waiting forever.
-                admissionFailure.accept(failure);
-                if (failure instanceof VirtualMachineError fatal) throw fatal;
-                if (failure instanceof ThreadDeath fatal) throw fatal;
-                if (failure instanceof LinkageError fatal) throw fatal;
-            } finally {
+        LocalityCarrierPool.DiscardableTurn carrierTurn = new LocalityCarrierPool.DiscardableTurn() {
+            private final AtomicBoolean claimed = new AtomicBoolean();
+
+            @Override
+            public void discard() {
+                if (!claimed.compareAndSet(false, true)) return;
+                // No guest/context admission occurred. The removed wrapper
+                // still owns exactly one accepted-dispatch reservation.
                 try {
-                    afterTurn.run();
+                    admissionFailure.accept(new RejectedExecutionException(
+                            "scheduler carrier discarded before admission"));
                 } finally {
-                    state.carrierScheduler = previousCarrierScheduler;
-                    state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    afterTurn.run();
+                }
+            }
+
+            @Override
+            public void run() {
+                if (!claimed.compareAndSet(false, true)) return;
+                ThreadState state = state();
+                boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
+                OresScheduler previousCarrierScheduler = state.carrierScheduler;
+                state.schedulerCarrier = Boolean.TRUE;
+                state.carrierScheduler = OresScheduler.this;
+                try {
+                    turnExecutor.execute(() -> runBound(turn));
+                } catch (RuntimeException | Error failure) {
+                    // Context admission can fail before runTurn starts. Settle the
+                    // owning task instead of leaving the host waiting forever.
+                    admissionFailure.accept(failure);
+                    if (failure instanceof VirtualMachineError fatal) throw fatal;
+                    if (failure instanceof ThreadDeath fatal) throw fatal;
+                    if (failure instanceof LinkageError fatal) throw fatal;
+                } finally {
+                    try {
+                        afterTurn.run();
+                    } finally {
+                        state.carrierScheduler = previousCarrierScheduler;
+                        state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    }
                 }
             }
         };

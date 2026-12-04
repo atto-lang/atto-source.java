@@ -75,8 +75,13 @@ public final class PinnedNamespaceInventory {
         var inventory=pkg.getArray("files");
         if(inventory==null||inventory.size()<1||inventory.size()>128||sourceSnapshot==null||sourceSnapshot.size()!=inventory.size())throw deny("inventory size");
         var sorted=new TreeMap<String,String>();int total=0;
+        // Reject platform-dependent aliases over the entire inventory, including
+        // unnamed and unselected source units, before any parse or memo reuse.
+        var foldedPaths=new HashSet<String>();
         for(int i=0;i<inventory.size();i++){
-            String p=path(inventory.getString(i));String source=sourceSnapshot.get(p);byte[] b=bytes(source,65536);
+            String p=path(inventory.getString(i));
+            if(!foldedPaths.add(p.toLowerCase(Locale.ROOT)))throw deny("case-insensitive inventory path collision");
+            String source=sourceSnapshot.get(p);byte[] b=bytes(source,65536);
             total+=b.length;if(total>4*1024*1024||sorted.putIfAbsent(p,source)!=null)throw deny("inventory duplicate or budget");
         }
         if(!sourceSnapshot.keySet().equals(sorted.keySet()))throw deny("inventory membership");
@@ -122,6 +127,29 @@ public final class PinnedNamespaceInventory {
 
     public static ReceiverAudit auditActorReceivers(Ast.ImportDecl selector,
             String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot);
+        var bindings = dev.oreslang.types.ActorReceiverBinder.bindSourceSet(snapshot.identity(), snapshot.named());
+        return new ReceiverAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), bindings);
+    }
+
+    /** Pin-verified static signatures only; not body, state or runtime admission. */
+    public record ContractAudit(String manifestSha256, String sourceInventorySha256,
+            String snapshotIdentity, dev.oreslang.types.ActorContractSignatureWitness.Result signatures) { }
+
+    public static ContractAudit auditActorContracts(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot);
+        var signatures = dev.oreslang.types.ActorContractSignatureWitness.verify(snapshot.identity(), snapshot.named());
+        return new ContractAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), signatures);
+    }
+
+    private record ActorAuditSnapshot(String manifestSha, String sourceSha, String identity,
+                                      Map<String,Ast.Program> named) {
+        private ActorAuditSnapshot { named = Map.copyOf(named); }
+    }
+
+    private static ActorAuditSnapshot actorAuditSnapshot(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
         Prepared verified = prepare(selector, consumerManifest, providerManifest, sourceSnapshot, null);
         String manifestSha = digest(bytes(providerManifest, 65536));
         // Derive receipt from the verified immutable parsed inventory, not a
@@ -137,7 +165,8 @@ public final class PinnedNamespaceInventory {
                     .flatMap(m -> m.declarations().stream())
                     .anyMatch(d -> d instanceof Ast.StandaloneActorDecl
                             || d instanceof Ast.ExternalActorMethodDecl
-                            || d instanceof Ast.ClassDecl c && c.actorKind() != Ast.ActorKind.NONE);
+                            || d instanceof Ast.ClassDecl c && c.actorKind() != Ast.ActorKind.NONE
+                            || d instanceof Ast.InterfaceDecl i && i.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT);
             if (program.namespace() == null || program.namespace().isBlank()) {
                 if (actorConstituent) throw deny("actor receiver audit requires explicit namespace: " + e.getKey());
                 continue;
@@ -153,7 +182,6 @@ public final class PinnedNamespaceInventory {
         String identity = "snapshot:" + digest(bytes(
                 digest(bytes(consumerManifest,65536)) + ":" + verified.selection().packageAlias()
                         + ":" + manifestSha + ":" + sourceSha, 65536));
-        var bindings = dev.oreslang.types.ActorReceiverBinder.bindSourceSet(identity,named);
-        return new ReceiverAudit(manifestSha,sourceSha,identity,bindings);
+        return new ActorAuditSnapshot(manifestSha,sourceSha,identity,named);
     }
 }
