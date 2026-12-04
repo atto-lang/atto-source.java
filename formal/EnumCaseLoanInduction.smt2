@@ -14,7 +14,7 @@
 (define-fun admitted () Bool
   (or (and (= op 0) (= root (- 1)) (>= target 0) (select live target))
       (and (= op 1) (>= target 0) (select live target) (not (= root target)))
-      (and (= op 2) (>= root 0))
+      (and (= op 2) (>= root 0) (= target root) (= ticket epoch) (select live target))
       (and (= op 3) (>= root 0) (= target root) (= ticket epoch) (select live target))
       (and (= op 4) (= root (- 1)))))
 (define-fun next-live () (Array Int Bool)
@@ -33,9 +33,9 @@
 (check-sat) ; UNSAT: inductive step
 (pop)
 (push)
-(assert admitted) (assert (= op 3))
+(assert admitted) (assert (or (= op 2) (= op 3)))
 (assert (or (not (= target root)) (not (= ticket epoch)) (not (select live target))))
-(check-sat) ; UNSAT: authorized reads preserve identity and liveness
+(check-sat) ; UNSAT: authorized reads and releases preserve identity and liveness
 (pop)
 (push)
 (assert admitted) (assert (>= root 0))
@@ -74,4 +74,16 @@
 (assert (>= root 0)) (assert (>= target 0)) (assert (not (= target root)))
 (assert (select live target)) (assert (= ticket epoch))
 (check-sat) ; SAT: omitting root equality admits foreign root
+(pop)
+; Authenticated release is possible, and unauthenticated release has a stale-token witness.
+(push)
+(assert admitted) (assert (= op 2))
+(assert (= next-root (- 1))) (assert (= next-epoch epoch))
+(check-sat) ; SAT
+(pop)
+(push)
+(assert (= op 2)) (assert (>= root 0)) (assert (= target root))
+(assert (>= ticket 0)) (assert (< ticket epoch)) (assert (not admitted))
+(assert (= next-root (- 1)))
+(check-sat) ; SAT: the unguarded release mutation would consume the current lease
 (pop)
