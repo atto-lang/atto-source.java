@@ -31,7 +31,7 @@ public final class LinkedScalarGuestC {
 
     /** Returns complete C only after every source unit and function is admitted. */
     public static String emit(Map<String,String> sources, String entry) {
-        return emit(sources, entry, "main", 0, false);
+        return emit(sources, entry, "main", 0, false, 0);
     }
 
     /**
@@ -42,11 +42,29 @@ public final class LinkedScalarGuestC {
     public static String emitFunction(Map<String,String> sources, String entry,
                                       String function, int arity) {
         if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
-        return emit(sources, entry, function, arity, true);
+        return emit(sources, entry, function, arity, true, 0);
+    }
+
+    /**
+     * Experimental opt-in call-free single-function source-to-block C ABI.
+     * Returns a status and writes the result through the caller-owned output.
+     * The existing linked emitter remains the default, with no fallback.
+     */
+    public static String emitStackFunction(Map<String,String> sources, String entry,
+                                           String function, int arity) {
+        if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
+        return emit(sources, entry, function, arity, true, 1);
+    }
+
+    /** Opt-in linked stack profile: bounded inline expansion of straight-line callees. */
+    public static String emitLinkedStackFunction(Map<String,String> sources,String entry,
+                                                 String function,int arity) {
+        if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
+        return emit(sources,entry,function,arity,true,2);
     }
 
     private static String emit(Map<String,String> sources, String entry,
-                               String function, int arity, boolean library) {
+                               String function, int arity, boolean library, int stack) {
         if (sources == null || sources.isEmpty() || sources.size() > 32 || entry == null)
             throw deny("bounded source inventory required");
         var input = new TreeMap<String,String>();
@@ -80,8 +98,8 @@ public final class LinkedScalarGuestC {
                         || f.nonLexical() || f.trapped() || !f.annotations().isEmpty()
                         || !f.genericParameters().isEmpty() || !f.genericSpecs().isEmpty()
                         || !f.effects().isEmpty() || !integer(f.returnType())
-                        || f.parameters().size()>8 || f.body().size()!=1
-                        || !(f.body().getFirst() instanceof Ast.ReturnStmt ret) || ret.value()==null)
+                        || f.parameters().size()>8 || f.body().isEmpty() || f.body().size()>65
+                        || !(f.body().getLast() instanceof Ast.ReturnStmt || f.body().getLast() instanceof Ast.IfStmt))
                     throw deny("unsupported function shape");
                 var parameters = new HashSet<String>();
                 for (var p : f.parameters()) {
@@ -126,9 +144,50 @@ public final class LinkedScalarGuestC {
                 for(int j=0;j<f.decl.parameters().size();j++)
                     env.put(f.decl.parameters().get(j).name(),new LinkedScalarMir.Parameter(j));
                 var lower=new Lower(units,unit,env);
-                var result=lower.expr(((Ast.ReturnStmt)f.decl.body().getFirst()).value(),0);
-                bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,result));
+                // Locals are immutable SSA aliases, not new mutable storage.
+                // Lower each initializer in source order even if its binding is unused:
+                // checked arithmetic and calls can trap.
+                var statements=f.decl.body();
+                for(int j=0;j<statements.size()-1;j++) {
+                    if(!(statements.get(j) instanceof Ast.BindingStmt b)
+                            || b.kind()!=Ast.BindingKind.CONST || b.mutableReferent()
+                            || b.inferredTypeName()!=null || !integer(b.declaredType())
+                            || b.initializer()==null || env.containsKey(b.name())
+                            || unit.names.containsKey(b.name()))
+                        throw deny("explicit immutable int local without shadowing required");
+                    var value=lower.expr(b.initializer(),0);
+                    env.put(b.name(),value);
+                }
+                Ast.Stmt terminal=statements.getLast();
+                if(terminal instanceof Ast.ReturnStmt ret && ret.value()!=null) {
+                    var result=lower.expr(ret.value(),0);
+                    bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,result));
+                } else if(terminal instanceof Ast.IfStmt conditional && conditional.branches().size()==1) {
+                    var arm=conditional.branches().getFirst();
+                    if(!(arm.condition() instanceof Ast.BinaryExpr test))throw deny("signed comparison required");
+                    var compare=switch(test.operator()) {
+                        case "eq" -> LinkedScalarMir.Compare.EQ;
+                        case "neq" -> LinkedScalarMir.Compare.NE;
+                        case "<" -> LinkedScalarMir.Compare.LT;
+                        case "<=" -> LinkedScalarMir.Compare.LE;
+                        case ">" -> LinkedScalarMir.Compare.GT;
+                        case ">=" -> LinkedScalarMir.Compare.GE;
+                        default -> throw deny("unsupported branch comparison");
+                    };
+                    var left=lower.expr(test.left(),0);
+                    var right=lower.expr(test.right(),0);
+                    var yes=lower.arm(arm.body());
+                    var no=lower.arm(conditional.elseBody());
+                    bodies.put(f.id,new LinkedScalarMir.Body(f.decl.parameters().size(),lower.instructions,null,
+                            new LinkedScalarMir.Branch(compare,left,right,yes,no)));
+                } else throw deny("terminal return or two-way returning branch required");
             }
+        }
+        if (stack != 0) {
+            LinkedScalarMir.verify(bodies,start.id,arity);
+            if (stack==2) return ScalarBlockSourceBridge.emit(ScalarLinkedStackInline.expand(bodies,start.id,arity));
+            if (bodies.size()!=1) throw deny("stack profile requires a single function");
+            return ScalarBlockSourceBridge.emit(bodies.get(start.id));
         }
         return LinkedScalarMir.emitVerified(bodies,start.id,arity,library);
     }
@@ -141,6 +200,16 @@ public final class LinkedScalarGuestC {
         int count;
         Lower(Map<String,Unit> units,Unit unit,Map<String,LinkedScalarMir.Value> env) {
             this.units=units;this.unit=unit;this.env=env;
+        }
+        LinkedScalarMir.Region arm(List<Ast.Stmt> statements) {
+            if(statements.size()!=1 || !(statements.getFirst() instanceof Ast.ReturnStmt ret) || ret.value()==null)
+                throw deny("each terminal branch arm must contain exactly one return");
+            var arm=new Lower(units,unit,new HashMap<>(env));
+            arm.instructions.addAll(instructions);
+            arm.count=count;
+            var result=arm.expr(ret.value(),0);
+            int prefix=instructions.size();
+            return new LinkedScalarMir.Region(arm.instructions.subList(prefix,arm.instructions.size()),result);
         }
         LinkedScalarMir.Value append(LinkedScalarMir.Instruction ins) {
             var result=new LinkedScalarMir.Temporary(instructions.size());
