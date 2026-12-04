@@ -2581,6 +2581,16 @@ public final class OwnershipChecker {
             return new ValueInfo(Ast.TypeRef.simple("stdio." + member.member()), ValueKind.COPY, null);
         }
         if (expr instanceof Ast.MemberExpr member) {
+            if (Set.of("sort", "sort_desc").contains(member.member())) {
+                Ast.TypeRef type = receiverType(member.receiver(), scope);
+                if (type != null) {
+                    Ast.TypeRef target = type.isBorrow() ? type.borrowedTarget() : type;
+                    if (Set.of("Array", "List", "Vector").contains(target.name())
+                            && findClass(target.name()) == null && !hasLocalTypeAliasNamed(target.name())) {
+                        throw error(E_UNSUPPORTED, "bounded collection sort is direct-call-only");
+                    }
+                }
+            }
             if (member.receiver() instanceof Ast.NameExpr qualifier
                     && (qualifier.name().equals(dev.oreslang.parser.Parser.IMPORTS_NAMESPACE)
                             || qualifier.name().equals(dev.oreslang.parser.Parser.PKG_ROOT_NAMESPACE))) {
@@ -3697,8 +3707,31 @@ public final class OwnershipChecker {
             // add/set or Vector's push/pop/reserve entry points. Reserve is
             // also a write effect because it can relocate backing storage.
             boolean mutatingCollectionMember = java.util.Set.of(
-                    "add", "set", "push", "pop", "reserve").contains(member.member());
+                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc").contains(member.member());
             Ast.TypeRef memberReceiverType = receiverType(member.receiver(), scope);
+            if (Set.of("sort", "sort_desc").contains(member.member())
+                    && memberReceiverType != null) {
+                Ast.TypeRef target = memberReceiverType.isBorrow()
+                        ? memberReceiverType.borrowedTarget() : memberReceiverType;
+                if (Set.of("Array", "List", "Vector").contains(target.name())
+                        && findClass(target.name()) == null && !hasLocalTypeAliasNamed(target.name())) {
+                    if (!(member.receiver() instanceof Ast.NameExpr name)
+                            || memberReceiverType.isBorrow()
+                            || !target.name().equals("Array")
+                            || target.arguments().size() != 1
+                            || !target.arguments().getFirst().name().equals("int")
+                            || !target.arguments().getFirst().arguments().isEmpty()
+                            || !call.arguments().isEmpty() || call.typeArgumentsPresent()) {
+                        throw error(E_UNSUPPORTED, "bounded sort requires a named mutable owned Array<int> receiver and no arguments");
+                    }
+                    VarState owner = requireState(scope, name.name());
+                    if (owner.kind == ValueKind.IMM_BORROW || owner.kind == ValueKind.MUT_BORROW) {
+                        throw error(E_BORROW, "bounded sort requires an owned receiver");
+                    }
+                    ensureMutableReceiver(member.receiver(), scope, "bounded collection sort");
+                    return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+                }
+            }
             // First compiler-owned Copy<int> access path. The value is owned,
             // not a ReadLoan, and the receiver must have a stable named root.
             // Reserve a shared loan across index-argument evaluation so a
