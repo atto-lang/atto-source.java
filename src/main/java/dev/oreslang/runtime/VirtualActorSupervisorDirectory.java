@@ -565,7 +565,7 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
         AtomicBoolean dispatchCallActive = new AtomicBoolean(true);
         AtomicReference<Throwable> dispatchFailure = new AtomicReference<>();
         CompletableFuture<T> result = new CompletableFuture<>();
-        result.orTimeout(timeoutNanos, TimeUnit.NANOSECONDS);
+        CompletableFuture<Void> deadline = new CompletableFuture<>();
         // 0=queued, 1=running, 2=cancelled-before-start, 3=finished.
         // Timeout can revoke a queued capture but global queue capacity remains
         // charged until the queued CONTROL callback is physically drained (or
@@ -574,8 +574,13 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
         AtomicBoolean grantReleased = new AtomicBoolean();
         AtomicBoolean slotReleased = new AtomicBoolean();
         Runnable releaseGrant = () -> {
-            if (grantReleased.compareAndSet(false, true))
-                grant.reading.set(false);
+            // Publish release before another retiring path can observe it.
+            synchronized (grantReleased) {
+                if (!grantReleased.get()) {
+                    grant.reading.set(false);
+                    grantReleased.set(true);
+                }
+            }
         };
         Runnable releaseSlot = () -> {
             if (slotReleased.compareAndSet(false, true)) {
@@ -587,9 +592,21 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
         // transition prevents capture and permits reuse of the grant. The
         // global CONTROL admission remains charged until its queued callback
         // runs and observes cancellation.
-        result.whenComplete((ignored, failure) -> {
-            if (phase.compareAndSet(0, 2)) releaseGrant.run();
+        // Use a separate timer: CompletableFuture.orTimeout on the public result
+        // wakes blocking readers before dependent callbacks necessarily execute.
+        // A queued timeout must revoke capture and release its grant FIRST.
+        deadline.whenComplete((ignored, failure) -> {
+            if (failure == null) return;
+            if (phase.compareAndSet(0, 2)) {
+                releaseGrant.run();
+                result.completeExceptionally(failure);
+            } else if (phase.get() == 1) {
+                // A running capture keeps its grant and slot until physical drain.
+                result.completeExceptionally(failure);
+            }
         });
+        result.whenComplete((ignored, failure) -> deadline.complete(null));
+        deadline.orTimeout(timeoutNanos, TimeUnit.NANOSECONDS);
         final OresFuture<Void> dispatch;
         try {
             dispatch = runtime.dispatchSupervisorObservationControl(() -> {
@@ -615,8 +632,8 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                 } catch (Throwable failure) {
                     captureFailure = failure;
                 } finally {
-                    phase.set(3);
                     releaseSlot.run();
+                    phase.set(3);
                 }
                 Throwable transportFailure = dispatchFailure.get();
                 if (transportFailure != null) result.completeExceptionally(transportFailure);
