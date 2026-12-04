@@ -19,7 +19,7 @@ class Verify {
     var expected = Set.of("missingSecondRootReservationRejectsWholeTransferWithoutPartialMove",
       "staleOrOccupiedRootReservationNeverConsumesParentNotice", "transferredInFlightNoticeCannotBeDroppedByParentAck",
       "opposingTransfersDoNotDeadlockAndRetainEveryNotice", "staleAndForeignSettlementLeasesCannotAckANewerDelivery",
-      "deliveryTicketOverflowDoesNotDequeueOrLoseTheControlNotice", "failedReceiptConstructionPreservesPendingNotice");
+      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "strictInvocationIdentitySurvivesRetainedObservationReoffers", "typedDecisionAdmissionIsStrictAndCannotResolvePriorInvocation", "competingAckAndRestartDecisionsHaveExactlyOneWinner", "admittedParentEscalationTransfersExactTypedIdentityAndRejectsLegacySettlement", "failedReceiptConstructionPreservesPendingNotice");
     for (String test : args) {
       Path p = Path.of("target/surefire-reports/TEST-dev.oreslang.runtime." + test + ".xml");
       if (!Files.isRegularFile(p) || Files.isSymbolicLink(p)) throw new AssertionError("missing report: " + test);
@@ -35,6 +35,15 @@ class Verify {
         var names = new HashSet<String>();
         for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
         if (cases.getLength()!=expected.size() || !names.equals(expected)) throw new AssertionError("wrong regression set");
+      }
+      if (test.equals("ActorSupervisorControlV2Test")) {
+        var names = new HashSet<String>();
+        for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
+        var required = Set.of("typedRootDecisionDoesNotExecuteOrSettleAnEffect",
+          "typedParentDecisionAcknowledgesWithoutInvokingLegacyCallback",
+          "typedParentEscalationRetainsTypedInvocationAtRoot",
+          "parentStopWinningBeforeTypedDecisionReturnCannotAdmitEscalation");
+        if (!names.containsAll(required)) throw new AssertionError("missing typed decision integration regressions");
       }
       System.out.println("SUPERVISOR_CONTROL_JUNIT_PASS " + test + " tests=" + cases.getLength());
     }
