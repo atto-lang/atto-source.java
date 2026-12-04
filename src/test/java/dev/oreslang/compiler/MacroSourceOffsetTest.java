@@ -76,4 +76,35 @@ final class MacroSourceOffsetTest {
         var invocation = assertInstanceOf(Ast.MacroInvocationDecl.class, decl);
         assertEquals(source.indexOf("expand!"), invocation.site().utf16Offset());
     }
+    @Test
+    void parsedSnapshotsRejectForeignAndEqualButUnboundSites() {
+        String source = "pub fnc main() -> int { /*😀*/ return expand! literal(const 42); }";
+        var first = Parser.parseWithSourceSnapshot(source);
+        var second = Parser.parseWithSourceSnapshot(source);
+        var site = invocation(first.program()).site();
+        var other = invocation(second.program()).site();
+        var forged = new Ast.SourceSite(site.line(), site.column(), site.utf16Offset());
+        var snapshot = new SourceIdentityParsedSnapshot(first);
+        assertSame(first.program(), snapshot.program());
+        assertEquals(new SourceIdentityCoordinateIndex(source).at(source.indexOf("expand!")),
+                snapshot.position(site));
+        assertThrows(IllegalArgumentException.class, () -> snapshot.position(other));
+        assertThrows(IllegalArgumentException.class, () -> snapshot.position(forged));
+        assertThrows(IllegalArgumentException.class,
+                () -> snapshot.position(invocation(Parser.parse(source)).site()));
+        var ctx = snapshot.directContext(site,"pkg","src/main.atto","main()");
+        assertEquals(snapshot.position(site).line(),ctx.line());
+        assertEquals(snapshot.position(site).column(),ctx.column());
+        var crlf = "pub fnc main() -> int {\r\n /*😀*/ return expand! literal(const 42);\r\n}";
+        var lf = crlf.replace("\r\n","\n");
+        var a = Parser.parseWithSourceSnapshot(crlf);
+        var b = Parser.parseWithSourceSnapshot(lf);
+        assertEquals(new SourceIdentityParsedSnapshot(a).directContext(invocation(a.program()).site(),"pkg","src/main.atto","main()").traceId(),
+                new SourceIdentityParsedSnapshot(b).directContext(invocation(b.program()).site(),"pkg","src/main.atto","main()").traceId());
+    }
+
+    @Test
+    void standaloneSnapshotAssociation() {
+        dev.oreslang.parser.SourceSnapshotOffsetsCheck.main(new String[0]);
+    }
 }
