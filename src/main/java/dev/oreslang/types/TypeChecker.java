@@ -6375,6 +6375,11 @@ public final class TypeChecker {
 
                 Type collectionBuiltin = builtinCollectionMember(receiver, member.member());
                 if (collectionBuiltin != null) {
+                    if (Set.of("sort", "sort_desc").contains(member.member())
+                            && !(member.receiver() instanceof Ast.NameExpr)) {
+                        throw new IllegalArgumentException(
+                                "bounded sort requires a named mutable builtin Array<int> receiver");
+                    }
                     if (member.member().equals("get_copy")
                             && !(member.receiver() instanceof Ast.NameExpr)) {
                         // The first scalar Copy lane requires an explicit
@@ -7161,7 +7166,7 @@ public final class TypeChecker {
                         + "'; invoke directly or spread a statically known tuple with f(...args)");
             }
             if (sumReceiver instanceof ListType
-                    && Set.of("map", "filter", "reduce").contains(member.member())) {
+                    && Set.of("map", "filter", "reduce", "sort", "sort_desc").contains(member.member())) {
                 throw new IllegalArgumentException(
                         "collection." + member.member()
                                 + " is a direct-call-only generic method; "
@@ -11361,6 +11366,11 @@ public final class TypeChecker {
         if (earlier instanceof Ast.ConstructorPattern a && later instanceof Ast.ConstructorPattern b) {
             if (!a.constructor().equals(b.constructor())
                     || a.arguments().size() != b.arguments().size()) return false;
+            NominalEnumRegistry.Case enumCase = nominalEnums == null ? null
+                    : nominalEnums.caseOrNull(a.constructor());
+            if (enumCase != null && enumConstructorCoversPayload(a, enumCase, generics, self)) {
+                return true;
+            }
             for (int i = 0; i < a.arguments().size(); i++) {
                 if (!patternSubsumes(
                         a.arguments().get(i),
@@ -11638,6 +11648,21 @@ public final class TypeChecker {
         }
         if (constructor.arguments().size() != 1) return false;
         Type payload = resolve(enumCase.payload(), generics, self);
+        if (constructor.arguments().getFirst() instanceof Ast.RecordPattern fields
+                && payload instanceof Record record && record.kind() == AggregateKind.RECORD
+                && !fields.structural()) {
+            // Only irrefutable, statically visible scalar captures cover a case.
+            // Literal, nested, hidden and move-only fields cannot prove coverage.
+            return fields.fields().stream().allMatch(field -> {
+                Type type = record.members().get(field.name());
+                boolean copyScalar = type == Primitive.INT || type == Primitive.BOOL
+                        || type == Primitive.STRING || type instanceof StringLiteral
+                        || type instanceof Named symbol && symbol.name().equals("$builtin$Symbol")
+                        && symbol.arguments().isEmpty();
+                return copyScalar && (field.value() instanceof Ast.BindingPattern
+                        || field.value() instanceof Ast.WildcardPattern);
+            });
+        }
         return patternCoversType(
                 constructor.arguments().getFirst(),
                 payload,
@@ -12681,6 +12706,13 @@ public final class TypeChecker {
                     }
                     yield new Function(List.of(Primitive.INT),
                             new Named("Option", List.of(Primitive.INT)));
+                }
+                case "sort", "sort_desc" -> {
+                    if (!list.element().equals(Primitive.INT)) {
+                        throw new IllegalArgumentException(
+                                "bounded sort requires an Array<int> element");
+                    }
+                    yield new Function(List.of(), Primitive.VOID);
                 }
                 case "add", "push" -> new Function(List.of(list.element()), Primitive.VOID);
                 case "pop" -> new Function(List.of(),

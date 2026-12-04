@@ -284,6 +284,37 @@ public final class OresEvalRootNode extends RootNode {
             }
         }
 
+        // No comparator callbacks or backing-array replacement. Validate the
+        // complete bounded domain under a single nonparking writer admission.
+        private void sortSignedI64(boolean descending) {
+            acquireWrite();
+            try {
+                if (!kind.equals("Array") || super.size() > 16) {
+                    throw new IllegalArgumentException("bounded sort requires Array<int> of at most 16 elements");
+                }
+                int n = super.size();
+                for (int i = 0; i < n; i++) {
+                    Object value = super.get(i);
+                    if (!(value instanceof Long || value instanceof Integer
+                            || value instanceof Short || value instanceof Byte)) {
+                        throw new IllegalArgumentException("bounded sort requires signed integer elements");
+                    }
+                }
+                for (int pass = 1; pass < n; pass++) {
+                    for (int j = 0; j < n - pass; j++) {
+                        Object left = super.get(j), right = super.get(j + 1);
+                        long a = ((Number) left).longValue(), b = ((Number) right).longValue();
+                        if (descending ? a < b : a > b) {
+                            super.set(j, right);
+                            super.set(j + 1, left);
+                        }
+                    }
+                }
+            } finally {
+                releaseWrite();
+            }
+        }
+
         @Override public boolean add(Object item) {
             acquireWrite();
             try { return super.add(item); }
@@ -12519,6 +12550,14 @@ public final class OresEvalRootNode extends RootNode {
                         // Only the immutable scalar VALUE crosses this call;
                         // no interior array pointer or ReadLoan escapes.
                         return new OptionValue(true, ((Number) value).longValue());
+                    };
+                    case "sort", "sort_desc" -> (Invokable) args -> {
+                        requireZero(args, "Array<int>." + name);
+                        if (!(rawList instanceof NativeAttoSequence sequence)) {
+                            throw new IllegalArgumentException("bounded sort requires native owned Array<int> storage");
+                        }
+                        sequence.sortSignedI64(name.equals("sort_desc"));
+                        return null;
                     };
                     case "add" -> (Invokable) args -> {
                         requireOne(args, "List.add");
