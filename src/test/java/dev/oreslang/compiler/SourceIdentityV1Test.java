@@ -21,4 +21,8 @@ final class SourceIdentityV1Test {
     void boundedIdentityRegistryRejectsDuplicatesAndCollisions() {
         SourceIdentityRegistryCheck.main(new String[0]);
     }
+    @Test
+    void boundedIdentityRegistryModelAgreement() {
+        SourceIdentityRegistryModelCheck.main(new String[0]);
+    }
 }
