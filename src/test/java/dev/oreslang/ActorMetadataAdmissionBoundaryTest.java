@@ -24,10 +24,10 @@ final class ActorMetadataAdmissionBoundaryTest {
     }
     private static void denyAll(Consumer<Ast.Program> checker) {
         // Parse outside assertions so syntax rejection cannot masquerade as a type gate.
-        deny(parse(ACTOR + MAIN), checker, "ACTOR_CONTRACT_WITNESS_UNSUPPORTED");
-        deny(parse(CONTRACT + MAIN), checker, "ACTOR_CONTRACT_WITNESS_UNSUPPORTED");
-        deny(parse("declare pub actor Worker;" + MAIN), checker, "STANDALONE_ACTOR_LOWERING_UNSUPPORTED");
-        deny(parse("declare pub actor Worker;" + METHOD + MAIN), checker,
+        deny(parse(ACTOR + "\n" + MAIN), checker, "ACTOR_CONTRACT_WITNESS_UNSUPPORTED");
+        deny(parse(CONTRACT + "\n" + MAIN), checker, "ACTOR_CONTRACT_WITNESS_UNSUPPORTED");
+        deny(parse("declare pub actor Worker;\n" + MAIN), checker, "STANDALONE_ACTOR_LOWERING_UNSUPPORTED");
+        deny(parse("declare pub actor Worker;\n" + METHOD + "\n" + MAIN), checker,
                 "STANDALONE_ACTOR_LOWERING_UNSUPPORTED");
         assertDoesNotThrow(() -> checker.accept(parse(MAIN)));
     }
@@ -49,11 +49,11 @@ final class ActorMetadataAdmissionBoundaryTest {
         var denied = assertThrows(IllegalArgumentException.class,
                 () -> ActorReceiverBinder.bindSourceSet("pkg", units));
         assertTrue(denied.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), denied.getMessage());
-        deny(parse(ACTOR + CONTRACT + METHOD + MAIN), TypeChecker::check,
+        deny(parse(ACTOR + "\n" + CONTRACT + "\n" + METHOD + "\n" + MAIN), TypeChecker::check,
                 "ACTOR_CONTRACT_WITNESS_UNSUPPORTED");
-        deny(parse(ACTOR + CONTRACT + METHOD + MAIN), TypeChecker::checkTypesAndSnapshotPublicNominals,
+        deny(parse(ACTOR + "\n" + CONTRACT + "\n" + METHOD + "\n" + MAIN), TypeChecker::checkTypesAndSnapshotPublicNominals,
                 "ACTOR_CONTRACT_WITNESS_UNSUPPORTED");
-        deny(parse(ACTOR + CONTRACT + METHOD + MAIN),
+        deny(parse(ACTOR + "\n" + CONTRACT + "\n" + METHOD + "\n" + MAIN),
                 p -> TypeChecker.checkTypesWithLinkedFunctions(p, Map.of()),
                 "ACTOR_CONTRACT_WITNESS_UNSUPPORTED");
     }
