@@ -125,8 +125,7 @@ public final class AttoIndexCfgV1 {
     public static String emit(String source,String unit) {
         if(!AttoIndexFactsV1.exactUtf8Text(source) || source.length()>1048576 ||
             source.startsWith("\uFEFF") || source.indexOf('\0')>=0 ||
-            !AttoIndexFactsV1.validUnitPath(unit) || unit.length()>1024 ||
-            !unit.endsWith(".atto") || unit.getBytes(StandardCharsets.UTF_8).length>1024)
+            !AttoIndexFactsV1.validUnitPath(unit))
             throw bad("source or unit identity");
         byte[] bytes=source.getBytes(StandardCharsets.UTF_8);
         if(bytes.length>1048576) throw bad("source byte budget");
