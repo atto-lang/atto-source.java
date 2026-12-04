@@ -71,7 +71,7 @@ final class TwoTaskMutexRetirementTest {
                 assertTrue(mutex.isPoisoned(), "abandoned mutable guard must poison");
                 assertEquals(java.util.List.of(), owner.cleanupFailures().get(3, TimeUnit.SECONDS));
                 mutex.recover(value -> { value[0] = 0; return null; });
-                retry.complete(1);
+                retry.completeFromRuntime(1);
                 assertEquals(29, successor.result().get(4, TimeUnit.SECONDS));
                 assertInstanceOf(TaskHandle.Success.class,
                         successor.getDone().get(4, TimeUnit.SECONDS));
@@ -86,7 +86,7 @@ final class TwoTaskMutexRetirementTest {
                 }
             } finally {
                 exit.countDown();
-                retry.complete(1);
+                retry.completeFromRuntime(1);
             }
         }
     }
