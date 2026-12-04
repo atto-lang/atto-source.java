@@ -16,9 +16,9 @@ public final class SourceIdentityV1 {
     public static final int MAX_PREIMAGE_BYTES = 1 << 20;
 
     public enum Domain {
-        NAMED("named", "s"), NAMED_NS("named-ns", "ss"), FILE("file", "s"),
-        ROUTINE("routine", "s"), TYPE("type", "s"), TRACE_SITE("trace-site", "ssccp"),
-        TRACE_SITE_EXPLICIT("trace-site-explicit", "susccp"), TRACE_LABEL("trace-label", "ss"),
+        NAMED("named", "s"), NAMED_NS("named-ns", "ss"), FILE("file", "f"),
+        ROUTINE("routine", "s"), TYPE("type", "s"), TRACE_SITE("trace-site", "fsccp"),
+        TRACE_SITE_EXPLICIT("trace-site-explicit", "sufccp"), TRACE_LABEL("trace-label", "ss"),
         TRACE_LABEL_EXPLICIT("trace-label-explicit", "ss"), TRACE_LABEL_FILE("trace-label-file", "sus");
         final String tag, schema;
         Domain(String tag, String schema) { this.tag = tag; this.schema = schema; }
@@ -36,9 +36,27 @@ public final class SourceIdentityV1 {
             throw new IllegalArgumentException("invalid Unicode identity", ex);
         }
     }
+    // Validate the resolver's logical path, without consulting the host filesystem.
+    private static byte[] logicalPath(String path) {
+        byte[] encoded = text(path);
+        if (path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0
+                || (path.length() >= 2 && path.charAt(1) == ':'
+                && ((path.charAt(0) >= 'A' && path.charAt(0) <= 'Z')
+                || (path.charAt(0) >= 'a' && path.charAt(0) <= 'z')))) throw invalid();
+        int start = 0;
+        for (int i = 0; i <= path.length(); i++) {
+            if (i != path.length() && path.charAt(i) != '/') continue;
+            int len = i - start;
+            if (len == 0 || (len == 1 && path.charAt(start) == '.')
+                    || (len == 2 && path.charAt(start) == '.' && path.charAt(start + 1) == '.')) throw invalid();
+            start = i + 1;
+        }
+        return encoded;
+    }
     private static byte[] field(char kind, Object value) {
         return switch (kind) {
             case 's' -> { if (!(value instanceof String s)) throw invalid(); yield text(s); }
+            case 'f' -> { if (!(value instanceof String s)) throw invalid(); yield logicalPath(s); }
             case 'u' -> { if (!(value instanceof UUID u)) throw invalid();
                 yield ByteBuffer.allocate(16).putLong(u.getMostSignificantBits()).putLong(u.getLeastSignificantBits()).array(); }
             case 'c' -> { if (!(value instanceof Long n) || n < 1 || n > 0xffffffffL) throw invalid();
