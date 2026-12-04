@@ -2186,6 +2186,10 @@ public final class OwnershipChecker {
             ValueInfo value = checkExpr(trapped.expression(), scope, true);
             if (isBorrowValue(value) || containsBorrowType(value.type) || containsMutexGuardType(value.type))
                 throw error(E_LIFETIME, "trap cannot package a borrow or MutexGuard without proven scoped lifetime");
+            Ast.TypeRef checkedResult = dev.oreslang.ast.CheckedTrapPlansV2.boundedResult(
+                    dev.oreslang.ast.CheckedTrapPlansV2.forProgram(checkedProgram).get(trapped));
+            if (checkedResult != null)
+                return new ValueInfo(checkedResult, kindOfType(checkedResult), null);
             Ast.TypeRef option = new Ast.TypeRef("Option", List.of(value.type), false);
             return new ValueInfo(option, kindOfType(option), null);
         }
@@ -6629,8 +6633,10 @@ public final class OwnershipChecker {
             return syntacticType(intrinsic.arguments().getFirst(), scope);
         }
         if (expr instanceof Ast.TrapExpr trapped) {
-            // Preserve the Option wrapper during generic call inference, even
-            // when the operand is a local or literal rather than a CallExpr.
+            Ast.TypeRef checkedResult = dev.oreslang.ast.CheckedTrapPlansV2.boundedResult(
+                    dev.oreslang.ast.CheckedTrapPlansV2.forProgram(checkedProgram).get(trapped));
+            if (checkedResult != null) return checkedResult;
+            // Historical ownership-only path; non-bounded shapes remain unqualified.
             return new Ast.TypeRef("Option", List.of(
                     syntacticType(trapped.expression(), scope)), false);
         }

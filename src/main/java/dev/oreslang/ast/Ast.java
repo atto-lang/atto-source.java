@@ -2737,7 +2737,10 @@ public final class Ast {
     }
 
     /** Caller-side capture of ordinary failure as a Result. */
-    public record TrapExpr(Expr expression) implements Expr { }
+    public record TrapExpr(Expr expression, boolean preserveOptionalSuccess) implements Expr {
+        /** Existing programmatic AST construction denotes the default spelling. */
+        public TrapExpr(Expr expression) { this(expression, false); }
+    }
 
     public record ChannelOpExpr(
             ChannelOperation operation,
