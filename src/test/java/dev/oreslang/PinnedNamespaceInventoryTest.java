@@ -260,4 +260,60 @@ final class PinnedNamespaceInventoryTest {
             assertThrows(IllegalArgumentException.class,()->attachedAudit(edited));
         }
     }
+
+    private static final Map<String,String> FIELD_CONTRACT=Map.of(
+            "src/a.ores","namespace billing; declare pub actor Worker implements WorkerApi;",
+            "src/b.ores","namespace billing; define state on actor Worker as { let int counter: 0; val bool ready: true; } pub mtd (Worker self) ping(int y): int { return y; }",
+            "src/c.ores","namespace billing; define pub contract WorkerApi for actor as let int counter; val bool ready; mtd ping(int x): int; end");
+    private static PinnedNamespaceInventory.CombinedContractAudit fieldAudit(Map<String,String> sources)throws Exception{
+        return PinnedNamespaceInventory.auditActorContractsWithAttachedState(selector("billing"),consumer(sources),MANIFEST,sources);
+    }
+    @Test void combinedContractDerivesAllFieldAndMethodOrigins()throws Exception{
+        var receipt=fieldAudit(FIELD_CONTRACT);
+        var key=receipt.contracts().fields().keySet().iterator().next();
+        assertEquals(receipt.snapshotIdentity(),key.packageIdentity());
+        var fields=receipt.contracts().fields().get(key);
+        assertEquals(List.of("counter","ready"),fields.stream().map(dev.oreslang.types.ActorContractSignatureWitness.FieldProof::field).toList());
+        for(var proof:fields){
+            assertEquals("src/a.ores",proof.actorUnit());
+            assertEquals("src/b.ores",proof.stateUnit());
+            assertEquals("src/c.ores",proof.contractUnit());
+        }
+        assertEquals("ping",receipt.contracts().signatures().actors().get(key).getFirst().method());
+        assertThrows(UnsupportedOperationException.class,()->fields.clear());
+        assertThrows(UnsupportedOperationException.class,()->receipt.contracts().fields().clear());
+        assertThrows(IllegalArgumentException.class,()->contractAudit(FIELD_CONTRACT));
+        assertThrows(IllegalArgumentException.class,()->Parser.parse(FIELD_CONTRACT.get("src/c.ores")));
+        var ast=Parser.parseAttachedStateAudit(FIELD_CONTRACT.get("src/c.ores"));
+        assertThrows(IllegalArgumentException.class,()->dev.oreslang.types.TypeChecker.checkTypes(ast));
+    }
+    @Test void combinedContractRejectsMissingWrongTypeAndWrongBinding()throws Exception{
+        for(String requirement:List.of("let int missing;","let bool counter;","val int counter;")){
+            var edited=new HashMap<>(FIELD_CONTRACT);
+            edited.put("src/c.ores",FIELD_CONTRACT.get("src/c.ores").replace("let int counter;",requirement));
+            assertThrows(IllegalArgumentException.class,()->fieldAudit(edited));
+        }
+        var missing=new HashMap<>(FIELD_CONTRACT);
+        missing.put("src/b.ores","namespace billing; pub mtd (Worker self) ping(int y): int { return y; }");
+        assertThrows(IllegalArgumentException.class,()->fieldAudit(missing));
+    }
+    @Test void combinedContractRejectsCrossContractDuplicatesAndLateSignatureFailure()throws Exception{
+        var edited=new HashMap<>(FIELD_CONTRACT);
+        edited.put("src/a.ores",FIELD_CONTRACT.get("src/a.ores").replace("WorkerApi;","WorkerApi, OtherApi;"));
+        edited.put("src/c.ores",FIELD_CONTRACT.get("src/c.ores")+" define pub contract OtherApi for actor as let int counter; end");
+        final var duplicate=edited;
+        assertThrows(IllegalArgumentException.class,()->fieldAudit(duplicate));
+        edited=new HashMap<>(FIELD_CONTRACT);
+        edited.put("src/c.ores",FIELD_CONTRACT.get("src/c.ores").replace("ping(int x)","ping(bool x)"));
+        final var mismatch=edited;
+        assertThrows(IllegalArgumentException.class,()->fieldAudit(mismatch));
+    }
+    @Test void combinedContractRejectsStalePinBeforeAnyFieldProof()throws Exception{
+        var edited=new HashMap<>(FIELD_CONTRACT);
+        edited.put("src/b.ores",FIELD_CONTRACT.get("src/b.ores").replace("counter: 0","counter: 1"));
+        var error=assertThrows(IllegalArgumentException.class,()->PinnedNamespaceInventory.auditActorContractsWithAttachedState(
+                selector("billing"),consumer(FIELD_CONTRACT),MANIFEST,edited));
+        assertTrue(error.getMessage().contains("source pin mismatch"),error.getMessage());
+        assertNotEquals(fieldAudit(FIELD_CONTRACT).snapshotIdentity(),fieldAudit(edited).snapshotIdentity());
+    }
 }
