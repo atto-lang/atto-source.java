@@ -4,6 +4,7 @@ import dev.oreslang.ast.Ast;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
@@ -25,8 +26,11 @@ public final class CheckedI32PrimitiveCompiler {
         Context { arguments=List.copyOf(arguments); }
     }
     private static final int MAX_CONTEXTS=512;
+    private static final int MAX_CALL_HEIGHT=32;
+    private record Summary(Range range, int height) {}
     private final Map<Signature,Ast.FunctionDecl> functions = new LinkedHashMap<>();
-    private final Map<Context,Range> summaries = new HashMap<>();
+    private final Map<Context,Summary> summaries = new HashMap<>();
+    private final ArrayDeque<Integer> heights = new ArrayDeque<>();
     private final Set<Signature> active = new HashSet<>();
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops=new IdentityHashMap<>();
     private final Set<Ast.AssignExpr> writes=Collections.newSetFromMap(new IdentityHashMap<>());
@@ -76,22 +80,27 @@ public final class CheckedI32PrimitiveCompiler {
         return p.type().name().equals("bool")?Range.BOOL:Range.FULL;
     }
 
-    private Range summary(Signature sig) {
+    private Summary summary(Signature sig) {
         return summary(sig,function(sig).parameters().stream()
                 .map(CheckedI32PrimitiveCompiler::domain).toList());
     }
 
-    private Range summary(Signature sig,List<Range> arguments) {
+    private Summary summary(Signature sig,List<Range> arguments) {
         Ast.FunctionDecl fn=function(sig);
         if (arguments.size()!=fn.parameters().size()) throw deny("argument arity mismatch");
-        if (active.contains(sig)) throw deny("recursive call graph");
+        if (active.contains(sig)) throw deny("recursive or deep call graph");
         Context context=new Context(sig,arguments);
-        Range cached=summaries.get(context);
-        if (cached!=null) return cached;
-        if (active.size()>=32) throw deny("deep call graph");
+        Summary cached=summaries.get(context);
+        if (cached!=null) {
+            if (active.size()+cached.height()>MAX_CALL_HEIGHT)
+                throw deny("recursive or deep call graph");
+            return cached;
+        }
+        if (active.size()>=MAX_CALL_HEIGHT) throw deny("recursive or deep call graph");
         if (summaries.size()+active.size()>=MAX_CONTEXTS)
             throw deny("interval context limit exceeded");
         active.add(sig);
+        heights.push(1);
         try {
             Map<String,Range> locals=new HashMap<>();
             for (int i=0;i<arguments.size();i++) {
@@ -107,9 +116,11 @@ public final class CheckedI32PrimitiveCompiler {
             Flow flow=statements(fn.body(),locals,0);
             Range result=flow.returns();
             if (result==null || flow.fallsThrough()) throw deny("missing return summary");
-            summaries.put(context,result);
-            return result;
+            Summary completed=new Summary(result,heights.peek());
+            summaries.put(context,completed);
+            return completed;
         } finally {
+            heights.pop();
             active.remove(sig);
         }
     }
@@ -367,8 +378,10 @@ public final class CheckedI32PrimitiveCompiler {
             for (Ast.Expr arg:c.arguments()) arguments.add(expression(arg,locals,depth+1));
             // Always retain the full-domain admission requirement. A narrow
             // call cannot authorize a function unsafe at another invocation.
-            Range full=summary(sig);
-            Range narrow=summary(sig,arguments);
+            Summary fullSummary=summary(sig);
+            Summary narrowSummary=summary(sig,arguments);
+            heights.push(Math.max(heights.pop(),1+Math.max(fullSummary.height(),narrowSummary.height())));
+            Range full=fullSummary.range(), narrow=narrowSummary.range();
             long lo=Math.max(full.lo,narrow.lo), hi=Math.min(full.hi,narrow.hi);
             if (lo>hi) throw deny("inconsistent call summary");
             return Range.checked(lo,hi);
