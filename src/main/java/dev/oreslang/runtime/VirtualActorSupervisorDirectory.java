@@ -385,6 +385,20 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                 boolean cancelled = terminal instanceof java.util.concurrent.CancellationException;
                 String failureClass = terminal == null || cancelled
                         ? null : sanitizedFailureClass(terminal);
+                // Actor done() exposes a cause-free terminal notice, not a raw
+                // guest Throwable. Preserve its bounded diagnostic identity only
+                // when the notice belongs to this exact physical incarnation.
+                if (terminal instanceof ActorRuntime.ActorFailureSnapshotException snapshot) {
+                    var notice = snapshot.notice();
+                    if (expected.actor().id().equals(notice.actor())
+                            && expected.actor().generation() == notice.generation()
+                            && expected.actor().kind() == notice.actorKind()) {
+                        cancelled = notice.failureKind() == ActorRuntime.ActorFailureKind.CANCELLED;
+                        failureClass = cancelled ? null : notice.diagnosticType();
+                    } else {
+                        failureClass = "other";
+                    }
+                }
                 terminals.put(identity, new TerminalRecord(expected.actor().id(),
                         expected.actor().generation(), expected.actor().kind(),
                         failureClass, cancelled, Instant.now()));
