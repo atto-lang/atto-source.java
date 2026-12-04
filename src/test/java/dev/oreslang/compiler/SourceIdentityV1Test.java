@@ -41,4 +41,8 @@ final class SourceIdentityV1Test {
     void routineScopeAndTypedTraceOverloads() {
         SourceIdentityScopeCheck.main(new String[0]);
     }
+    @Test
+    void exactRealShaIdentityAdmissionTranscript() throws Exception {
+        SourceIdentityTranscriptCheck.main(new String[0]);
+    }
 }
