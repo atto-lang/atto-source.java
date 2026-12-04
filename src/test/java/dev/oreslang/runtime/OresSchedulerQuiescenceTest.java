@@ -291,12 +291,14 @@ final class OresSchedulerQuiescenceTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
         java.util.concurrent.atomic.AtomicReference<Throwable> error =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        var acceptedWrapper = new java.util.concurrent.atomic.AtomicReference<Runnable>();
         AtomicInteger guestExecutions = new AtomicInteger();
         AtomicInteger retireCount = new AtomicInteger();
         OresScheduler scheduler = OresScheduler.runtimeOwned(
                 "race-close-admission", 1, runnable -> {
                     // Deliberately pause the executor admission without
                     // scheduling work. close must include this registered task.
+                    acceptedWrapper.set(runnable);
                     admissionEntered.countDown();
                     try {
                         if (!finishAdmission.await(3, TimeUnit.SECONDS)) {
@@ -331,8 +333,9 @@ final class OresSchedulerQuiescenceTest {
             assertTrue(closeStarted.await(3, TimeUnit.SECONDS));
             assertTrue(closeFinished.await(2, TimeUnit.SECONDS),
                     "close must not wait for an arbitrary blocked executor enqueue");
-            assertEquals(1, retireCount.get(),
-                    "close retires a registered task before blocked enqueue returns");
+            assertEquals(0, retireCount.get(),
+                    "physical wrapper remains outstanding while enqueue is blocked");
+            assertTrue(scheduler.hasIncompleteCleanup());
         } finally {
             finishAdmission.countDown();
             starter.join(3_000);
@@ -346,6 +349,11 @@ final class OresSchedulerQuiescenceTest {
         assertTrue(result.get().isCancelled(),
                 "shutdown must cancel the task admitted before its close fence");
         assertEquals(0, guestExecutions.get());
+        assertEquals(0, retireCount.get(), "enqueue return alone is not a physical receipt");
+        assertTrue(acceptedWrapper.get() != null);
+        acceptedWrapper.get().run();
+        acceptedWrapper.get().run(); // duplicate delivery is inert
+        assertEquals(0, guestExecutions.get(), "closed scheduler must never enter guest");
         assertEquals(1, retireCount.get());
         java.lang.reflect.Field tasksField =
                 OresScheduler.class.getDeclaredField("tasks");
