@@ -11366,6 +11366,11 @@ public final class TypeChecker {
         if (earlier instanceof Ast.ConstructorPattern a && later instanceof Ast.ConstructorPattern b) {
             if (!a.constructor().equals(b.constructor())
                     || a.arguments().size() != b.arguments().size()) return false;
+            NominalEnumRegistry.Case enumCase = nominalEnums == null ? null
+                    : nominalEnums.caseOrNull(a.constructor());
+            if (enumCase != null && enumConstructorCoversPayload(a, enumCase, generics, self)) {
+                return true;
+            }
             for (int i = 0; i < a.arguments().size(); i++) {
                 if (!patternSubsumes(
                         a.arguments().get(i),
@@ -11643,6 +11648,21 @@ public final class TypeChecker {
         }
         if (constructor.arguments().size() != 1) return false;
         Type payload = resolve(enumCase.payload(), generics, self);
+        if (constructor.arguments().getFirst() instanceof Ast.RecordPattern fields
+                && payload instanceof Record record && record.kind() == AggregateKind.RECORD
+                && !fields.structural()) {
+            // Only irrefutable, statically visible scalar captures cover a case.
+            // Literal, nested, hidden and move-only fields cannot prove coverage.
+            return fields.fields().stream().allMatch(field -> {
+                Type type = record.members().get(field.name());
+                boolean copyScalar = type == Primitive.INT || type == Primitive.BOOL
+                        || type == Primitive.STRING || type instanceof StringLiteral
+                        || type instanceof Named symbol && symbol.name().equals("$builtin$Symbol")
+                        && symbol.arguments().isEmpty();
+                return copyScalar && (field.value() instanceof Ast.BindingPattern
+                        || field.value() instanceof Ast.WildcardPattern);
+            });
+        }
         return patternCoversType(
                 constructor.arguments().getFirst(),
                 payload,
