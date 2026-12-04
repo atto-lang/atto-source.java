@@ -46,15 +46,23 @@ public final class MacroExpander {
     private final Map<String, Set<String>> occupiedDeclarationNames = new HashMap<>();
     private final Set<String> active = new HashSet<>();
     private final String sourceUnitId;
+    private final SourceIdentityScalarExpansion scalarExpansion;
     private int expansions;
     private int rewriteTraversalDepth;
     private int rewriteTraversalNodes;
 
-    private MacroExpander(String sourceUnitId) {
+    private MacroExpander(String sourceUnitId, SourceIdentityScalarExpansion scalarExpansion) {
         this.sourceUnitId = sourceUnitId;
+        this.scalarExpansion = scalarExpansion;
     }
 
     public static Ast.Program expand(Ast.Program program) {
+        return expand(program, null);
+    }
+
+    // Compiler-internal opt-in only. No source spelling can enroll a binding.
+    static Ast.Program expand(Ast.Program program, SourceIdentityScalarExpansion scalarExpansion) {
+        if (scalarExpansion != null) scalarExpansion.requireProgram(program);
         // Bound declarations *before* planning, indexing or rewriting macro
         // bodies. The limit is global to this translation unit, not per module.
         int declarationCount = 0;
@@ -75,7 +83,7 @@ public final class MacroExpander {
         if (!plan.hasInvocations() && !hasMacroDeclarations) return program;
 
         MacroExpander expander =
-                new MacroExpander(MacroSourceUnitIdentity.unitId(program));
+                new MacroExpander(MacroSourceUnitIdentity.unitId(program), scalarExpansion);
         expander.index(program);
         // A compile-time declaration must be validated even when unused.
         // Supported macros are then erased from executable AST; unsupported
@@ -139,6 +147,7 @@ public final class MacroExpander {
         for (Ast.ModuleDecl module : program.modules()) {
             for (Ast.Decl declaration : module.declarations()) {
                 if (!(declaration instanceof Ast.MacroDecl macro)) continue;
+                if (scalarExpansion != null && scalarExpansion.contains(macro)) continue;
                 if (!isSyntaxExprPassthrough(macro)
                         && !isConstLiteralQuote(macro)
                         && !isSyntaxExprTemplateQuote(macro)
@@ -779,12 +788,13 @@ public final class MacroExpander {
         int expansionOrdinal = nextExpansionOrdinal(depth);
 
         Ast.MacroDecl macro = resolve(module, invocation.name());
+        boolean scalarIdentity = scalarExpansion != null && scalarExpansion.contains(macro);
         boolean syntaxIdentity = isSyntaxExprPassthrough(macro);
         boolean constQuote = isConstLiteralQuote(macro);
         boolean templateQuote = isSyntaxExprTemplateQuote(macro);
         boolean hygienicIdentifier = isIdentifierIntrinsic(macro, "hygienic");
         boolean checkedFunctionCapture = isIdentifierIntrinsic(macro, "capture_fnc");
-        if (!syntaxIdentity && !constQuote && !templateQuote
+        if (!scalarIdentity && !syntaxIdentity && !constQuote && !templateQuote
                 && !hygienicIdentifier && !checkedFunctionCapture) {
             throw unsupported(
                     invocation.name(),
@@ -793,7 +803,9 @@ public final class MacroExpander {
         }
 
         Ast.Expr emitted;
-        if (syntaxIdentity) {
+        if (scalarIdentity) {
+            emitted = scalarExpansion.emit(macro, invocation);
+        } else if (syntaxIdentity) {
             if (invocation.arguments().size() != 1
                     || !(invocation.arguments().getFirst()
                     instanceof Ast.MacroSyntaxExprArgument quoted)) {
@@ -913,7 +925,7 @@ public final class MacroExpander {
                                     invocation.site(),
                                     expansionOrdinal),
                             macro.definitionSite(),
-                            constQuote
+                            (scalarIdentity || constQuote)
                                     ? MacroSyntaxProvenance.EmissionKind.CONST_QUOTE
                                     : templateQuote
                                             ? MacroSyntaxProvenance.EmissionKind.TEMPLATE_QUOTE
