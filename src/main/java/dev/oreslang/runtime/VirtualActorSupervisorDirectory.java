@@ -597,9 +597,12 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
             }
         };
         Runnable releaseSlot = () -> {
-            if (slotReleased.compareAndSet(false, true)) {
-                releaseGrant.run();
-                pendingInspections.decrementAndGet();
+            synchronized (slotReleased) {
+                if (!slotReleased.get()) {
+                    releaseGrant.run();
+                    pendingInspections.decrementAndGet();
+                    slotReleased.set(true);
+                }
             }
         };
         // If the caller times out before the CONTROL turn starts, the phase
@@ -655,7 +658,7 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                 else if (captured) result.complete(observed);
             });
         } catch (RuntimeException | Error failure) {
-            if (phase.compareAndSet(0, 3) || phase.compareAndSet(2, 3))
+            if (phase.compareAndSet(0, 3) || phase.compareAndSet(2, 3) || phase.get() == 3)
                 releaseSlot.run();
             // Completion may invoke dependent stages inline: release first.
             result.completeExceptionally(failure);
@@ -673,6 +676,10 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                     releaseSlot.run();
                     result.completeExceptionally(rejected);
                 } else if (phase.get() == 3) {
+                    // Another retiring path may have claimed phase 3 without
+                    // having returned its credit yet. Join that retirement
+                    // before publishing; never clear a successor's grant.
+                    releaseSlot.run();
                     result.completeExceptionally(rejected);
                 }
                 // If capture is still running (phase=1), its finally block
