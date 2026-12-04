@@ -19,6 +19,8 @@ jobs:
       - run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          export PATH="${JAVA_HOME_21_X64:?JDK21 required}/bin:$PATH"
+          javac -version
           mkdir "$RUNNER_TEMP/classes"
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java src/main/java/dev/oreslang/compiler/AggregateStackLayout.java tools/formal-standalone/AggregateEscapePlacementHarness.java tools/formal-standalone/AggregateLifetimePlacementHarness.java tools/formal-standalone/AggregateAdmissionLimitsHarness.java tools/formal-standalone/AggregateEscapeRefinementHarness.java tools/formal-standalone/AggregateMultiOwnerEscapeHarness.java tools/formal-standalone/AggregateEscapeInterleavingHarness.java
           for h in AggregateEscapePlacementHarness AggregateLifetimePlacementHarness AggregateAdmissionLimitsHarness AggregateEscapeRefinementHarness AggregateMultiOwnerEscapeHarness AggregateEscapeInterleavingHarness; do
