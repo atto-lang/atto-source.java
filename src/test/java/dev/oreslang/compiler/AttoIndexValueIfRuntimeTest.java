@@ -40,7 +40,7 @@ class AttoIndexValueIfRuntimeTest {
             assertEquals(Long.MIN_VALUE,context.eval(Source.newBuilder("ores",src,"legacy.ores").build()).asLong());
         }
         try(Context context=Context.newBuilder("ores").allowAllAccess(false).build()) {
-            assertEquals(42L,context.eval(Source.newBuilder("ores","pub fnc main():int{if true {return 42;} return 0;}","statement.atto").build()).asLong());
+            assertEquals(42L,context.eval(Source.newBuilder("ores","pub fnc main():int{if true then return 42; fi return 0;}","statement.atto").build()).asLong());
         }
     }
 }
