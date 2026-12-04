@@ -92,10 +92,15 @@ final class ScalarDeferNativeFrameV1Test {
                 Files.writeString(dir.resolve("guest.c"),guest);
                 Files.writeString(dir.resolve("driver.c"),driver);
                 run(dir,List.of(cc,"-std=c11",opt,"-Wall","-Wextra","-Werror","-pedantic",
-                        "-fstack-usage","-c","guest.c","-o","guest.o"));
-                // Uninstrumented guest object must have no allocator or other
-                // unresolved imports. The host callback is an indirect call.
-                assertTrue(run(dir,List.of("nm","-u","guest.o")).isBlank());
+                        "-fstack-protector-strong","-fstack-usage","-c","guest.c","-o","guest.o"));
+                // Preserve compiler stack canaries; their fatal failure handler
+                // is the only permitted undefined import. Reject every other
+                // dependency, including allocators and arbitrary helper calls.
+                String symbols=run(dir,List.of("nm","-u","guest.o"));
+                System.out.println("NATIVE_DEFER_IMPORTS "+cc+" "+opt+" "+symbols.strip());
+                for(String symbol:symbols.lines().filter(l->!l.isBlank()).toList())
+                    assertEquals("U __stack_chk_fail",symbol.strip(),symbols);
+
                 var usage=Files.readString(dir.resolve("guest.su"));
                 assertEquals(8,usage.lines().filter(l->l.contains("atto_defer_guest_")).count());
                 for(String line:usage.lines().filter(l->l.contains("atto_defer_guest_")).toList()) {
