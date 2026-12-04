@@ -78,8 +78,8 @@ jobs:
           baseline "$composition" 10 3 composition
           mutation "$lifecycle" 18 ticket_wrap '(< issued bound)' '(<= issued bound)' 3
           mutation "$lifecycle" 18 generation_wrap '(< generation bound)' '(<= generation bound)' 4
-          mutation "$lifecycle" 18 wrong_generation '(= presented_generation generation)' 'true' 6
-          mutation "$lifecycle" 18 wrong_ticket '(= presented_ticket ticket)' 'true' 7
+          mutation "$lifecycle" 18 wrong_generation '(and (= op 1) (= phase 1) (= presented_generation generation) (= presented_ticket ticket))' '(and (= op 1) (= phase 1) true (= presented_ticket ticket))' 6
+          mutation "$lifecycle" 18 wrong_ticket '(and (= op 1) (= phase 1) (= presented_generation generation) (= presented_ticket ticket))' '(and (= op 1) (= phase 1) (= presented_generation generation) true)' 7
           mutation "$lifecycle" 18 wake_not_consumed '(or wake_ok cancel_ok restart_ok)' '(or cancel_ok restart_ok)' 5
           mutation "$lifecycle" 18 cancel_not_revoked '(or wake_ok cancel_ok restart_ok)' '(or wake_ok restart_ok)' 9
           mutation "$lifecycle" 18 generation_reused '(+ generation 1)' 'generation' 10
