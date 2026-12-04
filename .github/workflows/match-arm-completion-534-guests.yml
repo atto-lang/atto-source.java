@@ -5,6 +5,8 @@ on:
       - 'src/test/java/dev/oreslang/MatchArmCompletion534GuestTest.java'
       - '.github/workflows/match-arm-completion-534-guests.yml'
       - 'tools/formal-standalone/verify_match_arm_receipts.py'
+      - 'tools/formal-standalone/test_verify_match_arm_receipts.py'
+      - 'src/test/java/dev/oreslang/CanonicalMatchJoinCurrentMainTest.java'
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
@@ -34,7 +36,8 @@ jobs:
           test "$(git write-tree)" = "$tree"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=MatchArmCompletion534GuestTest,CanonicalMatchJoinCurrentMainTest test
+          python3 -B tools/formal-standalone/test_verify_match_arm_receipts.py
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=MatchArmCompletion534GuestTest,CanonicalMatchJoinCurrentMainTest clean test
           python3 tools/formal-standalone/verify_match_arm_receipts.py target/surefire-reports
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git write-tree)" = "$tree"

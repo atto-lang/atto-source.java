@@ -1,33 +1,58 @@
-"""Fail closed on missing, duplicate, skipped, failed or stale match-arm JUnit receipts."""
+"""Validate exact, passing JUnit receipts for both match-arm guest suites."""
 import pathlib
 import sys
 import xml.etree.ElementTree as ET
 
-EXPECTED = frozenset(["nestedArmReturnJoinsInnermostScopeAndRunsCleanup","missingArmOrIncompatibleNestedWidthRejects","nestedCooperationPreservesArmPayloadAndCleanupOrder","exactLocalIntResultCanJoinButCannotWidenNarrowResult","exactArmLocalArithmeticJoinsWithoutErasingWidth","checkedNestedArmArithmeticRetainsExactIntWidth","arithmeticWidthWitnessCannotLaunderNarrowArmLocals"])
+EXPECTED = {
+    "dev.oreslang.MatchArmCompletion534GuestTest": frozenset({
+        "nestedArmReturnJoinsInnermostScopeAndRunsCleanup",
+        "missingArmOrIncompatibleNestedWidthRejects",
+        "nestedCooperationPreservesArmPayloadAndCleanupOrder",
+        "exactLocalIntResultCanJoinButCannotWidenNarrowResult",
+        "exactArmLocalArithmeticJoinsWithoutErasingWidth",
+        "checkedNestedArmArithmeticRetainsExactIntWidth",
+        "arithmeticWidthWitnessCannotLaunderNarrowArmLocals",
+    }),
+    "dev.oreslang.CanonicalMatchJoinCurrentMainTest": frozenset({
+        "bracedValueArmRunsCleanupBeforeJoining",
+        "terminalVoidDoMatchExitsReturnFromVoidCallable",
+        "invalidCallableReturnsAreRejectedByChecker",
+        "literalJoinDoesNotEraseNumericWidthOrTrustUnprovenArmLocals",
+        "discardedValueMatchCannotSatisfyNamedCallableReturn",
+        "discardedMatchContinuesAndBareExpressionSuppliesArmValue",
+    }),
+}
 
-def verify(path, expected=None):
+
+def verify(path, suite, expected):
     root = ET.parse(path).getroot()
-    if root.tag != "testsuite":
-        raise ValueError("expected a testsuite root")
+    if root.tag != "testsuite" or root.attrib.get("name") != suite:
+        raise ValueError("unexpected suite identity")
     cases = root.findall("testcase")
     names = [case.attrib["name"] for case in cases]
-    if not names or len(names) != len(set(names)):
-        raise ValueError("empty or duplicate testcase names")
+    if len(names) != len(expected) or set(names) != expected:
+        raise ValueError("missing, duplicate or unexpected testcase identity")
     if int(root.attrib["tests"]) != len(cases):
         raise ValueError("test count does not match testcase elements")
     if any(int(root.attrib[key]) != 0 for key in ("errors", "failures", "skipped")):
         raise ValueError("nonzero suite errors, failures or skips")
-    if any(case.find(tag) is not None for case in cases for tag in ("error", "failure", "skipped")):
-        raise ValueError("nonpassing testcase")
-    if expected is not None and set(names) != expected:
-        raise ValueError("missing or unexpected match-arm testcase: " + repr(set(names) ^ expected))
+    for case in cases:
+        if case.attrib.get("classname") != suite:
+            raise ValueError("unexpected testcase class")
+        if any(case.find(tag) is not None for tag in (
+            "error", "failure", "skipped", "flakyFailure", "flakyError",
+            "rerunFailure", "rerunError",
+        )):
+            raise ValueError("nonpassing or retried testcase")
     return len(cases)
+
 
 def main():
     reports = pathlib.Path(sys.argv[1])
-    a = verify(reports / "TEST-dev.oreslang.MatchArmCompletion534GuestTest.xml", EXPECTED)
-    b = verify(reports / "TEST-dev.oreslang.CanonicalMatchJoinCurrentMainTest.xml")
-    print(f"MATCH_ARM_RECEIPTS_PASS exact={a} canonical={b}")
+    counts = [verify(reports / f"TEST-{suite}.xml", suite, expected)
+              for suite, expected in EXPECTED.items()]
+    print(f"MATCH_ARM_RECEIPTS_PASS exact={counts[0]} canonical={counts[1]}")
+
 
 if __name__ == "__main__":
     main()
