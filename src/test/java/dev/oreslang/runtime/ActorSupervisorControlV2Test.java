@@ -451,7 +451,15 @@ final class ActorSupervisorControlV2Test {
                     "exactly one healthy turn must run after the bounded 64-CONTROL burst");
             assertEquals(children + 1, order.size());
 
+            // The callback latch precedes the runtime's CONTROL acknowledgment.
+            // Wait for that actual settlement, not a guessed scheduling delay.
+            long acknowledgmentDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             var stats = runtime.supervisionStatsFor(parent);
+            while (stats.acknowledged() < children
+                    && System.nanoTime() - acknowledgmentDeadline < 0) {
+                TimeUnit.MILLISECONDS.sleep(1);
+                stats = runtime.supervisionStatsFor(parent);
+            }
             assertEquals(children, stats.published());
             assertEquals(children, stats.acknowledged());
             assertEquals(1, stats.fairnessYields());
