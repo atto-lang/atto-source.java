@@ -476,4 +476,40 @@ public class TaskOwnedLeasesTest {
         }
     }
 
+
+    @Test void earlyFailureLedgerRetainsLimitAndSummarizesOverflow() {
+        var atLimitRegistry = new TaskOwnedLeases.Registry();
+        var atLimitFailures = new ArrayList<Throwable>();
+        for (int i = 0; i < 64; i++) {
+            var failure = new IllegalStateException("early-" + i);
+            atLimitFailures.add(failure);
+            atLimitRegistry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        var atLimit = atLimitRegistry.releaseOnRetirement();
+        assertEquals(64, atLimit.size());
+        for (int i = 0; i < 64; i++) assertSame(atLimitFailures.get(i), atLimit.get(i));
+
+        var overflowRegistry = new TaskOwnedLeases.Registry();
+        var overflowFailures = new ArrayList<Throwable>();
+        for (int i = 0; i < 65; i++) {
+            var failure = new IllegalStateException("overflow-" + i);
+            overflowFailures.add(failure);
+            overflowRegistry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        var overflow = overflowRegistry.releaseOnRetirement();
+        assertEquals(65, overflow.size());
+        for (int i = 0; i < 64; i++) assertSame(overflowFailures.get(i), overflow.get(i));
+        assertEquals("1 additional early lease release failures", overflow.get(64).getMessage());
+    }
+
+    @Test void wrappedPhysicalSettlementFailurePreservesCauseIdentity() {
+        var registry = new TaskOwnedLeases.Registry();
+        var cause = new IllegalStateException("wrapped physical settlement failure");
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(
+                new java.util.concurrent.CompletionException(cause)));
+        var errors = registry.releaseOnRetirement();
+        assertEquals(1, errors.size());
+        assertSame(cause, errors.get(0));
+    }
+
 }
