@@ -70,8 +70,8 @@ final class OwnershipAndClosureTest {
                   cell.value = 42;
                   return;
                 }
-                fnc inspect(ParityCell cell): int {
-                  return cell.value;
+                fnc inspect(ParityCell observed): int {
+                  return observed.value;
                 }
                 """;
         String bare = declarations + """
@@ -90,8 +90,8 @@ final class OwnershipAndClosureTest {
         String readOnly = declarations + """
                 pub routine main(): void {
                   let ParityCell cell = new ParityCell();
-                  val int observed = inspect(rt borrow cell);
-                  stdio.stdout.write(observed + cell.value);
+                  val int value = inspect(rt borrow cell);
+                  stdio.stdout.write(value + cell.value);
                   return;
                 }
                 """;
