@@ -58,6 +58,20 @@ public final class ToolManifestV1Smoke {
         Ast.Program wrongTarget = new Ast.Program("demo", List.of(), List.of(annotatedModule), List.of());
         rejects(() -> ToolManifestV1.canonicalJson(wrongTarget), "module @tool was ignored");
 
+        Ast.FunctionDecl invalidParameter = function("badParam", "bad_param",
+                List.of(new Ast.Param(Ast.TypeRef.simple("int"), "bad-name")), "int");
+        rejects(() -> ToolManifestV1.canonicalJson(program(invalidParameter)),
+                "invalid parameter name was accepted");
+
+        Ast.FunctionDecl badDescription = new Ast.FunctionDecl(
+                "badDescription", Ast.CallableKind.FNC, Ast.Visibility.PUBLIC,
+                false, false, false, false, false, false, Ast.ActorKind.NONE,
+                List.of(), List.of(), Ast.TypeRef.simple("int"),
+                List.of(tool("bad_description", "bad\\uD800description")),
+                List.of(), List.of(), Ast.EffectSpec.none());
+        rejects(() -> ToolManifestV1.canonicalJson(program(badDescription)),
+                "unpaired Unicode surrogate was accepted");
+
         System.out.println("TOOL_MANIFEST_V1_SMOKE_PASS");
     }
 }
