@@ -1,0 +1,2 @@
+# Compiler facts v1
+The actual Java launcher accepts standalone `--venv-compiler-facts-v1`. This is diagnostic only: runtime OS/architecture hints and package metadata are not trusted measurements. No source input, compiler execution or artifact publication. For Wasm, the bridge identity is distinct from the delegated LLVM binary identity; the latter must be separately pinned and verified. Unknown fields remain unverified. No full adapter or guest enforcement claim.
