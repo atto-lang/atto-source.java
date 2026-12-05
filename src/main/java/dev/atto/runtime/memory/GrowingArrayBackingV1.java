@@ -49,7 +49,8 @@ public final class GrowingArrayBackingV1 implements AutoCloseable {
     @Override public void close(){
         if(Thread.currentThread()!=owner)throw new IllegalStateException("foreign thread");
         if(closed)return;
+        closed=true; // quarantine on cleanup failure; never resume access
         for(int j=0;j<31;j++)write_cell(j,0);
-        scope.close();closed=true;
+        scope.close();
     }
 }
