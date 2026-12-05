@@ -1,7 +1,7 @@
 name: Java multi-pool ledger candidate
 on:
   pull_request:
-    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', 'ci/formal/MultiPoolReservationLedgerCheck.java', '.github/workflows/multi-pool-value-receipts.yml']
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', 'ci/formal/MultiPoolReservationLedgerCheck.java', 'ci/formal/MultiPoolObserverCheck.java', '.github/workflows/multi-pool-value-receipts.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,3 +36,7 @@ jobs:
           if [[ "$MODE" == interpreted ]]; then opts=(-Xint); fi
           java "${opts[@]}" -cp "$RUNNER_TEMP/classes" MultiPoolReservationLedgerCheck | tee "$RUNNER_TEMP/receipt"
           echo 'JAVA_MULTI_POOL_PASS 128 concurrent rounds 100000 zero-thread-allocation operations' | diff - "$RUNNER_TEMP/receipt"
+          test "$(git hash-object ci/formal/MultiPoolObserverCheck.java)" = fcc8f70e9c1af400c49cd8ce72280a5e0cb8ccb7
+          javac -cp "$RUNNER_TEMP/classes" -d "$RUNNER_TEMP/classes" ci/formal/MultiPoolObserverCheck.java
+          timeout 60s java "${opts[@]}" -cp "$RUNNER_TEMP/classes" MultiPoolObserverCheck | tee "$RUNNER_TEMP/observer"
+          echo 'MULTI_POOL_OBSERVER_PASS rounds=20000' | diff - "$RUNNER_TEMP/observer"
