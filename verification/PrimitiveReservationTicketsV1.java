@@ -1,7 +1,7 @@
 import dev.atto.runtime.memory.PhysicalReservationLedgerV1;
 public final class PrimitiveReservationTicketsV1 {
  static void check(boolean x){if(!x)throw new AssertionError("primitive ticket invariant");}
- public static void main(String[] args){
+ public static void main(String[] args) throws InterruptedException {
   var a=new PhysicalReservationLedgerV1(12,2);var b=new PhysicalReservationLedgerV1(12,2);
   long x=a.reserveToken(4),y=a.reserveToken(8);check(x!=0&&y!=0&&x!=y&&a.used()==12);
   check(!b.acknowledgeReclaimToken(x)&&b.used()==0);
@@ -22,6 +22,24 @@ public final class PrimitiveReservationTicketsV1 {
   for(int i=0;i<tickets.length;i++){tickets[i]=many.reserveToken(1);check(tickets[i]!=0);}
   for(long ticket:tickets)check(many.acknowledgeReclaimToken(ticket));
   check(many.used()==0);
+  // Contended admission: cap 7, two simultaneous four-byte requests.
+  for(int round=0;round<64;round++){
+   var contended=new PhysicalReservationLedgerV1(7,2);
+   var ready=new java.util.concurrent.CountDownLatch(2);
+   var start=new java.util.concurrent.CountDownLatch(1);
+   long[] results=new long[2];Throwable[] failures=new Throwable[2];
+   Thread[] workers=new Thread[2];
+   for(int i=0;i<2;i++){final int slot=i;workers[i]=new Thread(()->{
+    try{ready.countDown();start.await();results[slot]=contended.reserveToken(4);}
+    catch(Throwable e){failures[slot]=e;}
+   });workers[i].start();}
+   ready.await();start.countDown();for(Thread worker:workers)worker.join();
+   check(failures[0]==null&&failures[1]==null);
+   check((results[0]!=0)^(results[1]!=0));check(contended.used()==4);
+   check(contended.acknowledgeReclaimToken(results[0]!=0?results[0]:results[1]));
+   check(contended.used()==0);long reused=contended.reserveToken(7);
+   check(reused!=0&&contended.acknowledgeReclaimToken(reused)&&contended.used()==0);
+  }
   // Warm the primitive API, then measure only the current thread's heap allocations.
   var bean=(com.sun.management.ThreadMXBean)java.lang.management.ManagementFactory.getThreadMXBean();
   if(!bean.isThreadAllocatedMemorySupported())throw new AssertionError("thread allocation counter unavailable");
@@ -32,6 +50,6 @@ public final class PrimitiveReservationTicketsV1 {
   for(int i=0;i<100000;i++){long token=measured.reserveToken(1);check(token!=0);check(measured.acknowledgeReclaimToken(token));}
   long allocated=bean.getThreadAllocatedBytes(thread)-before;
   check(allocated==0);
-  System.out.println("JAVA_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes="+allocated+" stale_foreign_duplicate=3");
+  System.out.println("JAVA_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes="+allocated+" stale_foreign_duplicate=3 contention_rounds=64");
  }
 }
