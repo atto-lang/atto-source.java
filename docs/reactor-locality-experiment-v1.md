@@ -1,0 +1,7 @@
+# JVM reactor locality experiment (draft)
+
+Complement [NIO #1346](https://github.com/atto-lang/atto-source.java/pull/1346), [continuation #1480](https://github.com/atto-lang/atto-source.java/pull/1480), [SharkBench #1820](https://github.com/atto-lang/atto-source.java/pull/1820) and legacy [#2359](https://github.com/ores-truffle-oreslang/oreslang-source.java/pull/2359). Do not introduce a second reactor or alter current actor-turn semantics.
+
+Experiment behind an opt-in configuration: compare current dispatch against connection-local continuation resumption, only on an already authorized carrier and at a valid safepoint. Count same-carrier resume, remote handoff, allocated continuation bytes, queue delay and reactor lag. A completion always follows existing lifecycle fencing; no inline guest callback on selector thread. Preserve bounded queues, CONTROL and sealed-state exclusivity. Thread-affine native handles are not migratable.
+
+Acceptance: deterministic cancellation/close race and stale generation regression; concurrent read/write state exclusion; bounded worker saturation with unrelated socket progress; identical guest response bytes; ABBA trials at 1/2/4 cores with fixed offered load and p99/p99.9, CPU/request, allocations/request and peak RSS. Compare JVM JIT, host Native Image and actual sealed guest AOT as separate lanes. Managed host GC is not process-zero-GC. Measure before opting in by default. Current document is design-only.
