@@ -159,6 +159,7 @@ public final class ToolManifestV1 {
         List<Parameter> parameters = new ArrayList<>();
         Set<String> parameterNames = new HashSet<>();
         for (Ast.Param parameter : function.parameters()) {
+            validateParameterName(function.name(), parameter.name());
             if (!parameterNames.add(parameter.name())) {
                 throw invalid(function.name(), "duplicate parameter '" + parameter.name() + "'");
             }
@@ -213,13 +214,40 @@ public final class ToolManifestV1 {
         }
     }
 
+    private static void validateParameterName(String function, String name) {
+        if (name == null || name.isEmpty() || name.length() > 128
+                || name.equals("self") || name.equals("this")) {
+            throw invalid(function, "tool parameter name is invalid or reserved");
+        }
+        char first = name.charAt(0);
+        if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) {
+            throw invalid(function, "tool parameter name must be an identifier");
+        }
+        for (int i = 1; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9') || ch == '_')) {
+                throw invalid(function, "tool parameter name must be an identifier");
+            }
+        }
+    }
+
     private static void validateDescription(String function, String description) {
         if (description == null || description.isBlank() || description.length() > MAX_DESCRIPTION) {
             throw invalid(function, "tool description must contain 1.." + MAX_DESCRIPTION + " characters");
         }
         for (int i = 0; i < description.length(); i++) {
-            if (Character.isISOControl(description.charAt(i))) {
+            char ch = description.charAt(i);
+            if (Character.isISOControl(ch)) {
                 throw invalid(function, "tool description cannot contain control characters");
+            }
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= description.length() || !Character.isLowSurrogate(description.charAt(i + 1))) {
+                    throw invalid(function, "tool description contains malformed Unicode");
+                }
+                i++;
+            } else if (Character.isLowSurrogate(ch)) {
+                throw invalid(function, "tool description contains malformed Unicode");
             }
         }
     }
