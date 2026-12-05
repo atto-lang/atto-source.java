@@ -1,11 +1,12 @@
 import dev.atto.runtime.memory.PhysicalReservationLedgerV1;
 public final class PrimitiveReservationTicketsV1 {
  static void check(boolean x){if(!x)throw new AssertionError("primitive ticket invariant");}
+ static void check(boolean x,String message){if(!x)throw new AssertionError(message);}
  public static void main(String[] args) throws InterruptedException {
   var a=new PhysicalReservationLedgerV1(12,2);var b=new PhysicalReservationLedgerV1(12,2);
   long x=a.reserveToken(4),y=a.reserveToken(8),foreign=b.reserveToken(4);
   check(x!=0&&y!=0&&x!=y&&foreign!=0&&foreign!=x&&b.used()==4);
-  check(!b.acknowledgeReclaimToken(x)&&b.used()==4);
+  check(!b.acknowledgeReclaimToken(x)&&b.used()==4,"foreign ticket must not reclaim a live reservation");
   check(b.acknowledgeReclaimToken(foreign)&&b.used()==0);
   check(a.acknowledgeReclaimToken(x)&&a.used()==8);
   check(!a.acknowledgeReclaimToken(x)&&a.used()==8);
