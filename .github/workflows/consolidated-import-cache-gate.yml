@@ -1,0 +1,50 @@
+name: Consolidated import and incremental compiler gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/**'
+      - 'src/test/java/dev/oreslang/**'
+      - '.github/workflows/consolidated-import-cache-gate.yml'
+  push:
+    branches: ['integration/current-main-import-cache-20261203']
+permissions:
+  contents: read
+jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Consolidated actual compiler and guest regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedLinkedImportAdmissionTest,ProjectManifestImportTest,StrictAttoLinkedGraphTest,AttoCheckedI64ProfileTest,OresLanguagePrecheckedProgramLeaseTest,PrecheckedProgramLeaseTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest,IncrementalCompilerHistoryTest,IncrementalCleanGraphDifferentialTest,IncrementalCacheClearRaceTest,IncrementalCacheResetTest,IncrementalCleanBuildHistoryTest,IncrementalCacheFourWorkerHistoryTest,IncrementalPinnedNamespaceHistoryTest,IncrementalAdmissionPhaseRollbackTest,ParenthesizedCallableConversionTest,NamespaceReceiverOwnershipTest,GenericChannelWidthDifferentialTest,InferredChannelWidthTest,LeadingLambdaResultContractTest,UnifiedLambdaSwitchResultTest,UnifiedSelectArmResultTest,UnifiedValueArmResultTest,ValueArmTreeShaker458Test,SequenceIndexArrayGuestTest,SequenceWriteFrameTest,StrictAttoNumericReturnTest,DoChannelSuspensionLanguageTest' test
+          for cls in CheckedLinkedImportAdmissionTest ProjectManifestImportTest StrictAttoLinkedGraphTest AttoCheckedI64ProfileTest OresLanguagePrecheckedProgramLeaseTest PrecheckedProgramLeaseTest StrictImportGraphRefinementTest StrictImportCacheLifecycleTest IncrementalPackageLayoutIsolationTest IncrementalCompilerHistoryTest IncrementalCleanGraphDifferentialTest IncrementalCacheClearRaceTest IncrementalCacheResetTest IncrementalCleanBuildHistoryTest IncrementalCacheFourWorkerHistoryTest IncrementalPinnedNamespaceHistoryTest IncrementalAdmissionPhaseRollbackTest ParenthesizedCallableConversionTest NamespaceReceiverOwnershipTest GenericChannelWidthDifferentialTest InferredChannelWidthTest LeadingLambdaResultContractTest UnifiedLambdaSwitchResultTest UnifiedSelectArmResultTest UnifiedValueArmResultTest ValueArmTreeShaker458Test SequenceIndexArrayGuestTest SequenceWriteFrameTest StrictAttoNumericReturnTest DoChannelSuspensionLanguageTest; do
+            report="target/surefire-reports/TEST-dev.oreslang.$cls.xml"
+            test -s "$report"
+            grep -E '^<testsuite .* tests="[1-9][0-9]*"' "$report"
+            grep -E '^<testsuite .* skipped="0"' "$report"
+            grep -E '^<testsuite .* failures="0"' "$report"
+            grep -E '^<testsuite .* errors="0"' "$report"
+          done
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

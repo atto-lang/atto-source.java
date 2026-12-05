@@ -1,7 +1,10 @@
 (* Oreslang v0.6 concrete grammar. Semantic restrictions are described in LANGUAGE.md. *)
 
 source          = [ namespace_decl ] { import_decl } { top_level_item } EOF ;
-namespace_decl  = [ "use" ] "namespace" IDENT ";" ;
+namespace_decl  = [ "use" ] "namespace" IDENT { "." IDENT } ";"
+                | "use" "default" "namespace" [ "(" INT_LITERAL ")" ] ";" ;
+(* Default namespace depth is an integer from 1 to 32. A namespace
+   header establishes source identity, not a runtime module or an import. *)
 (* Canonical: "use namespace x;" only at the source-file header.
    "use" is contextual and DOES NOT import module members into lexical scope;
    an imported module requires "import module Name from \"./file.atto\";".
@@ -283,7 +286,7 @@ defer_stmt      = "defer" expression stmt_terminator ;
 block_stmt      = "block" block ;
 break_stmt      = "break" stmt_terminator ;
 continue_stmt   = "continue" stmt_terminator ;
-loop_stmt       = "loop" block ;
+loop_stmt       = ( "loop" | "for" ) loop_body ;
 while_stmt      = "while" ( "(" condition_head ")" | condition_head ) [ ";" ] loop_body ;
 
 if_stmt         = ( "if" | "ifnot" | "unless" ) condition_head
@@ -480,13 +483,15 @@ logic_or        = logic_xor { "||" logic_xor } ;
 logic_xor       = logic_and { "^^" logic_and } ;
 logic_and       = equality { "&&" equality } ;
 equality        = comparison { ( "eq" | "neq" | "!eq" | "==" | "!=" | "is" ) comparison } ;
-comparison      = additive
-                  { ( "<" | "<=" | ">" | ">=" ) additive
+comparison      = shift
+                  { ( "<" | "<=" | ">" | ">=" ) shift
                   | "is" "type" type_ref [ IDENT ]
                   | "matches" pattern
                   | "as" [ "?" ] type_ref
                   | "as" "let" IDENT        (* condition-local value capture *)
                   } ;
+(* Canonical shifts; channel << and >> are not scalar shifts. *)
+shift           = additive { ( "<<<" | ">>>" | "ashr" ) additive } ;
 additive        = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative  = unary { ( "*" | "/" | "%" ) unary } ;
 unary           = [ "!" | "-" | "+" | "await" ] postfix

@@ -126,19 +126,35 @@ final class UdpDatagramKernelTest {
     @Test void narrowedEndpointGrantCannotBeReusedForAnotherPeer() throws Exception {
         try (var sender = bind(); var receiver = bind()) {
             int permitted = receiver.localPort();
-            AtomicBoolean grant = new AtomicBoolean(true);
+            AtomicBoolean localGrant = new AtomicBoolean(true);
+            AtomicBoolean peerGrant = new AtomicBoolean(true);
             try (var constrained = UdpDatagramKernel.bindLoopback(0,
                     (endpoint, operation) -> {
-                        if (!grant.get()
-                                || (operation.equals("udp.send_to")
-                                        && !endpoint.equals("127.0.0.1:" + permitted)))
+                        if (endpoint.equals("127.0.0.1:0")) {
+                            if (!localGrant.get()) throw new SecurityException("local endpoint denied");
+                        } else if (!operation.equals("udp.send_to")
+                                || !peerGrant.get()
+                                || !endpoint.equals("127.0.0.1:" + permitted)) {
                             throw new SecurityException("destination denied");
+                        }
                     })) {
                 assertThrows(SecurityException.class, () ->
                         constrained.trySendTo(sender.localPort(), new byte[]{9}));
                 assertEquals(UdpDatagramKernel.SendOutcome.SENT,
                         constrained.trySendTo(permitted, new byte[]{9}));
                 assertArrayEquals(new byte[]{9}, poll(receiver, 1).bytes());
+                localGrant.set(false);
+                assertThrows(SecurityException.class, () ->
+                        constrained.trySendTo(permitted, new byte[]{10}));
+                localGrant.set(true);
+                peerGrant.set(false);
+                assertThrows(SecurityException.class, () ->
+                        constrained.trySendTo(permitted, new byte[]{11}));
+                peerGrant.set(true);
+                assertEquals(UdpDatagramKernel.SendOutcome.SENT,
+                        constrained.trySendTo(permitted, new byte[]{12}));
+                assertArrayEquals(new byte[]{12}, poll(receiver, 1).bytes());
+                assertNull(receiver.tryReceiveFrom(1), "denied packets must not escape");
             }
         }
     }

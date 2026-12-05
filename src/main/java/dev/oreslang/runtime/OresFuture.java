@@ -90,9 +90,16 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
      * only prevents this runtime continuation waiter from retaining or being
      * invoked after its owning scheduler/task has been cancelled.</p>
      */
+    @FunctionalInterface
+    interface RuntimeEpochCallback<T> {
+        void accept(long epoch, T value, Throwable failure);
+    }
+
     static final class RuntimeWaiterRegistration<T> {
         private final OresFuture<T> owner;
         private final BiConsumer<? super T, ? super Throwable> callback;
+        private final RuntimeEpochCallback<? super T> epochCallback;
+        private final long epoch;
         private final AtomicBoolean claimed = new AtomicBoolean();
 
         private RuntimeWaiterRegistration(
@@ -100,6 +107,22 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
                 BiConsumer<? super T, ? super Throwable> callback) {
             this.owner = Objects.requireNonNull(owner, "owner");
             this.callback = Objects.requireNonNull(callback, "callback");
+            this.epochCallback = null;
+            this.epoch = 0;
+        }
+
+        private RuntimeWaiterRegistration(OresFuture<T> owner, long epoch,
+                RuntimeEpochCallback<? super T> callback) {
+            if (epoch <= 0) throw new IllegalArgumentException("positive wait epoch required");
+            this.owner = Objects.requireNonNull(owner, "owner");
+            this.callback = null;
+            this.epochCallback = Objects.requireNonNull(callback, "callback");
+            this.epoch = epoch;
+        }
+
+        private void deliver(T value, Throwable failure) {
+            if (epochCallback != null) epochCallback.accept(epoch, value, failure);
+            else callback.accept(value, failure);
         }
 
         boolean detach() {
@@ -563,8 +586,21 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     RuntimeWaiterRegistration<T> whenCompleteRuntimeCancellable(
             BiConsumer<? super T, ? super Throwable> callback) {
         Objects.requireNonNull(callback, "callback");
-        RuntimeWaiterRegistration<T> waiter =
-                new RuntimeWaiterRegistration<>(this, callback);
+        return registerRuntimeWaiter(new RuntimeWaiterRegistration<>(this, callback));
+    }
+
+    /** Opt-in immutable epoch delivery for a reusable scheduler callback.
+     * The registration carries the epoch; no extra captured lambda is needed.
+     * Detach does not fence a callback which already won delivery. The consumer
+     * must atomically validate the epoch at the actual payload publication.
+     * This overload does not change scheduler admission or cancellation.
+     */
+    RuntimeWaiterRegistration<T> whenCompleteRuntimeCancellable(long epoch,
+            RuntimeEpochCallback<? super T> callback) {
+        return registerRuntimeWaiter(new RuntimeWaiterRegistration<>(this, epoch, callback));
+    }
+
+    private RuntimeWaiterRegistration<T> registerRuntimeWaiter(RuntimeWaiterRegistration<T> waiter) {
         waiters.add(waiter);
 
         Object observed = state.get();
@@ -900,11 +936,11 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         if (!waiter.claimed.compareAndSet(false, true)) return;
         try {
             if (terminal instanceof Success<?> success) {
-                waiter.callback.accept((T) success.value(), null);
+                waiter.deliver((T) success.value(), null);
             } else if (terminal instanceof Failure failed) {
-                waiter.callback.accept(null, failed.failure());
+                waiter.deliver(null, failed.failure());
             } else if (terminal instanceof Cancelled cancelled) {
-                waiter.callback.accept(null, cancelled.failure());
+                waiter.deliver(null, cancelled.failure());
             } else {
                 throw new IllegalStateException("attempted to notify waiter from pending Future");
             }

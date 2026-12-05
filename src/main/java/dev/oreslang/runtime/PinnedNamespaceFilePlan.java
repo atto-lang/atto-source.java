@@ -58,6 +58,17 @@ final class PinnedNamespaceFilePlan {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
+    /** Inspect only project markers; never read a legacy graph for strict admission. */
+    static void rejectForStrictStandalone(Path submitted) throws IOException {
+        Path entry = submitted.toAbsolutePath().normalize();
+        for (Path d = entry.getParent(); d != null; d = d.getParent()) {
+            if (exists(d.resolve(MANIFEST))) {
+                throw deny("ATTO_STRICT_STANDALONE: pinned package graphs require a separate profile");
+            }
+            if (exists(d.resolve(OresProjectConfig.MANIFEST_NAME))
+                    || exists(d.resolve(OresProjectConfig.ATTO_MANIFEST_NAME))) return;
+        }
+    }
     static PackageLayout loadIfPresent(Path submitted,Map<String,MixedSourceUnit> units,Map<String,Map<String,String>> resolutions)throws IOException{
         Path entry=submitted.toAbsolutePath().normalize();
         Path root=null;

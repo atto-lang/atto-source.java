@@ -7,12 +7,9 @@ import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -172,6 +169,14 @@ public final class IncrementalCompiler {
             stagedParsed.put(id, unit);
             parsed.put(id, unit.program());
             abiHashes.put(id, unit.abiDigest());
+        }
+
+        // Revalidate the complete current package snapshot before any cache
+        // reuse or per-file type checking. Metadata only: no executable slots.
+        if (!layout.equals(PackageLayout.NONE)) {
+            Map<String, Ast.Program> rawUnits = new LinkedHashMap<>();
+            stagedParsed.forEach((id, unit) -> rawUnits.put(id, unit.rawProgram()));
+            PackageReceiverPreflight.validate(layout, rawUnits);
         }
 
         if (strictAtto) {
@@ -889,7 +894,8 @@ public final class IncrementalCompiler {
                 for (Ast.ProtectedStateField state : klass.sealedStateFields()) {
                     abi.append(" sealed-state=")
                             .append(state.name()).append(':')
-                            .append(typeRef(state.type())).append('\n');
+                            .append(typeRef(state.type())).append(':')
+                            .append(state.bindingKind()).append('\n');
                 }
             }
             // Computed class indexing is checked against the complete instance-field

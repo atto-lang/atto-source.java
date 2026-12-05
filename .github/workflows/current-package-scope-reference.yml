@@ -1,0 +1,75 @@
+name: Current package scope reference
+
+on:
+  pull_request:
+    paths:
+      - 'pom.xml'
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'formal/PackageScopeV3Reference.mjs'
+      - 'formal/NearestManifestReference.mjs'
+      - 'formal/package-scope-v3-vectors.tsv'
+      - 'src/main/java/dev/oreslang/compiler/PackageLayout.java'
+      - 'src/test/java/dev/oreslang/NamespacePackageIdentityTest.java'
+      - 'src/test/java/dev/oreslang/PackageNamespaceLayoutTest.java'
+      - '.github/workflows/current-package-scope-reference.yml'
+  push:
+    branches: ['formal/current-package-scope-reference-20261202']
+
+permissions:
+  contents: read
+
+jobs:
+  reference-and-current-semantics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify exact tree inputs and execute reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/PackageScopeV3Reference.mjs)" = b6e354a5888af127797ff7c174a9fea2bfdf06ac
+          test "$(git hash-object formal/package-scope-v3-vectors.tsv)" = d19e6b956535ffabaa660d3d3e3a01c4691b7f40
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/PackageLayout.java)" = fde76479de2e0d30c0daa0add47b1f1ce2e37daa
+          test "$(git hash-object src/test/java/dev/oreslang/NamespacePackageIdentityTest.java)" = 6df4adf9ed0b579697de53a16fd9f6e9da59778b
+          test "$(git hash-object src/test/java/dev/oreslang/PackageNamespaceLayoutTest.java)" = cd5fe65f7723c6e7b52943fc4b445f415a1ad515
+          actual="$(node formal/PackageScopeV3Reference.mjs)"
+          expected='PACKAGE_SCOPE_V3_PORTABLE_REFERENCE_PASS {"rows":76,"permutationChecks":456,"equal":256,"distinct":4368,"pinnedRows":24,"pinnedPairs":144,"mutants":{"dropPackage":278,"dropKind":42,"dropKey":428}}'
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          test "$(git hash-object formal/NearestManifestReference.mjs)" = f21969424e8fa0c766846040a4b7cc503e093d99
+          nearest="$(node formal/NearestManifestReference.mjs)"
+          test "$nearest" = 'NEAREST_MANIFEST_REFERENCE_PASS {"orders":326,"units":341,"checks":111166,"naivePrefixWitnesses":4165,"firstMatchWitnesses":19622}'
+          printf '%s\n' "$nearest"
+      - name: Preserve current main package semantics
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dores.runtime.carriers=native \
+            -Dtest=PackageNamespaceLayoutTest,NamespacePackageIdentityTest \
+            -DfailIfNoTests=true test
+          for entry in NamespacePackageIdentityTest:3 PackageNamespaceLayoutTest:4; do
+            report="target/surefire-reports/TEST-dev.oreslang.${entry%:*}.xml"
+            test -s "$report"
+            grep -F "tests=\"${entry#*:}\"" "$report"
+            grep -F 'skipped="0"' "$report"
+            grep -F 'errors="0"' "$report"
+            grep -F 'failures="0"' "$report"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'CURRENT_PACKAGE_SCOPE_JAVA_TESTS=EXECUTED tests=7 skipped=0 failures=0 errors=0'

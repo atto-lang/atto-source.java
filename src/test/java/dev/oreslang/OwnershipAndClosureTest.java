@@ -584,8 +584,10 @@ final class OwnershipAndClosureTest {
 
 
     @Test
-    void ordinaryClassFieldProjectionIsAReadNotAnImplicitPartialMove() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void consumingMoveOnlyClassFieldCannotCreateSecondOwner() {
+        // A consuming projection does not invalidate the original slot.
+        // Preserve the historical fixture as a negative ownership control.
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 define class Child as
                   pub let String value = "a";
                 end
@@ -601,7 +603,9 @@ final class OwnershipAndClosureTest {
                   holder.child.value = "owner";
                   return;
                 }
-                """)));
+                """));
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure::getMessage);
     }
 
     @Test
@@ -621,8 +625,10 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void ordinaryIndexedProjectionIsAReadNotAnImplicitPartialMove() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void consumingMoveOnlyIndexedElementCannotCreateSecondOwner() {
+        // A consuming projection does not invalidate the original slot.
+        // Preserve the historical fixture as a negative ownership control.
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 fnc seed(): string { return "a"; }
 
                 fnc ok(): void {
@@ -631,6 +637,38 @@ final class OwnershipAndClosureTest {
                   alias.value = "alias";
                   items[0].value = "owner";
                   return;
+                }
+                """));
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure::getMessage);
+    }
+
+    @Test
+    void nonconsumingNestedClassFieldReadKeepsOwnerUsable() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Child as
+                  pub let int value = 41;
+                end
+                define class Holder as
+                  pub val Child child = new Child();
+                end
+                fnc ok(): int {
+                  val Holder holder = new Holder();
+                  val int first = holder.child.value;
+                  holder.child.value = 1;
+                  return first + holder.child.value;
+                }
+                """)));
+    }
+
+    @Test
+    void nonconsumingNestedIndexedReadKeepsOwnerUsable() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                fnc ok(): int {
+                  val items = arr[struct{value: int}{value: 41}];
+                  val int first = items[0].value;
+                  items[0].value = 1;
+                  return first + items[0].value;
                 }
                 """)));
     }

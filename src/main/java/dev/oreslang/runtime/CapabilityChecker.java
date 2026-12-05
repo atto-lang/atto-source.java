@@ -598,6 +598,34 @@ public final class CapabilityChecker {
             checkExpr(e.value(), policy);
             checkType(e.targetType(), policy);
         }
+        else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.STATIC_CALLABLE) {
+            // Closed static conversion: inspect the target and the entire
+            // operand under the unchanged policy. Other casts have their
+            // own narrowly scoped admission below.
+            if (!(e.value() instanceof Ast.LambdaExpr lambda)) {
+                throw new SecurityException("static callable conversion requires a fresh lambda");
+            }
+            checkType(e.targetType(), policy);
+            checkCallableTypes(lambda.parameters(), lambda.declaredReturnType(), policy);
+            checkExpr(lambda, policy);
+        }
+        else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.CHECKED) {
+            // Only an ordinary, non-generic, locally declared nominal guest
+            // class in trusted non-actor execution is admitted here. Do not
+            // generalize this to optional, host, imported or adversarial casts.
+            Ast.TypeRef target = e.targetType();
+            Ast.ClassDecl klass = target == null ? null : findClass(target.name());
+            if (policy.adversarial() || actorExecutionDepth > 0 || klass == null
+                    || klass.actorKind() != Ast.ActorKind.NONE
+                    || !klass.genericParameters().isEmpty()
+                    || target.isBorrow() || target.inferArguments() || !target.arguments().isEmpty()
+                    || javaImports.containsKey(target.name()) || importedRoots.contains(target.name())
+                    || findAlias(target.name()) != null) {
+                throw new SecurityException("checked nominal cast outside admitted trusted guest profile");
+            }
+            checkExpr(e.value(), policy);
+            checkType(target, policy);
+        }
         // Value matches: the subject, every pattern, guard, prefix statement and arm value.
         else if (expr instanceof Ast.MatchExpr e) {
             checkExpr(e.subject(), policy);

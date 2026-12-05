@@ -94,7 +94,7 @@ final class BlockLoopControlFlowTest {
     }
 
     @Test
-    void loopSupportsBreakContinueAndMandatorySafepoints() throws Exception {
+    void shortTrustedLoopPreservesBreakContinueWithoutColdPoll() throws Exception {
         String output = run("""
                 pub routine main(): void {
                   let i = 0;
@@ -112,7 +112,30 @@ final class BlockLoopControlFlowTest {
                 }
                 """);
 
-        assertEquals("134", output);
+        // Trusted source tasks poll at batched committed backedges, not body entries.
+        assertEquals("130", output);
+    }
+
+    @Test
+    void trustedLoopPollsAtCommitted128BackedgeBoundaries() throws Exception {
+        // Final iteration breaks before its backedge. Each run starts a fresh context.
+        for (int committed : new int[]{127, 128, 256}) {
+            int iterations = committed + 1;
+            String output = run("""
+                    pub routine main(): void {
+                      let i = 0;
+                      loop {
+                        i = i + 1;
+                        if i == %d { break; } fi
+                      }
+                      stdio.stdout.write(i);
+                      stdio.stdout.write("|");
+                      stdio.stdout.write(process.descriptor.scheduler_safepoints);
+                    }
+                    """.formatted(iterations));
+            assertEquals(iterations + "|" + (committed / 128), output,
+                    "trusted committed-backedge poll cadence");
+        }
     }
 
     @Test

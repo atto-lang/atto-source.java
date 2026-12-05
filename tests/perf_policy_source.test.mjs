@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const src=readFileSync(new URL('../core/perf_policy.atto',import.meta.url),'utf8');
+const src=readFileSync(new URL('../library/core/perf_policy.atto',import.meta.url),'utf8');
 const executable=src.replace(/\/\/[^\n]*/g,'');
 const body=(start,stop)=>executable.split('pub fnc '+start)[1]?.split('pub fnc '+stop)[0]??'';
 test('pure source contains the five required independently owned core functions',()=>{
- assert.match(executable,/define module core as/);
+ assert.match(executable,/define module perf_policy as/);
  for(const name of ['perf_valid_probe','perf_should_sample','perf_duration_ns','perf_can_record','perf_next_dropped'])
   assert.match(executable,new RegExp('pub fnc '+name+'\\('));
 });

@@ -97,7 +97,6 @@ final class IncrementalPackageLayoutIsolationTest {
         assertTrue(recovered.reparsedUnits().isEmpty());
         assertSame(first.units().get(ID), recovered.units().get(ID));
     }
-
     @Test void structuredNamespaceMetadataDoesNotTruncatePackageIdentity() {
         var compiler = new IncrementalCompiler();
         var result = compiler.compile(Map.of("src#one.atto",

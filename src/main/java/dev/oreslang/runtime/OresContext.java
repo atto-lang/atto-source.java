@@ -32,6 +32,8 @@ public final class OresContext implements AutoCloseable {
     private static final ContextReference<OresContext> REFERENCE = ContextReference.create(OresLanguage.class);
 
     private final OresLanguage language;
+    private final int sourceQuantumBackedges;
+    private final long sourceQuantumNanos;
     private final TruffleLanguage.Env env;
     private final BufferedReader input;
     private final PrintWriter output;
@@ -133,6 +135,20 @@ public final class OresContext implements AutoCloseable {
     }
 
     public OresContext(OresLanguage language, TruffleLanguage.Env env) {
+        this(language, env, SourceCooperationQuantum.MAX_BACKEDGES_PER_DISPATCH,
+                SourceCooperationQuantum.SOFT_DISPATCH_QUANTUM_NANOS);
+    }
+
+    /** Host-owned immutable source-task policy. No guest argv or environment parsing. */
+    public OresContext(OresLanguage language, TruffleLanguage.Env env,
+            int sourceQuantumBackedges, long sourceQuantumNanos) {
+        if (sourceQuantumBackedges < SourceCooperationQuantum.MIN_CONFIGURED_BACKEDGES
+                || sourceQuantumBackedges > SourceCooperationQuantum.MAX_CONFIGURED_BACKEDGES
+                || sourceQuantumNanos <= 0) {
+            throw new IllegalArgumentException("invalid cooperation quantum");
+        }
+        this.sourceQuantumBackedges = sourceQuantumBackedges;
+        this.sourceQuantumNanos = sourceQuantumNanos;
         long contextPerf = CorePerf.start();
         this.language = language;
         this.env = env;
@@ -140,6 +156,11 @@ public final class OresContext implements AutoCloseable {
         this.output = new PrintWriter(new OutputStreamWriter(env.out(), StandardCharsets.UTF_8), true);
         this.asyncStdio = new AsyncStdioLogs(this.output);
         this.isolatePolicy = IsolatePolicy.fromApplicationArguments(env.getApplicationArguments());
+        if (isolatePolicy.adversarial()
+                && (sourceQuantumBackedges != SourceCooperationQuantum.MAX_BACKEDGES_PER_DISPATCH
+                    || sourceQuantumNanos != SourceCooperationQuantum.SOFT_DISPATCH_QUANTUM_NANOS)) {
+            throw new IllegalArgumentException("custom cooperation quantum requires trusted isolate");
+        }
         // No host workflow service may enter an adversarial VM context.
         // Consume a one-shot provision even when forbidden so it cannot leak
         // into a later trusted context on this embedding thread.
@@ -354,6 +375,12 @@ public final class OresContext implements AutoCloseable {
     public void recordSourceLoopCooperate() { sourceLoopCooperates.incrementAndGet(); }
 
     public long sourceLoopCooperates() { return sourceLoopCooperates.get(); }
+
+    /** Each logical task receives fresh counters, with the context's immutable policy. */
+    public SourceCooperationQuantum newSourceCooperationQuantum() {
+        return new SourceCooperationQuantum(System::nanoTime,
+                sourceQuantumBackedges, sourceQuantumNanos);
+    }
 
     /**
      * Host-managed cross-file link registry. Guest imports may only observe

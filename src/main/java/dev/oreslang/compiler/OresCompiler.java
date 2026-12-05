@@ -7,6 +7,7 @@ import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
 import dev.oreslang.types.BorrowMirAuditV1;
+import dev.oreslang.types.BorrowMirLoanReplayV3;
 
 /** Trusted compiler front-end API for build systems and isolate admission. */
 public final class OresCompiler {
@@ -156,6 +157,22 @@ public final class OresCompiler {
                 checked.program(), checked.shortInferredAliases());
     }
 
+    /** Direct parameter-return diagnostic observer; not a guest or drop certificate. */
+    public static BorrowMirAuditV1.Report analyzeAffineReturnMirV2(String source) {
+        TypeChecker.TypeCheckResult checked =
+                TypeChecker.checkTypesWithDiagnostics(Parser.parse(source));
+        return OwnershipChecker.checkWithAffineReturnAuditV2(
+                checked.program(), checked.shortInferredAliases());
+    }
+
+    /** Restricted lexical parameter-loan diagnostic observation. */
+    public static BorrowMirLoanReplayV3.Report analyzeParameterLoanMirV3(String source) {
+        TypeChecker.TypeCheckResult checked =
+                TypeChecker.checkTypesWithDiagnostics(Parser.parse(source));
+        return OwnershipChecker.checkWithParameterLoanAuditV3(
+                checked.program(), checked.shortInferredAliases());
+    }
+
     /**
      * Explicit AttoLang strict-v1 *front-end* admission for AOT build pipelines.
      * It emits a checked AST, not native code or a guest-AOT proof. The caller
@@ -194,6 +211,33 @@ public final class OresCompiler {
      */
     public static AffineDropPlanV1.Plan elaborateAffineDropsStrictAtto(String source) {
         return AffineDropPlanV1.lowerChecked(parseAndTypeCheckStrictAtto(source));
+    }
+
+    /**
+     * Opt-in, checked-source ownership-token CFG audit for the restricted
+     * affine-drop profile. No physical placement or runtime certification.
+     */
+    public static AffineDropCfgAuditV1.Report auditAffineDropCfgStrictAtto(String source) {
+        return AffineDropCfgAuditV1.audit(elaborateAffineDropsStrictAtto(source));
+    }
+
+    /** Opt-in checked-source cyclic ownership audit; not a native allocation certificate. */
+    public static CheckedLoopLifetimeCfgV1.Report auditLoopLifetimeCfgStrictAtto(String source) {
+        return CheckedLoopLifetimeCfgV1.lowerChecked(parseAndTypeCheckStrictAtto(source));
+    }
+
+    /** Experimental checked source -> scalar defer lifetime CFG -> logical frame plan.
+     * No executable closure lowering or physical allocation claim. Unsupported
+     * source shapes fail closed instead of falling back to a heap closure.
+     */
+    public static ScalarDeferFrameAdmissionV1.Plan elaborateScalarDeferFrameV1(
+            String source, int stackBudget) {
+        if (source == null || source.length() > 65536)
+            throw new IllegalArgumentException("E_SCALAR_DEFER_FRAME_V1: source budget");
+        Ast.Program parsed = Parser.parse(source);
+        if (!parsed.imports().isEmpty())
+            throw new IllegalArgumentException("E_SCALAR_DEFER_FRAME_V1: imports unsupported");
+        return ScalarDeferFrameAdmissionV1.lowerChecked(analyze(parsed), stackBudget);
     }
 
     /** Strict source-profile front end for closed-world build optimization. */
