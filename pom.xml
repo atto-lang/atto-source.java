@@ -10,7 +10,8 @@
   <description>Oreslang reference implementation on GraalVM Truffle</description>
 
   <properties>
-    <maven.compiler.release>21</maven.compiler.release>
+    <!-- Stable FFM API is required by the native backing allocator; match the qualified GraalVM 25 toolchain. -->
+    <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <graalvm.version>25.3.4.1</graalvm.version>
     <junit.version>5.11.4</junit.version>
@@ -123,7 +124,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
-        <version>3.13.0</version>
+        <version>3.15.0</version>
         <configuration>
           <annotationProcessorPaths>
             <path>
