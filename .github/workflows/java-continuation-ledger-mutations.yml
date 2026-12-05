@@ -1,0 +1,35 @@
+name: Java continuation ledger induction and mutation controls
+on:
+  pull_request:
+    paths: ['verification/actor_continuation_ledger_mutations.py', '.github/workflows/java-continuation-ledger-mutations.yml', 'formal/ContinuationReleaseQuarantineInduction.smt2', 'verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java']
+  push:
+    branches: [main]
+    paths: ['verification/actor_continuation_ledger_mutations.py', '.github/workflows/java-continuation-ledger-mutations.yml', 'formal/ContinuationReleaseQuarantineInduction.smt2', 'verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Execute induction and actual mutation controls
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ContinuationReleaseQuarantineInduction.smt2)" = ec5e1caf369e4710a19132a1056acd3cca9806c6
+          z3 -smt2 formal/ContinuationReleaseQuarantineInduction.smt2 | tee "$RUNNER_TEMP/results"
+          { for i in {1..8}; do echo unsat; done; for i in {1..6}; do echo sat; done; } > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/results"
+          python3 verification/actor_continuation_ledger_mutations.py | tee "$RUNNER_TEMP/mutations"
+          grep -Fx 'JAVA_LEDGER_MUTATION_PASS mutants=4' "$RUNNER_TEMP/mutations"
+          python3 -O verification/actor_continuation_ledger_mutations.py | tee "$RUNNER_TEMP/mutations-opt"
+          diff -u "$RUNNER_TEMP/mutations" "$RUNNER_TEMP/mutations-opt"
+          git diff --exit-code HEAD --

@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/main/java/**'
       - 'src/test/java/dev/oreslang/LeadingLambdaSharedGuestIT.java'
+      - 'src/test/java/dev/oreslang/NestedScalarClosureGuestTest.java'
+      - 'src/test/java/dev/oreslang/LeadingLambda*Test.java'
       - '.github/workflows/leading-lambda-shared-guest-current.yml'
       - 'pom.xml'
 permissions:
@@ -42,11 +44,11 @@ jobs:
           test "$(git -C "$corpus" write-tree)" = 402dd60ee30d5a16efdcec915739bb14fde4a02d
           fixture="$corpus/fixtures/leading-lambda-result-heads-v1"
           test "$(git hash-object "$fixture/manifest.json")" = ab88f7d3dae1b64e5396a206ceccec4d70dba3d6
-          suites=LeadingLambdaSharedGuestIT,LeadingLambdaResultContractTest,UnifiedLambdaSwitchResultTest,UnifiedSelectArmResultTest,UnifiedValueArmResultTest,ValueArmTreeShaker458Test
-          mvn -B -ntp -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest="$suites" -Datto.leading.closure.corpus="$fixture" test
+          suites=LeadingLambdaSharedGuestIT,LeadingLambdaResultContractTest,UnifiedLambdaSwitchResultTest,UnifiedSelectArmResultTest,UnifiedValueArmResultTest,ValueArmTreeShaker458Test,NestedScalarClosureGuestTest,LeadingLambdaTypedOptimizerTest,LeadingLambdaV2CheckedTreeShakerTest
+          mvn -B -ntp -Dmaven.compiler.release=22 -Dmaven.compiler.useIncrementalCompilation=false -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest="$suites" -Datto.leading.closure.corpus="$fixture" test
           python3 - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
-          suites = 'LeadingLambdaSharedGuestIT LeadingLambdaResultContractTest UnifiedLambdaSwitchResultTest UnifiedSelectArmResultTest UnifiedValueArmResultTest ValueArmTreeShaker458Test'.split()
+          suites = 'LeadingLambdaSharedGuestIT LeadingLambdaResultContractTest UnifiedLambdaSwitchResultTest UnifiedSelectArmResultTest UnifiedValueArmResultTest ValueArmTreeShaker458Test NestedScalarClosureGuestTest LeadingLambdaTypedOptimizerTest LeadingLambdaV2CheckedTreeShakerTest'.split()
           total = 0
           for name in suites:
               p = pathlib.Path('target/surefire-reports/TEST-dev.oreslang.' + name + '.xml')
@@ -58,6 +60,7 @@ jobs:
               assert all(int(root.attrib[k]) == 0 for k in ('failures', 'errors', 'skipped')), name
               assert not any(t.find(k) is not None for t in root.findall('testcase') for k in ('failure', 'error', 'skipped')), name
               if name == 'LeadingLambdaSharedGuestIT': assert n == 14, n
+              if name == 'NestedScalarClosureGuestTest': assert n == 9, n
               total += n
           print('JVM_GUEST_AND_RESULT_CLAUSE_TESTS=' + str(total))
           PY

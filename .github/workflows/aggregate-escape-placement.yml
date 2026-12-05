@@ -26,9 +26,9 @@ jobs:
           for h in AggregateEscapePlacementHarness AggregateLifetimePlacementHarness AggregateAdmissionLimitsHarness AggregateEscapeRefinementHarness AggregateMultiOwnerEscapeHarness AggregateEscapeInterleavingHarness; do
             java -Xmx256m -cp "$RUNNER_TEMP/classes" "dev.oreslang.compiler.$h"
           done | tee "$RUNNER_TEMP/log"
-          grep -Fx 'AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4' "$RUNNER_TEMP/log"
+          grep -Fx 'AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4 partial_mixed=24576' "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_ESCAPE_REFINEMENT_PASS cases=1176480 admitted=740 denied=1175740' "$RUNNER_TEMP/log"
-          grep -Fx 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=273966 stack=56 continuation=81 heap=411 negatives=4' "$RUNNER_TEMP/log"
+          grep -Fx 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=273966 stack=56 continuation=81 heap=411 negatives=7 mixed_alignment=6' "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_ADMISSION_LIMITS_PASS denials=12 valid=2' "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_MULTI_OWNER_ESCAPE_PASS traces=402234 valid=224 cases=578522 admitted=8000 denied=570522 directed=5' "$RUNNER_TEMP/log"
           grep -Fx 'AGGREGATE_ESCAPE_INTERLEAVING_PASS cases=30720 accepted=5400 denied=25320 invalid_loans=5 valid_loan=1' "$RUNNER_TEMP/log"
