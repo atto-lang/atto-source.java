@@ -6791,9 +6791,14 @@ public final class OwnershipChecker {
                 "generic call");
         GenericCallArguments.requireBound(explicitGenericNames, bindings, "generic call");
         List<Ast.Param> specialized = parameters.stream()
-                .map(param -> new Ast.Param(
-                        substituteType(param.type(), bindings),
-                        param.name(), param.structural(), param.mutable()))
+                .map(param -> {
+                    // Preserve declaration identity when specialization changes no type.
+                    // Equal-looking formals in separate functions may have different
+                    // inferred ownership decisions; value fallback cannot distinguish them.
+                    Ast.TypeRef type = substituteType(param.type(), bindings);
+                    if (type.equals(param.type())) return param;
+                    return new Ast.Param(type, param.name(), param.structural(), param.mutable());
+                })
                 .toList();
         return new CallSignature(specialized, substituteType(result, bindings));
     }
