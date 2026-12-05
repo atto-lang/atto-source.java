@@ -29,7 +29,7 @@ public final class PhysicalReservationLedgerV1 {
         if(bytes==0)throw new IllegalArgumentException("zero charge");
         if(nextTicket==0L||nextTicket==-1L)return 0L;
         if(Long.compareUnsigned(bytes,cap-used)>0)return 0L;
-        for(int i=0;i<receipts.length;i++)if(receipts[i]==null&&generations[i]!=-1L){
+        for(int i=0;i<receipts.length;i++)if(receipts[i]==null&&tickets[i]==0L&&generations[i]!=-1L){
             long ticket=nextTicket;
             nextTicket++;
             charges[i]=bytes;tickets[i]=ticket;used+=bytes;
