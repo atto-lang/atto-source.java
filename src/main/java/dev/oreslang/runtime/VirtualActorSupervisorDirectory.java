@@ -385,6 +385,20 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                 boolean cancelled = terminal instanceof java.util.concurrent.CancellationException;
                 String failureClass = terminal == null || cancelled
                         ? null : sanitizedFailureClass(terminal);
+                // Actor done() exposes a cause-free terminal notice, not a raw
+                // guest Throwable. Preserve its bounded diagnostic identity only
+                // when the notice belongs to this exact physical incarnation.
+                if (terminal instanceof ActorRuntime.ActorFailureSnapshotException snapshot) {
+                    var notice = snapshot.notice();
+                    if (expected.actor().id().equals(notice.actor())
+                            && expected.actor().generation() == notice.generation()
+                            && expected.actor().kind() == notice.actorKind()) {
+                        cancelled = notice.failureKind() == ActorRuntime.ActorFailureKind.CANCELLED;
+                        failureClass = cancelled ? null : notice.diagnosticType();
+                    } else {
+                        failureClass = "other";
+                    }
+                }
                 terminals.put(identity, new TerminalRecord(expected.actor().id(),
                         expected.actor().generation(), expected.actor().kind(),
                         failureClass, cancelled, Instant.now()));
@@ -549,15 +563,22 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
             Grant grant, Object session, long timeoutNanos,
             java.util.function.Supplier<T> capture) {
         runtime.supervisorRegistryForObservation();
-        requireGrant(grant, session);
-        if (timeoutNanos <= 0 || timeoutNanos > MAX_INSPECTION_TIMEOUT_NANOS)
-            throw new IllegalArgumentException("inspection timeout out of range");
-        if (!grant.reading.compareAndSet(false, true))
-            throw new IllegalStateException("inspection grant already has an outstanding request");
-        if (pendingInspections.incrementAndGet() > MAX_PENDING_INSPECTIONS) {
-            pendingInspections.decrementAndGet();
-            grant.reading.set(false);
-            throw new IllegalStateException("virtual actor inspection capacity exhausted");
+        // Share the close/activation admission fence. Otherwise close may
+        // observe zero pending inspections between grant validation and
+        // reservation, release the facade, and leave a late CONTROL debt.
+        synchronized (stateLock) {
+            requireGrant(grant, session);
+            if (timeoutNanos <= 0 || timeoutNanos > MAX_INSPECTION_TIMEOUT_NANOS)
+                throw new IllegalArgumentException("inspection timeout out of range");
+            if (!grant.reading.compareAndSet(false, true))
+                throw new IllegalStateException("inspection grant already has an outstanding request");
+            // Other admissions hold this same monitor. Retirement can only
+            // decrease the count, so never publish even a transient over-cap count.
+            if (pendingInspections.get() >= MAX_PENDING_INSPECTIONS) {
+                grant.reading.set(false);
+                throw new IllegalStateException("virtual actor inspection capacity exhausted");
+            }
+            pendingInspections.incrementAndGet();
         }
         Thread caller = Thread.currentThread();
         // Reject synchronous inline dispatch, not the legal later reuse of the
@@ -565,7 +586,7 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
         AtomicBoolean dispatchCallActive = new AtomicBoolean(true);
         AtomicReference<Throwable> dispatchFailure = new AtomicReference<>();
         CompletableFuture<T> result = new CompletableFuture<>();
-        result.orTimeout(timeoutNanos, TimeUnit.NANOSECONDS);
+        CompletableFuture<Void> deadline = new CompletableFuture<>();
         // 0=queued, 1=running, 2=cancelled-before-start, 3=finished.
         // Timeout can revoke a queued capture but global queue capacity remains
         // charged until the queued CONTROL callback is physically drained (or
@@ -574,22 +595,42 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
         AtomicBoolean grantReleased = new AtomicBoolean();
         AtomicBoolean slotReleased = new AtomicBoolean();
         Runnable releaseGrant = () -> {
-            if (grantReleased.compareAndSet(false, true))
-                grant.reading.set(false);
+            // Publish release before another retiring path can observe it.
+            synchronized (grantReleased) {
+                if (!grantReleased.get()) {
+                    grant.reading.set(false);
+                    grantReleased.set(true);
+                }
+            }
         };
         Runnable releaseSlot = () -> {
-            if (slotReleased.compareAndSet(false, true)) {
-                releaseGrant.run();
-                pendingInspections.decrementAndGet();
+            synchronized (slotReleased) {
+                if (!slotReleased.get()) {
+                    releaseGrant.run();
+                    pendingInspections.decrementAndGet();
+                    slotReleased.set(true);
+                }
             }
         };
         // If the caller times out before the CONTROL turn starts, the phase
         // transition prevents capture and permits reuse of the grant. The
         // global CONTROL admission remains charged until its queued callback
         // runs and observes cancellation.
-        result.whenComplete((ignored, failure) -> {
-            if (phase.compareAndSet(0, 2)) releaseGrant.run();
+        // Use a separate timer: CompletableFuture.orTimeout on the public result
+        // wakes blocking readers before dependent callbacks necessarily execute.
+        // A queued timeout must revoke capture and release its grant FIRST.
+        deadline.whenComplete((ignored, failure) -> {
+            if (failure == null) return;
+            if (phase.compareAndSet(0, 2)) {
+                releaseGrant.run();
+                result.completeExceptionally(failure);
+            } else if (phase.get() == 1) {
+                // A running capture keeps its grant and slot until physical drain.
+                result.completeExceptionally(failure);
+            }
         });
+        result.whenComplete((ignored, failure) -> deadline.complete(null));
+        deadline.orTimeout(timeoutNanos, TimeUnit.NANOSECONDS);
         final OresFuture<Void> dispatch;
         try {
             dispatch = runtime.dispatchSupervisorObservationControl(() -> {
@@ -615,8 +656,8 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                 } catch (Throwable failure) {
                     captureFailure = failure;
                 } finally {
-                    phase.set(3);
                     releaseSlot.run();
+                    phase.set(3);
                 }
                 Throwable transportFailure = dispatchFailure.get();
                 if (transportFailure != null) result.completeExceptionally(transportFailure);
@@ -624,10 +665,15 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                 else if (captured) result.complete(observed);
             });
         } catch (RuntimeException | Error failure) {
-            if (phase.compareAndSet(0, 3) || phase.compareAndSet(2, 3))
+            // A dispatcher can start the callback on another carrier and then
+            // throw (or return null). Record failure before examining phase,
+            // just as for an asynchronously rejected dispatch. A running turn
+            // still owns the grant and physical reservation until its finally.
+            dispatchFailure.compareAndSet(null, failure);
+            if (phase.compareAndSet(0, 3) || phase.compareAndSet(2, 3) || phase.get() == 3) {
                 releaseSlot.run();
-            // Completion may invoke dependent stages inline: release first.
-            result.completeExceptionally(failure);
+                result.completeExceptionally(failure);
+            }
             return result.minimalCompletionStage();
         } finally {
             dispatchCallActive.set(false);
@@ -642,6 +688,10 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
                     releaseSlot.run();
                     result.completeExceptionally(rejected);
                 } else if (phase.get() == 3) {
+                    // Another retiring path may have claimed phase 3 without
+                    // having returned its credit yet. Join that retirement
+                    // before publishing; never clear a successor's grant.
+                    releaseSlot.run();
                     result.completeExceptionally(rejected);
                 }
                 // If capture is still running (phase=1), its finally block
