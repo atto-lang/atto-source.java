@@ -1,0 +1,65 @@
+name: Explicit legacy borrow compiler contract
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source provenance
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = bd6e99e1a83de1681f36181d611a07415cb76b2e
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Actual legacy compiler and guest admission
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          mvn -B -ntp -DskipTests package
+          mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=target/conformance-classpath.txt
+          export PROBE="$PWD/contracts/v1/java_probe.py"
+          cat > "$RUNNER_TEMP/adapter" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "$#" == 3 && "$3" == explicit-legacy && "$2" == *.ores ]] || exit 2
+          case "$1" in
+            compile) exec python3 "$PROBE" "$2";;
+            execute) exec python3 "$PROBE" "$2" --execute;;
+            *) exit 2;;
+          esac
+          SH
+          chmod 700 "$RUNNER_TEMP/adapter"
+          node tests/borrow-admission-executable-v1.mjs --self-test
+          node tests/borrow-admission-executable-v1.mjs explicit-legacy "$RUNNER_TEMP/adapter"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git status --porcelain --untracked-files=all
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo JAVA_LEGACY_BORROW_PASS
+      - name: Existing semantic contract (not replaced by scoped borrow tests)
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 -m pip install --break-system-packages 'jsonschema>=4.20,<5'
+          python3 contracts/v1/semantics/test_runner.py -v
+          python3 contracts/v1/semantics/run.py --validate
+          python3 contracts/v1/semantics/run.py --backend graal --command 'python3 contracts/v1/java_probe.py {source}' --run-command 'python3 contracts/v1/java_probe.py {source} --execute' --revision "$SOURCE_SHA" --report target/semantics-graal.json
