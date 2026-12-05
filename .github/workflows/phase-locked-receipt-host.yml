@@ -26,4 +26,4 @@ jobs:
           export JAVA_HOME="${JAVA_HOME_25_X64:-$JAVA_HOME}"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
-          mvn -B -Dtest=PhaseLockedIntervalScheduleTest,OresTimersTest,OresTimersLazyDriverTest test
+          mvn -B -ntp -Dmaven.compiler.release=25 -Dmaven.compiler.proc=full -Dtest=PhaseLockedIntervalScheduleTest,OresTimersTest,OresTimersLazyDriverTest test
