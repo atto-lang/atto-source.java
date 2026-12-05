@@ -1,0 +1,42 @@
+name: Actual sealed field batch differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/types/ActorSealedFieldBatch.java'
+      - 'src/main/java/dev/oreslang/types/ActorSealedFieldObligation.java'
+      - 'tools/formal-standalone/ActorSealedFieldBatchDifferential.java'
+      - '.github/workflows/actual-sealed-field-batch-differential.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/types/ActorSealedFieldBatch.java'
+      - 'src/main/java/dev/oreslang/types/ActorSealedFieldObligation.java'
+      - 'tools/formal-standalone/ActorSealedFieldBatchDifferential.java'
+      - '.github/workflows/actual-sealed-field-batch-differential.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile actual static witness and execute independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/sealed-batch"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/sealed-batch" src/main/java/dev/oreslang/types/ActorSealedField{Batch,Obligation}.java tools/formal-standalone/ActorSealedFieldBatchDifferential.java
+          timeout 60s java -cp "$RUNNER_TEMP/sealed-batch" dev.oreslang.types.ActorSealedFieldBatchDifferential > "$RUNNER_TEMP/batch.out"
+          printf '%s\n' 'ACTOR_SEALED_BATCH_DIFFERENTIAL_PASS cases=79725 accepted=336 rejected=79389 extra_negative=14' | diff - "$RUNNER_TEMP/batch.out"
+          cat "$RUNNER_TEMP/batch.out"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
