@@ -16,7 +16,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
@@ -189,15 +188,14 @@ final class LocalityCarrierPoolPropertyTest {
         pool.prestartAll();
         Map<Runnable, Boolean> ran = Collections.synchronizedMap(new IdentityHashMap<>());
         List<Runnable> acceptedTasks = Collections.synchronizedList(new ArrayList<>());
-        AtomicBoolean stopping = new AtomicBoolean();
-        AtomicInteger ranAfterStop = new AtomicInteger();
+        AtomicInteger duplicateRuns = new AtomicInteger();
         Thread producer = Thread.ofPlatform().start(() -> {
             for (int i = 0; i < 20_000; i++) {
                 Runnable[] self = new Runnable[1];
                 long spin = random.nextInt(2_000);
                 self[0] = () -> {
-                    if (stopping.get() && ran.containsKey(self[0])) ranAfterStop.incrementAndGet();
-                    ran.put(self[0], Boolean.TRUE);
+                    // Atomic map insertion detects duplicate execution before or after STOP.
+                    if (ran.put(self[0], Boolean.TRUE) != null) duplicateRuns.incrementAndGet();
                     long until = System.nanoTime() + spin;
                     while (System.nanoTime() < until) Thread.onSpinWait();
                 };
@@ -210,9 +208,9 @@ final class LocalityCarrierPoolPropertyTest {
             }
         });
         Thread.sleep(5 + random.nextInt(20));
-        stopping.set(true);
         List<Runnable> drained = pool.shutdownNow();
         producer.join(10_000);
+        assertFalse(producer.isAlive(), "producer must finish before accounting");
         assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         Map<Runnable, Boolean> drainedSet = new IdentityHashMap<>();
         for (Runnable r : drained) {
@@ -221,10 +219,23 @@ final class LocalityCarrierPoolPropertyTest {
         int both = 0;
         for (Runnable r : drained) if (ran.containsKey(r)) both++;
         assertEquals(0, both, "seed " + seed + ": a drained task also ran");
-        assertEquals(0, ranAfterStop.get(), "seed " + seed + ": a task ran twice");
+        assertEquals(0, duplicateRuns.get(), "seed " + seed + ": a task ran twice");
         Thread.sleep(50); // nothing may run once terminated
         assertEquals(acceptedTasks.size(), ran.size() + drained.size(),
                 "seed " + seed + ": accepted != ran + drained");
+        // A lost task and a foreign task must not cancel out in the aggregate.
+        Map<Runnable, Boolean> acceptedSet = new IdentityHashMap<>();
+        for (Runnable task : acceptedTasks) {
+            assertTrue(acceptedSet.put(task, Boolean.TRUE) == null, "duplicate accepted identity");
+            assertTrue(ran.containsKey(task) ^ drainedSet.containsKey(task),
+                    "accepted task must run or drain exactly once");
+        }
+        for (Runnable task : ran.keySet()) {
+            assertTrue(acceptedSet.containsKey(task), "executed task was not accepted");
+        }
+        for (Runnable task : drainedSet.keySet()) {
+            assertTrue(acceptedSet.containsKey(task), "drained task was not accepted");
+        }
     }
 
     @org.junit.jupiter.api.Test

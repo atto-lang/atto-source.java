@@ -162,6 +162,7 @@ final class LinkedScalarGuestCTest {
         }
     }
 
+
     private record SharedBranchVector(String id,String operator,String a,String b,String kind,String value) {}
     @Test void exactSharedTerminalBranchCorpusCompilesAndRuns() throws Exception {
         var templates = new LinkedHashMap<String,String>();
@@ -237,4 +238,5 @@ final class LinkedScalarGuestCTest {
         System.out.printf("LINKED_SCALAR_SHARED_CORPUS_PASS vectors=%d returns=%d traps=%d native_outcomes=%d%n",
                 vectors.size(),returned,trapped,2*vectors.size());
     }
+
 }
