@@ -2,7 +2,7 @@ import dev.atto.runtime.memory.PhysicalReservationLedgerV1;
 public final class PrimitiveReservationTicketsV1 {
  static void check(boolean x){if(!x)throw new AssertionError("primitive ticket invariant");}
  static void check(boolean x,String message){if(!x)throw new AssertionError(message);}
- public static void main(String[] args) throws InterruptedException {
+ public static void main(String[] args) throws Exception {
   var a=new PhysicalReservationLedgerV1(12,2);var b=new PhysicalReservationLedgerV1(12,2);
   long x=a.reserveToken(4),y=a.reserveToken(8),foreign=b.reserveToken(4);
   check(x!=0&&y!=0&&x!=y&&foreign!=0&&b.used()==4);
