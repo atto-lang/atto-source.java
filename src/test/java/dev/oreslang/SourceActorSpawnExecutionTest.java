@@ -125,16 +125,37 @@ final class SourceActorSpawnExecutionTest {
     }
 
     @Test
-    void actorPrivateActorRefFieldOwnsChildAndSurvivesReceiveAwait() throws Exception {
+    void actorPrivateActorRefFieldOwnsChildAndSurvivesReceiveAwait(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         String program = resource("/parity/actorref-child-capability-v1.ores");
         assertEquals(
                 "599d1366b5926e5afc567cb7832d4769ebef6c43cd19b8010aeca22fdf83b585",
                 sha256(program),
                 "fixture bytes must match common-source ActorRef child capability v1");
 
-        assertEquals(
-                "42",
-                run(program, "actorref-child-capability-v1.ores"),
+        // Keep the original pinned fixture as a negative isolation control.
+        var denied = assertThrows(PolyglotException.class,
+                () -> run(program, "actorref-child-capability-v1.ores"));
+        assertTrue(denied.getMessage().contains("cannot use same-file type 'Consumer'"),
+                denied::getMessage);
+
+        // Preserve all actor bodies and the expected value; make the child type
+        // dependency explicit in a separate source unit.
+        int boundary = program.indexOf("define actor Producer as");
+        assertTrue(boundary > 0, "missing producer fixture boundary");
+        String child = program.substring(0, boundary)
+                .replaceFirst("define actor Consumer as", "define pub actor Consumer as");
+        java.nio.file.Files.writeString(dir.resolve("consumer.ores"), child);
+        var entry = dir.resolve("main.ores");
+        java.nio.file.Files.writeString(entry,
+                "import actor Consumer from \"./consumer.ores\";\n" + program.substring(boundary));
+        var out = new ByteArrayOutputStream();
+        var build = dev.oreslang.runtime.LinkedProgramRunner.run(
+                entry, dev.oreslang.runtime.IsolatePolicy.developer(),
+                dev.oreslang.runtime.ExecutionProfile.serverJit(),
+                java.util.Set.of(), java.util.Map.of(), out, new ByteArrayOutputStream());
+        assertEquals(2, build.units().size());
+        assertEquals("42", out.toString(StandardCharsets.UTF_8),
                 "actor-private ActorRef fields must retain a structured child capability across await");
     }
 
