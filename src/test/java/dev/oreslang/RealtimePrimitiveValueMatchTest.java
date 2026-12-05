@@ -139,27 +139,33 @@ final class RealtimePrimitiveValueMatchTest {
                     end);
                 }
                 """;
-        // A parameter-dependent match is immutable at runtime, not a compile-time const.
-        var rejected = assertThrows(IllegalArgumentException.class,
-                () -> compile(source.replace("val bool hit", "const bool hit"), 2, 100, 2));
-        assertTrue(rejected.getMessage().contains("E_NON_CONST_INITIALIZER"), rejected::getMessage);
-        var artifact = compile(source, 2, 100, 2);
-        assertEquals(2, artifact.classfileReport().verifiedMethods());
-        String generated = java.nio.file.Files.readString(
-                output.resolve(RealtimePrimitiveCompiler.CLASS_NAME + ".java"));
-        assertTrue(generated.contains("int $matchExpr0;"));
-        assertTrue(generated.contains("int $matchExpr1;"));
-        assertTrue(generated.contains("&& (($matchExpr0 = identity(number))")
-                || generated.contains("&& ((($matchExpr0 = identity(number))"));
-        assertTrue(generated.contains("$matchExpr1 = identity(number)"));
-        try (var loader = new URLClassLoader(new URL[] {output.toUri().toURL()}, null)) {
-            var method = loader.loadClass(RealtimePrimitiveCompiler.CLASS_NAME)
-                    .getDeclaredMethod("choose", int.class, boolean.class);
-            method.setAccessible(true);
-            for (int value : new int[] {Integer.MIN_VALUE, 0, 1, 7, 8, Integer.MAX_VALUE}) {
-                for (boolean gate : new boolean[] {false, true}) {
-                    assertEquals((gate && value != 7) || value == 1,
-                            method.invoke(null, value, gate));
+        // Local const v2 (spec #307; Java #2145) allows eager runtime-once
+        // initialization. Preserve short-circuit, single subject evaluation and
+        // separate scratch slots for explicit val, const, and implicit const.
+        for (String binding : new String[] {"val bool hit", "const bool hit", "bool hit", "const mut bool hit"}) {
+            String variant = source.replace("val bool hit", binding);
+            var artifact = assertDoesNotThrow(() -> compile(variant, 2, 100, 2), binding);
+            assertThrows(IllegalArgumentException.class, () -> compile(
+                    variant.replace("return hit ||", "set hit = false; return hit ||"), 2, 100, 2),
+                    "fixed root reassignment must remain denied: " + binding);
+            assertEquals(2, artifact.classfileReport().verifiedMethods());
+            String generated = java.nio.file.Files.readString(
+                    output.resolve(RealtimePrimitiveCompiler.CLASS_NAME + ".java"));
+            assertTrue(generated.contains("int $matchExpr0;"));
+            assertTrue(generated.contains("int $matchExpr1;"));
+            assertTrue(generated.contains("&& (($matchExpr0 = identity(number))")
+                    || generated.contains("&& ((($matchExpr0 = identity(number))"));
+            assertTrue(generated.contains("$matchExpr1 = identity(number)"));
+            assertEquals(2, generated.split("identity\\(number\\)", -1).length - 1);
+            try (var loader = new URLClassLoader(new URL[] {output.toUri().toURL()}, null)) {
+                var method = loader.loadClass(RealtimePrimitiveCompiler.CLASS_NAME)
+                        .getDeclaredMethod("choose", int.class, boolean.class);
+                method.setAccessible(true);
+                for (int value : new int[] {Integer.MIN_VALUE, 0, 1, 7, 8, Integer.MAX_VALUE}) {
+                    for (boolean gate : new boolean[] {false, true}) {
+                        assertEquals((gate && value != 7) || value == 1,
+                                method.invoke(null, value, gate));
+                    }
                 }
             }
         }

@@ -1,0 +1,25 @@
+name: Bounded managed Array host storage
+on:
+  pull_request:
+    paths: ['verification/bounded-array-v1/**','.github/workflows/bounded-array-v1.yml']
+  push:
+    branches: [main]
+    paths: ['verification/bounded-array-v1/**','.github/workflows/bounded-array-v1.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cd verification/bounded-array-v1
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" BoundedArrayV1.java BoundedArrayTest.java
+          java -Xint -cp "$RUNNER_TEMP/classes" BoundedArrayTest | tee "$RUNNER_TEMP/interpreted"
+          java -cp "$RUNNER_TEMP/classes" BoundedArrayTest | tee "$RUNNER_TEMP/jit"
+          cmp "$RUNNER_TEMP/interpreted" "$RUNNER_TEMP/jit"

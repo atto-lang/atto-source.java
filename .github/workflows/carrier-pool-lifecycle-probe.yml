@@ -1,0 +1,34 @@
+name: Standalone actual carrier lifecycle probe
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/runtime/CarrierPoolLifecycleProbe.java', '.github/workflows/carrier-pool-lifecycle-probe.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/runtime/CarrierPoolLifecycleProbe.java', '.github/workflows/carrier-pool-lifecycle-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile actual carrier and execute standalone probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          java -version
+          javac -version
+          test "$(git hash-object verification/runtime/CarrierPoolLifecycleProbe.java)" = 968c621f0463bac84f558b3240bd80bfdb396bb2
+          mkdir -p "$RUNNER_TEMP/carrier-classes"
+          javac --release 17 -d "$RUNNER_TEMP/carrier-classes" src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java verification/runtime/CarrierPoolLifecycleProbe.java
+          timeout 90s java -cp "$RUNNER_TEMP/carrier-classes" dev.oreslang.runtime.CarrierPoolLifecycleProbe | tee "$RUNNER_TEMP/carrier-receipt"
+          grep -Fx 'ACTUAL_CARRIER_LIFECYCLE_PASS startup=9 concurrent_stop=32 caller_fence=1 retired=384' "$RUNNER_TEMP/carrier-receipt"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

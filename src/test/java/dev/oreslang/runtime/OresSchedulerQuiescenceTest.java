@@ -2,6 +2,8 @@ package dev.oreslang.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CountDownLatch;
@@ -129,36 +131,171 @@ final class OresSchedulerQuiescenceTest {
     @Test
     void cancellationBeforeGuestAdmissionSkipsGuestAndRetiresOnlyOnce()
             throws Exception {
-        CountDownLatch firstEntered = new CountDownLatch(1);
-        CountDownLatch firstReleased = new CountDownLatch(1);
-        CountDownLatch retired = new CountDownLatch(1);
+        // A controlled executor makes the accepted-wrapper ownership boundary
+        // deterministic without relying on wall-clock timing or a busy carrier.
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
         AtomicInteger retireCount = new AtomicInteger();
-        AtomicBoolean secondGuestEntered = new AtomicBoolean();
+        AtomicBoolean guestEntered = new AtomicBoolean();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "queued-cancel-receipt", 1, queued::add)) {
+            OresFuture<Integer> cancelled = scheduler.start(resume -> {
+                guestEntered.set(true);
+                return OresScheduler.done(99);
+            }, retireCount::incrementAndGet);
+            Runnable accepted = queued.poll(3, TimeUnit.SECONDS);
+            assertTrue(accepted != null);
+            assertTrue(cancelled.cancel(false));
+            assertTrue(cancelled.isCancelled());
+            assertEquals(0, retireCount.get(),
+                    "logical cancellation cannot retire an accepted wrapper");
+            assertTrue(scheduler.hasIncompleteCleanup());
+            accepted.run();
+            assertFalse(guestEntered.get());
+            assertEquals(1, retireCount.get());
+            awaitPhysicalRetirement(scheduler);
+            accepted.run(); // duplicate delivery cannot consume another lease
+            assertEquals(1, retireCount.get());
+        }
+    }
+
+    @Test
+    void concurrentRunAndDiscardDeliverOnePhysicalReceiptPerCancelledWrapper()
+            throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "run-discard-identity", 1, queued::add)) {
+            for (int round = 0; round < 64; round++) {
+                AtomicInteger retired = new AtomicInteger();
+                AtomicInteger guestEntries = new AtomicInteger();
+                var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                OresFuture<Integer> future = scheduler.start(resume -> {
+                    guestEntries.incrementAndGet();
+                    return OresScheduler.done(7);
+                }, retired::incrementAndGet);
+                Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+                assertTrue(raw instanceof LocalityCarrierPool.DiscardableTurn);
+                var wrapper = (LocalityCarrierPool.DiscardableTurn) raw;
+                assertTrue(future.cancel(false));
+                assertEquals(0, retired.get(), "logical cancellation is not a receipt");
+                CountDownLatch race = new CountDownLatch(1);
+                Thread delivery = Thread.ofPlatform().daemon(true).start(() -> {
+                    try {
+                        race.await();
+                        wrapper.run();
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                Thread discard = Thread.ofPlatform().daemon(true).start(() -> {
+                    try {
+                        race.await();
+                        wrapper.discard();
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                race.countDown();
+                delivery.join(3_000);
+                discard.join(3_000);
+                assertFalse(delivery.isAlive());
+                assertFalse(discard.isAlive());
+                assertEquals(null, failure.get());
+                assertEquals(1, retired.get(), "round " + round + ": exactly one receipt");
+                assertEquals(0, guestEntries.get());
+                assertTrue(future.isCancelled());
+                wrapper.run();
+                wrapper.discard();
+                assertEquals(1, retired.get(), "late duplicate delivery must be inert");
+                awaitPhysicalRetirement(scheduler);
+            }
+        }
+    }
+
+    @Test
+    void duplicateDiscardCannotRetireAnExecutingWrapper() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger retired = new AtomicInteger();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "live-wrapper-discard", 1, queued::add)) {
+            OresFuture<Integer> future = scheduler.start(resume -> {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return OresScheduler.done(42);
+            }, retired::incrementAndGet);
+            Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+            assertTrue(raw instanceof LocalityCarrierPool.DiscardableTurn);
+            var wrapper = (LocalityCarrierPool.DiscardableTurn) raw;
+            Thread running = Thread.ofPlatform().daemon(true).start(() -> {
+                try {
+                    wrapper.run();
+                } catch (Throwable error) {
+                    failure.set(error);
+                }
+            });
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                wrapper.discard();
+                wrapper.run();
+                assertEquals(0, retired.get(), "duplicate cannot retire the winning live lease");
+                assertFalse(future.isDone());
+                assertTrue(scheduler.hasIncompleteCleanup());
+            } finally {
+                release.countDown();
+                running.join(5_000);
+            }
+            assertFalse(running.isAlive());
+            assertEquals(null, failure.get());
+            assertEquals(42, future.get(3, TimeUnit.SECONDS));
+            assertEquals(1, retired.get());
+            wrapper.discard();
+            assertEquals(1, retired.get());
+            awaitPhysicalRetirement(scheduler);
+        }
+    }
+
+    @Test
+    void shutdownRetiresDiscardedSharedAndLocalDispatchWithoutGuestEntry()
+            throws Exception {
+        CountDownLatch queued = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger retired = new AtomicInteger();
+        AtomicInteger guestEntries = new AtomicInteger();
+        var local = new java.util.concurrent.atomic.AtomicReference<OresFuture<Integer>>();
         try (OresScheduler scheduler = new OresScheduler(1)) {
-            OresFuture<Integer> first = scheduler.start(resume -> {
-                firstEntered.countDown();
-                assertTrue(firstReleased.await(3, TimeUnit.SECONDS));
+            OresFuture<Integer> running = scheduler.start(resume -> {
+                local.set(scheduler.start(inner -> {
+                    guestEntries.incrementAndGet();
+                    return OresScheduler.done(1);
+                }, retired::incrementAndGet));
+                queued.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException expected) {
+                    Thread.currentThread().interrupt();
+                }
                 return OresScheduler.done(7);
             });
             try {
-                assertTrue(firstEntered.await(3, TimeUnit.SECONDS));
-                OresFuture<Integer> second = scheduler.start(resume -> {
-                    secondGuestEntered.set(true);
-                    return OresScheduler.done(99);
-                }, () -> {
-                    retireCount.incrementAndGet();
-                    retired.countDown();
-                });
-                assertTrue(second.cancel(false));
-                assertTrue(retired.await(3, TimeUnit.SECONDS));
-                assertEquals(1, retireCount.get());
+                assertTrue(queued.await(3, TimeUnit.SECONDS));
+                OresFuture<Integer> shared = scheduler.start(resume -> {
+                    guestEntries.incrementAndGet();
+                    return OresScheduler.done(2);
+                }, retired::incrementAndGet);
+                assertEquals(0, retired.get());
+                scheduler.close();
+                assertTrue(running.isCancelled());
+                assertTrue(local.get().isCancelled());
+                assertTrue(shared.isCancelled());
+                assertEquals(0, guestEntries.get());
+                assertEquals(2, retired.get(),
+                        "every discarded physical wrapper must retire exactly once");
+                awaitPhysicalRetirement(scheduler);
             } finally {
-                firstReleased.countDown();
+                release.countDown();
             }
-            assertEquals(7, first.get(3, TimeUnit.SECONDS));
-            assertFalse(secondGuestEntered.get(),
-                    "cancelled queued turn must not run guest code later");
-            assertEquals(1, retireCount.get());
         }
     }
 
@@ -192,6 +329,12 @@ final class OresSchedulerQuiescenceTest {
                 java.lang.reflect.Method enqueue =
                         taskRunner.getClass().getDeclaredMethod("enqueueTurn");
                 enqueue.setAccessible(true);
+                // This test injects a distinct dispatch, not a duplicate
+                // delivery of the same wrapper. Reserve its physical debt
+                // just as scheduleInitial/scheduleReadyResume do.
+                var debtField = taskRunner.getClass().getDeclaredField("acceptedDispatches");
+                debtField.setAccessible(true);
+                ((AtomicInteger) debtField.get(taskRunner)).incrementAndGet();
                 enqueue.invoke(taskRunner);
 
                 // Same second carrier executes a FIFO barrier after the
@@ -254,12 +397,14 @@ final class OresSchedulerQuiescenceTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
         java.util.concurrent.atomic.AtomicReference<Throwable> error =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        var acceptedWrapper = new java.util.concurrent.atomic.AtomicReference<Runnable>();
         AtomicInteger guestExecutions = new AtomicInteger();
         AtomicInteger retireCount = new AtomicInteger();
         OresScheduler scheduler = OresScheduler.runtimeOwned(
                 "race-close-admission", 1, runnable -> {
                     // Deliberately pause the executor admission without
                     // scheduling work. close must include this registered task.
+                    acceptedWrapper.set(runnable);
                     admissionEntered.countDown();
                     try {
                         if (!finishAdmission.await(3, TimeUnit.SECONDS)) {
@@ -294,8 +439,9 @@ final class OresSchedulerQuiescenceTest {
             assertTrue(closeStarted.await(3, TimeUnit.SECONDS));
             assertTrue(closeFinished.await(2, TimeUnit.SECONDS),
                     "close must not wait for an arbitrary blocked executor enqueue");
-            assertEquals(1, retireCount.get(),
-                    "close retires a registered task before blocked enqueue returns");
+            assertEquals(0, retireCount.get(),
+                    "physical wrapper remains outstanding while enqueue is blocked");
+            assertTrue(scheduler.hasIncompleteCleanup());
         } finally {
             finishAdmission.countDown();
             starter.join(3_000);
@@ -309,6 +455,11 @@ final class OresSchedulerQuiescenceTest {
         assertTrue(result.get().isCancelled(),
                 "shutdown must cancel the task admitted before its close fence");
         assertEquals(0, guestExecutions.get());
+        assertEquals(0, retireCount.get(), "enqueue return alone is not a physical receipt");
+        assertTrue(acceptedWrapper.get() != null);
+        acceptedWrapper.get().run();
+        acceptedWrapper.get().run(); // duplicate delivery is inert
+        assertEquals(0, guestExecutions.get(), "closed scheduler must never enter guest");
         assertEquals(1, retireCount.get());
         java.lang.reflect.Field tasksField =
                 OresScheduler.class.getDeclaredField("tasks");
@@ -863,6 +1014,307 @@ final class OresSchedulerQuiescenceTest {
         } finally {
             releaseRetirements.countDown();
             scheduler.close();
+        }
+    }
+
+    @Test
+    void timedQueuedCancellationRequiresBothPhysicalAndNotificationReceipts()
+            throws Exception {
+        int before = OresScheduler.availableWallDeadlineAdmissions();
+        assertTrue(before > 0);
+        // Exercise both receipt orders without depending on a real timer or
+        // an executor worker's scheduling. The accepted wrapper belongs to
+        // a trusted controlled executor until it is explicitly discarded.
+        for (boolean physicalFirst : new boolean[]{true, false}) {
+            var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+            var subscriberEntered = new CountDownLatch(1);
+            var releaseSubscriber = new CountDownLatch(1);
+            var guestEntries = new AtomicInteger();
+            var retirements = new AtomicInteger();
+            var notificationReceipts = new AtomicInteger();
+            var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                    "timed-receipt-order", 1, queued::add)) {
+                OresFuture<Integer> result = scheduler.startWithWallDeadline(resume -> {
+                    guestEntries.incrementAndGet();
+                    return OresScheduler.done(7);
+                }, retirements::incrementAndGet, TimeUnit.SECONDS.toNanos(30),
+                        new IllegalStateException("unexpected deadline"),
+                        notificationReceipts::incrementAndGet);
+                Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+                assertInstanceOf(LocalityCarrierPool.DiscardableTurn.class, raw);
+                var wrapper = (LocalityCarrierPool.DiscardableTurn) raw;
+                assertEquals(before - 1, OresScheduler.availableWallDeadlineAdmissions());
+                result.whenCompleteRuntime((value, error) -> {
+                    subscriberEntered.countDown();
+                    try {
+                        if (!releaseSubscriber.await(5, TimeUnit.SECONDS))
+                            failure.compareAndSet(null, new AssertionError("subscriber timeout"));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        failure.compareAndSet(null, interrupted);
+                    }
+                });
+                Thread canceller = Thread.ofPlatform().daemon(true).start(() -> {
+                    try {
+                        assertTrue(result.cancel(false));
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                try {
+                    assertTrue(subscriberEntered.await(3, TimeUnit.SECONDS));
+                    assertTrue(result.isCancelled());
+                    assertEquals(0, retirements.get());
+                    assertEquals(0, notificationReceipts.get());
+                    if (physicalFirst) {
+                        wrapper.discard();
+                        assertEquals(1, retirements.get());
+                        assertEquals(0, notificationReceipts.get());
+                    } else {
+                        releaseSubscriber.countDown();
+                        canceller.join(3_000);
+                        assertFalse(canceller.isAlive());
+                        assertEquals(1, notificationReceipts.get());
+                        assertEquals(0, retirements.get());
+                    }
+                    assertEquals(before - 1, OresScheduler.availableWallDeadlineAdmissions(),
+                            "one receipt cannot release a timed reservation");
+                    assertFalse(scheduler.actorStopPhysicallyQuiescent());
+                } finally {
+                    releaseSubscriber.countDown();
+                    wrapper.discard();
+                    canceller.join(5_000);
+                }
+                assertFalse(canceller.isAlive());
+                assertNull(failure.get());
+                wrapper.run();
+                wrapper.discard();
+                assertEquals(0, guestEntries.get());
+                assertEquals(1, retirements.get());
+                assertEquals(1, notificationReceipts.get());
+                assertEquals(before, OresScheduler.availableWallDeadlineAdmissions());
+                awaitPhysicalRetirement(scheduler);
+            }
+        }
+    }
+
+    @Test
+    void staleDeadlineCannotReserveAfterTerminalRetirement()
+            throws Exception {
+        int before = OresScheduler.availableWallDeadlineAdmissions();
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var retired = new AtomicInteger();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var borrowed = new OresFuture<Integer>();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "deadline-retirement-fence", 1, queued::add)) {
+            OresFuture<Integer> result = scheduler.startWithWallDeadline(
+                    resume -> OresScheduler.await(borrowed), retired::incrementAndGet,
+                    TimeUnit.SECONDS.toNanos(30), new IllegalStateException("unexpected deadline"));
+            Runnable initial = queued.poll(3, TimeUnit.SECONDS);
+            assertTrue(initial != null);
+            initial.run();
+            var tasksField = OresScheduler.class.getDeclaredField("tasks");
+            tasksField.setAccessible(true);
+            Object runner = ((java.util.Set<?>) tasksField.get(scheduler)).iterator().next();
+            var gateField = runner.getClass().getDeclaredField("pendingResume");
+            gateField.setAccessible(true);
+            Object gate = gateField.get(runner);
+            var debtField = runner.getClass().getDeclaredField("acceptedDispatches");
+            debtField.setAccessible(true);
+            var debt = (AtomicInteger) debtField.get(runner);
+            var expiry = runner.getClass().getDeclaredMethod("expireFromWallDeadline", Throwable.class);
+            expiry.setAccessible(true);
+            var entered = new CountDownLatch(1);
+            Thread timer;
+            synchronized (gate) {
+                timer = Thread.ofPlatform().daemon(true).start(() -> {
+                    entered.countDown();
+                    try {
+                        expiry.invoke(runner, new IllegalStateException("stale expiry"));
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (timer.isAlive() && timer.getState() != Thread.State.BLOCKED
+                        && System.nanoTime() < until) Thread.sleep(1);
+                assertEquals(Thread.State.BLOCKED, timer.getState(),
+                        "timer must acquire the retirement reservation gate before claiming debt");
+                assertEquals(0, debt.get());
+                // Reentrant test-only ownership of the short gate selects
+                // the cancellation winner before the stale timer can enter.
+                assertTrue(result.cancel(false));
+                assertEquals(1, retired.get());
+                assertEquals(0, debt.get());
+            }
+            timer.join(3_000);
+            assertFalse(timer.isAlive());
+            assertNull(failure.get());
+            assertTrue(result.isCancelled());
+            assertEquals(0, debt.get());
+            assertEquals(1, retired.get());
+            assertEquals(before, OresScheduler.availableWallDeadlineAdmissions());
+            awaitPhysicalRetirement(scheduler);
+        }
+    }
+
+    @Test
+    void blockedOwnedProducerRevokersCannotOccupySharedDeadlineWorkers()
+            throws Exception {
+        int before = OresScheduler.availableWallDeadlineAdmissions();
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var revokersEntered = new CountDownLatch(2);
+        var releaseRevokers = new CountDownLatch(1);
+        var retired = new AtomicInteger();
+        var results = new java.util.ArrayList<OresFuture<Integer>>();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "deadline-revoker-isolation", 1, queued::add)) {
+            try {
+                for (int i = 0; i < 2; i++) {
+                    var borrowed = new OresFuture<Integer>();
+                    var owned = new OresFuture<Void>(() -> {
+                        revokersEntered.countDown();
+                        try {
+                            if (!releaseRevokers.await(10, TimeUnit.SECONDS))
+                                failure.compareAndSet(null, new AssertionError("revoker timeout"));
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            failure.compareAndSet(null, interrupted);
+                        }
+                    });
+                    OresFuture<Integer> result = scheduler.startWithWallDeadline(
+                            resume -> OresScheduler.await(borrowed), retired::incrementAndGet,
+                            TimeUnit.SECONDS.toNanos(2), new IllegalStateException("blocked deadline"));
+                    results.add(result);
+                    Runnable initial = queued.poll(3, TimeUnit.SECONDS);
+                    assertTrue(initial != null);
+                    initial.run();
+                    assertEquals(1, borrowed.pendingRuntimeWaiterCount());
+                    // Trusted slot fault injection, as in the close-race test.
+                    var tasksField = OresScheduler.class.getDeclaredField("tasks");
+                    tasksField.setAccessible(true);
+                    boolean installed = false;
+                    for (Object runner : (java.util.Set<?>) tasksField.get(scheduler)) {
+                        var completionField = runner.getClass().getDeclaredField("completion");
+                        completionField.setAccessible(true);
+                        if (completionField.get(runner) != result) continue;
+                        var ownedField = runner.getClass().getDeclaredField("activeOwnedProducer");
+                        ownedField.setAccessible(true);
+                        @SuppressWarnings("unchecked")
+                        var slot = (java.util.concurrent.atomic.AtomicReference<OresFuture<Void>>)
+                                ownedField.get(runner);
+                        installed = slot.compareAndSet(null, owned);
+                    }
+                    assertTrue(installed);
+                }
+                assertTrue(revokersEntered.await(5, TimeUnit.SECONDS));
+                assertEquals(0, retired.get());
+                assertEquals(before - 2, OresScheduler.availableWallDeadlineAdmissions());
+                var thirdFailure = new IllegalStateException("independent deadline");
+                var third = scheduler.startWithWallDeadline(
+                        resume -> OresScheduler.await(new OresFuture<Integer>()),
+                        () -> { }, TimeUnit.MILLISECONDS.toNanos(100), thirdFailure);
+                Runnable thirdInitial = queued.poll(3, TimeUnit.SECONDS);
+                assertTrue(thirdInitial != null);
+                thirdInitial.run();
+                var error = org.junit.jupiter.api.Assertions.assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> third.get(2, TimeUnit.SECONDS));
+                assertTrue(error.getCause() == thirdFailure);
+                assertEquals(0, retired.get(), "blocked revokers still own their receipts");
+                // Future.get observes settlement, not necessarily subscriber drain.
+                long thirdDrain = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (OresScheduler.availableWallDeadlineAdmissions() != before - 2
+                        && System.nanoTime() < thirdDrain) Thread.sleep(1);
+                assertEquals(before - 2, OresScheduler.availableWallDeadlineAdmissions());
+            } finally {
+                releaseRevokers.countDown();
+            }
+            for (var result : results) {
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> result.get(3, TimeUnit.SECONDS));
+            }
+            assertEquals(2, retired.get());
+            assertNull(failure.get());
+            awaitPhysicalRetirement(scheduler);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (OresScheduler.availableWallDeadlineAdmissions() != before
+                    && System.nanoTime() < until) Thread.sleep(1);
+            assertEquals(before, OresScheduler.availableWallDeadlineAdmissions());
+        }
+    }
+
+    @Test
+    void closeCannotRetireTaskWhileCapturedOwnedProducerRevokerIsBlocked()
+            throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var revokerEntered = new CountDownLatch(1);
+        var releaseRevoker = new CountDownLatch(1);
+        var retirement = new AtomicInteger();
+        var revocations = new AtomicInteger();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        OresFuture<Integer> borrowed = new OresFuture<>();
+        OresFuture<Void> owned = new OresFuture<>(() -> {
+            revocations.incrementAndGet();
+            revokerEntered.countDown();
+            try {
+                if (!releaseRevoker.await(5, TimeUnit.SECONDS))
+                    failure.set(new AssertionError("revoker timeout"));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                failure.set(interrupted);
+            }
+        });
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "owned-revocation-debt", 1, queued::add)) {
+            OresFuture<Integer> result = scheduler.start(
+                    resume -> OresScheduler.await(borrowed), retirement::incrementAndGet);
+            Runnable first = queued.poll(3, TimeUnit.SECONDS);
+            assertTrue(first != null);
+            first.run();
+            assertEquals(1, borrowed.pendingRuntimeWaiterCount());
+            // Inject a trusted execution-owned Future in the same slot used
+            // by sleep and buffered stdio. No guest may access this slot.
+            var tasksField = OresScheduler.class.getDeclaredField("tasks");
+            tasksField.setAccessible(true);
+            Object runner = ((java.util.Set<?>) tasksField.get(scheduler)).iterator().next();
+            var ownedField = runner.getClass().getDeclaredField("activeOwnedProducer");
+            ownedField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var ownedSlot = (java.util.concurrent.atomic.AtomicReference<OresFuture<Void>>)
+                    ownedField.get(runner);
+            assertTrue(ownedSlot.compareAndSet(null, owned));
+            Thread canceller = Thread.ofPlatform().daemon(true).start(() -> {
+                try {
+                    assertTrue(result.cancel(false));
+                } catch (Throwable error) {
+                    failure.compareAndSet(null, error);
+                }
+            });
+            try {
+                assertTrue(revokerEntered.await(3, TimeUnit.SECONDS));
+                assertTrue(result.isCancelled());
+                assertNull(ownedSlot.get());
+                assertEquals(0, borrowed.pendingRuntimeWaiterCount());
+                scheduler.close();
+                assertEquals(0, retirement.get(),
+                        "captured producer authority must retire only after revoker returns");
+                assertTrue(scheduler.hasIncompleteCleanup());
+            } finally {
+                releaseRevoker.countDown();
+                canceller.join(5_000);
+            }
+            assertFalse(canceller.isAlive());
+            assertNull(failure.get());
+            assertEquals(1, revocations.get());
+            assertEquals(1, retirement.get());
+            assertFalse(borrowed.isCancelled());
+            awaitPhysicalRetirement(scheduler);
         }
     }
 
