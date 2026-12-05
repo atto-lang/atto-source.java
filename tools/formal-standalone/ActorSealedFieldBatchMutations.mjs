@@ -24,6 +24,7 @@ const mutants = [
   ['generic', ' || req.generic()', '', mismatch],
   ['mutable_let', '|| (req.binding() == Binding.LET && req.mutableReferent())', '', mismatch],
   ['mutable_result', 'List.copyOf(proofs)', 'proofs', 'mutable proof'],
+  ['reverse_proof_order', 'return Optional.of(List.copyOf(proofs));', 'Collections.reverse(proofs); return Optional.of(List.copyOf(proofs));', mismatch],
 ];
 for (const [name, before, after, expected] of mutants) {
   if (original.split(before).length !== 2) throw Error(`nonunique mutation target: ${name}`);
