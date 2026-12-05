@@ -66,6 +66,12 @@ public final class ToolManifestV1 {
                     }
                     continue;
                 }
+                if (declaration instanceof Ast.FieldDecl field) {
+                    if (!toolAnnotations(field.annotations()).isEmpty()) {
+                        throw invalid(field.name(), "@tool is valid only on a top-level function");
+                    }
+                    continue;
+                }
                 if (!(declaration instanceof Ast.FunctionDecl function)) {
                     continue;
                 }
