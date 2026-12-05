@@ -5069,6 +5069,13 @@ public final class OwnershipChecker {
                     // implicit borrow! (implicit-argument-borrow-v1) with the
                     // same loan proof as the explicit spelling; it is not a move.
                     validateBorrow(state, mutable);
+                    // A writable owner alone is not an explicit exclusive-loan
+                    // request. Keep explicitly declared borrowed formals
+                    // and existing borrowed-value forwarding separate.
+                    if (mutable && isImplicitBorrowParam(param)) {
+                        throw error(E_BORROW, callable + " argument " + position
+                                + " requires an explicit mutable borrow for an inferred exclusive loan");
+                    }
                     return;
                 }
                 if (mutable && state.kind != ValueKind.MUT_BORROW) {
