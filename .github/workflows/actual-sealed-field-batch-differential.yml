@@ -45,7 +45,7 @@ jobs:
           printf '%s\n' 'ACTOR_SEALED_BATCH_DIFFERENTIAL_PASS cases=79725 accepted=336 rejected=79389 extra_negative=14' | diff - "$RUNNER_TEMP/batch.out"
           cat "$RUNNER_TEMP/batch.out"
           node tools/formal-standalone/ActorSealedFieldBatchMutations.mjs src/main/java/dev/oreslang/types/ActorSealedField{Batch,Obligation}.java tools/formal-standalone/ActorSealedFieldBatchDifferential.java | tee "$RUNNER_TEMP/batch-mutants.out"
-          test "$(grep -c '^SEALED_BATCH_MUTANT_DETECTED ' "$RUNNER_TEMP/batch-mutants.out")" = 13
-          grep -Fx 'SEALED_BATCH_MUTATION_PASS detected=13' "$RUNNER_TEMP/batch-mutants.out"
+          test "$(grep -c '^SEALED_BATCH_MUTANT_DETECTED ' "$RUNNER_TEMP/batch-mutants.out")" = 14
+          grep -Fx 'SEALED_BATCH_MUTATION_PASS detected=14' "$RUNNER_TEMP/batch-mutants.out"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
