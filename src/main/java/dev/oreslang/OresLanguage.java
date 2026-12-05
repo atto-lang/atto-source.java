@@ -125,6 +125,7 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
             throw new IllegalStateException(
                     "prechecked Oreslang program lease does not match parsed source identity/content");
         }
+        dev.oreslang.compiler.DebugMacroPilot.verifyProgramSource(lease.program, codeUnitId, sourceText);
         return lease.program;
     }
 
