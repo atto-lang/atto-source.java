@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/test/java/dev/oreslang/MatchArmCompletion534GuestTest.java'
       - '.github/workflows/match-arm-completion-534-guests.yml'
+      - 'tools/formal-standalone/VerifyMatchArmReceipts.java'
+      - 'src/test/java/dev/oreslang/CanonicalMatchJoinCurrentMainTest.java'
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
@@ -33,20 +35,9 @@ jobs:
           test "$(git write-tree)" = "$tree"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=MatchArmCompletion534GuestTest,CanonicalMatchJoinCurrentMainTest test
-          for cls in MatchArmCompletion534GuestTest CanonicalMatchJoinCurrentMainTest; do
-            report="target/surefire-reports/TEST-dev.oreslang.${cls}.xml"
-            test -s "$report"
-            grep -F 'skipped="0"' "$report"
-            grep -F 'failures="0"' "$report"
-            grep -F 'errors="0"' "$report"
-          done
-          report=target/surefire-reports/TEST-dev.oreslang.MatchArmCompletion534GuestTest.xml
-          grep -F 'tests="4"' "$report"
-          grep -F 'name="nestedCooperationPreservesArmPayloadAndCleanupOrder"' "$report"
-          grep -F 'name="exactLocalIntResultCanJoinButCannotWidenNarrowResult"' "$report"
-          grep -F 'name="nestedArmReturnJoinsInnermostScopeAndRunsCleanup"' "$report"
-          grep -F 'name="missingArmOrIncompatibleNestedWidthRejects"' "$report"
+          java tools/formal-standalone/VerifyMatchArmReceipts.java --self-test
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=MatchArmCompletion534GuestTest,CanonicalMatchJoinCurrentMainTest clean test
+          java tools/formal-standalone/VerifyMatchArmReceipts.java target/surefire-reports
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git write-tree)" = "$tree"
           git diff --exit-code HEAD --

@@ -70,6 +70,15 @@ final class LogicalPunctuationOperatorTest {
     }
 
     @Test
+    void scopedSettlementTruthTableCompilesAndExecutes() throws Exception {
+        String source = Files.readString(Path.of("contracts", "logical-punctuation-v1",
+                "scoped-settlement-truth-table.atto"), StandardCharsets.UTF_8);
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
+        assertEquals(42, runMainInt(source),
+                "all 32 scoped settlement cases must pass in the actual guest");
+    }
+
+    @Test
     void parserEncodesPrecedenceAndAssociativityWithoutWordAliases() {
         var tree = new Parser(new Lexer("a || b ^^ c && d").scan()).parseExpression();
         var disjunction = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, tree);

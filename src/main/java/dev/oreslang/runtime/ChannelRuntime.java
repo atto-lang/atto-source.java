@@ -47,6 +47,30 @@ public final class ChannelRuntime {
     private static int activeArmRegistrations;
     private static long nextTicket;
 
+    /** Runtime-only, single-operation, thread-confined publication owner.
+     * Commit under the caller's authority lock; close outside that lock.
+     * The receipt records the commit outcome before any notification runs.
+     */
+    static final class DeferredCommit implements AutoCloseable {
+        private final ArrayList<Runnable> completions = new ArrayList<>();
+        private boolean started;
+        private boolean published;
+        private SelectResult committedResult;
+        private Throwable failure;
+
+        private void begin() {
+            if (started || published) throw new IllegalStateException("deferred commit already used");
+            started = true;
+        }
+
+        @Override public void close() {
+            if (published) return;
+            published = true;
+            try { runCompletions(completions); }
+            finally { completions.clear(); }
+        }
+    }
+
     public enum SelectPolicy {
         /** Deterministic rotating fairness on a reusable SelectSet. */
         FAIR,
@@ -404,6 +428,24 @@ public final class ChannelRuntime {
             return Optional.of(value);
         }
 
+        /** Commit an immediate read without publishing channel notifications under a caller lock. */
+        Optional<T> tryReadDeferred(DeferredCommit publication) {
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred read requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(read(this)), SelectPolicy.PRIORITY);
+            registration.deferredCommit = publication;
+            registration.commitStart(true, publication.completions);
+            if (publication.failure != null) {
+                throw new java.util.concurrent.CompletionException(publication.failure);
+            }
+            if (publication.committedResult == null) return Optional.empty();
+            @SuppressWarnings("unchecked")
+            T value = (T) publication.committedResult.value();
+            return Optional.of(value);
+        }
+
         /** Runtime-only drain of committed mailbox values, including after close. */
         boolean drainOne(java.util.function.Consumer<? super T> consumer) {
             Objects.requireNonNull(consumer, "consumer");
@@ -466,6 +508,22 @@ public final class ChannelRuntime {
             return SelectSet.of(write(this, value))
                     .trySelect(SelectPolicy.PRIORITY)
                     .isPresent();
+        }
+
+        /** Commit one normal channel write, leaving notification ownership with the caller. */
+        boolean tryWriteDeferred(T value, DeferredCommit publication) {
+            requireValue(value);
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred write requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(write(this, value)), SelectPolicy.PRIORITY);
+            registration.deferredCommit = publication;
+            registration.commitStart(true, publication.completions);
+            if (publication.failure != null) {
+                throw new java.util.concurrent.CompletionException(publication.failure);
+            }
+            return publication.committedResult != null;
         }
 
         /**
@@ -1245,6 +1303,7 @@ public final class ChannelRuntime {
         private final Runnable beforeLateWaiterDetachedForTesting;
         private boolean decided;
         private boolean registered;
+        private DeferredCommit deferredCommit;
         /** Registrations that can still return after a selection was committed. */
         private int attachingFutureWaiters;
         /** Completion publication is held until in-flight listener attachments detach. */
@@ -1292,8 +1351,7 @@ public final class ChannelRuntime {
             }
         }
 
-        private void start(boolean immediateOnly) {
-            ArrayList<Runnable> completions = new ArrayList<>();
+        private void commitStart(boolean immediateOnly, ArrayList<Runnable> completions) {
             COORDINATOR.lock();
             try {
                 // Even when the retained-waiter quota is full, a ready
@@ -1345,6 +1403,11 @@ public final class ChannelRuntime {
             } finally {
                 COORDINATOR.unlock();
             }
+        }
+
+        private void start(boolean immediateOnly) {
+            ArrayList<Runnable> completions = new ArrayList<>();
+            commitStart(immediateOnly, completions);
             Throwable publicationFailure = null;
             try {
                 runCompletions(completions);
@@ -1874,6 +1937,8 @@ public final class ChannelRuntime {
                 writer.index,
                 SelectOperation.WRITE,
                 null);
+        if (reader.selection.deferredCommit != null) reader.selection.deferredCommit.committedResult = readResult;
+        if (writer.selection.deferredCommit != null) writer.selection.deferredCommit.committedResult = writeResult;
 
         completions.add(() -> reader.selection.publishAfterAttachment(
                 () -> reader.selection.future.completeFromRuntime(readResult)));
@@ -1889,6 +1954,7 @@ public final class ChannelRuntime {
         if (selection.decided) return;
 
         selection.decided = true;
+        if (selection.deferredCommit != null) selection.deferredCommit.committedResult = result;
         selection.set.selected(result.index(), selection.policy);
         unregisterLocked(selection, completions);
         completions.add(() -> selection.publishAfterAttachment(
@@ -1906,6 +1972,7 @@ public final class ChannelRuntime {
         // past it exactly as it does after a successful read/write; otherwise a
         // permanently closed arm can monopolize a reusable SelectSet forever.
         selection.decided = true;
+        if (selection.deferredCommit != null) selection.deferredCommit.failure = failure;
         selection.set.selected(registration.index, selection.policy);
         unregisterLocked(selection, completions);
         completions.add(() -> selection.publishAfterAttachment(

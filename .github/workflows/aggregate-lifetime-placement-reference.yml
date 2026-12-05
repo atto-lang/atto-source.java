@@ -1,0 +1,35 @@
+name: Java aggregate lifetime placement reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java'
+      - 'src/main/java/dev/oreslang/compiler/AggregateStackLayout.java'
+      - 'tools/formal-standalone/AggregateLifetimePlacementHarness.java'
+      - '.github/workflows/aggregate-lifetime-placement-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute bounded linear lifetime admission
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          if test -n "${JAVA_HOME_21_X64:-}"; then export PATH="$JAVA_HOME_21_X64/bin:$PATH"; fi
+          mkdir -p "$RUNNER_TEMP/layout"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/layout" src/main/java/dev/oreslang/compiler/AggregateStackLayout.java src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java tools/formal-standalone/AggregateLifetimePlacementHarness.java
+          actual="$(timeout 120s java -cp "$RUNNER_TEMP/layout" dev.oreslang.compiler.AggregateLifetimePlacementHarness)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=273966 stack=56 continuation=81 heap=411 negatives=4'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

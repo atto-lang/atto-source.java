@@ -1,0 +1,31 @@
+name: Actual loan arbiter differential histories
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java'
+      - 'ci/formal/ActorReadWriteLoansTraceMain.java'
+      - '.github/workflows/actual-loan-arbiter-traces.yml'
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute real arbiter with independent trace oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          java -version
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          javac --release 21 -Xlint:all,-try -Werror -d "$out" src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java ci/formal/ActorReadWriteLoansTraceMain.java
+          java -cp "$out" dev.oreslang.runtime.ActorReadWriteLoansTraceMain | tee "$out/result"
+          grep -Fx 'ACTUAL_LOAN_TRACE_HISTORIES=16807 TRANSITIONS=84035' "$out/result"
+          test -z "$(git status --porcelain)"
