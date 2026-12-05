@@ -98,6 +98,65 @@ final class DebugMacroPilotGuestTest {
         }
     }
 
+    @Test void checkedProgramCannotBeReusedUnderDifferentSourceOrIdentity() throws Exception {
+        String source = "pub fnc main() -> int { return expand! dbg(syntax expr 42); }";
+        var program = compile(source);
+        var binding = DebugMacroPilot.executionBinding(program);
+        assertNotNull(binding);
+        var node = assertInstanceOf(Ast.RuntimeCallExpr.class, result(program));
+        assertEquals("42", binding.requireSite(node).expression());
+        DebugMacroPilot.verifyProgramSource(program, "main.atto", source);
+        assertThrows(IllegalArgumentException.class,
+                () -> DebugMacroPilot.verifyProgramSource(program, "other.atto", source));
+        assertThrows(IllegalArgumentException.class,
+                () -> DebugMacroPilot.verifyProgramSource(program, "main.atto", source + " "));
+        var clone = new Ast.Program(program.namespace(), program.imports(), program.modules());
+        assertNull(DebugMacroPilot.executionBinding(clone));
+        var copiedNode = new Ast.RuntimeCallExpr(node.operation(), node.arguments());
+        assertThrows(IllegalArgumentException.class, () -> binding.requireSite(copiedNode));
+        try (Context polyglot = IsolatePolicy.developer().restrictedContextBuilder().build()) {
+            polyglot.initialize(OresLanguage.ID);
+            polyglot.enter();
+            try {
+                OresContext runtime = OresContext.get(null);
+                assertTrue(runtime.enableRootDebug(4));
+                // A trusted host is not an executing root-main turn.
+                assertEquals(42L, runtime.applyDebugScalarPilot(binding, node, 42L));
+                assertNull(runtime.pollRootDebug());
+                var guest = Source.newBuilder(OresLanguage.ID, source, "main.atto").cached(false).build();
+                try (var lease = OresLanguage.openPrecheckedProgram("main.atto", source, program)) {
+                    assertEquals(42L, polyglot.eval(guest).asLong());
+                }
+                assertEquals("[main.atto:1:32] 42 = 42\n", record(runtime));
+                assertNull(runtime.pollRootDebug());
+            } finally { polyglot.leave(); }
+        }
+    }
+
+    @Test void untakenBranchIsSilentEvenWithSpareCapacity() throws Exception {
+        String source = """
+                pub fnc main() -> int {
+                  expand! dbg();
+                  return false ? expand! dbg(syntax expr 7) : expand! dbg(syntax expr 42);
+                }
+                """;
+        try (Context polyglot = IsolatePolicy.developer().restrictedContextBuilder().build()) {
+            polyglot.initialize(OresLanguage.ID);
+            polyglot.enter();
+            try {
+                OresContext runtime = OresContext.get(null);
+                assertTrue(runtime.enableRootDebug(4));
+                var guest = Source.newBuilder(OresLanguage.ID, source, "main.atto").cached(false).build();
+                try (var lease = OresLanguage.openPrecheckedProgram("main.atto", source, compile(source))) {
+                    assertEquals(42L, polyglot.eval(guest).asLong());
+                }
+                assertEquals("[main.atto:2:3]\n", record(runtime));
+                assertTrue(record(runtime).endsWith(" 42 = 42\n"));
+                assertNull(runtime.pollRootDebug());
+            } finally { polyglot.leave(); }
+        }
+    }
+
     @Test void deniedOutputStillReturnsOriginalScalar() throws Exception {
         String source = "pub fnc main() -> int { return expand! dbg(syntax expr 42); }";
         var policy = IsolatePolicy.developer().withoutCapabilities(IsolatePolicy.Capability.STDOUT);
