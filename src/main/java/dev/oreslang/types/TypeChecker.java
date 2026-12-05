@@ -243,7 +243,11 @@ public final class TypeChecker {
      * these rows, reject *before* annotation expansion or linked-type shape
      * projection could silently discard the metadata.
      */
-    private static void rejectUnloweredActorAdmission(Ast.Program program) {
+    private static void rejectUnloweredCheckedEffects(Ast.Program program) {
+        for (Ast.ModuleDecl module : program.modules())
+            for (Ast.Decl declaration : module.declarations())
+                if (declaration instanceof Ast.AttachedActorStateDecl)
+                    throw new IllegalArgumentException("ATTACHED_STATE_LOWERING_UNSUPPORTED: static audit only");
         // Validate external receiver coherence before the still-mandatory
         // executable-lowering rejection. This pass confers no actor authority.
         ActorReceiverBinder.bind(program);
@@ -254,6 +258,10 @@ public final class TypeChecker {
                     throw new IllegalArgumentException(
                             "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: '" + contract.name()
                                     + "' requires an actor-only checked contract witness");
+                }
+                if (declaration instanceof Ast.SingletonDecl) {
+                    throw new IllegalArgumentException(
+                            "ORES-SINGLETON-UNSUPPORTED: semantic check-only AST is not runtime-lowered");
                 }
                 if (declaration instanceof Ast.ExternalActorMethodDecl method) {
                     throw new IllegalArgumentException(
@@ -268,18 +276,6 @@ public final class TypeChecker {
                                     + "' parsed with receiver binding '" + actor.receiverName()
                                     + "' but requires checked actor context, mailbox dispatch, "
                                     + "state ownership and generation-fenced runtime lowering");
-                }
-            }
-        }
-    }
-
-    private static void rejectUnloweredCheckedEffects(Ast.Program program) {
-        rejectUnloweredActorAdmission(program);
-        for (Ast.ModuleDecl module : program.modules()) {
-            for (Ast.Decl declaration : module.declarations()) {
-                if (declaration instanceof Ast.SingletonDecl) {
-                    throw new IllegalArgumentException(
-                            "ORES-SINGLETON-UNSUPPORTED: semantic check-only AST is not runtime-lowered");
                 }
                 // Function throws(...)/raises(...)/panics(...) clauses are
                 // admitted as declarations (v1: not yet a checked upper bound);
@@ -560,9 +556,9 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "local nominal snapshot requires a fully linked import environment");
         }
-        rejectUnloweredActorAdmission(program);
+        rejectUnloweredCheckedEffects(program);
         program = AnnotationExpander.expand(program);
-        rejectUnloweredActorAdmission(program);
+        rejectUnloweredCheckedEffects(program);
         ReturnCleanupChecker.check(program);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(program);
@@ -615,9 +611,9 @@ public final class TypeChecker {
             Ast.Program source, Map<String, Ast.FunctionDecl> linkedFunctions) {
         java.util.Objects.requireNonNull(source, "source");
         java.util.Objects.requireNonNull(linkedFunctions, "linkedFunctions");
-        rejectUnloweredActorAdmission(source);
+        rejectUnloweredCheckedEffects(source);
         source = AnnotationExpander.expand(source);
-        rejectUnloweredActorAdmission(source);
+        rejectUnloweredCheckedEffects(source);
         ReturnCleanupChecker.check(source);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(source);

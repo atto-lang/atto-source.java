@@ -12,11 +12,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class ActorMetadataAdmissionBoundaryTest {
     private static final String ACTOR = "declare pub actor Worker implements WorkerApi;";
-    private static final String CONTRACT = "define pub contract WorkerApi for actor as mtd ping(int x): int; end";
+    private static final String CONTRACT = "define pub contract WorkerApi for actor as\n mtd ping(int x): int;\nend";
     private static final String METHOD = "pub mtd (Worker self) ping(int y): int { return y; }";
     private static final String MAIN = "pub fnc main(): int { return 42; }";
     private static Ast.Program parse(String text) {
-        return Parser.parse("use namespace billing; " + text);
+        return Parser.parse("use namespace billing;\n" + text + "\n");
     }
     private static void deny(Ast.Program program, Consumer<Ast.Program> checker, String diagnostic) {
         var failure = assertThrows(IllegalArgumentException.class, () -> checker.accept(program));
@@ -29,6 +29,7 @@ final class ActorMetadataAdmissionBoundaryTest {
         deny(parse("declare pub actor Worker;\n" + MAIN), checker, "STANDALONE_ACTOR_LOWERING_UNSUPPORTED");
         deny(parse("declare pub actor Worker;\n" + METHOD + "\n" + MAIN), checker,
                 "STANDALONE_ACTOR_LOWERING_UNSUPPORTED");
+        deny(Parser.parseAttachedStateAudit("use namespace billing;\ndeclare pub actor Worker;\ndefine state on actor Worker as { let int x: 5; }\n" + MAIN), checker, "ATTACHED_STATE_LOWERING_UNSUPPORTED");
         assertDoesNotThrow(() -> checker.accept(parse(MAIN)));
     }
     @Test void nominalSnapshotMustNotPublishUncheckedActorMetadata() {
