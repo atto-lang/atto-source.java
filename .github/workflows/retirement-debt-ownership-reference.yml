@@ -4,6 +4,12 @@ on:
     paths:
       - 'formal/RetirementDebtOwnership.smt2'
       - '.github/workflows/retirement-debt-ownership-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/RetirementDebtOwnership.smt2'
+      - '.github/workflows/retirement-debt-ownership-reference.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -13,14 +19,16 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify ownership transfer and eight mutated models
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/RetirementDebtOwnership.smt2)" = 'a0ad9dc7c27129b04fcecdc9444fca501f4825ea'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
@@ -52,6 +60,14 @@ jobs:
           check_mutant lost_refund '(ite recover (+ refunded debt) refunded)' 'refunded' 7
           check_mutant duplicate_recovery '(and (= op 3) (= p 1)' '(and (= op 3) (>= p 1)' 7
           check_mutant revive '(or removed deregister)' 'deregister' 9
+          head -n 12 "$RUNNER_TEMP/debt.log" > "$RUNNER_TEMP/debt-short.log"
+          { cat "$RUNNER_TEMP/debt.log"; echo sat; } > "$RUNNER_TEMP/debt-extra.log"
+          sed '1s/unsat/unknown/' "$RUNNER_TEMP/debt.log" > "$RUNNER_TEMP/debt-unknown.log"
+          for bad in short extra unknown; do
+            if awk '$0 !~ /^(sat|unsat)$/ {bad=1} END {exit (bad || NR != 13)}' "$RUNNER_TEMP/debt-$bad.log"; then exit 1; fi
+            echo "DEBT_TRANSCRIPT_REJECTED $bad"
+          done
           echo RETIREMENT_DEBT_OWNERSHIP_PASS
           test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
