@@ -227,7 +227,9 @@ public final class OresContext implements AutoCloseable {
     // obtain the port or queue. This pilot deliberately excludes all actor
     // turns (including foreign runtimes and group mailmen) and adversarial
     // contexts. Actor-specific sink admission is a separate implementation.
-    private boolean debugRootCallerAllowed() {
+    private final DebugRootAuthority debugRootAuthority = new DebugRootAuthority();
+
+    private boolean debugContextAllowed() {
         return !isolatePolicy.adversarial()
                 && isolatePolicy.allows(IsolatePolicy.Capability.STDOUT)
                 && !ActorRuntime.inActorExecution()
@@ -235,8 +237,23 @@ public final class OresContext implements AutoCloseable {
                 && !ActorRuntime.isActorCarrierThread();
     }
 
+    // The trusted host provisions and drains outside guest/carrier execution.
+    private boolean debugHostAllowed() {
+        return debugContextAllowed()
+                && !DebugRootAuthority.anyActive()
+                && !AsyncRuntime.isAsyncCarrierThread()
+                && !OresScheduler.isSchedulerCarrierThread();
+    }
+
+    // A non-actor thread alone is insufficient: require this context's
+    // authenticated root scheduler and its current synchronous main scope.
+    private boolean debugRootCallerAllowed() {
+        return debugContextAllowed() && vm.isRootSchedulerCurrent()
+                && debugRootAuthority.active();
+    }
+
     boolean enableRootDebug(int capacity) {
-        return debugRootPort.enable(debugRootCallerAllowed(), capacity);
+        return debugRootPort.enable(debugHostAllowed(), capacity);
     }
 
     long debugRootInteger(DebugScalarRecord.Site site, long value) {
@@ -252,7 +269,7 @@ public final class OresContext implements AutoCloseable {
     }
 
     byte[] pollRootDebug() {
-        return debugRootPort.poll(debugRootCallerAllowed());
+        return debugRootPort.poll(debugHostAllowed());
     }
 
     /** Internal compiler-node bridge, not a guest-exported method or host sink grant. */
@@ -411,7 +428,7 @@ public final class OresContext implements AutoCloseable {
     public Object runRootMain(Callable<?> main) {
         if (vm.isRootSchedulerCurrent()) {
             try {
-                return main.call();
+                return debugRootAuthority.call(main);
             } catch (Exception failure) {
                 throw new IllegalStateException("root main failed", failure);
             }
@@ -428,7 +445,7 @@ public final class OresContext implements AutoCloseable {
                         throw new IllegalStateException(
                                 "root main task must begin with an initial resume");
                     }
-                    Object result = main.call();
+                    Object result = debugRootAuthority.call(main);
                     if (result instanceof OresFuture<?> future) {
                         pc = 1;
                         return OresScheduler.await(future);
