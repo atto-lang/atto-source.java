@@ -6,6 +6,15 @@ final class PhaseLockedIntervalSchedule {
 
     record Release(long index, long delayNanos, long skipped) { }
 
+    // Recompute at successful wake settlement, not at the original arm.
+    static Release receipt(long period, long lastIndex, long plannedIndex, long elapsed) {
+        Release r = next(period, lastIndex, elapsed);
+        if (plannedIndex <= lastIndex || r.index() < plannedIndex || r.delayNanos() != 0) {
+            throw new IllegalStateException("early periodic receipt");
+        }
+        return r;
+    }
+
     static Release next(long period, long lastIndex, long elapsed) {
         if (period <= 0 || lastIndex < 0 || elapsed < 0) {
             throw new IllegalArgumentException("invalid periodic clock input");
