@@ -156,7 +156,14 @@ public final class TaskOwnedLeases {
             // This callback invokes no guest code or user Future subscriber.
             receipt.whenComplete((ignored, failure) -> {
                 synchronized (lock) {
-                    physicalSettlements.remove(receipt);
+                    // If retirement already took the receipt, its snapshot owns
+                    // failure accounting. Otherwise preserve an early failure
+                    // before dropping the receipt, under the same admission lock.
+                    if (physicalSettlements.remove(receipt) && failure != null) {
+                        Throwable cause = failure instanceof CompletionException
+                                && failure.getCause() != null ? failure.getCause() : failure;
+                        recordEarlyFailure(cause);
+                    }
                 }
             });
         }
