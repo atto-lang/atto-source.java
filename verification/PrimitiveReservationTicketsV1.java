@@ -66,7 +66,7 @@ public final class PrimitiveReservationTicketsV1 {
   bean.setThreadAllocatedMemoryEnabled(true);
   var measured=new PhysicalReservationLedgerV1(1,1);
   for(int i=0;i<20000;i++){long token=measured.reserveToken(1);check(token!=0);check(measured.acknowledgeReclaimToken(token));}
-  long thread=Thread.currentThread().getId(),before=bean.getThreadAllocatedBytes(thread);
+  long thread=Thread.currentThread().threadId(),before=bean.getThreadAllocatedBytes(thread);
   for(int i=0;i<100000;i++){long token=measured.reserveToken(1);check(token!=0);check(measured.acknowledgeReclaimToken(token));}
   long allocated=bean.getThreadAllocatedBytes(thread)-before;
   check(allocated==0);
