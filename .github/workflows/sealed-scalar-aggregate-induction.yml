@@ -4,29 +4,43 @@ on:
     paths:
       - 'formal/SealedScalarAggregateInduction.smt2'
       - '.github/workflows/sealed-scalar-aggregate-induction.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/SealedScalarAggregateInduction.smt2'
+      - '.github/workflows/sealed-scalar-aggregate-induction.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   induction:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Install solver
         run: sudo apt-get update && sudo apt-get install -y z3
       - name: Prove aggregate induction and require exact SAT controls
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test -z "$(git status --porcelain)"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/SealedScalarAggregateInduction.smt2)" = "$(git rev-parse HEAD:formal/SealedScalarAggregateInduction.smt2)"
           z3 --version
           out="$(mktemp -d)"
           trap 'rm -rf "$out"' EXIT
-          z3 -T:30 formal/SealedScalarAggregateInduction.smt2 | tee "$out/actual"
+          timeout 60s z3 -T:30 formal/SealedScalarAggregateInduction.smt2 > "$out/actual" 2> "$out/stderr"
+          test ! -s "$out/stderr"
+          cat "$out/actual"
           { for i in {1..6}; do echo unsat; done; for i in {1..10}; do echo sat; done; } > "$out/expected"
           diff -u "$out/expected" "$out/actual"
-          test -z "$(git status --porcelain)"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo SEALED_AGGREGATE_INDUCTION_PASS

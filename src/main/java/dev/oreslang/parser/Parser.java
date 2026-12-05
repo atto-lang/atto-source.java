@@ -45,6 +45,19 @@ public final class Parser {
         public ActorMachineInspection { storage = List.copyOf(storage); }
     }
     private boolean inspectMachines;
+    private boolean attachedStateAuditOnly;
+
+    /** Explicit static audit profile; ordinary parse and all guest entry points remain closed. */
+    public static Ast.Program parseAttachedStateAudit(String source) {
+        List<Token> scanned = new Lexer(source).scan();
+        for (Token token : scanned) {
+            if (token.type() == SYMBOL_LITERAL)
+                throw new IllegalArgumentException("ATTACHED_STATE_AUDIT: symbol interning is not admitted");
+        }
+        var parser = new Parser(ContextualIntLowering.lower(scanned));
+        parser.attachedStateAuditOnly = true;
+        return parser.parseProgram();
+    }
     private final List<ActorMachineInspection> machineInspections = new ArrayList<>();
 
     /** Returns metadata only, never the temporary Program or executable authority. */
@@ -960,6 +973,17 @@ public final class Parser {
 
             if (match(DEFINE)) {
                 modifiers = mergeModifiers(modifiers, parseModifiers());
+                if (isContextualIdentifier("state") && checkNext(IDENT)
+                        && tokens.get(current + 1).lexeme().equals("on")) {
+                    if (!attachedStateAuditOnly)
+                        throw error(peek(), "ATTACHED_STATE_LOWERING_UNSUPPORTED: explicit static audit required");
+                    if (namespace == null || namespace.startsWith(DERIVED_NAMESPACE_PREFIX))
+                        throw error(peek(), "attached state requires explicit namespace");
+                    validateNoModifiers(modifiers, "attached actor state");
+                    rejectDiscardedDeclarationAnnotations(annotations, "attached actor state");
+                    rootDeclarations.add(parseAttachedState());
+                    continue;
+                }
                 if (isContextualIdentifier("singleton")) {
                     Token keyword = advance();
                     if (!singletonCheckOnly) throw unsupportedSingleton(keyword);
@@ -3369,7 +3393,23 @@ public final class Parser {
         consume(AS, "expected 'as' before actor contract signatures");
         List<Ast.InterfaceMember> members = new ArrayList<>();
         java.util.Set<String> slots = new java.util.HashSet<>();
+        java.util.Set<String> fieldNames = new java.util.HashSet<>();
+        java.util.Set<String> methodNames = new java.util.HashSet<>();
         while (!check(END) && !check(EOF)) {
+            if (attachedStateAuditOnly && (check(LET) || check(VAL))) {
+                Ast.BindingKind binding = match(LET) ? Ast.BindingKind.LET : Ast.BindingKind.VAL;
+                if (binding == Ast.BindingKind.VAL) consume(VAL, "expected val");
+                Ast.TypeRef type = parseTypeRef();
+                if (type.inferArguments() || !type.arguments().isEmpty()
+                        || (!type.name().equals("int") && !type.name().equals("bool")))
+                    throw error(previous(), "actor contract fields require scalar int/bool");
+                String field = consume(IDENT, "expected actor contract field name").lexeme();
+                if (!fieldNames.add(field) || methodNames.contains(field))
+                    throw error(previous(), "duplicate or conflicting actor contract field: " + field);
+                consume(SEMICOLON, "actor contract field must be an uninitialized requirement");
+                members.add(new Ast.InterfaceFieldDecl(field,type,binding,false));
+                continue;
+            }
             if (!isContextualIdentifier("mtd"))
                 throw error(peek(), "actor contracts accept only mtd signatures");
             advance();
@@ -3389,10 +3429,13 @@ public final class Parser {
             consume(SEMICOLON, "actor contract method must be a signature ending with ';'");
             if (!slots.add(method + "/" + params.size()))
                 throw error(previous(), "duplicate actor contract method slot: " + method);
+            if (fieldNames.contains(method))
+                throw error(previous(), "actor contract field/method collision: " + method);
+            methodNames.add(method);
             members.add(new Ast.InterfaceFunctionDecl(method, false, List.of(), params, returns));
         }
         consume(END, "expected 'end' after actor contract");
-        if (members.isEmpty()) throw error(previous(), "actor contract requires at least one method");
+        if (members.isEmpty()) throw error(previous(), "actor contract requires at least one member");
         return new Ast.InterfaceDecl(name, visibility, List.of(), List.of(), members,
                 false, Ast.InterfaceKind.ACTOR_CONTRACT);
     }
@@ -3948,6 +3991,41 @@ public final class Parser {
             throw error(name, "'_' cannot be used as a declared type name");
         }
         return name.lexeme();
+    }
+
+    private Ast.AttachedActorStateDecl parseAttachedState() {
+        consumeContextualIdentifier("state", "expected state");
+        consumeContextualIdentifier("on", "expected on");
+        consume(ACTOR, "expected actor after state on");
+        String actor = consumeTypeDeclarationName("expected nominal actor name");
+        consume(AS, "attached state requires as");
+        consume(LBRACE, "attached state requires a private field block");
+        var fields = new ArrayList<Ast.ProtectedStateField>();
+        var names = new java.util.HashSet<String>();
+        while (!check(RBRACE) && !check(EOF)) {
+            if (fields.size() >= 64) throw error(peek(), "attached state exceeds 64 fields");
+            Ast.BindingKind binding;
+            if (match(LET)) binding = Ast.BindingKind.LET;
+            else if (match(VAL)) binding = Ast.BindingKind.VAL;
+            else throw error(peek(), "attached state requires private let/val fields");
+            Ast.TypeRef type = parseTypeRef();
+            if (type.inferArguments() || !type.arguments().isEmpty()
+                    || (!type.name().equals("int") && !type.name().equals("bool")))
+                throw error(previous(), "attached state requires scalar int/bool fields");
+            String name = consume(IDENT, "expected state field name").lexeme();
+            if (!names.add(name)) throw error(previous(), "duplicate attached state field");
+            consume(COLON, "attached state requires ':' literal initializer");
+            Ast.Expr init = parseExpression();
+            if (!(init instanceof Ast.LiteralExpr literal)
+                    || (type.name().equals("int") ? !(literal.value() instanceof Long)
+                                                  : !(literal.value() instanceof Boolean)))
+                throw error(previous(), "attached state requires exact scalar literal initializer");
+            consume(SEMICOLON, "attached state field requires ';'");
+            fields.add(new Ast.ProtectedStateField(name,type,init,binding));
+        }
+        consume(RBRACE, "unterminated attached state");
+        if (fields.isEmpty()) throw error(previous(), "attached state requires at least one field");
+        return new Ast.AttachedActorStateDecl(actor,fields);
     }
 
     private Ast.StandaloneActorDecl parseDeclaredActor(List<Ast.Annotation> annotations, Modifiers before) {

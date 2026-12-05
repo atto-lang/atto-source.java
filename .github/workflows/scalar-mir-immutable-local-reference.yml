@@ -1,0 +1,34 @@
+name: Scalar MIR immutable local reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarMirImmutableLocalReference.mjs'
+      - '.github/workflows/scalar-mir-immutable-local-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/ScalarMirImmutableLocalReference.mjs'
+      - '.github/workflows/scalar-mir-immutable-local-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact reference transcript (abstract model only)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          timeout 60s node formal/ScalarMirImmutableLocalReference.mjs | tee "$RUNNER_TEMP/reference-output"
+          node --input-type=module -e 'import assert from "node:assert/strict"; import fs from "node:fs"; assert.deepEqual(JSON.parse(fs.readFileSync(process.argv[1],"utf8")), {cases:18522,accepted:9729,traps:{x:5418,y:3375},mutants:{lazyUnused:4959,reorderIndependent:1110,wrapOverflow:8793}})' "$RUNNER_TEMP/reference-output"
+          git diff --exit-code HEAD --
