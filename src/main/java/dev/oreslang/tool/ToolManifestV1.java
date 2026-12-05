@@ -56,7 +56,16 @@ public final class ToolManifestV1 {
         Set<String> names = new HashSet<>();
 
         for (Ast.ModuleDecl module : program.modules()) {
+            if (!toolAnnotations(module.annotations()).isEmpty()) {
+                throw invalid(module.name(), "@tool is valid only on a top-level function");
+            }
             for (Ast.Decl declaration : module.declarations()) {
+                if (declaration instanceof Ast.ClassDecl klass) {
+                    if (!toolAnnotations(klass.annotations()).isEmpty()) {
+                        throw invalid(klass.name(), "@tool is valid only on a top-level function");
+                    }
+                    continue;
+                }
                 if (!(declaration instanceof Ast.FunctionDecl function)) {
                     continue;
                 }
