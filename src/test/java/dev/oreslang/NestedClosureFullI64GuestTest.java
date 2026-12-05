@@ -76,4 +76,31 @@ final class NestedClosureFullI64GuestTest {
         assertEquals(1622,values);assertEquals(1282,traps);
         return tests.stream();
     }
+
+    @TestFactory Stream<DynamicTest> nestedOperandIdentity() {
+        String[][] cases = {
+            {"right-nested", "const f = <int> |int x,int y| -> x-y; return f(50,f(11,3));", "42"},
+            {"weighted-right", "const f = int • |int x,int y| -> x*2-y; return f(25,f(6,4));", "42"},
+            {"both-nested", "const f = <int> |int x,int y| -> x-y; return f(f(70,20),f(15,7));", "42"},
+            {"shadow-right", "const x = 99; const f = <int> |int x,int y| -> x-y; return f(53,f(17,6));", "42"},
+            {"right-capture", "const bias = 3; const f = int • |int x,int y| -> x-y+bias; return f(f(50,4),10);", "42"},
+            {"right-overflow", "const f = <int> |int x,int y| -> x-y; return f(42,f(9223372036854775807,-1));", "trap"}
+        };
+        return Stream.of(cases).map(row -> DynamicTest.dynamicTest(row[0], () -> {
+            for (int repetition=0; repetition<2; repetition++) {
+                Source source=Source.newBuilder(OresLanguage.ID,"pub fnc main():int{"+row[1]+"}",row[0]+".atto")
+                    .mimeType(OresLanguage.MIME_TYPE).cached(false).build();
+                try(Context ctx=Context.newBuilder(OresLanguage.ID).engine(engine).allowAllAccess(false).build()) {
+                    if(row[2].equals("trap")) {
+                        PolyglotException e=assertThrows(PolyglotException.class,()->ctx.eval(source));
+                        assertTrue(e.getMessage().contains("ORES_I64_OVERFLOW"),e::getMessage);
+                    } else {
+                        var value=ctx.eval(source);
+                        assertTrue(value.fitsInLong());
+                        assertEquals(42L,value.asLong());
+                    }
+                }
+            }
+        }));
+    }
 }
