@@ -1,10 +1,10 @@
 name: Scoped native multi-pool backing
 on:
   pull_request:
-    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/**','.github/workflows/scoped-multi-pool-backing.yml']
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/**','formal/ScopedAllocationMask.smt2','.github/workflows/scoped-multi-pool-backing.yml']
   push:
     branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/**','.github/workflows/scoped-multi-pool-backing.yml']
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/**','formal/ScopedAllocationMask.smt2','.github/workflows/scoped-multi-pool-backing.yml']
 permissions:
   contents: read
 jobs:
@@ -24,15 +24,20 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java')" = 316cf61e29f7dc42355d9d99633d376d560cac5c
-          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java')" = 0a1083fb2cbcd61b50d9dd708f74f9bbe492e6ac
-          test "$(git hash-object 'verification/scoped-multi-pool/ScopedAllocationCheck.java')" = ba76f688a413ce91943a5303edc8ac6a63db6155
+          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java')" = 5dc8f513ec1bfff83cafecd74d692140fc8ac628
+          test "$(git hash-object 'verification/scoped-multi-pool/ScopedAllocationCheck.java')" = 60fefa2d48097518ce0f9667cc327e68bcd3bcea
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless z3
+          test "$(git hash-object formal/ScopedAllocationMask.smt2)" = e246096795604735752e1839ce60faf4c4bf5f65
+          timeout 60s z3 -smt2 formal/ScopedAllocationMask.smt2 > "$RUNNER_TEMP/proof" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/proof"
           j=/usr/lib/jvm/java-21-openjdk-amd64/bin
           "$j/javac" --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/MultiPool{ReservationLedger,ScopedAllocation}V1.java verification/scoped-multi-pool/ScopedAllocationCheck.java
           for mode in tiered interpreted; do
             flags=()
             if [ "$mode" = interpreted ]; then flags=(-Xint); fi
             "$j/java" --enable-preview "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.atto.runtime.memory.ScopedAllocationCheck | tee "$RUNNER_TEMP/$mode.out"
+            grep -Fx 'JAVA_SCOPED_BOUNDS_OWNER_PASS foreign_denials=192 dimension_controls=4' "$RUNNER_TEMP/$mode.out"
             grep -Fx 'JAVA_SCOPED_ALLOC_PASS cases=756 success=432 rollback=324' "$RUNNER_TEMP/$mode.out"
           done
