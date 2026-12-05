@@ -58,6 +58,8 @@ class CarrierTopologyPlanTest {
                 () -> new CarrierTopologyPlan(new CarrierTopologyPlan.Location[]{null}));
         assertThrows(IllegalArgumentException.class,
                 () -> new CarrierTopologyPlan(new CarrierTopologyPlan.Location[]{}));
+        assertThrows(IllegalArgumentException.class,
+                () -> new CarrierTopologyPlan(new CarrierTopologyPlan.Location[513]));
         assertEquals(CarrierTopologyPlan.Location.UNKNOWN, CarrierTopologyPlan.discover(-1));
     }
 

@@ -47,6 +47,7 @@ final class CarrierTopologyPlan {
         static CacheLevel unknown() { return new CacheLevel(-1, -1); }
     }
 
+    private static final int MAX_LANES = 512;
     private static final int MAX_CACHE_INDEXES = 32;
     private static final int MAX_NUMA_ENTRIES = 256;
     private static final int MAX_SYSFS_BYTES = 64;
@@ -56,7 +57,8 @@ final class CarrierTopologyPlan {
     private final int[][][] peers;
 
     CarrierTopologyPlan(Location[] snapshot) {
-        if (snapshot == null || snapshot.length == 0) throw new IllegalArgumentException("empty worker topology");
+        if (snapshot == null || snapshot.length == 0 || snapshot.length > MAX_LANES)
+            throw new IllegalArgumentException("worker topology must contain 1..512 lanes");
         locations = snapshot.clone();
         for (Location location : locations) {
             if (location == null) throw new IllegalArgumentException("null carrier topology entry");
