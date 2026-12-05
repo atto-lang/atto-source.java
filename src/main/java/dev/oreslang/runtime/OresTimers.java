@@ -390,7 +390,7 @@ public final class OresTimers implements AutoCloseable {
     /**
      * Host-only fixed-phase monotonic interval. The epoch is captured at
      * admission; next() selects the latest due release or the next future
-     * release, never queues obsolete releases. Returned indices may skip.
+     * release; a successful wake recomputes the latest due index. Returned indices may skip.
      * This does not implement guest periodic actors or deadline guarantees.
      */
     public Interval phaseLockedIntervalNanos(long periodNanos) {
@@ -493,8 +493,18 @@ public final class OresTimers implements AutoCloseable {
                         // those observers can re-enter next()/delivered().
                         // An external cancellation can beat the terminal CAS,
                         // in which case roll back before releasing this lock.
-                        delivered = nextIndex;
-                        if (!result.completeFromRuntime(nextIndex)) {
+                        final long publication;
+                        try {
+                            publication = phaseLocked
+                                    ? PhaseLockedIntervalSchedule.receipt(periodNanos, previousIndex,
+                                            nextIndex, System.nanoTime() - epochNanos).index()
+                                    : nextIndex;
+                        } catch (ArithmeticException | IllegalArgumentException | IllegalStateException invalid) {
+                            result.failFromRuntime(invalid);
+                            return;
+                        }
+                        delivered = publication;
+                        if (!result.completeFromRuntime(publication)) {
                             delivered = previousIndex;
                         }
                     }

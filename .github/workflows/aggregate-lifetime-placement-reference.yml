@@ -29,7 +29,7 @@ jobs:
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/layout" src/main/java/dev/oreslang/compiler/AggregateStackLayout.java src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java tools/formal-standalone/AggregateLifetimePlacementHarness.java
           actual="$(timeout 120s java -cp "$RUNNER_TEMP/layout" dev.oreslang.compiler.AggregateLifetimePlacementHarness)"
           printf '%s\n' "$actual"
-          test "$actual" = 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=273966 stack=56 continuation=81 heap=411 negatives=4'
+          test "$actual" = 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=273966 stack=56 continuation=81 heap=411 negatives=7 mixed_alignment=6'
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
