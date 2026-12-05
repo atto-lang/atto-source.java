@@ -1,0 +1,35 @@
+name: Actual mixed scalar MIR path-set oracle
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', 'tools/formal-standalone/MirMixedDagHarness.java', '.github/workflows/actual-mir-mixed-dag.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', 'tools/formal-standalone/MirMixedDagHarness.java', '.github/workflows/actual-mir-mixed-dag.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile actual MIR and independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for f in src/main/java/dev/oreslang/compiler/LinkedScalarMir.java tools/formal-standalone/MirMixedDagHarness.java; do test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"; done
+          out=$(mktemp -d "$RUNNER_TEMP/mixed-mir.XXXXXX")
+          javac --release 21 -Xlint:all -Werror -d "$out" src/main/java/dev/oreslang/compiler/LinkedScalarMir.java tools/formal-standalone/MirMixedDagHarness.java
+          timeout 120s java -cp "$out" dev.oreslang.compiler.MirMixedDagHarness | tee "$out/result"
+          test "$(grep -Fxc 'MIR_MIXED_DAG_PASS exhaustive=4096 seeded=1000 entry_checks=16821 distinct_trace_pairs=35638 boundaries=7' "$out/result")" = 1
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
