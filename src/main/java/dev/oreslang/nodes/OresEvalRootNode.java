@@ -157,6 +157,7 @@ public final class OresEvalRootNode extends RootNode {
     private static final class Evaluator
             implements ActorRuntime.ActorCodeExecutor {
         private final Ast.Program program;
+        private final dev.oreslang.compiler.DebugMacroPilot.ExecutionBinding debugBinding;
         private final OresContext context;
         private final String codeUnitId;
         private final long taskAdmissionEpoch;
@@ -266,6 +267,7 @@ public final class OresEvalRootNode extends RootNode {
                 String codeUnitId,
                 long taskAdmissionEpoch) {
             this.program = program;
+            this.debugBinding = dev.oreslang.compiler.DebugMacroPilot.executionBinding(program);
             this.context = context;
             this.codeUnitId = normalizeUnitId(codeUnitId);
             this.taskAdmissionEpoch = taskAdmissionEpoch;
@@ -8176,9 +8178,10 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.RuntimeCallExpr runtime) {
                 if (runtime.operation().equals(dev.oreslang.compiler.DebugMacroPilot.OP)) {
-                    dev.oreslang.compiler.DebugMacroPilot.requireSite(runtime);
+                    if (debugBinding == null) throw new IllegalArgumentException("DBG_PROGRAM_BINDING_INVALID");
+                    debugBinding.requireSite(runtime);
                     Object value = runtime.arguments().isEmpty() ? null : eval(runtime.arguments().getFirst(), env);
-                    return context.applyDebugScalarPilot(runtime, value);
+                    return context.applyDebugScalarPilot(debugBinding, runtime, value);
                 }
                 if (runtime.operation().equals("spawn")) {
                     if (runtime.arguments().size() != 1
