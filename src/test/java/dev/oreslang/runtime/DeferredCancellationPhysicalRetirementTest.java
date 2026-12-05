@@ -65,7 +65,7 @@ final class DeferredCancellationPhysicalRetirementTest {
                 assertInstanceOf(OresScheduler.CleanupIncompleteError.class, failure.getCause());
                 assertSame(injected, failure.getCause().getCause());
                 assertFalse(result.isCancelled());
-                assertFalse(scheduler.actorStopPhysicallyQuiescent(),
+                assertTrue(scheduler.hasIncompleteCleanup(),
                         "failed physical release must remain quarantined");
             } else {
                 assertThrows(CancellationException.class, () -> result.get(5, TimeUnit.SECONDS));
@@ -73,6 +73,17 @@ final class DeferredCancellationPhysicalRetirementTest {
             assertTrue(notificationsDrained.await(5, TimeUnit.SECONDS));
             assertEquals(1, releaseCalls.get());
             assertEquals(1, notificationCalls.get());
+            // Physical execution can stop even when reclamation is prohibited.
+            // Wait for the scheduler's own terminal notification accounting,
+            // not merely the user-observable completion Future.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!scheduler.actorStopPhysicallyQuiescent() && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertTrue(scheduler.actorStopPhysicallyQuiescent(),
+                    "all physical execution and notification receipts must retire");
+            assertEquals(failRelease, scheduler.hasIncompleteCleanup(),
+                    "only clean retirement may authorize actor reclamation");
         }
     }
 }
