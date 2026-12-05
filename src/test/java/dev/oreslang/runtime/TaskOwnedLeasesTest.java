@@ -457,6 +457,11 @@ public class TaskOwnedLeasesTest {
             });
             assertTrue(registered.await(3, TimeUnit.SECONDS));
             assertTrue(task.cancel("test physical receipt failure"));
+            assertTrue(task.isCancellationRequested());
+            // The registration latch may fire before the first resume exits.
+            // Await genuine cancellation, not synchronous cancellation admission.
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> task.result().get(3, TimeUnit.SECONDS));
             assertTrue(task.result().isCancelled());
             assertFalse(task.getDone().isDone());
             receipt.completeExceptionally(physicalFailure);
