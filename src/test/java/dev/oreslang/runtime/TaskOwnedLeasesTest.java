@@ -444,6 +444,35 @@ public class TaskOwnedLeasesTest {
         }
     }
 
+    @Test void earlyPhysicalFailuresAreBoundedButNeverSilentlyDiscarded() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var failure = new IllegalStateException("physical settlement failed");
+        for (int i = 0; i < 80; i++) {
+            registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        var errors = registry.releaseOnRetirementAsync().get(3, TimeUnit.SECONDS);
+        assertEquals(65, errors.size());
+        for (int i = 0; i < 64; i++) assertSame(failure, errors.get(i));
+        assertEquals("16 additional early lease release failures", errors.get(64).getMessage());
+    }
+
+    @Test void earlyFailureBeforeGuestReturnCannotProduceCleanTaskDone() throws Exception {
+        var failure = new IllegalStateException("physical settlement failed before return");
+        try (var scheduler = new OresScheduler(1)) {
+            TaskHandle<Integer> task = scheduler.startTracked(resume -> {
+                TaskHandle.registerPhysicalSettlement(CompletableFuture.failedFuture(failure));
+                return OresScheduler.done(7);
+            });
+            assertEquals(7, task.result().get(3, TimeUnit.SECONDS));
+            var outcome = assertInstanceOf(TaskHandle.Failed.class,
+                    task.getDone().get(3, TimeUnit.SECONDS));
+            var cleanup = assertInstanceOf(TaskOwnedLeases.CleanupFailure.class, outcome.failure());
+            assertEquals(List.of(failure), cleanup.failures());
+            assertEquals(List.of(failure), task.cleanupFailures().get(3, TimeUnit.SECONDS));
+            assertInstanceOf(TaskHandle.Success.class, cleanup.originalOutcome());
+        }
+    }
+
     @Test void failedPhysicalReceiptCannotPublishCleanTaskDone() throws Exception {
         var registered = new CountDownLatch(1);
         var receipt = new CompletableFuture<Void>();
