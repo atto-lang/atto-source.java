@@ -15625,6 +15625,8 @@ public final class OresEvalRootNode extends RootNode {
         private static final String TRUNCATED = "<truncated>";
 
         private static boolean isPreludeProduct(OresObject object) {
+            if (!(object.klass.name().equals("Pair") || object.klass.name().equals("Entry"))
+                    || object.fields.size() != 2) return false;
             List<String> names = List.copyOf(object.fields.keySet());
             return (object.klass.name().equals("Pair") && names.equals(List.of("first", "second")))
                     || (object.klass.name().equals("Entry") && names.equals(List.of("key", "value")));
@@ -15655,7 +15657,12 @@ public final class OresEvalRootNode extends RootNode {
 
             private void append(Object value, int depth) {
                 if (output.length() >= MAX_CHARS) return;
-                if (depth > MAX_DEPTH || ++nodes > MAX_NODES) {
+                if (nodes >= MAX_NODES) {
+                    write(TRUNCATED);
+                    return;
+                }
+                ++nodes;
+                if (depth > MAX_DEPTH) {
                     write(TRUNCATED);
                     return;
                 }
@@ -15680,17 +15687,26 @@ public final class OresEvalRootNode extends RootNode {
                         write(object.klass.name());
                         write("(");
                         boolean first = true;
-                        for (Object field : object.fields.values()) {
+                        var fields = object.fields.values().iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !fields.hasNext()) break;
+                            Object field = fields.next();
                             if (!first) write(", ");
                             first = false;
                             append(field, depth + 1);
+                            if (output.length() >= MAX_CHARS) break;
                         }
                         write(")");
                     } else if (value instanceof OresObject object) {
                         write(object.klass.name());
                         write("{");
                         boolean first = true;
-                        for (Map.Entry<String, Object> entry : object.fields.entrySet()) {
+                        var entries = object.fields.entrySet().iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !entries.hasNext()) break;
+                            Map.Entry<String, Object> entry = entries.next();
                             if (!first) write(", ");
                             first = false;
                             write(entry.getKey());
@@ -15718,11 +15734,17 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof Map<?, ?> map) {
                         write("{");
                         boolean first = true;
-                        for (Map.Entry<?, ?> entry : map.entrySet()) {
+                        var entries = map.entrySet().iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !entries.hasNext()) break;
+                            Map.Entry<?, ?> entry = entries.next();
                             if (!first) write(", ");
                             first = false;
                             append(entry.getKey(), depth + 1);
                             write("=");
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS) break;
                             append(entry.getValue(), depth + 1);
                             if (output.length() >= MAX_CHARS) break;
                         }
@@ -15730,7 +15752,11 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof TupleList tupleList) {
                         write("(");
                         boolean first = true;
-                        for (Object element : tupleList) {
+                        var elements = tupleList.iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !elements.hasNext()) break;
+                            Object element = elements.next();
                             if (!first) write(", ");
                             first = false;
                             append(element, depth + 1);
@@ -15740,7 +15766,11 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof List<?> list) {
                         write("[");
                         boolean first = true;
-                        for (Object element : list) {
+                        var elements = list.iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !elements.hasNext()) break;
+                            Object element = elements.next();
                             if (!first) write(", ");
                             first = false;
                             append(element, depth + 1);
@@ -15750,7 +15780,11 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof Set<?> set) {
                         write("[");
                         boolean first = true;
-                        for (Object element : set) {
+                        var elements = set.iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !elements.hasNext()) break;
+                            Object element = elements.next();
                             if (!first) write(", ");
                             first = false;
                             append(element, depth + 1);
@@ -15760,6 +15794,8 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof Object[] array) {
                         write("[");
                         for (int i = 0; i < array.length; i++) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS) break;
                             if (i != 0) write(", ");
                             append(array[i], depth + 1);
                             if (output.length() >= MAX_CHARS) break;
