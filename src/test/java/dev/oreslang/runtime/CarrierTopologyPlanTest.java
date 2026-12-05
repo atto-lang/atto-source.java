@@ -161,6 +161,26 @@ class CarrierTopologyPlanTest {
                 CarrierTopologyPlan.discoverAt(-1, root));
     }
 
+    @Test void highestCacheAmbiguityIsOrderIndependent(@TempDir Path root) throws Exception {
+        Path cpu = root.resolve("cpu3");
+        Path topo = Files.createDirectories(cpu.resolve("topology"));
+        Files.writeString(topo.resolve("physical_package_id"), "0\n");
+        Files.writeString(topo.resolve("core_id"), "3\n");
+        int[][] levelsAndIds = {{2, 8}, {2, 9}, {3, 11}, {3, 12}, {4, 21}};
+        for (int i = 0; i < levelsAndIds.length; i++) {
+            Path cache = Files.createDirectories(cpu.resolve("cache/index" + i));
+            Files.writeString(cache.resolve("level"), levelsAndIds[i][0] + "\n");
+            Files.writeString(cache.resolve("id"), levelsAndIds[i][1] + "\n");
+            Files.writeString(cache.resolve("type"), "Unified\n");
+        }
+        var plan = CarrierTopologyPlan.discoverAt(3, root);
+        assertEquals(-1, plan.l2Id());
+        assertEquals(21, plan.llcId(), "unique L4 supersedes ambiguous lower levels");
+        Files.writeString(cpu.resolve("cache/index4/level"), "3\n");
+        assertEquals(-1, CarrierTopologyPlan.discoverAt(3, root).llcId(),
+                "ambiguity at the highest observed level must remain unknown");
+    }
+
     @Test void ambiguousNumaMembershipFailsClosed(@TempDir Path root) throws Exception {
         Path cpu = root.resolve("cpu2");
         Path topo = Files.createDirectories(cpu.resolve("topology"));
