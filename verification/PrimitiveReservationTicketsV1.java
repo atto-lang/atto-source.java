@@ -22,6 +22,24 @@ public final class PrimitiveReservationTicketsV1 {
   for(int i=0;i<tickets.length;i++){tickets[i]=many.reserveToken(1);check(tickets[i]!=0);}
   for(long ticket:tickets)check(many.acknowledgeReclaimToken(ticket));
   check(many.used()==0);
+  // Contended admission: cap 7, two simultaneous four-byte requests.
+  for(int round=0;round<64;round++){
+   var contended=new PhysicalReservationLedgerV1(7,2);
+   var ready=new java.util.concurrent.CountDownLatch(2);
+   var start=new java.util.concurrent.CountDownLatch(1);
+   long[] results=new long[2];Throwable[] failures=new Throwable[2];
+   Thread[] workers=new Thread[2];
+   for(int i=0;i<2;i++){final int slot=i;workers[i]=new Thread(()->{
+    try{ready.countDown();start.await();results[slot]=contended.reserveToken(4);}
+    catch(Throwable e){failures[slot]=e;}
+   });workers[i].start();}
+   ready.await();start.countDown();for(Thread worker:workers)worker.join();
+   check(failures[0]==null&&failures[1]==null);
+   check((results[0]!=0)^(results[1]!=0));check(contended.used()==4);
+   check(contended.acknowledgeReclaimToken(results[0]!=0?results[0]:results[1]));
+   check(contended.used()==0);long reused=contended.reserveToken(7);
+   check(reused!=0&&contended.acknowledgeReclaimToken(reused)&&contended.used()==0);
+  }
   // Warm the primitive API, then measure only the current thread's heap allocations.
   var bean=(com.sun.management.ThreadMXBean)java.lang.management.ManagementFactory.getThreadMXBean();
   if(!bean.isThreadAllocatedMemorySupported())throw new AssertionError("thread allocation counter unavailable");
