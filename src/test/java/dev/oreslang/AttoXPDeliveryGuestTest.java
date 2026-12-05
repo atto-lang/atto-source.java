@@ -2,6 +2,10 @@ package dev.oreslang;
 import dev.oreslang.runtime.LinkedProgramRunner;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.ExecutionProfile;
+import dev.oreslang.runtime.RuntimePermissions;
+import dev.oreslang.runtime.PermissionCheckMode;
+import java.util.Map;
+import java.util.Set;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,8 +18,12 @@ final class AttoXPDeliveryGuestTest {
     private void execute(Path source, int expected) throws Exception {
         var stdout = new ByteArrayOutputStream();
         var stderr = new ByteArrayOutputStream();
-        var result = LinkedProgramRunner.runWithExitStatus(source,
-            IsolatePolicy.developer(), ExecutionProfile.serverJit(), stdout, stderr);
+        // Exercise the canonical standalone Atto source profile, not the legacy parser.
+        var policy = IsolatePolicy.developer();
+        var result = LinkedProgramRunner.runStrictStandaloneAtto(source, policy,
+            RuntimePermissions.fromCapabilities(policy.capabilities()),
+            PermissionCheckMode.COMPILE, ExecutionProfile.serverJit(),
+            Set.of(), Map.of(), null, stdout, stderr);
         assertEquals(expected, result.exitStatus(), "compiled guest: "+source+" stderr="+stderr);
     }
     @Test void exactScalarDeliveryAndMutants() throws Exception {
