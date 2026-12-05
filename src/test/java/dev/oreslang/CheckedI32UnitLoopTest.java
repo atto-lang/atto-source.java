@@ -66,7 +66,7 @@ final class CheckedI32UnitLoopTest {
     void rejectUnboundedShapesAndUnsafeBodiesBeforeEmission() {
         reject("cap",source(0,65,SEARCH),BUDGET);
         reject("inclusive",source(0,4,SEARCH).replace("i < limit","i <= limit"),BUDGET);
-        reject("stride",source(0,4,SEARCH).replace("step = 1","step = 2"),BUDGET);
+        reject("stride",source(0,4,SEARCH).replace("step = 1","step = 0"),BUDGET);
         reject("dynamic",source(0,4,SEARCH).replace("limit = 4","limit = x"),BUDGET);
         reject("mutation",source(0,4,"set i = i + step;"),BUDGET);
         reject("zero-mutation",source(4,0,"set i = i + step;"),BUDGET);
