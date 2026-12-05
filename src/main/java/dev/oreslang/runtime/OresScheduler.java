@@ -1988,6 +1988,13 @@ public final class OresScheduler implements AutoCloseable {
         private void cancelFromFuture() {
             if (task instanceof CleanupAwareTask<?>) {
                 requestCleanupCancellation();
+                // A deferred cancellation can win Future admission after a
+                // terminal publisher sampled the cancellation cause, but before
+                // its ordinary settlement CAS. The latter then fails closed.
+                // Retry publication from the cancellation side as well; the
+                // normal physical retirement and terminal-outcome gates still
+                // apply, and the Future CAS admits only one settlement.
+                publishTerminalIfReady();
                 return;
             }
             detachActiveAwaitRegistration();
