@@ -155,8 +155,8 @@ class DiagnosticProof(unittest.TestCase):
                 self.assertEqual(case["kind"], "native_exit")
                 self.assertEqual(case["expected_exit"], expected_exit)
                 self.assertEqual(case["backends"]["graal"], "required")
-                self.assertEqual(case["backends"]["llvm"], "pending")
-                self.assertTrue(case["pending_reason"])
+                self.assertEqual(case["backends"]["llvm"], "required")
+                self.assertNotIn("pending_reason", case)
 
     def test_validate_mode_rejects_all_execution_only_flags(self):
         import io
@@ -467,16 +467,14 @@ class ComparatorParityProof(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("SUITE_COMPLETE=no", summary)
 
-    def test_strict_gate_rejects_real_pending_fixture_with_pinned_heads(self):
-        # A pending LLVM native-defer case is not full parity, even when both
-        # report revisions match the expected source heads. Only the fully
-        # required subset may be validated as complete.
-        self.assertTrue(any("pending" in case["backends"].values()
-                            for case in self.suite["cases"]))
+    def test_strict_gate_tracks_real_fixture_inventory_with_pinned_heads(self):
+        pending = sum(state == "pending"
+                      for case in self.suite["cases"]
+                      for state in case["backends"].values())
         status, summary = self.compare(strict=True, revisions=self.sha)
-        self.assertEqual(status, 1)
-        self.assertIn("SUITE_COMPLETE=no", summary)
-        self.assertIn("BACKEND_PENDING=", summary)
+        self.assertEqual(status, int(pending != 0))
+        self.assertIn(f"SUITE_COMPLETE={'no' if pending else 'yes'}", summary)
+        self.assertIn(f"BACKEND_PENDING={pending} ", summary)
 
     def test_strict_gate_demands_pinned_heads(self):
         with self.assertRaisesRegex(ValueError, "requires pinned"):
