@@ -171,6 +171,7 @@ final class CarrierTopologyPlan {
         if (!Files.isDirectory(root)) return CacheLevel.unknown();
         int bestLevel = -1;
         int bestId = -1;
+        boolean ambiguous = false;
         for (int index = 0; index < MAX_CACHE_INDEXES; index++) {
             Path dir = root.resolve("index" + index);
             if (!Files.isDirectory(dir)) continue;
@@ -182,11 +183,12 @@ final class CarrierTopologyPlan {
             if (level > bestLevel) {
                 bestLevel = level;
                 bestId = candidate;
+                ambiguous = false;
             } else if (level == bestLevel && bestId != candidate) {
-                return CacheLevel.unknown();
+                ambiguous = true;
             }
         }
-        return bestId < 0 ? CacheLevel.unknown()
+        return bestId < 0 || ambiguous ? CacheLevel.unknown()
                 : new CacheLevel(bestId, bestLevel);
     }
 
