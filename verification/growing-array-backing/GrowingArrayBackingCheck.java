@@ -4,6 +4,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class GrowingArrayBackingCheck {
  static void need(boolean b){if(!b)throw new AssertionError("backing");}
  static void debt(MultiPoolReservationLedgerV1 l,long a,long b){long[] x=new long[2];need(l.snapshot_into(x)&&Arrays.equals(x,new long[]{a,b}));}
+ @SuppressWarnings("try") // Deliberate foreign-thread close denial test.
  public static void main(String[] args)throws Exception{
   var l=new MultiPoolReservationLedgerV1(new long[]{248,1},2);
   long peer=l.reserve(new boolean[]{false,true},new long[]{0,1});need(peer!=0);
