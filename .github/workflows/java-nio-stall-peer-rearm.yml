@@ -1,0 +1,38 @@
+name: Java NIO stalled peer and rearm
+on:
+  pull_request:
+    paths: ['src/test/java/dev/oreslang/runtime/NioReadinessGroupTest.java','.github/workflows/java-nio-stall-peer-rearm.yml','src/main/java/**','pom.xml']
+  push:
+    branches: [main]
+    paths: ['src/test/java/dev/oreslang/runtime/NioReadinessGroupTest.java','.github/workflows/java-nio-stall-peer-rearm.yml','src/main/java/**','pom.xml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Real NIO selector and peer progress regression
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless maven
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          mvn -B -Dtest=NioReadinessGroupTest test | tee "$RUNNER_TEMP/nio"
+          grep -F 'JAVA_NIO_STALLED_PEER_REARM_PASS peers=128 profiles=2' "$RUNNER_TEMP/nio"
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          x=ET.parse('target/surefire-reports/TEST-dev.oreslang.runtime.NioReadinessGroupTest.xml').getroot()
+          assert int(x.attrib['tests']) > 0 and all(int(x.attrib[k]) == 0 for k in ['errors','failures','skipped'])
+          assert any(t.attrib['name']=='stalledReadDoesNotStarvePeerAndCancelledWatchCannotConsumeLaterReadiness' for t in x.findall('testcase'))
+          print('JAVA_NIO_SUITE_PASS tests='+x.attrib['tests'])
+          PY
+          git diff --exit-code HEAD --
