@@ -120,6 +120,25 @@ final class ToolManifestV1Test {
     }
 
     @Test
+    void rejectsMalformedUnicodeAndInvalidParameterIdentifiers() {
+        Ast.FunctionDecl malformed = function("badUnicode", "bad_unicode",
+                List.of(), "int");
+        Ast.FunctionDecl withBadDescription = new Ast.FunctionDecl(
+                "badUnicode", Ast.CallableKind.FNC, Ast.Visibility.PUBLIC,
+                false, false, false, false, false, false, Ast.ActorKind.NONE,
+                List.of(), List.of(), Ast.TypeRef.simple("int"),
+                List.of(tool("bad_unicode", "bad" + (char) 0xD800 + "description")),
+                List.of(), List.of(), Ast.EffectSpec.none());
+        assertThrows(IllegalArgumentException.class,
+                () -> ToolManifestV1.canonicalJson(program(withBadDescription)));
+
+        Ast.FunctionDecl badParameter = function("badParameter", "bad_parameter",
+                List.of(new Ast.Param(Ast.TypeRef.simple("int"), "bad-name")), "int");
+        assertThrows(IllegalArgumentException.class,
+                () -> ToolManifestV1.canonicalJson(program(badParameter)));
+    }
+
+    @Test
     void ignoresUnannotatedFunctionsAndProducesAnEmptyManifest() {
         Ast.FunctionDecl ordinary = new Ast.FunctionDecl(
                 "ordinary", Ast.CallableKind.FNC, Ast.Visibility.PUBLIC,
