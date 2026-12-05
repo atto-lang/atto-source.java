@@ -1945,6 +1945,10 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorChargeLedger actorChargeLedger;
         private final AtomicLong usedBytes = new AtomicLong();
         private final AtomicBoolean sliceClosed = new AtomicBoolean();
+        // Guarded by this monitor. Logical close is irreversible, but a
+        // pre-effect ledger refund failure must retain a retryable debt.
+        private long bulkRefundDebt;
+        private boolean bulkCleanupComplete;
         private final Set<PrivateMemoryBlock> blocks = ConcurrentHashMap.newKeySet();
         /** Closed with the owner slice; outstanding host leases defer payload drops. */
         private final Set<ActorOwnedGraphArena<?>> ownedGraphs = ConcurrentHashMap.newKeySet();
@@ -2111,16 +2115,20 @@ public final class ActorRuntime implements AutoCloseable {
             final List<ActorOwnedGraphArena<?>> graphs;
             final List<PrivateMemoryBlock> ownedBlocks;
             final List<PrivateLinearArena> ownedArenas;
-            final long bytes;
             synchronized (this) {
-                if (!sliceClosed.compareAndSet(false, true)) return;
+                if (!sliceClosed.compareAndSet(false, true)) {
+                    // An overlapping close during cleanup remains a no-op.
+                    // A later close may retry the exact outstanding refund.
+                    if (bulkCleanupComplete) settleBulkRefund();
+                    return;
+                }
                 graphs = List.copyOf(ownedGraphs);
                 ownedGraphs.clear();
                 ownedBlocks = List.copyOf(blocks);
                 blocks.clear();
                 ownedArenas = List.copyOf(linearArenas);
                 linearArenas.clear();
-                bytes = usedBytes.getAndSet(0);
+                bulkRefundDebt = usedBytes.getAndSet(0);
             }
             // Do not hold the slice monitor while invoking graph drop hooks:
             // graph.close() can invoke a reservation refund through this slice.
@@ -2138,14 +2146,28 @@ public final class ActorRuntime implements AutoCloseable {
                 catch (Throwable problem) { failure = recordTeardownFailure(failure, problem); }
             }
             try {
-                if (bytes != 0) actorChargeLedger.release(ActorChargeLedger.Kind.SLICE, bytes,
-                        n -> releasePrivateRuntimeBytes(n, owner));
+                synchronized (this) {
+                    bulkCleanupComplete = true;
+                    settleBulkRefund();
+                }
             } catch (Throwable problem) {
                 failure = recordTeardownFailure(failure, problem);
             }
             if (failure instanceof Error fatal) throw fatal;
             if (failure instanceof RuntimeException problem) throw problem;
             if (failure != null) throw new IllegalStateException("actor slice retirement failed", failure);
+        }
+
+        /** Called only under the slice monitor, after the original cleanup pass.
+         * The existing ledger callback rejects underflow before mutating balances.
+         * A successful return consumes the debt; a pre-effect rejection retains it.
+         * This does not retry physical cleanup or promise post-effect recovery.
+         */
+        private void settleBulkRefund() {
+            if (bulkRefundDebt == 0) return;
+            actorChargeLedger.release(ActorChargeLedger.Kind.SLICE, bulkRefundDebt,
+                    n -> releasePrivateRuntimeBytes(n, owner));
+            bulkRefundDebt = 0;
         }
 
         private static Throwable recordTeardownFailure(Throwable previous, Throwable next) {
@@ -2414,7 +2436,13 @@ public final class ActorRuntime implements AutoCloseable {
 
         @Override
         public void close() {
-            if (released.compareAndSet(false, true)) slice.release(bytes);
+            // Use the slice's existing accounting monitor. A pre-effect
+            // refund failure leaves this reservation eligible for retry.
+            synchronized (slice) {
+                if (released.get()) return;
+                slice.release(bytes);
+                released.set(true);
+            }
         }
     }
 
@@ -2940,32 +2968,42 @@ public final class ActorRuntime implements AutoCloseable {
          * Runtime shutdown seals observation under runtimeLifecycleLock.
          */
         public Optional<ActorOutput<M>> tryNext() {
-            synchronized (runtimeLifecycleLock) {
+            // The observation decision and channel commit remain under R.
+            // Refund and notification publication run after leaving R, so
+            // neither a release callback nor the global channel pump's
+            // notifications execute while the observation monitor is held.
+            try (var publication = new ChannelRuntime.DeferredCommit()) {
+                ActorOutputEnvelope envelope = null;
                 try {
-                    if (ActorRuntime.this.closed.get()) return Optional.empty();
-                    Optional<ActorOutputEnvelope> candidate;
-                    try {
-                        candidate = channel.tryRead();
-                    } catch (java.util.concurrent.CompletionException failure) {
-                        Throwable terminal = OresFuture.unwrap(failure);
-                        if (terminal instanceof ChannelRuntime.ChannelClosedException closed) {
-                            if (closed.getCause() == null) return Optional.empty();
-                            throw new java.util.concurrent.CompletionException(closed.getCause());
+                    synchronized (runtimeLifecycleLock) {
+                        if (ActorRuntime.this.closed.get()) return Optional.empty();
+                        Optional<ActorOutputEnvelope> candidate;
+                        try {
+                            candidate = channel.tryReadDeferred(publication);
+                        } catch (java.util.concurrent.CompletionException failure) {
+                            Throwable terminal = OresFuture.unwrap(failure);
+                            if (terminal instanceof ChannelRuntime.ChannelClosedException closed) {
+                                if (closed.getCause() == null) return Optional.empty();
+                                throw new java.util.concurrent.CompletionException(closed.getCause());
+                            }
+                            throw failure;
                         }
-                        throw failure;
+                        if (candidate.isEmpty()) return Optional.empty();
+                        envelope = candidate.orElseThrow();
                     }
-                    if (candidate.isEmpty()) return Optional.empty();
-                    ActorOutputEnvelope envelope = candidate.orElseThrow();
-                    try {
-                        @SuppressWarnings("unchecked")
-                        ActorOutput<M> output = (ActorOutput<M>) envelope.output();
-                        return Optional.of(output);
-                    } finally {
-                        // One committed output consumes exactly one reservation.
-                        envelope.close();
-                    }
+                    // An observation committed before sealing may return after
+                    // sealing, just as the asynchronous observation path does.
+                    @SuppressWarnings("unchecked")
+                    ActorOutput<M> output = (ActorOutput<M>) envelope.output();
+                    return Optional.of(output);
                 } finally {
-                    if (isDone()) actorOutputStreams.remove(this);
+                    try {
+                        if (envelope != null) envelope.close();
+                    } finally {
+                        // Logical shutdown is not physical drain. Retain any
+                        // unread buffered output for physical runtime teardown.
+                        if (physicallyDrained()) actorOutputStreams.remove(this);
+                    }
                 }
             }
         }
@@ -3448,46 +3486,51 @@ public final class ActorRuntime implements AutoCloseable {
 
         ActorOutputEnvelope envelope = null;
         boolean admitted = false;
-        try {
-            synchronized (cell.lifecycleLock) {
-                if (!cell.acceptsActorOutputLocked()) {
-                    throw terminated(cell.ref);
-                }
-                if (cell.forceKillFenced) {
-                    throw new IllegalStateException(
-                            "actor " + cell.ref.id()
-                                    + " is fenced while force cancellation is pending");
-                }
+        // Publication must outlive the authority critical section. A committed
+        // reader may need runtimeLifecycleLock, which host sends take before
+        // the actor lock. The resource also preserves a primary failure.
+        try (var publication = new ChannelRuntime.DeferredCommit()) {
+            try {
+                synchronized (cell.lifecycleLock) {
+                    if (!cell.acceptsActorOutputLocked()) {
+                        throw terminated(cell.ref);
+                    }
+                    if (cell.forceKillFenced) {
+                        throw new IllegalStateException(
+                                "actor " + cell.ref.id()
+                                        + " is fenced while force cancellation is pending");
+                    }
 
-                long sequence = cell.nextOutputSequence;
-                long nextSequence;
-                try {
-                    nextSequence = Math.addExact(sequence, 1L);
-                } catch (ArithmeticException exhausted) {
-                    throw new IllegalStateException(
-                            "actor output sequence exhausted for "
-                                    + cell.ref.id(),
-                            exhausted);
-                }
+                    long sequence = cell.nextOutputSequence;
+                    long nextSequence;
+                    try {
+                        nextSequence = Math.addExact(sequence, 1L);
+                    } catch (ArithmeticException exhausted) {
+                        throw new IllegalStateException(
+                                "actor output sequence exhausted for "
+                                        + cell.ref.id(),
+                                exhausted);
+                    }
 
-                envelope = new ActorOutputEnvelope(
-                        new ActorOutput<>(
-                                cell.ref.id(),
-                                sequence,
-                                prepared),
-                        () -> cell.releaseOutput(bytes));
-                if (!cell.outputChannel.tryWrite(envelope)) {
-                    throw new IllegalStateException(
-                            "actor output stream limit exceeded for "
-                                    + cell.ref.id());
+                    envelope = new ActorOutputEnvelope(
+                            new ActorOutput<>(
+                                    cell.ref.id(),
+                                    sequence,
+                                    prepared),
+                            () -> cell.releaseOutput(bytes));
+                    if (!cell.outputChannel.tryWriteDeferred(envelope, publication)) {
+                        throw new IllegalStateException(
+                                "actor output stream limit exceeded for "
+                                        + cell.ref.id());
+                    }
+                    cell.nextOutputSequence = nextSequence;
+                    admitted = true;
                 }
-                cell.nextOutputSequence = nextSequence;
-                admitted = true;
-            }
-        } finally {
-            if (!admitted) {
-                if (envelope != null) envelope.close();
-                else cell.releaseOutput(bytes);
+            } finally {
+                if (!admitted) {
+                    if (envelope != null) envelope.close();
+                    else cell.releaseOutput(bytes);
+                }
             }
         }
     }
@@ -8916,7 +8959,9 @@ public final class ActorRuntime implements AutoCloseable {
         private long fuelRemaining;
         private long cpuUsedNanos;
         private long segmentCpuStarted = -1L;
-        private boolean segmentActive;
+        // Identity, not just an active bit: a foreign carrier must not
+        // sample its unrelated CPU clock or release the current segment.
+        private Thread segmentCarrier;
 
         // Test-only deterministic constructor; production always binds owner.
         UntrustedLogicalQuota(
@@ -8974,12 +9019,12 @@ public final class ActorRuntime implements AutoCloseable {
                             "untrusted source-task quota entered outside its actor");
                 }
             }
-            if (segmentActive) {
+            if (segmentCarrier != null) {
                 throw new IllegalStateException(
                         "untrusted task tried overlapping carrier segments");
             }
             segmentCpuStarted = cpuClock.getAsLong();
-            segmentActive = true;
+            segmentCarrier = Thread.currentThread();
         }
 
         synchronized void chargeSafepoint() {
@@ -9022,7 +9067,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // Even an unexpected JVM CPU-counter failure must not strand
                 // the quota's execution lease on the old carrier.
                 segmentCpuStarted = -1L;
-                segmentActive = false;
+                segmentCarrier = null;
             }
         }
 
@@ -9035,9 +9080,9 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private void requireActive() {
-            if (!segmentActive) {
+            if (segmentCarrier != Thread.currentThread()) {
                 throw new IllegalStateException(
-                        "untrusted logical quota used outside carrier segment");
+                        "untrusted logical quota used outside its owning carrier segment");
             }
         }
 

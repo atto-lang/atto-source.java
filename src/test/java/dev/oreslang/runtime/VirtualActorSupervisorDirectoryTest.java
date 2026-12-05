@@ -224,6 +224,206 @@ final class VirtualActorSupervisorDirectoryTest {
     }
 
     @Test
+    void queuedTimeoutCallbackCanReuseGrantBeforeOldControlDrains() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        ActorRuntime.ControlDispatcher queuedControl = turn ->
+                OresFuture.fromCallback(done -> queued.add(() -> {
+                    try {
+                        turn.run();
+                        done.resolve(null);
+                    } catch (Throwable failure) {
+                        done.reject(failure);
+                    }
+                }));
+        try (ExecutorService worker = Executors.newSingleThreadExecutor();
+             var runtime = runtime(queuedControl);
+             var directory = new VirtualActorSupervisorDirectory(
+                     runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+            Object session = new Object();
+            var grant = directory.issueInspectionGrant(session, VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+            var logical = directory.resolve("Cart", "callback-timeout");
+            var first = directory.requestInspect(grant, session, logical,
+                    TimeUnit.MILLISECONDS.toNanos(100)).toCompletableFuture();
+            try {
+                var next = first.handle((value, failure) -> {
+                    assertNull(value);
+                    var cause = failure instanceof java.util.concurrent.CompletionException
+                            ? failure.getCause() : failure;
+                    assertInstanceOf(java.util.concurrent.TimeoutException.class, cause);
+                    assertEquals(1, directory.pendingInspectionCount());
+                    return directory.requestInspect(grant, session, logical,
+                            TimeUnit.SECONDS.toNanos(5)).toCompletableFuture();
+                }).get(3, TimeUnit.SECONDS);
+                assertEquals(2, directory.pendingInspectionCount());
+                Runnable oldTurn = queued.poll(2, TimeUnit.SECONDS);
+                assertNotNull(oldTurn);
+                worker.submit(oldTurn).get(3, TimeUnit.SECONDS);
+                assertEquals(1, directory.pendingInspectionCount());
+                Runnable newTurn = queued.poll(2, TimeUnit.SECONDS);
+                assertNotNull(newTurn);
+                worker.submit(newTurn).get(3, TimeUnit.SECONDS);
+                assertEquals(logical.identity(), next.get(3, TimeUnit.SECONDS).identity());
+                assertEquals(0, directory.pendingInspectionCount());
+            } finally {
+                Runnable turn;
+                while ((turn = queued.poll()) != null)
+                    worker.submit(turn).get(3, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void synchronousDispatchRejectionAfterStartWaitsForPhysicalRetirement() throws Exception {
+        var controlThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var lockRef = new java.util.concurrent.atomic.AtomicReference<Object>();
+        var calls = new AtomicInteger();
+        var rejected = new java.util.concurrent.RejectedExecutionException("after-start rejection");
+        try (ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "inspection-rejection-control");
+            controlThread.set(thread);
+            return thread;
+        })) {
+            ActorRuntime.ControlDispatcher dispatcher = turn -> {
+                if (calls.getAndIncrement() != 0) return pooled(worker).execute(turn);
+                worker.execute(turn);
+                // The requesting thread holds the actual snapshot monitor. Wait
+                // for this exact carrier to block there, proving phase=running
+                // and that the callback cannot physically retire yet.
+                long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                int monitorId = System.identityHashCode(lockRef.get());
+                var mx = java.lang.management.ManagementFactory.getThreadMXBean();
+                boolean blocked = false;
+                while (System.nanoTime() < end) {
+                    Thread thread = controlThread.get();
+                    if (thread != null) {
+                        var info = mx.getThreadInfo(thread.threadId());
+                        if (info != null && info.getThreadState() == Thread.State.BLOCKED
+                                && info.getLockInfo() != null
+                                && info.getLockInfo().getIdentityHashCode() == monitorId
+                                && info.getLockOwnerId() == Thread.currentThread().threadId()) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    Thread.yield();
+                }
+                assertTrue(blocked, "capture never reached the held snapshot monitor");
+                throw rejected;
+            };
+            try (var runtime = runtime(dispatcher);
+                 var directory = new VirtualActorSupervisorDirectory(
+                         runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+                var logical = directory.resolve("Cart", "sync-reject");
+                Object session = new Object();
+                var grant = directory.issueInspectionGrant(session,
+                        VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+                var field = VirtualActorSupervisorDirectory.class.getDeclaredField("stateLock");
+                field.setAccessible(true);
+                Object monitor = field.get(directory);
+                lockRef.set(monitor);
+                CompletableFuture<VirtualActorSupervisorDirectory.Snapshot> first;
+                try {
+                    synchronized (monitor) {
+                        first = directory.requestInspect(grant, session, logical,
+                                TimeUnit.SECONDS.toNanos(5)).toCompletableFuture();
+                        assertFalse(first.isDone(), "dispatch failure must not precede physical retirement");
+                        assertEquals(1, directory.pendingInspectionCount());
+                        assertThrows(IllegalStateException.class, () ->
+                                directory.requestInspect(grant, session, logical,
+                                        TimeUnit.SECONDS.toNanos(2)));
+                    }
+                } finally {
+                    // Also drain the worker when the baseline assertion fails.
+                    worker.submit(() -> {}).get(3, TimeUnit.SECONDS);
+                }
+                var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> first.get(3, TimeUnit.SECONDS));
+                assertSame(rejected, failure.getCause());
+                assertEquals(0, directory.pendingInspectionCount());
+                var successor = directory.requestInspect(grant, session, logical,
+                        TimeUnit.SECONDS.toNanos(2)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+                assertEquals(logical.identity(), successor.identity());
+                assertEquals(0, directory.pendingInspectionCount());
+            }
+        }
+    }
+
+    @Test
+    void closeFencePreventsInspectionAdmissionBeforeFacadeRelease() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var requesterThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        ActorRuntime.ControlDispatcher dispatcher = turn ->
+                OresFuture.fromCallback(done -> queued.add(() -> {
+                    try {
+                        turn.run();
+                        done.resolve(null);
+                    } catch (Throwable failure) {
+                        done.reject(failure);
+                    }
+                }));
+        try (ExecutorService requester = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "inspection-close-requester");
+            requesterThread.set(thread);
+            return thread;
+        }); ExecutorService control = Executors.newSingleThreadExecutor();
+             var runtime = runtime(dispatcher);
+             var directory = new VirtualActorSupervisorDirectory(
+                     runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+            Object session = new Object();
+            var logical = directory.resolve("Cart", "close-fence");
+            var grant = directory.issueInspectionGrant(session,
+                    VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+            var field = VirtualActorSupervisorDirectory.class.getDeclaredField("stateLock");
+            field.setAccessible(true);
+            Object monitor = field.get(directory);
+            java.util.concurrent.Future<java.util.concurrent.CompletionStage<VirtualActorSupervisorDirectory.Snapshot>> submitted;
+            try {
+                synchronized (monitor) {
+                    submitted = requester.submit(() -> {
+                        started.countDown();
+                        return directory.requestInspect(grant, session, logical,
+                                TimeUnit.SECONDS.toNanos(4));
+                    });
+                    assertTrue(started.await(2, TimeUnit.SECONDS));
+                    var mx = java.lang.management.ManagementFactory.getThreadMXBean();
+                    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                    boolean blocked = false;
+                    while (System.nanoTime() < end && queued.isEmpty() && !submitted.isDone()) {
+                        Thread t = requesterThread.get();
+                        if (t != null) {
+                            var info = mx.getThreadInfo(t.threadId());
+                            if (info != null && info.getThreadState() == Thread.State.BLOCKED
+                                    && info.getLockInfo() != null
+                                    && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(monitor)
+                                    && info.getLockOwnerId() == Thread.currentThread().threadId()) {
+                                blocked = true;
+                                break;
+                            }
+                        }
+                        Thread.yield();
+                    }
+                    assertTrue(blocked && queued.isEmpty(),
+                            "inspection admission bypassed directory close fence");
+                    assertEquals(0, directory.pendingInspectionCount());
+                    directory.close();
+                }
+                var denied = assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> submitted.get(3, TimeUnit.SECONDS));
+                assertInstanceOf(SecurityException.class, denied.getCause());
+                assertEquals(0, directory.pendingInspectionCount());
+                assertTrue(queued.isEmpty());
+            } finally {
+                // On the original implementation, drain the illegally admitted
+                // turn before the facade's automatic close.
+                Runnable turn;
+                while ((turn = queued.poll()) != null)
+                    control.submit(turn).get(3, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
     void grantsAreBoundToSessionTenantAndSupervisorScope() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var supervisor = runtime.createSupervisor();
@@ -470,8 +670,15 @@ final class VirtualActorSupervisorDirectoryTest {
                 var logical = directory.resolve("Cart", "failure-42");
                 directory.bindActivation(logical, actor);
                 actor.send("fail");
-                assertThrows(java.util.concurrent.ExecutionException.class,
+                var doneFailure = assertThrows(java.util.concurrent.ExecutionException.class,
                         () -> actor.done().get(5, TimeUnit.SECONDS));
+                var terminalNotice = assertInstanceOf(ActorRuntime.ActorFailureSnapshotException.class,
+                        doneFailure.getCause());
+                assertNull(terminalNotice.getCause());
+                assertEquals(actor.id(), terminalNotice.notice().actor());
+                assertEquals(actor.generation(), terminalNotice.notice().generation());
+                assertEquals("java.lang.IllegalStateException", terminalNotice.notice().diagnosticType());
+                assertFalse(terminalNotice.getMessage().contains("private guest failure message"));
 
                 Object lastSession = new Object();
                 var grant = directory.issueInspectionGrant(lastSession, TimeUnit.SECONDS.toNanos(4));
@@ -499,26 +706,25 @@ final class VirtualActorSupervisorDirectoryTest {
     void actorTurnCannotAcquireSupervisorVirtualActorDirectory() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var supervisor = runtime.createSupervisor();
-            var group = runtime.createActorGroup(supervisor);
-            var denied = new java.util.concurrent.atomic.AtomicBoolean();
-            ActorRuntime.BehaviorFactory<String> behavior = factory ->
-                    (message, context) -> {
-                        try {
-                            supervisor.virtualActorDirectory(TENANT, 8, 4);
-                        } catch (SecurityException expected) {
-                            denied.set(true);
-                        }
-                    };
-            var actor = group.spawnWorker(ActorRuntime.ActorKind.SHARED,
-                    IsolatePolicy.developer(), behavior);
-            actor.getReady().get(5, TimeUnit.SECONDS);
-            actor.send("check");
-            actor.drain().get(5, TimeUnit.SECONDS);
-            assertTrue(denied.get());
-            actor.stop();
-            actor.done().get(5, TimeUnit.SECONDS);
-            group.close();
+            try (var group = runtime.createActorGroup(supervisor)) {
+                ActorRuntime.BehaviorFactory<String> captured = factory ->
+                        (message, context) -> supervisor.virtualActorDirectory(TENANT, 8, 4);
+                assertThrows(SecurityException.class, () -> group.spawnWorker(
+                        ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), captured));
+
+                // Construct a genuinely stateless behavior, then attempt the
+                // supervisor authority lookup from the actual guest turn.
+                ActorRuntime.BehaviorFactory<String> behavior = factory ->
+                        (message, context) -> assertThrows(SecurityException.class,
+                                () -> context.runtime().rootSupervisor().virtualActorDirectory(TENANT, 8, 4));
+                var actor = group.spawnWorker(ActorRuntime.ActorKind.SHARED,
+                        IsolatePolicy.developer(), behavior);
+                actor.getReady().get(5, TimeUnit.SECONDS);
+                actor.send("check");
+                actor.drain().get(5, TimeUnit.SECONDS);
+                actor.stop();
+                actor.done().get(5, TimeUnit.SECONDS);
+            }
         }
     }
-
 }

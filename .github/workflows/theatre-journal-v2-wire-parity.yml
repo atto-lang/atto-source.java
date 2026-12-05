@@ -1,0 +1,27 @@
+name: Durable journal v2 canonical wire witness (host only)
+on:
+  pull_request:
+    paths:
+      - 'verification/theatre-durable/DurableJournalV2Parity.java'
+      - '.github/workflows/theatre-journal-v2-wire-parity.yml'
+permissions:
+  contents: read
+jobs:
+  host-wire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute Java witness
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" verification/theatre-durable/DurableJournalV2Parity.java
+          java -cp "$RUNNER_TEMP" DurableJournalV2Parity | tee "$RUNNER_TEMP/parity.log"
+          grep -Fx 'JOURNAL_V2_PARITY|checks=1044|chain=a014a051a7ac540e9845405914a401be83af95c1d2566587913781ca782dda33|guest_atto=0' "$RUNNER_TEMP/parity.log"
