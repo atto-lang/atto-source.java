@@ -1117,8 +1117,14 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         private void scheduleInitial() {
-            acceptedDispatches.incrementAndGet();
-            if (!phase.compareAndSet(NEW, QUEUED)) {
+            final boolean admitted;
+            synchronized (pendingResume) {
+                if (phase.get() != NEW)
+                    throw new IllegalStateException("scheduler task was already started");
+                acceptedDispatches.incrementAndGet();
+                admitted = phase.compareAndSet(NEW, QUEUED);
+            }
+            if (!admitted) {
                 releaseAcceptedDispatch();
                 throw new IllegalStateException("scheduler task was already started");
             }
@@ -1668,43 +1674,52 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         /**
-         * A host deadline must not depend on a runnable guest continuation.
-         * Revoke task authority and retire only quiescent resources on the
-         * timer worker; Future subscribers are invoked on a separate virtual
-         * host notifier because they are synchronous and can block forever.
-         * An executing carrier still owns terminal publication after unwind.
+         * The shared timer arbitrates terminal authority only. Neither a
+         * producer revoker nor retirement/notification may run on its workers.
          */
         private void expireFromWallDeadline(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
-            if (task instanceof CleanupAwareTask<?>
-                    && cleanupCancellationInjected.get()) {
-                cleanupIncomplete.set(true);
-                failure = new CleanupIncompleteError(
-                        "deadline terminated in-progress source cleanup; quarantine loans",
-                        failure);
+            boolean won = false;
+            synchronized (pendingResume) {
+                if (phase.get() == TERMINAL) return;
+                // Reserve before arbitration, under the same short gate as
+                // physical retirement. A losing timer cannot resurrect debt
+                // after retirement has already claimed the task.
+                acceptedDispatches.incrementAndGet();
+                int observed;
+                do {
+                    observed = phase.get();
+                    if (observed == TERMINAL) break;
+                    won = phase.compareAndSet(observed, TERMINAL);
+                } while (!won);
             }
-            detachActiveAwaitRegistration();
-            int observed;
-            do {
-                observed = phase.get();
-                if (observed == TERMINAL) return;
-            } while (!phase.compareAndSet(observed, TERMINAL));
-            pendingResume.set(null);
-            terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
-            if (!executing.get()) {
-                // Quiescence retirement can acquire an actor lifecycle lock,
-                // which might be held indefinitely by a stuck host callback.
-                // Keep BOTH resource retirement and Future notification off
-                // the shared timer worker. Global timed admission bounds the
-                // number of virtual host finalizers, including blocked ones.
+            if (won) {
+                if (task instanceof CleanupAwareTask<?>
+                        && cleanupCancellationInjected.get()) {
+                    cleanupIncomplete.set(true);
+                    failure = new CleanupIncompleteError(
+                            "deadline terminated in-progress source cleanup; quarantine loans",
+                            failure);
+                }
+                pendingResume.set(null);
+                terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
+            }
+            final boolean expired = won;
+            try {
+                // Even a losing reservation may be the final physical receipt.
+                // Its release can run arbitrary host retirement/notification.
                 Thread.ofVirtual().name("ores-source-wall-expiry-finalize")
                         .start(() -> {
                             try {
-                                retireWhenQuiescent();
+                                if (expired) detachActiveAwaitRegistration();
                             } finally {
-                                publishTerminalIfReady();
+                                releaseAcceptedDispatch();
                             }
                         });
+            } catch (RuntimeException | Error launchFailure) {
+                // Cannot safely issue a receipt for work we never dispatched.
+                physicalRetirementFailure.compareAndSet(null, launchFailure);
+                throw launchFailure;
             }
         }
 
@@ -1758,10 +1773,12 @@ public final class OresScheduler implements AutoCloseable {
             // Quarantine denies reclamation but is not a physical dispatch
             // receipt. A queued wrapper or captured revoker can still own
             // host resources, and a retirement callback can still be active.
-            if (!cleanupIncomplete.get() || phase.get() != TERMINAL
-                    || executing.get() || acceptedDispatches.get() != 0
-                    || quiescenceState.get() == 1) return;
-            if (!quarantined.add(this)) return;
+            synchronized (pendingResume) {
+                if (!cleanupIncomplete.get() || phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || quiescenceState.get() == 1) return;
+                if (!quarantined.add(this)) return;
+            }
             Throwable reason = quiescenceFailure.get();
             physicalRetirementFailure.compareAndSet(null, reason != null
                     ? reason : new CleanupIncompleteError(
@@ -1778,10 +1795,12 @@ public final class OresScheduler implements AutoCloseable {
                 quarantineIfStopped();
                 return;
             }
-            if (phase.get() != TERMINAL
-                    || executing.get() || acceptedDispatches.get() != 0
-                    || !quiescenceState.compareAndSet(0, 1))
-                return;
+            synchronized (pendingResume) {
+                if (phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || !quiescenceState.compareAndSet(0, 1))
+                    return;
+            }
             // Also retire a producer published concurrently with terminal phase
             // arbitration, after the last physical turn has fully unwound.
             detachActiveAwaitRegistration();
