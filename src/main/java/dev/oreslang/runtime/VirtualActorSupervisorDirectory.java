@@ -563,15 +563,22 @@ public final class VirtualActorSupervisorDirectory implements AutoCloseable {
             Grant grant, Object session, long timeoutNanos,
             java.util.function.Supplier<T> capture) {
         runtime.supervisorRegistryForObservation();
-        requireGrant(grant, session);
-        if (timeoutNanos <= 0 || timeoutNanos > MAX_INSPECTION_TIMEOUT_NANOS)
-            throw new IllegalArgumentException("inspection timeout out of range");
-        if (!grant.reading.compareAndSet(false, true))
-            throw new IllegalStateException("inspection grant already has an outstanding request");
-        if (pendingInspections.incrementAndGet() > MAX_PENDING_INSPECTIONS) {
-            pendingInspections.decrementAndGet();
-            grant.reading.set(false);
-            throw new IllegalStateException("virtual actor inspection capacity exhausted");
+        // Share the close/activation admission fence. Otherwise close may
+        // observe zero pending inspections between grant validation and
+        // reservation, release the facade, and leave a late CONTROL debt.
+        synchronized (stateLock) {
+            requireGrant(grant, session);
+            if (timeoutNanos <= 0 || timeoutNanos > MAX_INSPECTION_TIMEOUT_NANOS)
+                throw new IllegalArgumentException("inspection timeout out of range");
+            if (!grant.reading.compareAndSet(false, true))
+                throw new IllegalStateException("inspection grant already has an outstanding request");
+            // Other admissions hold this same monitor. Retirement can only
+            // decrease the count, so never publish even a transient over-cap count.
+            if (pendingInspections.get() >= MAX_PENDING_INSPECTIONS) {
+                grant.reading.set(false);
+                throw new IllegalStateException("virtual actor inspection capacity exhausted");
+            }
+            pendingInspections.incrementAndGet();
         }
         Thread caller = Thread.currentThread();
         // Reject synchronous inline dispatch, not the legal later reuse of the
