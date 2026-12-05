@@ -15,6 +15,16 @@ public final class PrimitiveReservationTicketsV1 {
   for(int i=0;i<tickets.length;i++){tickets[i]=many.reserveToken(1);check(tickets[i]!=0);}
   for(long ticket:tickets)check(many.acknowledgeReclaimToken(ticket));
   check(many.used()==0);
-  System.out.println("JAVA_PRIMITIVE_TICKET_PASS operations=8204 stale_foreign_duplicate=3");
+  // Warm the primitive API, then measure only the current thread's heap allocations.
+  var bean=(com.sun.management.ThreadMXBean)java.lang.management.ManagementFactory.getThreadMXBean();
+  if(!bean.isThreadAllocatedMemorySupported())throw new AssertionError("thread allocation counter unavailable");
+  bean.setThreadAllocatedMemoryEnabled(true);
+  var measured=new PhysicalReservationLedgerV1(1,1);
+  for(int i=0;i<20000;i++){long token=measured.reserveToken(1);check(token!=0);check(measured.acknowledgeReclaimToken(token));}
+  long thread=Thread.currentThread().getId(),before=bean.getThreadAllocatedBytes(thread);
+  for(int i=0;i<100000;i++){long token=measured.reserveToken(1);check(token!=0);check(measured.acknowledgeReclaimToken(token));}
+  long allocated=bean.getThreadAllocatedBytes(thread)-before;
+  check(allocated==0);
+  System.out.println("JAVA_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes="+allocated+" stale_foreign_duplicate=3");
  }
 }
