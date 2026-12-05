@@ -1,0 +1,29 @@
+name: Java periodic wake receipt (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/PhaseLockedIntervalSchedule.java', 'src/main/java/dev/oreslang/runtime/OresTimers.java', 'src/test/java/dev/oreslang/runtime/PhaseLockedIntervalScheduleTest.java', '.github/workflows/phase-locked-receipt-host.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/oreslang/runtime/PhaseLockedIntervalSchedule.java', 'src/main/java/dev/oreslang/runtime/OresTimers.java', 'src/test/java/dev/oreslang/runtime/PhaseLockedIntervalScheduleTest.java', '.github/workflows/phase-locked-receipt-host.yml']
+permissions:
+  contents: read
+jobs:
+  timer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and actual runtime tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          export JAVA_HOME="${JAVA_HOME_25_X64:-$JAVA_HOME}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          mvn -B -Dtest=PhaseLockedIntervalScheduleTest,OresTimersTest,OresTimersLazyDriverTest test
