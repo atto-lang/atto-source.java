@@ -1,0 +1,31 @@
+name: Ordered conjunction trace composition reference
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/ordered-and-trace-reference.mjs'
+      - '.github/workflows/ordered-and-trace-reference.yml'
+permissions:
+  contents: read
+jobs:
+  trace-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay exact trace reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/formal/ordered-and-trace-reference.mjs)" = 50a44691f0b13ac643fb6eb5a3d871e99e339e2c
+          node --version
+          node verification/formal/ordered-and-trace-reference.mjs | tee "$RUNNER_TEMP/ordered-trace-results"
+          printf '%s\n' '{"cases":87381,"splits":757305,"leading":116505,"mutants":{"eager":87348,"eraseFault":58248,"dropTrace":87380},"scope":"ABSTRACT_TRACE_ONLY"}' | diff - "$RUNNER_TEMP/ordered-trace-results"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

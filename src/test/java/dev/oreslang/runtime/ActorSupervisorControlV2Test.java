@@ -239,9 +239,7 @@ final class ActorSupervisorControlV2Test {
             assertTrue(userSeen.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("CONTROL", "user"), order);
 
-            // userSeen is signalled inside the behavior, before the runtime
-            // commits the processed sequence. Wait for the real admission
-            // watermark, not a sleep or a relaxed diagnostic assertion.
+            // Callback latch precedes the committed DATA sequence watermark.
             parent.drain().get(5, TimeUnit.SECONDS);
 
             var stats = runtime.supervisionStatsFor(parent);
@@ -450,6 +448,11 @@ final class ActorSupervisorControlV2Test {
             assertEquals(64, userIndex,
                     "exactly one healthy turn must run after the bounded 64-CONTROL burst");
             assertEquals(children + 1, order.size());
+
+            // The last CONTROL callback signals before the runtime acknowledges it.
+            // A subsequent serialized DATA turn cannot complete before that ack.
+            parent.send("ack-observation-barrier");
+            parent.drain().get(5, TimeUnit.SECONDS);
 
             var stats = runtime.supervisionStatsFor(parent);
             assertEquals(children, stats.published());

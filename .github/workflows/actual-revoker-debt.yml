@@ -1,0 +1,43 @@
+name: Actual Java revoker-debt
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/**'
+      - 'src/test/java/dev/oreslang/runtime/**'
+      - 'pom.xml'
+      - '.github/workflows/actual-revoker-debt.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/**'
+      - 'src/test/java/dev/oreslang/runtime/**'
+      - 'pom.xml'
+      - '.github/workflows/actual-revoker-debt.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Execute actual scheduler regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          timeout 600s mvn -B -ntp -Dtest=OresSchedulerQuiescenceTest -Dsurefire.failIfNoSpecifiedTests=true test
+          ruby -rrexml/document -e 'p=ARGV.fetch(0); r=REXML::Document.new(File.read(p)).root; n=r.attributes["tests"].to_i; abort "no tests or failure" unless n>0 && %w[failures errors skipped].all?{|k| r.attributes[k]=="0"}; puts "ACTUAL_JAVA_PASS tests=#{n}"' target/surefire-reports/TEST-dev.oreslang.runtime.OresSchedulerQuiescenceTest.xml
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

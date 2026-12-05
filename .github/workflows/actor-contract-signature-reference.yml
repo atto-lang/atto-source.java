@@ -53,7 +53,7 @@ jobs:
           timeout 60s node formal/ActorContractSignatureWitnessReference.mjs
           rm -rf target/surefire-reports
           mvn -B -ntp '-P!native-thread-unix' '-Dtest=ActorContractSignatureDifferentialTest,ActorContractSignatureWitnessTest,ActorContractKindTest,PinnedNamespaceInventoryTest,ActorReceiverBinderTest,NamespaceReceiverOwnershipTest,NamespaceActorHeaderAdmissionTest,ForwardTypeDeclarationHardeningTest,CrossFileActorReceiverBindingTest' -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:12 ActorContractKindTest:11 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22 NamespaceActorHeaderAdmissionTest:9 ForwardTypeDeclarationHardeningTest:17 CrossFileActorReceiverBindingTest:24; do
+          for pair in ActorContractSignatureDifferentialTest:3 ActorContractSignatureWitnessTest:13 ActorContractKindTest:12 PinnedNamespaceInventoryTest:14 ActorReceiverBinderTest:29 NamespaceReceiverOwnershipTest:22 NamespaceActorHeaderAdmissionTest:9 ForwardTypeDeclarationHardeningTest:17 CrossFileActorReceiverBindingTest:24; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"

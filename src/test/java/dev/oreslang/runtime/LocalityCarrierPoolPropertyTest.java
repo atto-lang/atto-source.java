@@ -2,7 +2,6 @@ package dev.oreslang.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -17,7 +16,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
@@ -88,6 +86,7 @@ final class LocalityCarrierPoolPropertyTest {
         AtomicInteger violations = new AtomicInteger();
         Map<Integer, Thread> submitter = new ConcurrentHashMap<>();
         CountDownLatch go = new CountDownLatch(1);
+        CountDownLatch rootDone = new CountDownLatch(producers * perProducer);
         try {
             List<Thread> threads = new ArrayList<>();
             for (int p = 0; p < producers; p++) {
@@ -101,12 +100,19 @@ final class LocalityCarrierPoolPropertyTest {
                     }
                     for (int i = 0; i < perProducer; i++) {
                         submit(pool, random, carriers, runs, nextId, accepted, violations,
-                                submitter, carrierThreads, nestedEvery);
+                                submitter, carrierThreads, nestedEvery, rootDone);
                     }
                 }));
             }
             go.countDown();
-            for (Thread t : threads) t.join(TimeUnit.SECONDS.toMillis(SEEDS_TIMEOUT_SECONDS));
+            for (Thread t : threads) {
+                t.join(TimeUnit.SECONDS.toMillis(SEEDS_TIMEOUT_SECONDS));
+                assertFalse(t.isAlive(), "producer did not complete");
+            }
+            // Root tasks can issue nested submissions after incrementing runs.
+            // Wait for all root bodies before comparing issued/accepted totals.
+            assertTrue(rootDone.await(SEEDS_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "seed " + seed + ": root submissions did not settle");
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SEEDS_TIMEOUT_SECONDS);
             while (sum(runs, nextId.get()) < accepted.get() && System.nanoTime() < deadline) {
                 Thread.sleep(5);
@@ -133,7 +139,7 @@ final class LocalityCarrierPoolPropertyTest {
     private static void submit(LocalityCarrierPool pool, Random random, int carriers,
             AtomicIntegerArray runs, AtomicInteger nextId, AtomicInteger accepted,
             AtomicInteger violations, Map<Integer, Thread> submitter,
-            Map<Thread, Boolean> carrierThreads, int nestedEvery) {
+            Map<Thread, Boolean> carrierThreads, int nestedEvery, CountDownLatch rootDone) {
         int id = nextId.getAndIncrement();
         Thread self = Thread.currentThread();
         submitter.put(id, self);
@@ -161,6 +167,7 @@ final class LocalityCarrierPoolPropertyTest {
                 }, hint);
                 accepted.incrementAndGet();
             }
+            rootDone.countDown();
         }, randomHint(random, carriers));
         accepted.incrementAndGet();
     }
@@ -181,15 +188,14 @@ final class LocalityCarrierPoolPropertyTest {
         pool.prestartAll();
         Map<Runnable, Boolean> ran = Collections.synchronizedMap(new IdentityHashMap<>());
         List<Runnable> acceptedTasks = Collections.synchronizedList(new ArrayList<>());
-        AtomicBoolean stopping = new AtomicBoolean();
-        AtomicInteger ranAfterStop = new AtomicInteger();
+        AtomicInteger duplicateRuns = new AtomicInteger();
         Thread producer = Thread.ofPlatform().start(() -> {
             for (int i = 0; i < 20_000; i++) {
                 Runnable[] self = new Runnable[1];
                 long spin = random.nextInt(2_000);
                 self[0] = () -> {
-                    if (stopping.get() && ran.containsKey(self[0])) ranAfterStop.incrementAndGet();
-                    ran.put(self[0], Boolean.TRUE);
+                    // Atomic map insertion detects duplicate execution before or after STOP.
+                    if (ran.put(self[0], Boolean.TRUE) != null) duplicateRuns.incrementAndGet();
                     long until = System.nanoTime() + spin;
                     while (System.nanoTime() < until) Thread.onSpinWait();
                 };
@@ -202,9 +208,9 @@ final class LocalityCarrierPoolPropertyTest {
             }
         });
         Thread.sleep(5 + random.nextInt(20));
-        stopping.set(true);
         List<Runnable> drained = pool.shutdownNow();
         producer.join(10_000);
+        assertFalse(producer.isAlive(), "producer must finish before accounting");
         assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         Map<Runnable, Boolean> drainedSet = new IdentityHashMap<>();
         for (Runnable r : drained) {
@@ -213,15 +219,14 @@ final class LocalityCarrierPoolPropertyTest {
         int both = 0;
         for (Runnable r : drained) if (ran.containsKey(r)) both++;
         assertEquals(0, both, "seed " + seed + ": a drained task also ran");
-        assertEquals(0, ranAfterStop.get(), "seed " + seed + ": a task ran twice");
+        assertEquals(0, duplicateRuns.get(), "seed " + seed + ": a task ran twice");
         Thread.sleep(50); // nothing may run once terminated
-        assertFalse(producer.isAlive(), "producer must finish before accounting");
         assertEquals(acceptedTasks.size(), ran.size() + drained.size(),
                 "seed " + seed + ": accepted != ran + drained");
-        // Cardinality alone can hide one missing task and one unexpected task.
+        // A lost task and a foreign task must not cancel out in the aggregate.
         Map<Runnable, Boolean> acceptedSet = new IdentityHashMap<>();
         for (Runnable task : acceptedTasks) {
-            assertNull(acceptedSet.put(task, Boolean.TRUE), "duplicate accepted identity");
+            assertTrue(acceptedSet.put(task, Boolean.TRUE) == null, "duplicate accepted identity");
             assertTrue(ran.containsKey(task) ^ drainedSet.containsKey(task),
                     "accepted task must run or drain exactly once");
         }
@@ -276,6 +281,76 @@ final class LocalityCarrierPoolPropertyTest {
         assertEquals(queued.size(), drained.size(), "local or shared work lost by shutdownNow");
         for (Runnable r : drained) assertTrue(queued.containsKey(r));
         assertEquals(0, ran.get(), "drained work also ran");
+    }
+
+    @org.junit.jupiter.api.Test
+    void stopRaceConservesIdentityOfEveryAcceptedLocalTask() throws Exception {
+        // Race the sole worker's exit, producer publication and STOP drain.
+        // Identity accounting detects lost entries even if a duplicate masks the total.
+        for (int round = 0; round < 64; round++) {
+            final int count = 96;
+            LocalityCarrierPool pool = new LocalityCarrierPool(1, 128,
+                    carriers(new ConcurrentHashMap<>()), TimeUnit.SECONDS.toNanos(1), 128);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch race = new CountDownLatch(1);
+            AtomicIntegerArray runs = new AtomicIntegerArray(count);
+            boolean[] accepted = new boolean[count];
+            Runnable[] tasks = new Runnable[count];
+            for (int i = 0; i < count; i++) {
+                int id = i;
+                tasks[i] = () -> runs.incrementAndGet(id);
+            }
+            pool.prestartAll();
+            Thread producer = null;
+            try {
+                pool.execute(() -> {
+                    entered.countDown();
+                    try {
+                        race.await();
+                    } catch (InterruptedException expected) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                for (int i = 0; i < 32; i++) {
+                    pool.executeNear(tasks[i], 0);
+                    accepted[i] = true;
+                }
+                producer = Thread.ofPlatform().start(() -> {
+                    try {
+                        race.await();
+                        for (int i = 32; i < count; i++) {
+                            try {
+                                pool.executeNear(tasks[i], 0);
+                                accepted[i] = true;
+                            } catch (RejectedExecutionException stopped) {
+                                return;
+                            }
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                race.countDown();
+                List<Runnable> drained = pool.shutdownNow();
+                producer.join(5_000);
+                assertFalse(producer.isAlive(), "producer did not terminate");
+                assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+                Map<Runnable, Integer> returned = new IdentityHashMap<>();
+                for (Runnable task : drained) returned.merge(task, 1, Integer::sum);
+                for (int i = 0; i < count; i++) {
+                    int returnedCount = returned.getOrDefault(tasks[i], 0);
+                    assertEquals(accepted[i] ? 1 : 0, runs.get(i) + returnedCount,
+                            "round " + round + ", task " + i);
+                }
+                assertTrue(returned.keySet().stream().allMatch(task ->
+                        java.util.Arrays.stream(tasks).anyMatch(candidate -> candidate == task)));
+            } finally {
+                race.countDown();
+                if (producer != null) producer.join(5_000);
+                close(pool);
+            }
+        }
     }
 
     @ParameterizedTest(name = "seed {0}")
