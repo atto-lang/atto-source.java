@@ -1,0 +1,34 @@
+name: Scalar MIR budget cutoff reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarMirBudgetCutoffReference.mjs'
+      - '.github/workflows/scalar-mir-budget-cutoff-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/ScalarMirBudgetCutoffReference.mjs'
+      - '.github/workflows/scalar-mir-budget-cutoff-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact reference transcript (abstract model only)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          timeout 60s node formal/ScalarMirBudgetCutoffReference.mjs | tee "$RUNNER_TEMP/reference-output"
+          node --input-type=module -e 'import assert from "node:assert/strict"; import fs from "node:fs"; assert.deepEqual(JSON.parse(fs.readFileSync(process.argv[1],"utf8")), {addition:531205,branch:143577,depth:4913,mutants:{strictCutoff:65861,omitBranch:4942,sumArms:12672,minArms:43900,omitCallDepth:528}})' "$RUNNER_TEMP/reference-output"
+          git diff --exit-code HEAD --

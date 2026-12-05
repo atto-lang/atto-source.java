@@ -376,6 +376,10 @@ public class TaskOwnedLeasesTest {
             });
             assertTrue(acquired.await(3, TimeUnit.SECONDS));
             assertTrue(task.cancel("owner revoked"));
+            // A cancellation request during a running resume is cooperative.
+            // Observe actual result cancellation before inspecting its state.
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> task.result().get(4, TimeUnit.SECONDS));
             assertTrue(task.result().isCancelled());
             var physical = assertInstanceOf(TaskHandle.Failed.class,
                     task.getDone().get(4, TimeUnit.SECONDS));
