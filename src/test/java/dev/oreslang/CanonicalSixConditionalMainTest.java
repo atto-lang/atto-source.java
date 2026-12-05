@@ -58,8 +58,23 @@ final class CanonicalSixConditionalMainTest {
     }
 
     @Test void boundedValueElif() {
-        String source = "pub fnc main(): int { return if false then 0 "
-                + "elif false then 0 ".repeat(127) + "else 42 fi; }";
-        assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(source));
+        String prefix = "pub fnc main(): int { return if false then 0 ";
+        String suffix = "else 42 fi; }";
+        // First arm + 126 elif arms + else = the documented maximum of 128.
+        String atLimit = prefix + "elif false then 0 ".repeat(126) + suffix;
+        assertDoesNotThrow(() -> Parser.parseStrictAtto(atLimit));
+        String overLimit = prefix + "elif false then 0 ".repeat(127) + suffix;
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> Parser.parseStrictAtto(overLimit));
+        assertTrue(error.getMessage().contains("E_VALUE_ARM"), error::getMessage);
+    }
+
+    @Test void valueElifSelectsFirstMatchingArmAndKeepsLaterArmsTyped() throws Exception {
+        assertResult("return if true then 42 elif true then 7 else 9 fi;", 42);
+        assertResult("return if false then 7 elif true then 42 elif true then 9 else 0 fi;", 42);
+        assertResult("return if false then 7 elif false then 9 else 42 fi;", 42);
+        String invalid = "pub fnc main(): int { return if true then 42 elif false then false else 9 fi; }";
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(invalid));
     }
 }
