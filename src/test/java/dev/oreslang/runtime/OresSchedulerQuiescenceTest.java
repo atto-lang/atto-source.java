@@ -1100,6 +1100,75 @@ final class OresSchedulerQuiescenceTest {
     }
 
     @Test
+    void closeCannotRetireTaskWhileCapturedOwnedProducerRevokerIsBlocked()
+            throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var revokerEntered = new CountDownLatch(1);
+        var releaseRevoker = new CountDownLatch(1);
+        var retirement = new AtomicInteger();
+        var revocations = new AtomicInteger();
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        OresFuture<Integer> borrowed = new OresFuture<>();
+        OresFuture<Void> owned = new OresFuture<>(() -> {
+            revocations.incrementAndGet();
+            revokerEntered.countDown();
+            try {
+                if (!releaseRevoker.await(5, TimeUnit.SECONDS))
+                    failure.set(new AssertionError("revoker timeout"));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                failure.set(interrupted);
+            }
+        });
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "owned-revocation-debt", 1, queued::add)) {
+            OresFuture<Integer> result = scheduler.start(
+                    resume -> OresScheduler.await(borrowed), retirement::incrementAndGet);
+            Runnable first = queued.poll(3, TimeUnit.SECONDS);
+            assertTrue(first != null);
+            first.run();
+            assertEquals(1, borrowed.pendingRuntimeWaiterCount());
+            // Inject a trusted execution-owned Future in the same slot used
+            // by sleep and buffered stdio. No guest may access this slot.
+            var tasksField = OresScheduler.class.getDeclaredField("tasks");
+            tasksField.setAccessible(true);
+            Object runner = ((java.util.Set<?>) tasksField.get(scheduler)).iterator().next();
+            var ownedField = runner.getClass().getDeclaredField("activeOwnedProducer");
+            ownedField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var ownedSlot = (java.util.concurrent.atomic.AtomicReference<OresFuture<Void>>)
+                    ownedField.get(runner);
+            assertTrue(ownedSlot.compareAndSet(null, owned));
+            Thread canceller = Thread.ofPlatform().daemon(true).start(() -> {
+                try {
+                    assertTrue(result.cancel(false));
+                } catch (Throwable error) {
+                    failure.compareAndSet(null, error);
+                }
+            });
+            try {
+                assertTrue(revokerEntered.await(3, TimeUnit.SECONDS));
+                assertTrue(result.isCancelled());
+                assertNull(ownedSlot.get());
+                assertEquals(0, borrowed.pendingRuntimeWaiterCount());
+                scheduler.close();
+                assertEquals(0, retirement.get(),
+                        "captured producer authority must retire only after revoker returns");
+                assertTrue(scheduler.hasIncompleteCleanup());
+            } finally {
+                releaseRevoker.countDown();
+                canceller.join(5_000);
+            }
+            assertFalse(canceller.isAlive());
+            assertNull(failure.get());
+            assertEquals(1, revocations.get());
+            assertEquals(1, retirement.get());
+            assertFalse(borrowed.isCancelled());
+            awaitPhysicalRetirement(scheduler);
+        }
+    }
+
+    @Test
     void directCancellationRevokesAwaitBeforeBlockedSubscriberDelivery()
             throws Exception {
         OresFuture<Integer> neverSettles = new OresFuture<>();

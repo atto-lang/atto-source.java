@@ -97,4 +97,50 @@ final class ActorMemoryReservationRetryTest {
             }
         }
     }
+
+    @Test
+    void bulkRefundFailureRetainsDebtForConcurrentRetry() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            ActorChargeLedger ledger = new ActorChargeLedger(16);
+            try (ActorRuntime.ActorMemorySlice slice = slice(runtime, ledger)) {
+                ActorRuntime.MemoryReservation first = reserve(slice, 3);
+                ActorRuntime.MemoryReservation sibling = reserve(slice, 4);
+                AtomicLong aggregate = aggregate(runtime);
+                aggregate.set(0);
+                try {
+                    assertThrows(IllegalStateException.class, slice::close);
+                    assertTrue(slice.closed());
+                    assertEquals(0, slice.usedBytes());
+                    assertEquals(7, ledger.used(ActorChargeLedger.Kind.SLICE));
+                    assertEquals(0, aggregate.get());
+                    assertThrows(IllegalStateException.class, slice::close);
+                    assertEquals(7, ledger.used(ActorChargeLedger.Kind.SLICE));
+                    first.close();
+                    sibling.close();
+                    assertEquals(7, ledger.used(ActorChargeLedger.Kind.SLICE));
+                } finally {
+                    aggregate.set(7);
+                }
+                ExecutorService pool = Executors.newFixedThreadPool(4);
+                try {
+                    CountDownLatch start = new CountDownLatch(1);
+                    java.util.List<Future<?>> retries = new java.util.ArrayList<>();
+                    for (int i=0; i<16; i++) {
+                        retries.add(pool.submit(() -> { start.await(); slice.close(); return null; }));
+                    }
+                    start.countDown();
+                    for (Future<?> retry : retries) retry.get(5, TimeUnit.SECONDS);
+                } finally {
+                    pool.shutdownNow();
+                    assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+                }
+                assertEquals(0, ledger.used(ActorChargeLedger.Kind.SLICE));
+                assertEquals(0, runtime.privateMemoryBytes());
+                slice.close();
+                first.close();
+                sibling.close();
+                assertEquals(0, runtime.privateMemoryBytes());
+            }
+        }
+    }
 }
