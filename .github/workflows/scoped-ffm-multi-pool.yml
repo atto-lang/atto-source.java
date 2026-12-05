@@ -1,0 +1,31 @@
+name: Scoped FFM multi-pool allocation
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPool*V1.java','ci/formal/MultiPoolScopedAllocationCheck.java','.github/workflows/scoped-ffm-multi-pool.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ffm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Stable JDK 25 exact-head allocation tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          d=src/main/java/dev/atto/runtime/memory
+          test "$(git hash-object "$d/MultiPoolReservationLedgerV1.java")" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object "$d/MultiPoolScopedAllocationV1.java")" = da450ee3c3610e88020f5bab9f95659c85715883
+          test "$(git hash-object ci/formal/MultiPoolScopedAllocationCheck.java)" = a1ab78ba6e4d0a19e113f1d137830fd87bd182c4
+          jdk="${JAVA_HOME_25_X64:?JDK25 runner required}"
+          "$jdk/bin/java" -version
+          "$jdk/bin/javac" --release 25 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" "$d/MultiPoolReservationLedgerV1.java" "$d/MultiPoolScopedAllocationV1.java" ci/formal/MultiPoolScopedAllocationCheck.java
+          "$jdk/bin/java" -cp "$RUNNER_TEMP/classes" dev.atto.runtime.memory.MultiPoolScopedAllocationCheck | tee "$RUNNER_TEMP/ffm.log"
+          grep -Fx 'JAVA_FFM_SCOPED_PASS cases=756 success=432 rollback=324 attempts=1134 owner_fence=1' "$RUNNER_TEMP/ffm.log"
