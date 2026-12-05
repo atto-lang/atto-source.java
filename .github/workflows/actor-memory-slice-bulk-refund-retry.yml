@@ -1,0 +1,42 @@
+name: Actor memory slice bulk refund retry regression
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/runtime/ActorMemorySliceBulkRefundRetryTest.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - '.github/workflows/actor-memory-slice-bulk-refund-retry.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact bulk refund retry regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=ActorMemorySliceBulkRefundRetryTest clean test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          cls='dev.oreslang.runtime.ActorMemorySliceBulkRefundRetryTest'
+          root=ET.parse('target/surefire-reports/TEST-'+cls+'.xml').getroot()
+          assert root.attrib['tests']=='2' and len(root.findall('testcase'))==2
+          assert all(root.attrib[k]=='0' for k in ('errors','failures','skipped'))
+          expected={'failedBulkRefundRetainsDebtAndLaterCloseRetriesWithoutRepeatingCleanup','concurrentRetryAndDuplicateCloseSettleBulkDebtExactlyOnce'}
+          assert {x.attrib['name'] for x in root.findall('testcase')}==expected
+          assert all(x.attrib['classname']==cls for x in root.findall('testcase'))
+          print('ACTUAL_BULK_REFUND_RETRY_PASS tests=2')
+          PY
+          git diff --exit-code HEAD --
