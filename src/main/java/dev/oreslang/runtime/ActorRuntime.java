@@ -9580,7 +9580,7 @@ public final class ActorRuntime implements AutoCloseable {
             IdentityHashMap<Object, Boolean> visiting,
             int depth) {
         requireGraphDepth(depth);
-        if (value instanceof OresEnumSymbol) {
+        if (value instanceof OresEnumSymbol || value instanceof NominalEnumValue) {
             // A nominal declaration is data, not tenant-scoped export authority.
             throw new SecurityException("enum Symbol has no untrusted export authorization");
         }
@@ -10228,6 +10228,7 @@ public final class ActorRuntime implements AutoCloseable {
         if (value instanceof String string) return 40L + (long) string.length() * 2L;
         if (value instanceof OresSymbol symbol) return 56L + symbol.name().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         if (value instanceof OresEnumSymbol symbol) return enumSymbolLogicalBytes(symbol);
+        if (value instanceof NominalEnumValue nominal) return nominal.transportLogicalBytes();
         if (value instanceof UUID || value instanceof ActorId || value instanceof ActorGroupId) return 40L;
         if (value instanceof Enum<?>) return 24L;
         return -1L;
@@ -10288,6 +10289,7 @@ public final class ActorRuntime implements AutoCloseable {
         if (value instanceof String string) return 40L + (long) string.length() * 2L;
         if (value instanceof OresSymbol symbol) return 56L + symbol.name().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         if (value instanceof OresEnumSymbol symbol) return enumSymbolLogicalBytes(symbol);
+        if (value instanceof NominalEnumValue nominal) return nominal.transportLogicalBytes();
         if (value instanceof UUID || value instanceof ActorId) return 40L;
         if (value instanceof Enum<?>) return 24L;
         if (value instanceof ActorRuntime.ActorRef<?>) return 48L;
@@ -10338,6 +10340,7 @@ public final class ActorRuntime implements AutoCloseable {
     private static boolean isScalar(Object value) {
         return value == null || value instanceof String || value instanceof OresSymbol
                 || value instanceof OresEnumSymbol
+                || value instanceof NominalEnumValue nominal && nominal.isTrustedLocalActorScalar()
                 || value instanceof Boolean || value instanceof Character
                 || value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long
                 || value instanceof Float || value instanceof Double || value instanceof BigInteger || value instanceof BigDecimal
