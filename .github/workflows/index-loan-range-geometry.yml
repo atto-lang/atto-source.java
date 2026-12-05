@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/atto/compiler/lifetime/IndexLoanLayoutV1.java'
       - 'verification/IndexLoanLayoutV1Proof.java'
+      - 'verification/IndexLoanFieldLanesV1Proof.java'
       - '.github/workflows/index-loan-range-geometry.yml'
 permissions:
   contents: read
@@ -21,3 +22,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/index-classes"
           javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/index-classes" src/main/java/dev/atto/compiler/lifetime/IndexLoanLayoutV1.java verification/IndexLoanLayoutV1Proof.java
           java -cp "$RUNNER_TEMP/index-classes" IndexLoanLayoutV1Proof
+          javac --release 17 -Xlint:all -Werror -cp "$RUNNER_TEMP/index-classes" -d "$RUNNER_TEMP/index-classes" verification/IndexLoanFieldLanesV1Proof.java
+          java -cp "$RUNNER_TEMP/index-classes" IndexLoanFieldLanesV1Proof
+          java -Xint -cp "$RUNNER_TEMP/index-classes" IndexLoanFieldLanesV1Proof
