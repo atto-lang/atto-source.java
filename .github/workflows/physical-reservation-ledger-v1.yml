@@ -1,0 +1,24 @@
+name: Physical reservation ledger parity
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationLedgerV1Proof.java','verification/PhysicalLedgerU64BoundariesV1.java','.github/workflows/physical-reservation-ledger-v1.yml']
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java verification/PhysicalReservationLedgerV1Proof.java verification/PhysicalLedgerU64BoundariesV1.java
+          java -cp "$RUNNER_TEMP/classes" PhysicalReservationLedgerV1Proof
+          timeout 60s java -ea -cp "$RUNNER_TEMP/classes" PhysicalLedgerU64BoundariesV1 | tee "$RUNNER_TEMP/ledger-u64.log"
+          grep -Fx 'LEDGER_U64_PASS cases=784 admits=622 denies=946' "$RUNNER_TEMP/ledger-u64.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
