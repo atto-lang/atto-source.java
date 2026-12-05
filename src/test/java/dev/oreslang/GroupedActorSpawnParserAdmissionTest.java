@@ -35,6 +35,15 @@ final class GroupedActorSpawnParserAdmissionTest {
         reject("spawn Worker() with { init { seed = 42 } }", "expected ';' after spawn option value");
     }
 
+    @Test void numaOptionsCannotSilentlyLowerToBareOrHeapOnlySpawn() {
+        for (String expr : new String[] {
+            "spawn Worker() with { schedule { numa = Numa.auto(); } }",
+            "await spawn Worker() with { schedule { numa = Numa.strict(1); } }",
+            "spawn Worker() with { resources { heap_size = 16777216; } schedule { numa = Numa.preferred(0); } }",
+            "spawn Worker() with { schedule { numa = Numa.local(); } resources { heap_size = 16777216; } }"
+        }) reject(expr, "E_SPAWN_OPTION_KEY");
+    }
+
     @Test void unrelatedSyntaxIsNotCaptured() {
         assertDoesNotThrow(() -> Parser.parse(program("spawn Worker()")));
         assertDoesNotThrow(() -> Parser.parse(program("spawn Worker() with { resources { heap_size = 16 * 1024 * 1024; } }")));
