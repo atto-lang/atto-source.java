@@ -255,4 +255,41 @@ final class NioReadinessGroupTest {
             group.close();
         }
     }
+
+    @Test
+    void stalledReadDoesNotStarvePeerAndCancelledWatchCannotConsumeLaterReadiness() throws Exception {
+        for (int reactors : new int[] {1, 2}) {
+        NioReadinessGroup group = new NioReadinessGroup(reactors, 8);
+        Pipe stalled = Pipe.open();
+        Pipe peer = Pipe.open();
+        try (Pipe.SourceChannel stalledSource = stalled.source();
+             Pipe.SinkChannel stalledSink = stalled.sink();
+             Pipe.SourceChannel peerSource = peer.source();
+             Pipe.SinkChannel peerSink = peer.sink()) {
+            OresFuture<Integer> old = group.watch(stalledSource, SelectionKey.OP_READ);
+            // Neither producer nor peer uses timing sleeps: an unread byte
+            // makes the peer level-triggered while stalled remains unready.
+            peerSink.write(ByteBuffer.wrap(new byte[] { 7 }));
+            for (int i = 0; i < 64; i++) {
+                OresFuture<Integer> next = group.watch(peerSource, SelectionKey.OP_READ);
+                assertNotEquals(0, next.get(2, TimeUnit.SECONDS) & SelectionKey.OP_READ);
+                assertFalse(old.isDone(), "peer progress must not settle stalled watch");
+                assertEquals(1, group.pendingCount(), "peer credit must retire");
+            }
+            assertTrue(old.cancel(false));
+            assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
+            OresFuture<Integer> replacement = group.watch(stalledSource, SelectionKey.OP_READ);
+            assertFalse(replacement.isDone(), "old cancellation cannot settle new watch");
+            stalledSink.write(ByteBuffer.wrap(new byte[] { 9 }));
+            assertNotEquals(0, replacement.get(2, TimeUnit.SECONDS) & SelectionKey.OP_READ);
+            assertTrue(old.isCancelled(), "late readiness cannot change cancelled result");
+            assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
+            assertEquals(0, group.pendingCount());
+        } finally {
+            group.close();
+            assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+        }
+        }
+        System.out.println("JAVA_NIO_STALLED_PEER_REARM_PASS peers=128 profiles=2");
+    }
 }
