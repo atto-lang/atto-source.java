@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
+component_tmp=$(mktemp -d)
+trap 'rm -rf "$component_tmp"' EXIT
+javac --release 21 -Xlint:all -Werror -d "$component_tmp" \
+  src/main/java/dev/oreslang/runtime/ActorSubtreeRetirement.java \
+  tools/formal-standalone/subtree-retirement/Check.java
+java -cp "$component_tmp" dev.oreslang.runtime.Check
+javac --release 21 -Xlint:all -Werror -d "$component_tmp" \
+  src/main/java/dev/oreslang/runtime/ManagedRestartAdmission.java \
+  tools/formal-standalone/managed-restart/CheckManagedRestart.java
+java -cp "$component_tmp" dev.oreslang.runtime.CheckManagedRestart
+javac --release 21 -Xlint:all -Werror -cp "$component_tmp" -d "$component_tmp" \
+  tools/formal-standalone/managed-restart/CheckManagedRestartRecovery.java
+java -cp "$component_tmp" dev.oreslang.runtime.CheckManagedRestartRecovery
+javac --release 21 -Xlint:all -Werror -d "$component_tmp" \
+  tools/formal-standalone/supervisor-lifecycle/CheckSupervisorLifecycle.java
+java -cp "$component_tmp" dev.oreslang.runtime.CheckSupervisorLifecycle
+rm -rf "$component_tmp"
 tests=(ActorSupervisorControlLanePortTest ActorSupervisorControlAtomicTransferTest ActorSupervisorControlCounterSaturationTest ActorSupervisorControlV2Test ActorSupervisorControlConservationTest)
 for t in "${tests[@]}"; do rm -f "target/surefire-reports/TEST-dev.oreslang.runtime.$t.xml"; done
 selection=$(IFS=,; echo "${tests[*]}")
@@ -19,7 +36,7 @@ class Verify {
     var expected = Set.of("missingSecondRootReservationRejectsWholeTransferWithoutPartialMove",
       "staleOrOccupiedRootReservationNeverConsumesParentNotice", "transferredInFlightNoticeCannotBeDroppedByParentAck",
       "opposingTransfersDoNotDeadlockAndRetainEveryNotice", "staleAndForeignSettlementLeasesCannotAckANewerDelivery",
-      "deliveryTicketOverflowDoesNotDequeueOrLoseTheControlNotice", "failedReceiptConstructionPreservesPendingNotice");
+      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "strictInvocationIdentitySurvivesRetainedObservationReoffers", "typedDecisionAdmissionIsStrictAndCannotResolvePriorInvocation", "competingAckAndRestartDecisionsHaveExactlyOneWinner", "admittedParentEscalationTransfersExactTypedIdentityAndRejectsLegacySettlement", "failedReceiptConstructionPreservesPendingNotice");
     for (String test : args) {
       Path p = Path.of("target/surefire-reports/TEST-dev.oreslang.runtime." + test + ".xml");
       if (!Files.isRegularFile(p) || Files.isSymbolicLink(p)) throw new AssertionError("missing report: " + test);
@@ -35,6 +52,24 @@ class Verify {
         var names = new HashSet<String>();
         for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
         if (cases.getLength()!=expected.size() || !names.equals(expected)) throw new AssertionError("wrong regression set");
+      }
+      if (test.equals("ActorSupervisorControlV2Test")) {
+        var names = new HashSet<String>();
+        for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
+        var required = Set.of("typedRootDecisionDoesNotExecuteOrSettleAnEffect",
+          "typedParentDecisionAcknowledgesWithoutInvokingLegacyCallback",
+          "typedParentEscalationRetainsTypedInvocationAtRoot",
+          "parentStopWinningBeforeTypedDecisionReturnCannotAdmitEscalation",
+          "retiredLeafStopRequiresPhysicalBarrierAndExactInvocation",
+          "retiredLeafStopRejectsCleanupFailureEvenAfterBarrier",
+          "subtreeStopWaitsForRemovedChildFinalBarrier",
+          "subtreeStopRejectsPreviouslyRetiredUnqualifiedChild",
+          "managedRootRestartRetainsExactReplacementAcrossRetry",
+          "managedRootRestartAdmissionFailureCannotAuthorizeReplay",
+          "deferredManagedRestartCanProceedAfterCapacityReturns",
+          "managedRootRestartRejectsReplacementInitializationFailure",
+          "managedRestartSuccessorConsumedBeforeHandoffLeavesOriginalQuarantined");
+        if (!names.containsAll(required)) throw new AssertionError("missing typed decision integration regressions");
       }
       System.out.println("SUPERVISOR_CONTROL_JUNIT_PASS " + test + " tests=" + cases.getLength());
     }
