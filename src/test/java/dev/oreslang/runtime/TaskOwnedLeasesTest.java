@@ -406,6 +406,44 @@ public class TaskOwnedLeasesTest {
         assertSame(first, registry.releaseOnRetirementAsync());
     }
 
+    @Test void earlyFailedPhysicalReceiptSurvivesRetirementSnapshot() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var receipt = new CompletableFuture<Void>();
+        var failure = new IllegalStateException("early physical handoff failed");
+        registry.trackPhysicalSettlement(receipt);
+        receipt.completeExceptionally(failure);
+        var retirement = registry.releaseOnRetirementAsync();
+        assertEquals(List.of(failure), retirement.get(3, TimeUnit.SECONDS));
+        assertSame(retirement, registry.releaseOnRetirementAsync());
+    }
+
+    @Test void alreadyFailedAndCancelledPhysicalReceiptsAreNotForgotten() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var failure = new IllegalStateException("already failed");
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        var cancelled = new CompletableFuture<Void>();
+        registry.trackPhysicalSettlement(cancelled);
+        cancelled.cancel(false);
+        registry.trackPhysicalSettlement(CompletableFuture.completedFuture(null));
+        var errors = registry.releaseOnRetirementAsync().get(3, TimeUnit.SECONDS);
+        assertEquals(2, errors.size());
+        assertSame(failure, errors.get(0));
+        assertInstanceOf(java.util.concurrent.CancellationException.class, errors.get(1));
+    }
+
+    @Test void receiptFailureIsAccountedExactlyOnceAcrossRetirementRace() throws Exception {
+        for (int i = 0; i < 100; i++) {
+            var registry = new TaskOwnedLeases.Registry();
+            var receipt = new CompletableFuture<Void>();
+            var failure = new IllegalStateException("physical handoff failed");
+            registry.trackPhysicalSettlement(receipt);
+            var release = CompletableFuture.runAsync(() -> receipt.completeExceptionally(failure));
+            var retirement = registry.releaseOnRetirementAsync();
+            release.get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(failure), retirement.get(3, TimeUnit.SECONDS));
+        }
+    }
+
     @Test void failedPhysicalReceiptCannotPublishCleanTaskDone() throws Exception {
         var registered = new CountDownLatch(1);
         var receipt = new CompletableFuture<Void>();
