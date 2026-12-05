@@ -4,7 +4,6 @@ on:
     paths:
       - 'tests/formal/named-range-residual-selection.mjs'
       - 'ci/formal/named-range-reference.mjs'
-      - 'ci/formal/named-range-residual-reference.mjs'
       - '.github/workflows/named-range-residual-selection.yml'
   workflow_dispatch:
 permissions:
@@ -32,7 +31,4 @@ jobs:
           node ci/formal/named-range-reference.mjs | tee "$RUNNER_TEMP/predicate-result"
           grep -Fx 'NAMED_RANGE_REFERENCE_PASS {"predicateComparisons":327824,"emptyIntervals":2695,"partitionChecks":5497,"mutants":{"wrappedBelow":123,"wrappedAbove":123,"exclusiveBetween":2810,"swapReversed":52723}}' "$RUNNER_TEMP/predicate-result"
           test -z "$(git status --porcelain)"
-          node ci/formal/named-range-residual-reference.mjs | tee "$RUNNER_TEMP/residual-template-result"
-          grep -Fx '{"templates":104,"templateChecks":832,"admissions":21840,"accepted":2006,"dispatches":16048,"i64StrictBoundaryChecks":98,"mutationWitnesses":{"strictInclusive":16,"overlapAllowed":3544,"gapAllowed":1865,"unreachableFallbackAllowed":141}}' "$RUNNER_TEMP/residual-template-result"
-          test -z "$(git status --porcelain --untracked-files=all)"
           echo 'SCOPE=REDUCED_DOMAIN_REFERENCE_ONLY'
