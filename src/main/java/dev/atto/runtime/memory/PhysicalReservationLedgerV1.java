@@ -19,7 +19,7 @@ public final class PhysicalReservationLedgerV1 {
     public synchronized Receipt reserve(long bytes){
         if(bytes==0)throw new IllegalArgumentException("zero charge");
         if(Long.compareUnsigned(bytes,cap-used)>0)return null;
-        for(int i=0;i<receipts.length;i++)if(receipts[i]==null&&generations[i]!=-1L){
+        for(int i=0;i<receipts.length;i++)if(receipts[i]==null&&tickets[i]==0L&&generations[i]!=-1L){
             Receipt r=new Receipt();receipts[i]=r;charges[i]=bytes;used+=bytes;return r;
         }
         return null;
