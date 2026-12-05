@@ -57,6 +57,33 @@ final class AggregateLifetimePlacementHarness {
         deny(()->plan(shapes,List.of(e(Kind.CREATE,0,-1),e(Kind.BORROW,0,1),e(Kind.RELEASE,0,1),e(Kind.DROP,0,-1),e(Kind.CREATE,1,-1),e(Kind.BORROW,1,1),e(Kind.RELEASE,1,1),e(Kind.DROP,1,-1)),64,64));
         deny(()->plan(List.of(new Shape(32,16,false)),List.of(event(Kind.CREATE),event(Kind.SUSPEND),event(Kind.DROP)),64,0));
         deny(()->plan(List.of(new Shape(32,16,false)),List.of(event(Kind.CREATE),event(Kind.DROP)),0,64));
-        System.out.printf("AGGREGATE_LIFETIME_PLACEMENT_PASS cases=%d rejected=%d stack=%d continuation=%d heap=%d negatives=4%n",count[0],count[1],count[2],count[3],count[4]);
+        // Forge's conservative sequential candidate needs 128 bytes for
+        // overlapping 8-byte payloads aligned to 8 and 64. Java's logical
+        // planner also charges final enclosing-storage alignment.
+        var mixed=List.of(new Shape(8,8,false),new Shape(8,64,false));
+        var overlap=List.of(e(Kind.CREATE,0,-1),e(Kind.CREATE,1,-1),
+                e(Kind.DROP,0,-1),e(Kind.DROP,1,-1));
+        deny(()->plan(mixed,overlap,72,0));
+        deny(()->plan(mixed,overlap,127,0));
+        var exact=plan(mixed,overlap,128,0).stack();
+        check(exact.bytes()==128&&exact.alignment()==64
+                &&exact.slots().get(0).offset()==0&&exact.slots().get(1).offset()==64,
+                "mixed alignment exact overlap layout");
+        // Disjoint lifetimes may reuse storage; a verified lifetime planner
+        // is not required to choose Forge's conservative no-reuse layout.
+        var disjoint=List.of(e(Kind.CREATE,0,-1),e(Kind.DROP,0,-1),
+                e(Kind.CREATE,1,-1),e(Kind.DROP,1,-1));
+        var reused=plan(mixed,disjoint,64,0).stack();
+        check(reused.bytes()==64&&reused.slots().get(0).offset()==0
+                &&reused.slots().get(1).offset()==0,"mixed alignment disjoint reuse");
+        // Reverse order differs from Forge's rounded-slot policy: Java
+        // places a second 8-byte payload after the first, then rounds the
+        // enclosing object to 64. Physical frame parity is not claimed.
+        var reversed=List.of(new Shape(8,64,false),new Shape(8,8,false));
+        var reverse=plan(reversed,overlap,64,0).stack();
+        check(reverse.bytes()==64&&reverse.slots().get(0).offset()==0
+                &&reverse.slots().get(1).offset()==8,"reverse payload layout");
+        deny(()->plan(reversed,overlap,63,0));
+        System.out.printf("AGGREGATE_LIFETIME_PLACEMENT_PASS cases=%d rejected=%d stack=%d continuation=%d heap=%d negatives=7 mixed_alignment=6%n",count[0],count[1],count[2],count[3],count[4]);
     }
 }
