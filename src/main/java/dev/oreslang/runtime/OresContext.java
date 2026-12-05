@@ -273,8 +273,9 @@ public final class OresContext implements AutoCloseable {
     }
 
     /** Internal compiler-node bridge, not a guest-exported method or host sink grant. */
-    public Object applyDebugScalarPilot(Ast.RuntimeCallExpr operation, Object value) {
-        var metadata = dev.oreslang.compiler.DebugMacroPilot.requireSite(operation);
+    public Object applyDebugScalarPilot(dev.oreslang.compiler.DebugMacroPilot.ExecutionBinding binding,
+                                        Ast.RuntimeCallExpr operation, Object value) {
+        var metadata = binding.requireSite(operation);
         if (!debugRootCallerAllowed()) return value;
         var site = metadata.recordSite();
         if (metadata.expression() == null) {
