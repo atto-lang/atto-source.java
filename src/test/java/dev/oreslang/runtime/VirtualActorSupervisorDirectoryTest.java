@@ -505,6 +505,153 @@ final class VirtualActorSupervisorDirectoryTest {
         }
     }
 
+    private record InspectionHistory(int operation, int begin, int end, boolean accepted) {}
+
+    // Independent serial specification: start full; two independent admissions
+    // compete with one physical retirement. Enumerate every order that respects
+    // observed real-time precedence, then compare results and final debt.
+    private static boolean inspectionHistoryLinearizable(
+            InspectionHistory[] history, int capacity, int finalDebt) {
+        int[][] orders = {{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+        for (int[] order : orders) {
+            boolean consistent = true;
+            for (int i = 0; i < order.length; i++)
+                for (int j = i + 1; j < order.length; j++)
+                    if (history[order[j]].end() < history[order[i]].begin())
+                        consistent = false;
+            int debt = capacity;
+            for (int index : order) {
+                InspectionHistory h = history[index];
+                boolean allowed = h.operation() == 2 ? debt > 0 : debt < capacity;
+                if (h.accepted() != allowed) consistent = false;
+                if (allowed) debt += h.operation() == 2 ? -1 : 1;
+            }
+            if (consistent && debt == finalDebt) return true;
+        }
+        return false;
+    }
+
+    @Test
+    void concurrentInspectionAdmissionAndRetirementHistoriesAreLinearizable() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        ActorRuntime.ControlDispatcher dispatcher = turn ->
+                OresFuture.fromCallback(done -> queued.add(() -> {
+                    try {
+                        turn.run();
+                        done.resolve(null);
+                    } catch (Throwable failure) {
+                        done.reject(failure);
+                    }
+                }));
+        try (ExecutorService racers = Executors.newFixedThreadPool(3);
+             ExecutorService drainWorker = Executors.newSingleThreadExecutor();
+             var runtime = runtime(dispatcher);
+             var directory = new VirtualActorSupervisorDirectory(
+                     runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+            var logical = directory.resolve("Cart", "linearizable-capacity");
+            Object session = new Object();
+            int capacity = VirtualActorSupervisorDirectory.MAX_PENDING_INSPECTIONS;
+            int checked = 0;
+            for (int mode = 0; mode < 3; mode++) {
+                final int schedule = mode;
+                for (int round = 0; round < 16; round++) {
+                    var results = new java.util.concurrent.ConcurrentLinkedQueue<
+                            CompletableFuture<VirtualActorSupervisorDirectory.Snapshot>>();
+                    var gate = new java.util.concurrent.CyclicBarrier(4);
+                    var admissionsDone = new java.util.concurrent.CountDownLatch(2);
+                    var retirementDone = new java.util.concurrent.CountDownLatch(1);
+                    var sequence = new AtomicInteger();
+                    var pending = new java.util.ArrayList<
+                            java.util.concurrent.Future<InspectionHistory>>();
+                    try {
+                        for (int i = 0; i < capacity; i++) {
+                            var grant = directory.issueInspectionGrant(session,
+                                    VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+                            results.add(directory.requestInspect(grant, session, logical,
+                                    TimeUnit.SECONDS.toNanos(5)).toCompletableFuture());
+                        }
+                        assertEquals(capacity, directory.pendingInspectionCount());
+                        Runnable old = queued.poll(2, TimeUnit.SECONDS);
+                        assertNotNull(old);
+                        for (int i = 0; i < 2; i++) {
+                            final int operation = i;
+                            var grant = directory.issueInspectionGrant(session,
+                                    VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+                            pending.add(racers.submit(() -> {
+                                try {
+                                    gate.await(2, TimeUnit.SECONDS);
+                                    if (schedule == 1)
+                                        assertTrue(retirementDone.await(2, TimeUnit.SECONDS));
+                                    int begin = sequence.incrementAndGet();
+                                    boolean accepted;
+                                    try {
+                                        results.add(directory.requestInspect(grant, session, logical,
+                                                TimeUnit.SECONDS.toNanos(5)).toCompletableFuture());
+                                        accepted = true;
+                                    } catch (IllegalStateException denied) {
+                                        assertTrue(denied.getMessage().contains("capacity exhausted"),
+                                                "unexpected admission denial: " + denied);
+                                        accepted = false;
+                                    }
+                                    return new InspectionHistory(operation, begin,
+                                            sequence.incrementAndGet(), accepted);
+                                } finally {
+                                    admissionsDone.countDown();
+                                }
+                            }));
+                        }
+                        pending.add(racers.submit(() -> {
+                            try {
+                                gate.await(2, TimeUnit.SECONDS);
+                                if (schedule == 2)
+                                    assertTrue(admissionsDone.await(2, TimeUnit.SECONDS));
+                                int begin = sequence.incrementAndGet();
+                                old.run();
+                                return new InspectionHistory(2, begin,
+                                        sequence.incrementAndGet(), true);
+                            } finally {
+                                retirementDone.countDown();
+                            }
+                        }));
+                        gate.await(2, TimeUnit.SECONDS);
+                        InspectionHistory[] history = new InspectionHistory[3];
+                        for (int i = 0; i < history.length; i++)
+                            history[i] = pending.get(i).get(3, TimeUnit.SECONDS);
+                        int observed = directory.pendingInspectionCount();
+                        assertEquals(queued.size(), observed);
+                        assertTrue(inspectionHistoryLinearizable(history, capacity, observed),
+                                () -> "nonlinearizable " + java.util.Arrays.toString(history)
+                                        + " debt=" + observed);
+                        // The oracle must reject an impossible double admission,
+                        // even when the final count is forged to match both.
+                        var impossible = history.clone();
+                        for (int i = 0; i < 2; i++)
+                            impossible[i] = new InspectionHistory(i, history[i].begin(),
+                                    history[i].end(), true);
+                        assertFalse(inspectionHistoryLinearizable(impossible, capacity, capacity + 1));
+                        if (schedule == 1) assertEquals(capacity, observed);
+                        if (schedule == 2) assertEquals(capacity - 1, observed);
+                        checked++;
+                    } finally {
+                        // Join any submitted racers before draining their queue.
+                        for (var future : pending)
+                            if (!future.isDone()) {
+                                try { future.get(3, TimeUnit.SECONDS); }
+                                catch (java.util.concurrent.ExecutionException ignored) { }
+                            }
+                        Runnable turn;
+                        while ((turn = queued.poll()) != null)
+                            drainWorker.submit(turn).get(3, TimeUnit.SECONDS);
+                    }
+                    for (var result : results)
+                        assertEquals(logical.identity(), result.get(3, TimeUnit.SECONDS).identity());
+                    assertEquals(0, directory.pendingInspectionCount());
+                }
+            }
+            assertEquals(48, checked);
+        }
+    }
+
     @Test
     void grantsAreBoundToSessionTenantAndSupervisorScope() throws Exception {
         try (var runtime = new ActorRuntime()) {
