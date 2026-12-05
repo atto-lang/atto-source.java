@@ -67,7 +67,7 @@ public final class ToolManifestV1Smoke {
                 "badDescription", Ast.CallableKind.FNC, Ast.Visibility.PUBLIC,
                 false, false, false, false, false, false, Ast.ActorKind.NONE,
                 List.of(), List.of(), Ast.TypeRef.simple("int"),
-                List.of(tool("bad_description", "bad\\uD800description")),
+                List.of(tool("bad_description", "bad" + (char) 0xD800 + "description")),
                 List.of(), List.of(), Ast.EffectSpec.none());
         rejects(() -> ToolManifestV1.canonicalJson(program(badDescription)),
                 "unpaired Unicode surrogate was accepted");
