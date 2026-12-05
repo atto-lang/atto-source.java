@@ -26,4 +26,10 @@ public final class IndexLoanLayoutV1 {
         if(!valid(lo,hi)||!valid(l,h))return Optional.empty();
         return Optional.of(hi<=l||h<=lo);
     }
+    /** Requires a common proven allocation, origin, stride, nominal layout and lifetime. */
+    public Optional<Boolean> fieldRangesDisjoint(long lo,long hi,long otherOffset,long otherWidth,long l,long h) {
+        if(!valid(lo,hi)||!valid(l,h)||otherOffset<0||otherOffset>stride||otherWidth<=0||otherWidth>stride-otherOffset)
+            return Optional.empty();
+        return Optional.of(hi<=l||h<=lo||offset+width<=otherOffset||otherOffset+otherWidth<=offset);
+    }
 }
