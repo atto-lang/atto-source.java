@@ -3,12 +3,14 @@ on:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/LinkedScalarGuestCTest.java'
       - 'src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java'
       - 'src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java'
       - 'tools/formal-standalone/MirHarness.java'
       - 'scripts/verify-linked-scalar-mir-standalone.sh'
       - 'formal/ScalarMirBranchCostReference.mjs'
+      - 'formal/ScalarMirImmutableLocalReference.mjs'
       - 'formal/ScalarMirBudgetCutoffReference.mjs'
       - 'tools/formal-standalone/MirBudgetHarness.java'
       - 'tools/formal-standalone/MirBranchHarness.java'
@@ -18,7 +20,7 @@ on:
       - 'src/test/resources/conformance/linked-scalar-terminal-branch-v1.json'
       - '.github/workflows/linked-scalar-offline-guest.yml'
   push:
-    branches: ['formal/2748-stack-heap-placement-20261203', 'refactor/2654-verified-scalar-mir-20261203']
+    branches: ['formal/2673-eager-immutable-local-reference-20261203', 'integration/2672-mir-budget-branch-stack-20261203', 'formal/2748-stack-heap-placement-20261203', 'refactor/2654-verified-scalar-mir-20261203', 'fix/2684-constant-v-runtime-overflow-fixture-20261203']
 permissions:
   contents: read
 jobs:
@@ -46,7 +48,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = 96aaace2a86130475ed53e5d2650dfb2e7711be1
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 3664e0e1cf81b31505a8518daeb80d52ea69c561
-          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 37e08882a393c65300f14bae8bc74cd568d777b9
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 59b8ca0d4486dd05f9452f7eae58ac3e9d9cc1a8
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
           test "$(git hash-object src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java)" = c6429ad3fb79ebc8aad7636e2d3cd9195918162f
@@ -85,6 +87,13 @@ jobs:
           test "$(git hash-object formal/ScalarMirBranchCostReference.mjs)" = f60a4d1ce1e79c76feac050465348f6322bcfc01
           node formal/ScalarMirBranchCostReference.mjs | tee "$RUNNER_TEMP/branch-cost.log"
           grep -Fx '{"checked":4096,"paths":32768,"mutants":{"sumArms":3096,"omitBranch":4096,"collapseCalls":3071,"omitDepth":3584}}' "$RUNNER_TEMP/branch-cost.log"
+      - name: Independent immutable-local reference
+        if: always()
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/ScalarMirImmutableLocalReference.mjs)" = 2d0d72b194d8f974e14fd0b32fae181404db7bc6
+          node formal/ScalarMirImmutableLocalReference.mjs | tee "$RUNNER_TEMP/immutable-local.log"
+          grep -Fx '{"cases":18522,"accepted":9729,"traps":{"x":5418,"y":3375},"mutants":{"lazyUnused":4959,"reorderIndependent":1110,"wrapOverflow":8793}}' "$RUNNER_TEMP/immutable-local.log"
       - name: Independent budget cutoff algebra
         run: |
           set -euo pipefail

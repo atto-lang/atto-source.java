@@ -149,10 +149,66 @@ public final class VerifyMatchArmReceipts {
         System.out.printf("MATCH_ARM_RECEIPT_CONTROLS_PASS positive=%d negative=%d%n", positives, negatives);
     }
 
+    private static void rejectFile(Path dir, String suite, Set<String> expected, String reason) throws Exception {
+        try {
+            verifyFile(dir, suite, expected);
+        } catch (IllegalArgumentException denied) {
+            require(reason.equals(denied.getMessage()), "unexpected file denial: " + denied.getMessage());
+            return;
+        }
+        throw new AssertionError("invalid file receipt accepted: " + reason);
+    }
+
+    private static void selfTestFileBoundaries() throws Exception {
+        Path root = Files.createTempDirectory("match-arm-receipt-controls-");
+        Path dir = root.resolve("reports");
+        Path alias = root.resolve("alias");
+        int positives = 0, negatives = 0;
+        try {
+            rejectFile(dir, MATCH, MATCH_CASES, "report directory"); negatives++;
+            Files.createDirectory(dir);
+            for (String suite : List.of(MATCH, CANON)) {
+                Set<String> expected = suite.equals(MATCH) ? MATCH_CASES : CANON_CASES;
+                Path report = dir.resolve("TEST-" + suite + ".xml");
+                Path target = root.resolve("valid-report.xml");
+                byte[] good = bytes(synthetic(suite, new ArrayList<>(expected)));
+                rejectFile(dir, suite, expected, "regular report required"); negatives++;
+                Files.createDirectory(report);
+                rejectFile(dir, suite, expected, "regular report required"); negatives++;
+                Files.delete(report);
+                Files.write(target, good);
+                Files.createSymbolicLink(report, target);
+                rejectFile(dir, suite, expected, "regular report required"); negatives++;
+                Files.delete(report);
+                Files.write(report, good);
+                require(verifyFile(dir, suite, expected) == expected.size(), "regular file receipt"); positives++;
+                Files.createSymbolicLink(alias, dir);
+                rejectFile(alias, suite, expected, "report directory"); negatives++;
+                Files.delete(alias);
+                Files.write(report, new byte[0]);
+                rejectFile(dir, suite, expected, "report size"); negatives++;
+                Files.write(report, new byte[MAX_REPORT + 1]);
+                rejectFile(dir, suite, expected, "report size"); negatives++;
+                Files.delete(report);
+                Files.delete(target);
+            }
+        } finally {
+            Files.deleteIfExists(alias);
+            for (String suite : List.of(MATCH, CANON)) {
+                Files.deleteIfExists(dir.resolve("TEST-" + suite + ".xml"));
+            }
+            Files.deleteIfExists(root.resolve("valid-report.xml"));
+            Files.deleteIfExists(dir);
+            Files.deleteIfExists(root);
+        }
+        System.out.printf("MATCH_ARM_FILE_CONTROLS_PASS positive=%d negative=%d%n", positives, negatives);
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 1, "expected report directory or --self-test");
         if (args[0].equals("--self-test")) {
             selfTest();
+            selfTestFileBoundaries();
             return;
         }
         Path dir = Path.of(args[0]);
