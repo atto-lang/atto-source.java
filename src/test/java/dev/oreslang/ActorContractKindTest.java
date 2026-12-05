@@ -35,7 +35,7 @@ final class ActorContractKindTest {
     }
     @Test void actorContractClaimStillRequiresCheckedWitness() {
         var error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(CONTRACT
-                + " pub define actor Worker implements WorkerApi;")));
+                + " declare pub actor Worker implements WorkerApi;")));
         assertTrue(error.getMessage().contains("ACTOR_CONTRACT_WITNESS_UNSUPPORTED"), error.getMessage());
     }
     @Test void actorContractRejectsDuplicateSelectors() {
@@ -66,9 +66,53 @@ final class ActorContractKindTest {
         assertTrue(after.rebuiltUnits().isEmpty());
     }
 
+    @Test void canonicalDeclaredActorRetainsContractIdentityWithoutRuntimeDefinition() {
+        var program = Parser.parse("declare pub actor Worker implements WorkerApi;");
+        var actor = assertInstanceOf(Ast.StandaloneActorDecl.class,
+                program.modules().getFirst().declarations().getFirst());
+        assertEquals("Worker", actor.name());
+        assertEquals(Ast.Visibility.PUBLIC, actor.visibility());
+        assertEquals("WorkerApi", actor.implementedContracts().getFirst().name());
+        var legacy = assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                "pub define actor Worker implements WorkerApi;"));
+        assertTrue(legacy.getMessage().contains("ACTOR_BODY_FREE_USE_DECLARE"),legacy.getMessage());
+        assertInstanceOf(Ast.StandaloneActorDecl.class, Parser.parse(
+                "declare actor Worker;").modules().getFirst().declarations().getFirst());
+    }
+
+    @Test void canonicalDeclaredActorRejectsBodiesInheritanceAndWidenedVisibility() {
+        for (String source : java.util.List.of(
+                "declare actor Worker as end", "declare actor Worker extends Parent;",
+                "declare actor Worker<T>;", "pub declare actor Worker;",
+                "declare pub[pkg] actor Worker;")) {
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(source), source);
+        }
+    }
+
     @Test void actorContractCannotCompleteOrdinaryForwardDeclaration() {
         var error = assertThrows(IllegalArgumentException.class,
                 () -> Parser.parse("declare pub interface WorkerApi; " + CONTRACT));
         assertTrue(error.getMessage().contains("actor-only contracts"), error.getMessage());
+    }
+
+    @Test void structuralProjectionRejectsActorOnlyContractEvenWithoutOrdinaryAdmission() throws Exception {
+        // Exercise the projection boundary directly, before any ordinary checker
+        // admission. Include a forged field obligation which parser v1 denies.
+        var shape = TypeChecker.class.getDeclaredMethod("interfaceShape",
+                Ast.InterfaceDecl.class, java.util.Set.class, java.util.Set.class);
+        shape.setAccessible(true);
+        var forged = new Ast.InterfaceDecl("WorkerState", Ast.Visibility.PUBLIC,
+                java.util.List.of(), java.util.List.of(),
+                java.util.List.of(new Ast.InterfaceFieldDecl("counter", Ast.TypeRef.simple("int"),
+                        Ast.BindingKind.LET, false)), false, Ast.InterfaceKind.ACTOR_CONTRACT);
+        for (var contract : java.util.List.of(parse(CONTRACT), forged)) {
+            var visiting = new java.util.LinkedHashSet<Ast.InterfaceDecl>();
+            var error = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> shape.invoke(new TypeChecker(), contract, java.util.Set.of(), visiting));
+            var cause = assertInstanceOf(IllegalArgumentException.class, error.getCause());
+            assertTrue(cause.getMessage().contains("actor-only contract cannot project a structural shape"),
+                    cause.getMessage());
+            assertTrue(visiting.isEmpty(), "denied projection must not mutate traversal state");
+        }
     }
 }

@@ -26,7 +26,7 @@ final class ActorContractSignatureDifferentialTest {
     private static final List<Arg> DOMAIN = List.of(
             new Arg("int", false), new Arg("int", true),
             new Arg("bool", false), new Arg("bool", true));
-    private static final Ast.Program ACTOR = unit("pub define actor Worker implements WorkerApi;");
+    private static final Ast.Program ACTOR = unit("declare pub actor Worker implements WorkerApi;");
     private static Ast.Program unit(String source) {
         return Parser.parse("use namespace billing; " + source);
     }

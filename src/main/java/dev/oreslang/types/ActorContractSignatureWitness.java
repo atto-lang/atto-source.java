@@ -22,6 +22,15 @@ public final class ActorContractSignatureWitness {
             actors = Collections.unmodifiableMap(copy);
         }
     }
+    public record FieldProof(String actorUnit, String contractUnit, String stateUnit,
+                             String contract, String field, String type, String binding) { }
+    public record CombinedResult(Result signatures, Map<ActorKey,List<FieldProof>> fields) {
+        public CombinedResult {
+            Map<ActorKey,List<FieldProof>> copy = new LinkedHashMap<>();
+            fields.forEach((key,value) -> copy.put(key,List.copyOf(value)));
+            fields = Collections.unmodifiableMap(copy);
+        }
+    }
     private record Located(String unit, Ast.Decl declaration) { }
     private static final Set<String> RESERVED = Set.of("init", "receive", "send", "end",
             "endWithCleanup", "tear_down", "handle_state", "on_panic", "on_throw",
@@ -54,10 +63,22 @@ public final class ActorContractSignatureWitness {
     }
 
     public static Result verify(String packageIdentity, Map<String,Ast.Program> units) {
+        return verifyInternal(packageIdentity,units,false).signatures();
+    }
+
+    /** Derives both witnesses internally from one snapshot, never caller-supplied proof records. */
+    public static CombinedResult verifyWithAttachedState(String packageIdentity, Map<String,Ast.Program> units) {
+        return verifyInternal(packageIdentity,units,true);
+    }
+
+    private static CombinedResult verifyInternal(String packageIdentity, Map<String,Ast.Program> units, boolean attachedAudit) {
         // Take one immutable snapshot for both passes; do not trust mutable
         // caller maps or a caller-provided binder result.
         Map<String,Ast.Program> snapshot = Map.copyOf(units);
         var bound = ActorReceiverBinder.bindForSignatureWitness(packageIdentity, snapshot);
+        var states = attachedAudit ? ActorAttachedStateWitness.verify(packageIdentity,snapshot).schemas()
+                : Map.<ActorAttachedStateWitness.Key,ActorAttachedStateWitness.Schema>of();
+        Map<ActorKey,List<FieldProof>> fieldProofs = new LinkedHashMap<>();
         Map<String,List<Located>> namespaces = new TreeMap<>();
         for (var e : new TreeMap<>(snapshot).entrySet()) {
             var program = e.getValue();
@@ -88,6 +109,10 @@ public final class ActorContractSignatureWitness {
                         || actor.implementedContracts().isEmpty()) continue;
                 List<MethodProof> methods = new ArrayList<>();
                 Set<String> slots = new HashSet<>();
+                Set<String> methodNames = new HashSet<>();
+                List<ActorSealedFieldObligation.Requirement> requiredFields = new ArrayList<>();
+                List<FieldProof> pendingFields = new ArrayList<>();
+                var state = states.get(new ActorAttachedStateWitness.Key(packageIdentity,scope.getKey(),actor.name()));
                 for (var ref : actor.implementedContracts()) {
                     Located owner = contracts.get(ref.name());
                     if (owner == null) throw deny("missing local actor-only contract: " + ref.name());
@@ -97,6 +122,23 @@ public final class ActorContractSignatureWitness {
                     if (actor.visibility() == Ast.Visibility.PUBLIC && contract.visibility() != Ast.Visibility.PUBLIC)
                         throw deny("public actor exposes private contract: " + ref.name());
                     for (var member : contract.members()) {
+                        if (attachedAudit && member instanceof Ast.InterfaceFieldDecl field) {
+                            if (state == null || !state.actorUnit().equals(loc.unit()) || !scalar(field.type(),false)
+                                    || RESERVED.contains(field.name()))
+                                throw deny("missing or unsupported attached state for field: " + field.name());
+                            var type = field.type().name().equals("int") ? ActorSealedFieldObligation.Scalar.INT
+                                    : ActorSealedFieldObligation.Scalar.BOOL;
+                            var binding = switch(field.bindingKind()) {
+                                case LET -> ActorSealedFieldObligation.Binding.LET;
+                                case VAL -> ActorSealedFieldObligation.Binding.VAL;
+                                default -> throw deny("unsupported contract field binding");
+                            };
+                            requiredFields.add(new ActorSealedFieldObligation.Requirement(field.name(),type,binding,
+                                    false,false,field.mutableReferent()));
+                            pendingFields.add(new FieldProof(loc.unit(),owner.unit(),state.stateUnit(),contract.name(),
+                                    field.name(),field.type().name(),binding == ActorSealedFieldObligation.Binding.LET ? "let" : "val"));
+                            continue;
+                        }
                         if (!(member instanceof Ast.InterfaceFunctionDecl requirement)
                                 || requirement.structural() || !requirement.effects().isEmpty()
                                 || !requirement.genericParameters().isEmpty()
@@ -117,13 +159,26 @@ public final class ActorContractSignatureWitness {
                             throw deny("contract method must be public: " + requirement.name());
                         checkTypes(method.parameters(),method.returnType());
                         if (!same(requirement,method)) throw deny("signature mismatch: " + requirement.name());
+                        methodNames.add(requirement.name());
                         methods.add(new MethodProof(loc.unit(),owner.unit(),binding.methodUnit(),
                                 contract.name(),requirement.name(),arity));
                     }
                 }
-                proofs.put(new ActorKey(packageIdentity,scope.getKey(),actor.name()),methods);
+                var key = new ActorKey(packageIdentity,scope.getKey(),actor.name());
+                if (!requiredFields.isEmpty()) {
+                    var nominal = new ActorSealedFieldObligation.Identity(packageIdentity,scope.getKey(),actor.name());
+                    var storage = state.fields().stream().map(s -> new ActorSealedFieldObligation.Field(s.name(),
+                            s.type().equals("int") ? ActorSealedFieldObligation.Scalar.INT : ActorSealedFieldObligation.Scalar.BOOL,
+                            s.binding().equals("let") ? ActorSealedFieldObligation.Binding.LET : ActorSealedFieldObligation.Binding.VAL,
+                            true)).toList();
+                    var fields = ActorSealedFieldBatch.verify(nominal,nominal,true,true,requiredFields,storage,List.copyOf(methodNames));
+                    if (fields.isEmpty() || !fields.orElseThrow().equals(pendingFields.stream().map(FieldProof::field).toList()))
+                        throw deny("invalid or conflicting contract field obligations: " + actor.name());
+                    fieldProofs.put(key,pendingFields);
+                }
+                proofs.put(key,methods);
             }
         }
-        return new Result(proofs);
+        return new CombinedResult(new Result(proofs),fieldProofs);
     }
 }

@@ -149,4 +149,54 @@ final class BoundDeferFactoryExecutionTest {
             assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(source)));
         }
     }
+
+    @Test
+    void twoFactoryArgumentsEvaluateOnceInSourceOrderAcrossNestedCalls() throws Exception {
+        String guest = """
+                fnc first(int n): int { stdio.println("first"); return n; }
+                fnc second(int n): int { stdio.println("second"); return n; }
+                fnc nested(int n): int {
+                    defer (|int a, int b| -> || -> { stdio.println(a); stdio.println(b); })(first(n), second(n + 1));
+                    defer stdio.println("nested cleanup");
+                    stdio.println("body");
+                    return n;
+                }
+                pub fnc main(): int {
+                    defer stdio.println("outer cleanup");
+                    return nested(20) + nested(22);
+                }
+                """;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).out(out).build()) {
+            Value result = context.parse(Source.newBuilder(OresLanguage.ID, guest, "multi-capture-nested.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).build()).execute(OresEvalRootNode.INVOKE_PUBLIC_COMMAND, "main");
+            assertEquals(42, result.asInt());
+            assertEquals("first\nsecond\nbody\nnested cleanup\n20\n21\nfirst\nsecond\nbody\nnested cleanup\n22\n23\nouter cleanup\n",
+                    out.toString(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void secondFactoryArgumentFailureDoesNotPublishPartialHandler() throws Exception {
+        String guest = """
+                fnc first(): int { stdio.println("first"); return 7; }
+                fnc second(int divisor): int {
+                    stdio.println("second");
+                    return Integer.rem(1, divisor);
+                }
+                pub fnc main(): int {
+                    defer stdio.println("older");
+                    defer (|int a, int b| -> || -> { stdio.println(a + b); })(first(), second(0));
+                    stdio.println("INVALID-body");
+                    return 42;
+                }
+                """;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).out(out).build()) {
+            var call = context.parse(Source.newBuilder(OresLanguage.ID, guest, "multi-capture-failure.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).build());
+            assertThrows(RuntimeException.class, () -> call.execute(OresEvalRootNode.INVOKE_PUBLIC_COMMAND, "main"));
+            assertEquals("first\nsecond\nolder\n", out.toString(StandardCharsets.UTF_8));
+        }
+    }
 }
