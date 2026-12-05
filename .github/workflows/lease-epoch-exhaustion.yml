@@ -4,6 +4,7 @@ on:
     paths: ['formal/LeaseEpochExhaustion.smt2', '.github/workflows/lease-epoch-exhaustion.yml']
   pull_request:
     paths: ['formal/LeaseEpochExhaustion.smt2', '.github/workflows/lease-epoch-exhaustion.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -26,6 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/LeaseEpochExhaustion.smt2)" = 2acdc82ab00e1cd58501bedc12f816f87056d72f
           timeout 60s z3 -smt2 formal/LeaseEpochExhaustion.smt2 2> "$RUNNER_TEMP/epoch.stderr" | tee "$RUNNER_TEMP/epoch.out"
           test ! -s "$RUNNER_TEMP/epoch.stderr"
@@ -70,6 +73,13 @@ jobs:
           sat
           EXPECTED
           sed 's/(= receipt e)/true/' formal/LeaseEpochExhaustion.smt2 > "$RUNNER_TEMP/stale.smt2"
-          timeout 60s z3 "$RUNNER_TEMP/stale.smt2" > "$RUNNER_TEMP/stale.out"
+          timeout 60s z3 "$RUNNER_TEMP/stale.smt2" > "$RUNNER_TEMP/stale.out" 2> "$RUNNER_TEMP/stale.stderr"
+          test ! -s "$RUNNER_TEMP/stale.stderr"
+          awk 'NR%2==0 && $0 !~ /^(sat|unsat)$/ {bad=1} END {exit (bad || NR != 38)}' "$RUNNER_TEMP/stale.out"
+          awk 'NR%2==1' "$RUNNER_TEMP/epoch.out" > "$RUNNER_TEMP/epoch.labels"
+          awk 'NR%2==1' "$RUNNER_TEMP/stale.out" | diff - "$RUNNER_TEMP/epoch.labels"
           grep -Fx -A1 'same owner stale receipt after reacquire UNSAT' "$RUNNER_TEMP/stale.out" | tail -n1 | grep -Fx sat
-          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo LEASE_EPOCH_STRICT_PASS
