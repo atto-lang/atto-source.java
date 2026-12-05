@@ -72,6 +72,16 @@ public final class ToolManifestV1Smoke {
         rejects(() -> ToolManifestV1.canonicalJson(program(badDescription)),
                 "unpaired Unicode surrogate was accepted");
 
+        Ast.FieldDecl annotatedField = new Ast.FieldDecl(
+                "field", Ast.Visibility.PUBLIC, Ast.BindingKind.VAL,
+                Ast.TypeRef.simple("int"), List.of(tool("not_callable", "Field")),
+                null, false);
+        Ast.ModuleDecl fieldModule = new Ast.ModuleDecl("math",
+                List.of(), List.of(), List.of(annotatedField), Ast.Visibility.PUBLIC);
+        Ast.Program wrongFieldTarget = new Ast.Program("demo", List.of(), List.of(fieldModule), List.of());
+        rejects(() -> ToolManifestV1.canonicalJson(wrongFieldTarget),
+                "field @tool was ignored");
+
         System.out.println("TOOL_MANIFEST_V1_SMOKE_PASS");
     }
 }
