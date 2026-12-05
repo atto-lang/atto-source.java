@@ -1,0 +1,32 @@
+name: Native arena physical ledger adapter
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/ActorNativeArena.java','src/main/java/dev/oreslang/runtime/PhysicalLedgerArenaBudget.java','src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','src/test/java/dev/oreslang/runtime/PhysicalLedgerArenaBudgetTest.java','.github/workflows/native-arena-physical-ledger.yml']
+  push:
+    branches: [main, 'feat/native-arena-physical-ledger-adapter-20261203']
+    paths: ['src/main/java/dev/oreslang/runtime/ActorNativeArena.java','src/main/java/dev/oreslang/runtime/PhysicalLedgerArenaBudget.java','src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','src/test/java/dev/oreslang/runtime/PhysicalLedgerArenaBudgetTest.java','.github/workflows/native-arena-physical-ledger.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual JNI arena and physical ledger tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_25_X64:?JDK25 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=PhysicalLedgerArenaBudgetTest,ActorNativeRegionCopyTest,ActorNativeArenaRefundRetryTest' test | tee "$RUNNER_TEMP/native.log"
+          grep -E 'Tests run: 5, Failures: 0, Errors: 0, Skipped: 0.*PhysicalLedgerArenaBudgetTest' "$RUNNER_TEMP/native.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

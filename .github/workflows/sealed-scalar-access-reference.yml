@@ -1,0 +1,39 @@
+name: Sealed scalar access finite reference
+on:
+  pull_request:
+    paths:
+      - 'formal/SealedScalarAccessPolicyReference.mjs'
+      - 'src/main/java/dev/oreslang/runtime/SealedActorStateRegion.java'
+      - '.github/workflows/sealed-scalar-access-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/SealedScalarAccessPolicyReference.mjs'
+      - 'src/main/java/dev/oreslang/runtime/SealedActorStateRegion.java'
+      - '.github/workflows/sealed-scalar-access-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute finite reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/SealedScalarAccessPolicyReference.mjs)" = 709893415e77dc6ac96c8ca62f9227edf9cf3656
+          actual="$(timeout 60s node formal/SealedScalarAccessPolicyReference.mjs)"
+          test "$actual" = '{"cases":4096,"accepts":5,"writes":1,"mutants":{"released":5,"retired":5,"reclaimed":5,"generation":5,"ticket":5,"owner":5,"segment":5,"writeLoan":1,"field":5,"type":5,"immutable":1},"scope":"finite Boolean access-policy abstraction; not production refinement, concurrency, or AOT proof"}'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'FINITE_REFERENCE_ONLY; guest_executed=0'
