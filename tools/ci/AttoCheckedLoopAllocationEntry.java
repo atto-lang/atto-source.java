@@ -22,12 +22,26 @@ public final class AttoCheckedLoopAllocationEntry {
         for(int k=0;k<count;k++) {
             state=state*1664525+1013904223;
             int x=(short)(state>>>16);
-            long a=0,b=0;
-            for(long i=0;i<128;i+=2) if(i<x) a+=i;
-            for(long i=63;i>-1;i-=2) { b+=i; if(i==x) break; }
-            checksum+=a+b;
+            checksum+=expected(x);
         }
         return checksum;
+    }
+    private static int expected(int x) {
+        long a=0,b=0;
+        for(long i=0;i<128;i+=2) if(i<x) a+=i;
+        for(long i=63;i>-1;i-=2) { b+=i; if(i==x) break; }
+        return Math.toIntExact(a+b);
+    }
+    private static void check(int x) {
+        int actual=RtPrimitiveModule.main(x), want=expected(x);
+        if(actual!=want) throw new AssertionError("input="+x+" expected="+want+" actual="+actual);
+    }
+    static void verifyOutputs() {
+        for(int k=Short.MIN_VALUE;k<=Short.MAX_VALUE;k++) check(k);
+        int[] edges={Integer.MIN_VALUE,Integer.MIN_VALUE+1,-65536,-32769,32768,65536,
+                Integer.MAX_VALUE-1,Integer.MAX_VALUE};
+        for(int x:edges) check(x);
+        System.out.println("CHECKED_LOOP_ALLOCATION_OUTPUT_PASS vectors="+(65536+edges.length));
     }
     private static long read(ThreadMXBean bean,long id) {
         long bytes=bean.getThreadAllocatedBytes(id);
@@ -72,6 +86,8 @@ public final class AttoCheckedLoopAllocationEntry {
         if(d1!=0 || d2!=0) throw new AssertionError("guest window allocation nonzero");
         long want=reference(CALLS,seed),want2=reference(CALLS,seed^0x5a5a5a5a);
         if(result!=want || result2!=want2) throw new AssertionError("guest checksum mismatch");
+        // Check each input on this very binary, after both measured windows.
+        verifyOutputs();
         System.out.println("CHECKED_LOOP_ALLOCATION_PASS calls="+(2L*CALLS)+" bytes=0 control_bytes="+control+" seed="+seed+" checksum="+result+" checksum2="+result2);
     }
 }
