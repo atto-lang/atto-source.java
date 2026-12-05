@@ -424,6 +424,88 @@ final class VirtualActorSupervisorDirectoryTest {
     }
 
     @Test
+    void fullPhysicalInspectionCapacityDenialAndReplayConserveCredits() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var firstRaw = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        ActorRuntime.ControlDispatcher dispatcher = turn ->
+                OresFuture.fromCallback(done -> {
+                    firstRaw.compareAndSet(null, turn);
+                    queued.add(() -> {
+                        try {
+                            turn.run();
+                            done.resolve(null);
+                        } catch (Throwable failure) {
+                            done.reject(failure);
+                        }
+                    });
+                });
+        try (ExecutorService worker = Executors.newSingleThreadExecutor();
+             var runtime = runtime(dispatcher);
+             var directory = new VirtualActorSupervisorDirectory(
+                     runtime, runtime.rootSupervisor(), TENANT, 8, 4)) {
+            var logical = directory.resolve("Cart", "full-credit");
+            Object session = new Object();
+            int capacity = VirtualActorSupervisorDirectory.MAX_PENDING_INSPECTIONS;
+            var reusable = directory.issueInspectionGrant(session,
+                    VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+            var live = new java.util.ArrayList<CompletableFuture<VirtualActorSupervisorDirectory.Snapshot>>();
+            try {
+                var timedOut = directory.requestInspect(reusable, session, logical,
+                        TimeUnit.MILLISECONDS.toNanos(30)).toCompletableFuture();
+                var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> timedOut.get(3, TimeUnit.SECONDS));
+                assertInstanceOf(java.util.concurrent.TimeoutException.class, failure.getCause());
+                assertEquals(1, directory.pendingInspectionCount());
+                for (int i = 1; i < capacity; i++) {
+                    var grant = directory.issueInspectionGrant(session,
+                            VirtualActorSupervisorDirectory.MAX_INSPECTION_TIMEOUT_NANOS);
+                    live.add(directory.requestInspect(grant, session, logical,
+                            TimeUnit.SECONDS.toNanos(5)).toCompletableFuture());
+                }
+                assertEquals(capacity, directory.pendingInspectionCount());
+                assertEquals(capacity, queued.size());
+                for (int i = 0; i < 3; i++) {
+                    var denied = assertThrows(IllegalStateException.class, () ->
+                            directory.requestInspect(reusable, session, logical,
+                                    TimeUnit.SECONDS.toNanos(5)));
+                    assertTrue(denied.getMessage().contains("capacity exhausted"),
+                            "capacity denial must not consume the reusable grant");
+                    assertEquals(capacity, directory.pendingInspectionCount());
+                    assertEquals(capacity, queued.size());
+                }
+                assertThrows(IllegalStateException.class, directory::close);
+                var oldTurn = queued.poll(2, TimeUnit.SECONDS);
+                assertNotNull(oldTurn);
+                worker.submit(oldTurn).get(3, TimeUnit.SECONDS);
+                assertEquals(capacity - 1, directory.pendingInspectionCount());
+                var successor = directory.requestInspect(reusable, session, logical,
+                        TimeUnit.SECONDS.toNanos(5)).toCompletableFuture();
+                live.add(successor);
+                assertEquals(capacity, directory.pendingInspectionCount());
+                // Re-deliver the already-retired raw callback, without its
+                // transport wrapper. It cannot retire the successor's credit.
+                assertNotNull(firstRaw.get());
+                worker.submit(firstRaw.get()).get(3, TimeUnit.SECONDS);
+                assertEquals(capacity, directory.pendingInspectionCount());
+                assertFalse(successor.isDone());
+                var busy = assertThrows(IllegalStateException.class, () ->
+                        directory.requestInspect(reusable, session, logical,
+                                TimeUnit.SECONDS.toNanos(5)));
+                assertTrue(busy.getMessage().contains("outstanding request"));
+                assertEquals(capacity, queued.size());
+            } finally {
+                Runnable turn;
+                while ((turn = queued.poll()) != null)
+                    worker.submit(turn).get(3, TimeUnit.SECONDS);
+            }
+            assertEquals(capacity, live.size());
+            for (var result : live)
+                assertEquals(logical.identity(), result.get(3, TimeUnit.SECONDS).identity());
+            assertEquals(0, directory.pendingInspectionCount());
+        }
+    }
+
+    @Test
     void grantsAreBoundToSessionTenantAndSupervisorScope() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var supervisor = runtime.createSupervisor();
