@@ -102,12 +102,17 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final AtomicInteger wakeCursor = new AtomicInteger();
     private final AtomicInteger liveWorkers = new AtomicInteger();
     private final CountDownLatch terminated;
+    // The carrier latch alone does not fence shutdownNow's host retirement callbacks.
+    private final CountDownLatch fullyTerminated = new CountDownLatch(1);
     private final Object startLock = new Object();
     // Serializes admission publication, stop transitions and exit handoff.
     // Never hold this lock while running tasks, starting threads or waiting for termination.
     private final Object admissionLock = new Object();
     // Guarded by admissionLock: no accepted work before all carriers start.
     private boolean admissionReady;
+    // Guarded by admissionLock; register before publishing STOP, never hold it during callbacks.
+    private long activeStopDrains;
+    private boolean stopDrainFailed;
     private boolean startClosed;
     private int startedWorkers;
 
@@ -170,6 +175,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                     runState.set(STOP);
                 }
                 for (int i = startedWorkers; i < workers.length; i++) terminated.countDown();
+                tryCompleteTermination();
                 wakeAll(true);
                 throw failure;
             }
@@ -277,34 +283,64 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             runState.compareAndSet(RUNNING, SHUTDOWN);
         }
         closeStartWithoutCarriers();
+        tryCompleteTermination();
         wakeAll(false);
     }
 
     @Override
     public List<Runnable> shutdownNow() {
         synchronized (admissionLock) {
+            if (fullyTerminated.getCount() == 0) return new ArrayList<>();
+            activeStopDrains = Math.incrementExact(activeStopDrains);
             runState.set(STOP);
         }
-        // After STOP, no producer can publish and no exiting worker can transfer
-        // its queue. The stop caller owns all unclaimed entries.
-        closeStartWithoutCarriers();
-        List<Runnable> drained = new ArrayList<>();
-        for (Entry entry; (entry = shared.poll()) != null; ) {
-            queueSlots.release();
-            drained.add(entry.task);
-        }
-        for (Worker worker : workers) {
-            for (Entry entry; (entry = worker.local.pollFirst()) != null; ) {
-                worker.localSize.decrementAndGet();
+        boolean completed = false;
+        try {
+            // No producer can publish or exiting worker transfer after STOP.
+            // Each stop caller exclusively owns its physically removed entries.
+            closeStartWithoutCarriers();
+            List<Runnable> drained = new ArrayList<>();
+            for (Entry entry; (entry = shared.poll()) != null; ) {
                 queueSlots.release();
                 drained.add(entry.task);
             }
+            for (Worker worker : workers) {
+                for (Entry entry; (entry = worker.local.pollFirst()) != null; ) {
+                    worker.localSize.decrementAndGet();
+                    queueSlots.release();
+                    drained.add(entry.task);
+                }
+            }
+            wakeAll(true);
+            // Never hold admissionLock while invoking a host retirement callback.
+            for (Runnable task : drained) retireDiscarded(task);
+            completed = true;
+            return drained;
+        } finally {
+            synchronized (admissionLock) {
+                activeStopDrains--;
+                // If a fatal failure interrupted drain bookkeeping, never publish a
+                // false terminal receipt. Callback exceptions handled by retireDiscarded
+                // remain its existing best-effort retirement policy.
+                if (!completed) stopDrainFailed = true;
+                tryCompleteTerminationLocked();
+            }
         }
-        wakeAll(true);
-        // shutdownNow exclusively owns physically removed entries. Deliver
-        // their host-only retirement receipt, never their guest body.
-        for (Runnable task : drained) retireDiscarded(task);
-        return drained;
+    }
+
+    private void tryCompleteTermination() {
+        synchronized (admissionLock) {
+            tryCompleteTerminationLocked();
+        }
+    }
+
+    // With all carriers exited and drain callers finished, no remaining queue
+    // removal or callback can be in flight; admission is already closed.
+    private void tryCompleteTerminationLocked() {
+        if (runState.get() == RUNNING || terminated.getCount() != 0
+                || activeStopDrains != 0 || stopDrainFailed || !shared.isEmpty()) return;
+        for (Worker worker : workers) if (!worker.local.isEmpty()) return;
+        fullyTerminated.countDown();
     }
 
     private void closeStartWithoutCarriers() {
@@ -322,12 +358,12 @@ final class LocalityCarrierPool extends AbstractExecutorService {
 
     @Override
     public boolean isTerminated() {
-        return terminated.getCount() == 0;
+        return fullyTerminated.getCount() == 0;
     }
 
     @Override
     public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
-        return terminated.await(timeout, unit);
+        return fullyTerminated.await(timeout, unit);
     }
 
     private static final class Entry {
@@ -396,6 +432,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 CURRENT.remove();
                 liveWorkers.decrementAndGet();
                 terminated.countDown();
+                tryCompleteTermination();
                 wakeAll(false);
             }
         }
