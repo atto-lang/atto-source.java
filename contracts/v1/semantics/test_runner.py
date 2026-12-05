@@ -76,7 +76,7 @@ class DiagnosticProof(unittest.TestCase):
             "--revision", "a" * 40
         ]
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.object(sys, "argv", argv):
+        with patch.object(run, "verify_checkout_revision", return_value="b" * 40), patch.object(sys, "argv", argv):
             with patch.object(run, "validate_suite", return_value=(suite, "0" * 64)):
                 with patch.object(run.subprocess, "run") as compiler:
                     with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -104,7 +104,7 @@ class DiagnosticProof(unittest.TestCase):
         argv = ["run.py", "--backend", "llvm",
                 "--command", "compiler {source}", "--revision", "a" * 40]
         output, errors = io.StringIO(), io.StringIO()
-        with patch.object(sys, "argv", argv), \
+        with patch.object(run, "verify_checkout_revision", return_value="b" * 40), patch.object(sys, "argv", argv), \
              patch.object(run, "validate_suite", return_value=(suite, "0" * 64)), \
              patch.object(run, "run_case", return_value=fake) as mock_case, \
              redirect_stdout(output), redirect_stderr(errors):
@@ -130,12 +130,30 @@ class DiagnosticProof(unittest.TestCase):
                         "detail": ""}
                 if observed is not None:
                     fake["observed_exit"] = observed
-                with patch.object(sys, "argv", argv), \
+                with patch.object(run, "verify_checkout_revision", return_value="b" * 40), patch.object(sys, "argv", argv), \
                      patch.object(run, "validate_suite",
                                   return_value=(suite, "0" * 64)), \
                      patch.object(run, "run_case", return_value=fake), \
                      redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(run.main(), expected_result)
+
+    def test_synthetic_execution_refuses_checkout_tree_change(self):
+        suite = {"cases": [{"id": "native.synthetic", "kind": "native_exit",
+                            "source": "fixtures/add.ores", "expected_exit": 42,
+                            "backends": {"llvm": "required", "graal": "required"}}]}
+        fake = {"id": "native.synthetic", "status": "pass",
+                "observed_exit": 42, "detail": ""}
+        argv = ["run.py", "--backend", "llvm", "--command", "compiler {source}",
+                "--revision", "a" * 40]
+        # A synthetic compiler receipt must still be rejected when the
+        # separately tested checkout-admission boundary changes its tree.
+        with patch.object(sys, "argv", argv), \
+             patch.object(run, "validate_suite", return_value=(suite, "0" * 64)), \
+             patch.object(run, "verify_checkout_revision", side_effect=["b" * 40, "c" * 40]) as verify, \
+             patch.object(run, "run_case", return_value=fake):
+            with self.assertRaisesRegex(ValueError, "checkout tree changed"):
+                run.main()
+        self.assertEqual(verify.call_count, 2)
 
     def test_validates_strict_schema_fixture_inventory(self):
         suite, digest = run.validate_suite()
