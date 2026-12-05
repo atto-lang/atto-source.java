@@ -244,6 +244,10 @@ public final class TypeChecker {
      * projection could silently discard the metadata.
      */
     private static void rejectUnloweredCheckedEffects(Ast.Program program) {
+        for (Ast.ModuleDecl module : program.modules())
+            for (Ast.Decl declaration : module.declarations())
+                if (declaration instanceof Ast.AttachedActorStateDecl)
+                    throw new IllegalArgumentException("ATTACHED_STATE_LOWERING_UNSUPPORTED: static audit only");
         // Validate external receiver coherence before the still-mandatory
         // executable-lowering rejection. This pass confers no actor authority.
         ActorReceiverBinder.bind(program);
@@ -552,7 +556,9 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "local nominal snapshot requires a fully linked import environment");
         }
+        rejectUnloweredCheckedEffects(program);
         program = AnnotationExpander.expand(program);
+        rejectUnloweredCheckedEffects(program);
         ReturnCleanupChecker.check(program);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(program);
@@ -605,7 +611,9 @@ public final class TypeChecker {
             Ast.Program source, Map<String, Ast.FunctionDecl> linkedFunctions) {
         java.util.Objects.requireNonNull(source, "source");
         java.util.Objects.requireNonNull(linkedFunctions, "linkedFunctions");
+        rejectUnloweredCheckedEffects(source);
         source = AnnotationExpander.expand(source);
+        rejectUnloweredCheckedEffects(source);
         ReturnCleanupChecker.check(source);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(source);
@@ -6375,6 +6383,11 @@ public final class TypeChecker {
 
                 Type collectionBuiltin = builtinCollectionMember(receiver, member.member());
                 if (collectionBuiltin != null) {
+                    if (Set.of("sort", "sort_desc").contains(member.member())
+                            && !(member.receiver() instanceof Ast.NameExpr)) {
+                        throw new IllegalArgumentException(
+                                "bounded sort requires a named mutable builtin Array<int> receiver");
+                    }
                     if (member.member().equals("get_copy")
                             && !(member.receiver() instanceof Ast.NameExpr)) {
                         // The first scalar Copy lane requires an explicit
@@ -7161,7 +7174,7 @@ public final class TypeChecker {
                         + "'; invoke directly or spread a statically known tuple with f(...args)");
             }
             if (sumReceiver instanceof ListType
-                    && Set.of("map", "filter", "reduce").contains(member.member())) {
+                    && Set.of("map", "filter", "reduce", "sort", "sort_desc").contains(member.member())) {
                 throw new IllegalArgumentException(
                         "collection." + member.member()
                                 + " is a direct-call-only generic method; "
@@ -7871,17 +7884,8 @@ public final class TypeChecker {
                             // A direct explicitly typed arm-local binding has passed its
                             // own strict initializer check in this exact lexical scope.
                             Ast.Expr value = arm.value();
-                            boolean eligible = contextualIntegerLiteral(value) != null
-                                    || (value instanceof Ast.MatchExpr nested
-                                        && checkedIntMatchScopes.get(nested) == armEnv)
-                                    || (value instanceof Ast.NameExpr name
-                                        && armEnv.bindings.containsKey(name.name())
-                                        && arm.prefixStatements().stream().anyMatch(stmt ->
-                                            stmt instanceof Ast.BindingStmt local
-                                            && local.name().equals(name.name())
-                                            && local.kind() == Ast.BindingKind.VAL
-                                            && "int".equals(strictNumericName(local.declaredType()))));
-                            allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv))
+                            allExactInt = checkedIntMatchArmSource(value, arm, armEnv, 0)
+                                    && "int".equals(strictNumericSource(value, armEnv))
                                     && (arm.resultType() == null
                                         || "int".equals(strictNumericName(arm.resultType())));
                         }
@@ -11370,6 +11374,11 @@ public final class TypeChecker {
         if (earlier instanceof Ast.ConstructorPattern a && later instanceof Ast.ConstructorPattern b) {
             if (!a.constructor().equals(b.constructor())
                     || a.arguments().size() != b.arguments().size()) return false;
+            NominalEnumRegistry.Case enumCase = nominalEnums == null ? null
+                    : nominalEnums.caseOrNull(a.constructor());
+            if (enumCase != null && enumConstructorCoversPayload(a, enumCase, generics, self)) {
+                return true;
+            }
             for (int i = 0; i < a.arguments().size(); i++) {
                 if (!patternSubsumes(
                         a.arguments().get(i),
@@ -11647,6 +11656,21 @@ public final class TypeChecker {
         }
         if (constructor.arguments().size() != 1) return false;
         Type payload = resolve(enumCase.payload(), generics, self);
+        if (constructor.arguments().getFirst() instanceof Ast.RecordPattern fields
+                && payload instanceof Record record && record.kind() == AggregateKind.RECORD
+                && !fields.structural()) {
+            // Only irrefutable, statically visible scalar captures cover a case.
+            // Literal, nested, hidden and move-only fields cannot prove coverage.
+            return fields.fields().stream().allMatch(field -> {
+                Type type = record.members().get(field.name());
+                boolean copyScalar = type == Primitive.INT || type == Primitive.BOOL
+                        || type == Primitive.STRING || type instanceof StringLiteral
+                        || type instanceof Named symbol && symbol.name().equals("$builtin$Symbol")
+                        && symbol.arguments().isEmpty();
+                return copyScalar && (field.value() instanceof Ast.BindingPattern
+                        || field.value() instanceof Ast.WildcardPattern);
+            });
+        }
         return patternCoversType(
                 constructor.arguments().getFirst(),
                 payload,
@@ -12691,6 +12715,13 @@ public final class TypeChecker {
                     yield new Function(List.of(Primitive.INT),
                             new Named("Option", List.of(Primitive.INT)));
                 }
+                case "sort", "sort_desc" -> {
+                    if (!list.element().equals(Primitive.INT)) {
+                        throw new IllegalArgumentException(
+                                "bounded sort requires an Array<int> element");
+                    }
+                    yield new Function(List.of(), Primitive.VOID);
+                }
                 case "add", "push" -> new Function(List.of(list.element()), Primitive.VOID);
                 case "pop" -> new Function(List.of(),
                         new Named("Option", List.of(list.element())));
@@ -13290,6 +13321,32 @@ public final class TypeChecker {
         return null;
     }
 
+    // Extend the arm-local width witness only through checked arithmetic
+    // whose leaves independently qualify in this exact arm environment.
+    // Erased INT, a result annotation, outer names, calls and narrow locals
+    // are not evidence. Bound recursion independently of parser budgets.
+    private boolean checkedIntMatchArmSource(
+            Ast.Expr value, Ast.MatchValueArm arm, Env armEnv, int depth) {
+        if (depth > 64) return false;
+        if (value instanceof Ast.BinaryExpr arithmetic
+                && Set.of("+", "-", "*").contains(arithmetic.operator())) {
+            return checkedIntMatchArmSource(arithmetic.left(), arm, armEnv, depth + 1)
+                    && checkedIntMatchArmSource(arithmetic.right(), arm, armEnv, depth + 1);
+        }
+        return contextualIntegerLiteral(value) != null
+                || (value instanceof Ast.MatchExpr nested
+                    && checkedIntMatchScopes.get(nested) == armEnv)
+                || (value instanceof Ast.NameExpr name
+                    && armEnv.bindings.containsKey(name.name())
+                    && (armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.VAL
+                        || armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.CONST)
+                    && arm.prefixStatements().stream().anyMatch(stmt ->
+                        stmt instanceof Ast.BindingStmt local
+                        && local.name().equals(name.name())
+                        && local.kind() == armEnv.bindings.get(name.name()).kind()
+                        && "int".equals(strictNumericName(local.declaredType()))));
+    }
+
     private String strictNumericSource(Ast.Expr expr, Env env) {
         if (expr instanceof Ast.ClosedRecurExpr) return "int";
         if (expr instanceof Ast.LiteralExpr lit) {
@@ -13669,6 +13726,13 @@ public final class TypeChecker {
     }
 
     private Record interfaceShape(Ast.InterfaceDecl iface, Set<String> generics, Set<Ast.InterfaceDecl> stack) {
+        // Actor-only contracts are never ordinary structural interfaces. Even a
+        // future direct caller or inherited shape must not bypass admission.
+        if (iface.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT) {
+            throw new IllegalArgumentException(
+                    "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: actor-only contract cannot project a structural shape: "
+                            + iface.name());
+        }
         if (!stack.add(iface)) throw new IllegalArgumentException("interface inheritance cycle involving '" + iface.name() + "'");
         Map<String, Type> members = new LinkedHashMap<>();
         for (Ast.TypeRef parentRef : iface.parents()) {
