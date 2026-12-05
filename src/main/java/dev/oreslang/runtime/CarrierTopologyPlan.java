@@ -53,7 +53,7 @@ final class CarrierTopologyPlan {
 
     private final Location[] locations;
     // thief -> tier (core, L2, LLC, NUMA, fallback) -> victim slots
-    private final int[][][] peers
+    private final int[][][] peers;
 
     CarrierTopologyPlan(Location[] snapshot) {
         if (snapshot == null || snapshot.length == 0) throw new IllegalArgumentException("empty worker topology");
