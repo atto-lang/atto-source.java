@@ -50,6 +50,6 @@ public final class PrimitiveReservationTicketsV1 {
   for(int i=0;i<100000;i++){long token=measured.reserveToken(1);check(token!=0);check(measured.acknowledgeReclaimToken(token));}
   long allocated=bean.getThreadAllocatedBytes(thread)-before;
   check(allocated==0);
-  System.out.println("JAVA_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes="+allocated+" stale_foreign_duplicate=3");
+  System.out.println("JAVA_PRIMITIVE_TICKET_PASS operations=208204 measured_cycles=100000 allocated_bytes="+allocated+" stale_foreign_duplicate=3 contention_rounds=64");
  }
 }
