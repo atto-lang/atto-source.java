@@ -244,6 +244,10 @@ public final class TypeChecker {
      * projection could silently discard the metadata.
      */
     private static void rejectUnloweredCheckedEffects(Ast.Program program) {
+        for (Ast.ModuleDecl module : program.modules())
+            for (Ast.Decl declaration : module.declarations())
+                if (declaration instanceof Ast.AttachedActorStateDecl)
+                    throw new IllegalArgumentException("ATTACHED_STATE_LOWERING_UNSUPPORTED: static audit only");
         // Validate external receiver coherence before the still-mandatory
         // executable-lowering rejection. This pass confers no actor authority.
         ActorReceiverBinder.bind(program);
@@ -552,7 +556,9 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "local nominal snapshot requires a fully linked import environment");
         }
+        rejectUnloweredCheckedEffects(program);
         program = AnnotationExpander.expand(program);
+        rejectUnloweredCheckedEffects(program);
         ReturnCleanupChecker.check(program);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(program);
@@ -605,7 +611,9 @@ public final class TypeChecker {
             Ast.Program source, Map<String, Ast.FunctionDecl> linkedFunctions) {
         java.util.Objects.requireNonNull(source, "source");
         java.util.Objects.requireNonNull(linkedFunctions, "linkedFunctions");
+        rejectUnloweredCheckedEffects(source);
         source = AnnotationExpander.expand(source);
+        rejectUnloweredCheckedEffects(source);
         ReturnCleanupChecker.check(source);
         TypeChecker checker = new TypeChecker();
         checker.validateImports(source);
@@ -13330,10 +13338,12 @@ public final class TypeChecker {
                     && checkedIntMatchScopes.get(nested) == armEnv)
                 || (value instanceof Ast.NameExpr name
                     && armEnv.bindings.containsKey(name.name())
+                    && (armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.VAL
+                        || armEnv.bindings.get(name.name()).kind() == Ast.BindingKind.CONST)
                     && arm.prefixStatements().stream().anyMatch(stmt ->
                         stmt instanceof Ast.BindingStmt local
                         && local.name().equals(name.name())
-                        && local.kind() == Ast.BindingKind.VAL
+                        && local.kind() == armEnv.bindings.get(name.name()).kind()
                         && "int".equals(strictNumericName(local.declaredType()))));
     }
 

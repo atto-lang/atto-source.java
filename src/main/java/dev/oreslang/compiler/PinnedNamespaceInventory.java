@@ -52,6 +52,10 @@ public final class PinnedNamespaceInventory {
         return prepare(selector,consumerManifest,providerManifest,sourceSnapshot,null).selection();
     }
     public static Prepared prepare(Ast.ImportDecl selector,String consumerManifest,String providerManifest,Map<String,String> sourceSnapshot,Memo previous){
+        return prepareInternal(selector,consumerManifest,providerManifest,sourceSnapshot,previous,false);
+    }
+    private static Prepared prepareInternal(Ast.ImportDecl selector,String consumerManifest,String providerManifest,Map<String,String> sourceSnapshot,Memo previous,boolean attachedAudit){
+        if(attachedAudit && previous!=null)throw deny("attached state audit cannot reuse ordinary parse memo");
         if(selector==null||selector.kind()!=Ast.ImportKind.ALL||!selector.wildcard()||!selector.names().isEmpty()||
            selector.namespace()==null||!selector.namespace().matches("[A-Za-z_][A-Za-z0-9_]{0,127}")||selector.path()==null||!selector.path().startsWith(ImportRules.NAMESPACE_PACKAGE_PREFIX))throw deny("selector required");
         String[] parts=selector.path().substring(ImportRules.NAMESPACE_PACKAGE_PREFIX.length()).split(":",-1);
@@ -96,7 +100,7 @@ public final class PinnedNamespaceInventory {
             Provider old=previous!=null&&providerManifest.equals(previous.manifest)?previous.entries.get(e.getKey()):null;
             Provider item;
             if(old!=null&&old.source().equals(e.getValue())){item=old;reused++;}
-            else{item=new Provider(e.getKey(),e.getValue(),Parser.parse(e.getValue()));parsed++;}
+            else{item=new Provider(e.getKey(),e.getValue(),attachedAudit ? Parser.parseAttachedStateAudit(e.getValue()) : Parser.parse(e.getValue()));parsed++;}
             next.put(e.getKey(),item);
             Ast.Program program=item.program();
             if(!ns.equals(program.namespace()))continue;
@@ -143,6 +147,39 @@ public final class PinnedNamespaceInventory {
         return new ContractAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), signatures);
     }
 
+    /** Pin-verified inline state metadata only; not contract or executable admission. */
+    public record InlineStateAudit(String manifestSha256, String sourceInventorySha256,
+            String snapshotIdentity, dev.oreslang.types.ActorInlineStateWitness.Result state) { }
+
+    public static InlineStateAudit auditInlineActorState(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot);
+        var state = dev.oreslang.types.ActorInlineStateWitness.verify(snapshot.identity(), snapshot.named());
+        return new InlineStateAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), state);
+    }
+
+    /** Check-only receipt for canonical namespace-attached state. */
+    public record AttachedStateAudit(String manifestSha256, String sourceInventorySha256,
+            String snapshotIdentity, dev.oreslang.types.ActorAttachedStateWitness.Result state) { }
+
+    public static AttachedStateAudit auditAttachedActorState(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot, true);
+        var state = dev.oreslang.types.ActorAttachedStateWitness.verify(snapshot.identity(), snapshot.named());
+        return new AttachedStateAudit(snapshot.manifestSha(), snapshot.sourceSha(), snapshot.identity(), state);
+    }
+
+    /** Pin-derived combined signature and sealed-field witness; not runtime authority. */
+    public record CombinedContractAudit(String manifestSha256,String sourceInventorySha256,
+            String snapshotIdentity,dev.oreslang.types.ActorContractSignatureWitness.CombinedResult contracts) { }
+
+    public static CombinedContractAudit auditActorContractsWithAttachedState(Ast.ImportDecl selector,
+            String consumerManifest,String providerManifest,Map<String,String> sourceSnapshot) {
+        var snapshot = actorAuditSnapshot(selector,consumerManifest,providerManifest,sourceSnapshot,true);
+        var witness = dev.oreslang.types.ActorContractSignatureWitness.verifyWithAttachedState(snapshot.identity(),snapshot.named());
+        return new CombinedContractAudit(snapshot.manifestSha(),snapshot.sourceSha(),snapshot.identity(),witness);
+    }
+
     private record ActorAuditSnapshot(String manifestSha, String sourceSha, String identity,
                                       Map<String,Ast.Program> named) {
         private ActorAuditSnapshot { named = Map.copyOf(named); }
@@ -150,7 +187,12 @@ public final class PinnedNamespaceInventory {
 
     private static ActorAuditSnapshot actorAuditSnapshot(Ast.ImportDecl selector,
             String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot) {
-        Prepared verified = prepare(selector, consumerManifest, providerManifest, sourceSnapshot, null);
+        return actorAuditSnapshot(selector, consumerManifest, providerManifest, sourceSnapshot, false);
+    }
+
+    private static ActorAuditSnapshot actorAuditSnapshot(Ast.ImportDecl selector,
+            String consumerManifest, String providerManifest, Map<String,String> sourceSnapshot, boolean attachedAudit) {
+        Prepared verified = prepareInternal(selector, consumerManifest, providerManifest, sourceSnapshot, null, attachedAudit);
         String manifestSha = digest(bytes(providerManifest, 65536));
         // Derive receipt from the verified immutable parsed inventory, not a
         // second read of mutable caller input. Include every listed file.
@@ -164,6 +206,7 @@ public final class PinnedNamespaceInventory {
             boolean actorConstituent = program.modules().stream()
                     .flatMap(m -> m.declarations().stream())
                     .anyMatch(d -> d instanceof Ast.StandaloneActorDecl
+                            || d instanceof Ast.AttachedActorStateDecl
                             || d instanceof Ast.ExternalActorMethodDecl
                             || d instanceof Ast.ClassDecl c && c.actorKind() != Ast.ActorKind.NONE
                             || d instanceof Ast.InterfaceDecl i && i.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT);

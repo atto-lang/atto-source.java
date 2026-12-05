@@ -1633,16 +1633,28 @@ public final class OresScheduler implements AutoCloseable {
 
         private void detachActiveAwaitRegistration() {
             final OresFuture.RuntimeWaiterRegistration<?> registration;
+            final OresFuture<Void> producer;
             synchronized (pendingResume) {
                 activeWaitEpoch = 0;
                 activeWaitReason = null;
                 removeAwaitDependency(this);
+                if (activeAwaitRegistration.get() == null
+                        && activeOwnedProducer.get() == null) return;
+                // Reserve before making the captured authority invisible to a
+                // competing close/deadline/terminal transition. A cleared
+                // slot does not mean the external revoker has returned.
+                acceptedDispatches.incrementAndGet();
                 registration = activeAwaitRegistration.getAndSet(null);
+                producer = activeOwnedProducer.getAndSet(null);
             }
-            if (registration != null) registration.detach();
-            // Only dedicated execution-owned operations can revoke their producer.
-            // NEVER cancel a shared NIO, channel or caller-supplied Future here.
-            revokeOwnedProducer();
+            try {
+                if (registration != null) registration.detach();
+                // Only dedicated execution-owned operations can be revoked.
+                // Shared caller-supplied Futures are never cancelled here.
+                if (producer != null) producer.cancel(false);
+            } finally {
+                releaseAcceptedDispatch();
+            }
         }
 
         private void finish(T value) {
@@ -1743,8 +1755,12 @@ public final class OresScheduler implements AutoCloseable {
          * hasIncompleteCleanup(), but no longer blocking physical quiescence.
          */
         private void quarantineIfStopped() {
+            // Quarantine denies reclamation but is not a physical dispatch
+            // receipt. A queued wrapper or captured revoker can still own
+            // host resources, and a retirement callback can still be active.
             if (!cleanupIncomplete.get() || phase.get() != TERMINAL
-                    || executing.get()) return;
+                    || executing.get() || acceptedDispatches.get() != 0
+                    || quiescenceState.get() == 1) return;
             if (!quarantined.add(this)) return;
             Throwable reason = quiescenceFailure.get();
             physicalRetirementFailure.compareAndSet(null, reason != null

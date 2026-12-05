@@ -323,6 +323,53 @@ final class CleanupAwareSchedulerCancellationTest {
         }
     }
 
+    @Test void quarantineCannotForgiveQueuedCleanupDispatchDebt() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var producer = new OresFuture<Integer>();
+        var guestEntries = new AtomicInteger();
+        var retired = new AtomicInteger();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "quarantine-dispatch-receipt", 1, queued::add)) {
+            var work = scheduler.start(new OresScheduler.CleanupAwareTask<Integer>() {
+                @Override public OresScheduler.Step<Integer> resume(OresScheduler.Resume resume) {
+                    guestEntries.incrementAndGet();
+                    if (resume.initial()) return OresScheduler.await(producer);
+                    return OresScheduler.done(7);
+                }
+            }, retired::incrementAndGet);
+            Runnable initial = queued.poll(3, TimeUnit.SECONDS);
+            assertNotNull(initial);
+            initial.run();
+            assertEquals(1, guestEntries.get());
+            assertTrue(work.cancel(false));
+            Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+            assertInstanceOf(LocalityCarrierPool.DiscardableTurn.class, raw);
+            var cleanup = (LocalityCarrierPool.DiscardableTurn) raw;
+            assertFalse(scheduler.actorStopPhysicallyQuiescent());
+            scheduler.close();
+            assertInstanceOf(OresScheduler.CleanupIncompleteError.class,
+                    assertThrows(ExecutionException.class,
+                            () -> work.get(3, TimeUnit.SECONDS)).getCause());
+            try {
+                assertFalse(scheduler.actorStopPhysicallyQuiescent(),
+                        "quarantine cannot erase a still outstanding physical wrapper");
+                assertTrue(scheduler.hasIncompleteCleanup());
+                assertEquals(0, retired.get());
+            } finally {
+                // A trusted external executor has now physically removed the wrapper.
+                cleanup.discard();
+            }
+            assertTrue(scheduler.actorStopPhysicallyQuiescent(),
+                    "physical discard settles the dispatch debt, not the lexical cleanup");
+            assertTrue(scheduler.hasIncompleteCleanup(), "quarantine must persist");
+            cleanup.run();
+            cleanup.discard();
+            assertEquals(1, guestEntries.get());
+            assertEquals(0, retired.get(), "failed lexical cleanup never releases loans");
+            assertFalse(producer.isCancelled());
+        }
+    }
+
     @Test void shutdownDuringActiveCleanupCannotPublishDoneBeforeCarrierExit()
             throws Exception {
         OresFuture<Void> upstream = new OresFuture<>();
