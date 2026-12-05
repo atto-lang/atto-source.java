@@ -24,6 +24,52 @@ final class DeferredCancellationPhysicalRetirementTest {
         exercise(true);
     }
 
+    @Test
+    @Timeout(15)
+    void terminalFutureCannotAuthorizeReclaimWhileSchedulerNotificationOwnsReceipt() throws Exception {
+        CountDownLatch notificationEntered = new CountDownLatch(1);
+        CountDownLatch notificationAllowed = new CountDownLatch(1);
+        CountDownLatch stopQuiet = new CountDownLatch(1);
+        AtomicInteger releases = new AtomicInteger();
+        AtomicInteger notifications = new AtomicInteger();
+        try (OresScheduler scheduler = new OresScheduler(1)) {
+            OresFuture<Integer> result = scheduler.startWithWallDeadline(
+                    resume -> OresScheduler.done(42),
+                    releases::incrementAndGet,
+                    TimeUnit.MINUTES.toNanos(1),
+                    new IllegalStateException("unexpected wall deadline"),
+                    () -> {
+                        notifications.incrementAndGet();
+                        notificationEntered.countDown();
+                        try {
+                            if (!notificationAllowed.await(5, TimeUnit.SECONDS))
+                                throw new AssertionError("notification gate");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(interrupted);
+                        }
+                    });
+            try {
+                assertTrue(notificationEntered.await(5, TimeUnit.SECONDS));
+                assertTrue(result.isDone(), "terminal CAS precedes notification drain");
+                assertEquals(1, releases.get(), "physical task release already happened");
+                assertEquals(1, notifications.get());
+                scheduler.sealActorStopAdmission(stopQuiet::countDown).run();
+                assertFalse(scheduler.actorStopPhysicallyQuiescent());
+                assertTrue(scheduler.hasIncompleteCleanup());
+                assertEquals(1L, stopQuiet.getCount(), "STOP cannot announce quiescence yet");
+            } finally {
+                notificationAllowed.countDown();
+            }
+            assertTrue(stopQuiet.await(5, TimeUnit.SECONDS));
+            assertEquals(42, result.get(5, TimeUnit.SECONDS));
+            assertTrue(scheduler.actorStopPhysicallyQuiescent());
+            assertFalse(scheduler.hasIncompleteCleanup());
+            assertEquals(1, releases.get());
+            assertEquals(1, notifications.get());
+        }
+    }
+
     private static void exercise(boolean failRelease) throws Exception {
         CountDownLatch releaseEntered = new CountDownLatch(1);
         CountDownLatch releaseAllowed = new CountDownLatch(1);
