@@ -27,7 +27,7 @@ jobs:
           d=src/main/java/dev/atto/runtime/memory
           t=verification/scoped-multi-pool/ScopedAllocationOwnerCheck.java
           test "$(git hash-object "$d/MultiPoolReservationLedgerV1.java")" = 316cf61e29f7dc42355d9d99633d376d560cac5c
-          test "$(git hash-object "$d/MultiPoolScopedAllocationV1.java")" = 0a1083fb2cbcd61b50d9dd708f74f9bbe492e6ac
+          test "$(git hash-object "$d/MultiPoolScopedAllocationV1.java")" = 5dc8f513ec1bfff83cafecd74d692140fc8ac628
           test "$(git hash-object "$t")" = 73bde3574f12c2a28b250824382c7ca1d5182a52
           test "$(git hash-object formal/ScopedFFMClose.smt2)" = 0ef8f566f0a3dbe7861ca94978ef9d3bcc1534bc
           sudo apt-get update -qq
