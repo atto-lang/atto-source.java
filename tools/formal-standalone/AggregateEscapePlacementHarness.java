@@ -31,6 +31,29 @@ final class AggregateEscapePlacementHarness {
             try{planWithEscapeFacts(List.of(new Shape(16,8,false)),List.of(e(Kind.CREATE),e(Kind.DROP)),64,64,bad,true);
                 throw new AssertionError("malformed accepted");}catch(IllegalArgumentException expected){}
         }
-        System.out.println("AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4");
+        // Positive RETURN evidence with UNKNOWN must not admit a plan,
+        // even if the other owner and its linear trace are fully modeled.
+        var two=List.of(new Shape(16,8,false),new Shape(16,8,false));
+        var trace=List.of(new Event(Kind.CREATE,0,-1),new Event(Kind.CREATE,1,-1),
+                new Event(Kind.ESCAPE,0,-1),new Event(Kind.DROP,1,-1));
+        int partial=0;
+        for(int m=0;m<128;m++)for(int n=0;n<128;n++){
+            if((m&UNKNOWN)==0&&(n&UNKNOWN)==0)continue;
+            for(boolean complete:new boolean[]{false,true}){
+                try{
+                    planWithEscapeFacts(two,trace,64,64,new int[]{m,n},complete);
+                    throw new AssertionError("mixed partial owner admitted");
+                }catch(IllegalArgumentException ex){
+                    check(ex.getMessage().startsWith("E_AGGREGATE_LIFETIME_PLACEMENT_V1:"));
+                }
+                partial++;
+            }
+        }
+        check(partial==24576);
+        check(planWithEscapeFacts(two,trace,64,64,new int[]{RETURN,0},true)
+                .placements().get(0).storage()==Storage.ACTOR_HEAP);
+        check(planWithEscapeFacts(two,trace,64,64,new int[]{RETURN,0},true)
+                .placements().get(1).storage()==Storage.STACK);
+        System.out.println("AGGREGATE_ESCAPE_PLACEMENT_PASS cases=2048 accepted=30 denied=2018 malformed=4 partial_mixed=24576");
     }
 }
