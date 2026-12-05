@@ -44,7 +44,67 @@ public final class WeightedCheckpointCertificateV1 {
     }
     private static Block b(long cost,boolean cut,int... next) { return new Block(cost,cut,next); }
     private static void require(boolean ok) { if(!ok) throw new AssertionError("weighted certificate mismatch"); }
+    private static boolean verifyRank(List<Block> bs,long budget,long[] rank) {
+        int n=bs.size(), edges=0;
+        if(n==0||n>4096||rank.length!=n||budget<1)return false;
+        for(int v=0;v<n;v++){
+            Block b=bs.get(v);long rv=rank[v];
+            if(rv<0||rv>budget||b.cost<1||b.cost>budget-rv)return false;
+            long end=rv+b.cost;
+            for(int w:b.next){
+                if(w<0||w>=n||++edges>65536||(!b.cut&&rank[w]<end))return false;
+            }
+        }
+        return true;
+    }
+    private static boolean rankVisit(List<Block> bs,long budget,long[] r,int v,long spent,int seen){
+        if((seen&(1<<v))!=0||spent>r[v])return false;
+        Block b=bs.get(v);long end=spent+b.cost;
+        if(end>budget)return false;
+        if(b.cut)return true;
+        for(int w:b.next)if(!rankVisit(bs,budget,r,w,end,seen|(1<<v)))return false;
+        return true;
+    }
+    private static boolean rankOracle(List<Block> bs,long budget,long[] r){
+        for(int v=0;v<bs.size();v++)if(!rankVisit(bs,budget,r,v,r[v],0))return false;
+        return true;
+    }
+    private static void rankCensus(){
+        int cases=0,accepted=0,graphs=0;
+        for(int g=0;g<512;g++)for(int cut=0;cut<8;cut++)for(int cost=0;cost<8;cost++){
+            List<Block> bs=new ArrayList<>();
+            for(int v=0;v<3;v++){
+                int[] next=new int[3];int n=0;
+                for(int w=0;w<3;w++)if((g&(1<<(3*v+w)))!=0)next[n++]=w;
+                bs.add(b(1+((cost>>v)&1),(cut&(1<<v))!=0,Arrays.copyOf(next,n)));
+            }
+            for(long budget=1;budget<=3;budget++){
+                boolean exists=false;
+                for(long a=0;a<=budget;a++)for(long b=0;b<=budget;b++)for(long c=0;c<=budget;c++){
+                    long[] rank={a,b,c};boolean expected=rankOracle(bs,budget,rank);
+                    require(verifyRank(bs,budget,rank)==expected);cases++;
+                    if(expected){accepted++;exists=true;}
+                }
+                long[] generated=certificate(bs,budget);require((generated!=null)==exists);
+                if(generated!=null)require(verifyRank(bs,budget,generated));graphs++;
+            }
+        }
+        List<Block> bs=List.of(b(1,false,1),b(1,true));
+        require(verifyRank(bs,4,new long[]{1,3}));
+        for(long[] r:new long[][]{{0,0},{0},{-1,1},{0,4},{Long.MAX_VALUE,1}})require(!verifyRank(bs,4,r));
+        require(!verifyRank(List.of(b(1,true,-1)),4,new long[]{0}));
+        require(!verifyRank(List.of(b(1,true,1)),4,new long[]{0}));
+        require(!verifyRank(List.of(b(0,true)),4,new long[]{0}));
+        require(!verifyRank(List.of(b(1,false,0)),4,new long[]{0}));
+        require(!verifyRank(List.of(b(Long.MAX_VALUE,false,1),b(1,true)),Long.MAX_VALUE,new long[]{0,Long.MAX_VALUE}));
+        require(verifyRank(List.of(b(1,true)),Long.MAX_VALUE,new long[]{Long.MAX_VALUE-1}));
+        require(!verifyRank(java.util.Collections.nCopies(4097,b(1,true)),1,new long[4097]));
+        require(!verifyRank(List.of(b(1,true,new int[65537])),1,new long[]{0}));
+        require(cases==3244032&&graphs==98304);
+        System.out.printf("RANK_VERIFIER_PASS cases=%d accepted=%d rejected=%d graphs=%d%n",cases,accepted,cases-accepted,graphs);
+    }
     public static void main(String[] args) {
+        rankCensus();
         int cases=0, accepted=0;
         for(int g=0;g<512;g++) for(int cut=0;cut<8;cut++) for(int cost=0;cost<8;cost++) {
             List<Block> blocks=new ArrayList<>();
