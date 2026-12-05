@@ -4,12 +4,9 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
-import java.lang.ref.ReferenceQueue;
-import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Explicit trusted-host pilot, not normal source admission or AOT support.
@@ -24,38 +21,53 @@ public final class DebugMacroPilot {
         public String expression() { return recordSite.approvedExpression(); }
     }
 
-    private static final ReferenceQueue<Ast.RuntimeCallExpr> DEAD = new ReferenceQueue<>();
-    private static final Map<Key, Site> SITES = new HashMap<>();
-    private static final class Key extends WeakReference<Ast.RuntimeCallExpr> {
-        private final int hash;
-        Key(Ast.RuntimeCallExpr expr, ReferenceQueue<Ast.RuntimeCallExpr> queue) {
-            super(expr, queue);
-            hash = System.identityHashCode(expr);
-        }
-        @Override public int hashCode() { return hash; }
-        @Override public boolean equals(Object other) {
-            if (this == other) return true;
-            return other instanceof Key key && get() != null && get() == key.get();
-        }
-    }
-    private static void expunge() {
-        java.lang.ref.Reference<? extends Ast.RuntimeCallExpr> dead;
-        while ((dead = DEAD.poll()) != null) SITES.remove(dead);
-    }
-    private static synchronized Ast.RuntimeCallExpr register(List<Ast.Expr> operands, DebugSourceGrant.Site s) {
-        expunge();
+    // Bounds cover retained compiler metadata, not guest heaps. A full table
+    // rejects new compilation until dead weak keys have been reclaimed.
+    private static final DebugIdentityRegistry<Ast.RuntimeCallExpr, Site> SITES =
+            new DebugIdentityRegistry<>(4096);
+    private static final DebugIdentityRegistry<Ast.Program, ExecutionBinding> PROGRAMS =
+            new DebugIdentityRegistry<>(64);
+    private final IdentityHashMap<Ast.RuntimeCallExpr, Site> admitted = new IdentityHashMap<>();
+
+    private Ast.RuntimeCallExpr register(List<Ast.Expr> operands, DebugSourceGrant.Site s) {
         var expr = new Ast.RuntimeCallExpr(OP, operands);
-        SITES.put(new Key(expr, DEAD), new Site(new dev.oreslang.runtime.DebugScalarRecord.Site(
-                s.path(), s.line(), s.column(), s.expression()), s.sourceSha256()));
+        var site = new Site(new dev.oreslang.runtime.DebugScalarRecord.Site(
+                s.path(), s.line(), s.column(), s.expression()), s.sourceSha256());
+        SITES.putNew(expr, site);
+        admitted.put(expr, site);
         return expr;
     }
-    /** AST identity, never a structurally equal clone or source-visible opcode. */
-    public static synchronized Site requireSite(Ast.RuntimeCallExpr expr) {
-        expunge();
-        Site site = SITES.get(new Key(expr, null));
+
+    /** Compiler static checks use the bounded weak identity registry. */
+    public static Site requireSite(Ast.RuntimeCallExpr expr) {
+        return validateSite(expr, SITES.lookup(expr));
+    }
+
+    private static Site validateSite(Ast.RuntimeCallExpr expr, Site site) {
         if (!OP.equals(expr.operation()) || site == null ||
                 expr.arguments().size() != (site.expression() == null ? 0 : 1)) throw unsupported();
         return site;
+    }
+
+    /** Immutable evaluator-local binding; no global registry lookup per operand. */
+    public static final class ExecutionBinding {
+        private final DebugProgramBinding<Ast.RuntimeCallExpr, Site> binding;
+        private ExecutionBinding(String path, String digest, IdentityHashMap<Ast.RuntimeCallExpr, Site> sites) {
+            binding = new DebugProgramBinding<>(path, digest, sites);
+        }
+        public Site requireSite(Ast.RuntimeCallExpr expr) {
+            return validateSite(expr, binding.requireSite(expr));
+        }
+    }
+
+    public static ExecutionBinding executionBinding(Ast.Program program) {
+        return PROGRAMS.lookup(program);
+    }
+
+    /** Called at the exact checked-source parse lease boundary. */
+    public static void verifyProgramSource(Ast.Program program, String codeUnitId, String source) {
+        ExecutionBinding binding = executionBinding(program);
+        if (binding != null) binding.binding.verifySource(codeUnitId, source);
     }
 
     private final DebugSourceGrant grant;
@@ -102,6 +114,7 @@ public final class DebugMacroPilot {
         // Real production static checks, including strict numeric/equality mode.
         var checked = TypeChecker.checkTypesWithDiagnostics(candidate, true);
         OwnershipChecker.check(checked.program(), checked.shortInferredAliases());
+        PROGRAMS.putNew(checked.program(), new ExecutionBinding(logicalPath, approvedSourceSha256, pilot.admitted));
         return checked.program();
     }
 
