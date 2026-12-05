@@ -19,12 +19,17 @@ permissions:
 jobs:
   differential:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
       - name: Compile actual static witness and execute independent oracle
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
