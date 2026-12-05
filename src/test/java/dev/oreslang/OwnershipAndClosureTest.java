@@ -61,6 +61,44 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
+    void inferredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
+        String declarations = """
+                define class ParityCell as
+                  pub let int value = 0;
+                end
+                fnc change(ParityCell cell): void {
+                  cell.value = 42;
+                  return;
+                }
+                fnc inspect(ParityCell cell): int {
+                  return cell.value;
+                }
+                """;
+        String bare = declarations + """
+                pub routine main(): void {
+                  let mut ParityCell cell = new ParityCell();
+                  change(cell);
+                  stdio.stdout.write(cell.value);
+                  return;
+                }
+                """;
+        IllegalArgumentException denied = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(bare)));
+        assertTrue(denied.getMessage().contains("requires an explicit mutable borrow"),
+                denied::getMessage);
+        assertEquals("42", run(bare.replace("change(cell);", "change(rt mut borrow cell);")));
+        String readOnly = declarations + """
+                pub routine main(): void {
+                  let ParityCell cell = new ParityCell();
+                  val int observed = inspect(rt borrow cell);
+                  stdio.stdout.write(observed + cell.value);
+                  return;
+                }
+                """;
+        assertEquals("0", run(readOnly));
+    }
+
+    @Test
     void ownedMutParameterMayMutateAndReturnOwnership() throws Exception {
         String output = run("""
                 define class Bar as
