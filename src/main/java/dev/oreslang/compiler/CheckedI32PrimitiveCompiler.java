@@ -4,6 +4,8 @@ import dev.oreslang.ast.Ast;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -24,10 +26,14 @@ public final class CheckedI32PrimitiveCompiler {
         Context { arguments=List.copyOf(arguments); }
     }
     private static final int MAX_CONTEXTS=512;
+    private static final int MAX_CALL_HEIGHT=32;
+    private record Summary(Range range, int height) {}
     private final Map<Signature,Ast.FunctionDecl> functions = new LinkedHashMap<>();
-    private final Map<Context,Range> summaries = new HashMap<>();
+    private final Map<Context,Summary> summaries = new HashMap<>();
+    private final ArrayDeque<Integer> heights = new ArrayDeque<>();
     private final Set<Signature> active = new HashSet<>();
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops=new IdentityHashMap<>();
+    private final Set<Ast.AssignExpr> writes=Collections.newSetFromMap(new IdentityHashMap<>());
     private int analyzedStatements;
 
     private record Range(long lo, long hi) {
@@ -61,7 +67,7 @@ public final class CheckedI32PrimitiveCompiler {
         }
         // All functions, even unreachable ones, checked at full-domain inputs.
         for (Signature sig:analyzer.functions.keySet()) analyzer.summary(sig);
-        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops);
+        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops, analyzer.writes);
     }
 
     private Ast.FunctionDecl function(Signature sig) {
@@ -74,22 +80,27 @@ public final class CheckedI32PrimitiveCompiler {
         return p.type().name().equals("bool")?Range.BOOL:Range.FULL;
     }
 
-    private Range summary(Signature sig) {
+    private Summary summary(Signature sig) {
         return summary(sig,function(sig).parameters().stream()
                 .map(CheckedI32PrimitiveCompiler::domain).toList());
     }
 
-    private Range summary(Signature sig,List<Range> arguments) {
+    private Summary summary(Signature sig,List<Range> arguments) {
         Ast.FunctionDecl fn=function(sig);
         if (arguments.size()!=fn.parameters().size()) throw deny("argument arity mismatch");
-        if (active.contains(sig)) throw deny("recursive call graph");
+        if (active.contains(sig)) throw deny("recursive or deep call graph");
         Context context=new Context(sig,arguments);
-        Range cached=summaries.get(context);
-        if (cached!=null) return cached;
-        if (active.size()>=32) throw deny("deep call graph");
+        Summary cached=summaries.get(context);
+        if (cached!=null) {
+            if (active.size()+cached.height()>MAX_CALL_HEIGHT)
+                throw deny("recursive or deep call graph");
+            return cached;
+        }
+        if (active.size()>=MAX_CALL_HEIGHT) throw deny("recursive or deep call graph");
         if (summaries.size()+active.size()>=MAX_CONTEXTS)
             throw deny("interval context limit exceeded");
         active.add(sig);
+        heights.push(1);
         try {
             Map<String,Range> locals=new HashMap<>();
             for (int i=0;i<arguments.size();i++) {
@@ -105,9 +116,11 @@ public final class CheckedI32PrimitiveCompiler {
             Flow flow=statements(fn.body(),locals,0);
             Range result=flow.returns();
             if (result==null || flow.fallsThrough()) throw deny("missing return summary");
-            summaries.put(context,result);
-            return result;
+            Summary completed=new Summary(result,heights.peek());
+            summaries.put(context,completed);
+            return completed;
         } finally {
+            heights.pop();
             active.remove(sig);
         }
     }
@@ -130,6 +143,11 @@ public final class CheckedI32PrimitiveCompiler {
     }
 
     private Flow statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth) {
+        return statements(body,locals,depth,new HashSet<>(),Set.of());
+    }
+
+    private Flow statements(List<Ast.Stmt> body, Map<String,Range> locals, int depth,
+                            Set<String> mutable,Set<String> permittedWrites) {
         if (depth > 64) throw deny("control flow too deep");
         Range returns=null;
         boolean fallsThrough=true;
@@ -143,6 +161,17 @@ public final class CheckedI32PrimitiveCompiler {
                 Range range = expression(b.initializer(), locals, depth + 1);
                 if (locals.putIfAbsent(b.name(), range) != null)
                     throw deny("shadowing is not supported");
+                if (b.kind()==Ast.BindingKind.LET && !b.mutableReferent()
+                        && b.declaredType()!=null && b.declaredType().name().equals("i32")
+                        && b.declaredType().arguments().isEmpty() && !b.declaredType().inferArguments())
+                    mutable.add(b.name());
+            } else if (s instanceof Ast.ExprStmt e && e.expression() instanceof Ast.AssignExpr assign) {
+                if (!(assign.target() instanceof Ast.NameExpr target)
+                        || !permittedWrites.contains(target.name()) || !mutable.contains(target.name()))
+                    throw CheckedI32UnitLoop.deny("write to non-accumulator local");
+                Range value=expression(assign.value(),locals,depth+1);
+                locals.put(target.name(),value);
+                writes.add(assign);
             } else if (s instanceof Ast.IfStmt branch) {
                 Set<String> visible=Set.copyOf(locals.keySet());
                 Map<String,Range> remaining = new HashMap<>(locals);
@@ -150,12 +179,12 @@ public final class CheckedI32PrimitiveCompiler {
                 for (Ast.IfBranch arm : branch.branches()) {
                     expression(arm.condition(), remaining, depth + 1);
                     Map<String,Range> selected=refine(arm.condition(), remaining, true);
-                    Flow flow=statements(arm.body(),selected,depth+1);
+                    Flow flow=statements(arm.body(),selected,depth+1,new HashSet<>(mutable),permittedWrites);
                     returns=joinReturns(returns,flow.returns());
                     if (flow.fallsThrough()) live=joinLive(live,selected,visible);
                     remaining = refine(arm.condition(), remaining, false);
                 }
-                Flow other=statements(branch.elseBody(),remaining,depth+1);
+                Flow other=statements(branch.elseBody(),remaining,depth+1,new HashSet<>(mutable),permittedWrites);
                 returns=joinReturns(returns,other.returns());
                 if (other.fallsThrough()) live=joinLive(live,remaining,visible);
                 fallsThrough=live!=null;
@@ -169,27 +198,35 @@ public final class CheckedI32PrimitiveCompiler {
                 Range start=expression(shape.start(),locals,depth+1);
                 Range end=expression(shape.end(),locals,depth+1);
                 Range stride=expression(shape.stride(),locals,depth+1);
-                if (stride.lo!=1 || stride.hi!=1)
-                    throw CheckedI32UnitLoop.deny("stride must be exactly one");
+                if (stride.lo!=stride.hi)
+                    throw CheckedI32UnitLoop.deny("non-singleton stride");
                 if (start.lo!=start.hi || end.lo!=end.hi)
                     throw CheckedI32UnitLoop.deny("non-singleton endpoint");
-                CheckedI32UnitLoop.Plan plan=CheckedI32UnitLoop.plan(shape,start.lo,end.lo);
+                CheckedI32UnitLoop.Plan plan=CheckedI32UnitLoop.plan(shape,start.lo,end.lo,stride.lo);
                 CheckedI32UnitLoop.Plan prior=loops.putIfAbsent(loop,plan);
                 if (prior!=null && !prior.equals(plan))
                     throw CheckedI32UnitLoop.deny("context-dependent loop expansion");
+                Set<String> targets=new HashSet<>(mutable);
+                targets.remove(shape.name());
+                for (Ast.Expr header:List.of(shape.start(),shape.end(),shape.stride()))
+                    if (header instanceof Ast.NameExpr name) targets.remove(name.name());
+                Set<String> visible=Set.copyOf(locals.keySet());
                 // Check even an empty body instance conservatively; never
                 // admit effects by hiding them behind a zero trip count.
                 for (int k=0;k<Math.max(1,plan.trips());k++) {
-                    long value=(long)plan.start()+k;
+                    long value=plan.value(k);
                     Map<String,Range> iteration=new HashMap<>(locals);
                     iteration.put(plan.name(),Range.checked(value,value));
-                    Flow flow=statements(loop.body(),iteration,depth+1);
+                    Flow flow=statements(loop.body(),iteration,depth+1,new HashSet<>(mutable),targets);
                     if (!flow.fallsThrough())
                         throw CheckedI32UnitLoop.deny("unconditional body return");
-                    if (k<plan.trips()) returns=joinReturns(returns,flow.returns());
+                    if (k<plan.trips()) {
+                        returns=joinReturns(returns,flow.returns());
+                        // All concrete continuing states are covered by the
+                        // iteration's live join. Project away loop-local names.
+                        for (String name:visible) locals.put(name,iteration.get(name));
+                    }
                 }
-                // The restricted body cannot modify an enclosing binding.
-                // No loop-local names or facts escape into the successor.
             } else {
                 throw deny("unverified statement: " + s.getClass().getSimpleName());
             }
@@ -341,8 +378,10 @@ public final class CheckedI32PrimitiveCompiler {
             for (Ast.Expr arg:c.arguments()) arguments.add(expression(arg,locals,depth+1));
             // Always retain the full-domain admission requirement. A narrow
             // call cannot authorize a function unsafe at another invocation.
-            Range full=summary(sig);
-            Range narrow=summary(sig,arguments);
+            Summary fullSummary=summary(sig);
+            Summary narrowSummary=summary(sig,arguments);
+            heights.push(Math.max(heights.pop(),1+Math.max(fullSummary.height(),narrowSummary.height())));
+            Range full=fullSummary.range(), narrow=narrowSummary.range();
             long lo=Math.max(full.lo,narrow.lo), hi=Math.min(full.hi,narrow.hi);
             if (lo>hi) throw deny("inconsistent call summary");
             return Range.checked(lo,hi);
