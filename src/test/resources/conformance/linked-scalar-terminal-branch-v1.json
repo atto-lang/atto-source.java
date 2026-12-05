@@ -1,0 +1,2929 @@
+{
+  "schema": "candidate-linked-scalar-terminal-branch-v1",
+  "scope": "Proposed cross-backend checked signed i64 guest corpus. Profile admission is separate from general language validity; unsupported profiles are NOT_SUPPORTED, not semantic rejection or PASS. Compare normalized return/overflow, not backend-specific process exit codes or diagnostic spelling.",
+  "source_origin": "atto-lang/atto-source.java#2673",
+  "source_head": "926a5eb61aac64a33f1c6b76fcff6d181d5e47bb",
+  "entry": "src/main.atto",
+  "materialization": "Replace literal placeholders @OP@, @A@, @B@ with each case's operator, a and b; UTF-8, no implicit conversion. Compile linked source, execute actual guest, compare normalized result. Runtime-input equivalent is allowed only as a separately reported lane.",
+  "files": {
+    "src/helper.atto": "pub fnc bump(int x): int { return x+1; }",
+    "src/main.atto": "import fnc {bump} from \"./helper.atto\"; pub fnc evaluate(int a,int b): int { const int x = a+0; do if x @OP@ b then return bump(x); else return b-1; fi } pub fnc main(): int { return evaluate(@A@,@B@); }"
+  },
+  "oracle": {
+    "method": "Independent BigInt exact arithmetic and signed comparisons, selected arm only; range [-2^63,2^63-1]. Expected outcomes generated, no compiler execution claimed.",
+    "success": 252,
+    "trap": 42,
+    "unselectedOverflow": 36,
+    "total": 294
+  },
+  "backend_execution": {
+    "java": "NOT_EXECUTED",
+    "rs": "NOT_EXECUTED",
+    "llvm": "NOT_EXECUTED",
+    "forge": "NOT_EXECUTED",
+    "cranelift": "NOT_EXECUTED",
+    "net": "NOT_EXECUTED",
+    "wasm": "NOT_EXECUTED",
+    "js": "NOT_EXECUTED"
+  },
+  "cases": [
+    {
+      "id": "branch-1",
+      "operator": "eq",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-2",
+      "operator": "eq",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-3",
+      "operator": "eq",
+      "a": "-9223372036854775808",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-4",
+      "operator": "eq",
+      "a": "-9223372036854775808",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-5",
+      "operator": "eq",
+      "a": "-9223372036854775808",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-6",
+      "operator": "eq",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-7",
+      "operator": "eq",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-8",
+      "operator": "eq",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-9",
+      "operator": "eq",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-10",
+      "operator": "eq",
+      "a": "-9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-11",
+      "operator": "eq",
+      "a": "-9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-12",
+      "operator": "eq",
+      "a": "-9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-13",
+      "operator": "eq",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-14",
+      "operator": "eq",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-15",
+      "operator": "eq",
+      "a": "-1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-16",
+      "operator": "eq",
+      "a": "-1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-17",
+      "operator": "eq",
+      "a": "-1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-18",
+      "operator": "eq",
+      "a": "-1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-19",
+      "operator": "eq",
+      "a": "-1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-20",
+      "operator": "eq",
+      "a": "-1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-21",
+      "operator": "eq",
+      "a": "-1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-22",
+      "operator": "eq",
+      "a": "0",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-23",
+      "operator": "eq",
+      "a": "0",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-24",
+      "operator": "eq",
+      "a": "0",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-25",
+      "operator": "eq",
+      "a": "0",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-26",
+      "operator": "eq",
+      "a": "0",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-27",
+      "operator": "eq",
+      "a": "0",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-28",
+      "operator": "eq",
+      "a": "0",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-29",
+      "operator": "eq",
+      "a": "1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-30",
+      "operator": "eq",
+      "a": "1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-31",
+      "operator": "eq",
+      "a": "1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-32",
+      "operator": "eq",
+      "a": "1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-33",
+      "operator": "eq",
+      "a": "1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-34",
+      "operator": "eq",
+      "a": "1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-35",
+      "operator": "eq",
+      "a": "1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-36",
+      "operator": "eq",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-37",
+      "operator": "eq",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-38",
+      "operator": "eq",
+      "a": "9223372036854775806",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-39",
+      "operator": "eq",
+      "a": "9223372036854775806",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-40",
+      "operator": "eq",
+      "a": "9223372036854775806",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-41",
+      "operator": "eq",
+      "a": "9223372036854775806",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-42",
+      "operator": "eq",
+      "a": "9223372036854775806",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-43",
+      "operator": "eq",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-44",
+      "operator": "eq",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-45",
+      "operator": "eq",
+      "a": "9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-46",
+      "operator": "eq",
+      "a": "9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-47",
+      "operator": "eq",
+      "a": "9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-48",
+      "operator": "eq",
+      "a": "9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-49",
+      "operator": "eq",
+      "a": "9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-50",
+      "operator": "neq",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-51",
+      "operator": "neq",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-52",
+      "operator": "neq",
+      "a": "-9223372036854775808",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-53",
+      "operator": "neq",
+      "a": "-9223372036854775808",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-54",
+      "operator": "neq",
+      "a": "-9223372036854775808",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-55",
+      "operator": "neq",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-56",
+      "operator": "neq",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-57",
+      "operator": "neq",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-58",
+      "operator": "neq",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-59",
+      "operator": "neq",
+      "a": "-9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-60",
+      "operator": "neq",
+      "a": "-9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-61",
+      "operator": "neq",
+      "a": "-9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-62",
+      "operator": "neq",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-63",
+      "operator": "neq",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-64",
+      "operator": "neq",
+      "a": "-1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-65",
+      "operator": "neq",
+      "a": "-1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-66",
+      "operator": "neq",
+      "a": "-1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-67",
+      "operator": "neq",
+      "a": "-1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-68",
+      "operator": "neq",
+      "a": "-1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-69",
+      "operator": "neq",
+      "a": "-1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-70",
+      "operator": "neq",
+      "a": "-1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-71",
+      "operator": "neq",
+      "a": "0",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-72",
+      "operator": "neq",
+      "a": "0",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-73",
+      "operator": "neq",
+      "a": "0",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-74",
+      "operator": "neq",
+      "a": "0",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-75",
+      "operator": "neq",
+      "a": "0",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-76",
+      "operator": "neq",
+      "a": "0",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-77",
+      "operator": "neq",
+      "a": "0",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-78",
+      "operator": "neq",
+      "a": "1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-79",
+      "operator": "neq",
+      "a": "1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-80",
+      "operator": "neq",
+      "a": "1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-81",
+      "operator": "neq",
+      "a": "1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-82",
+      "operator": "neq",
+      "a": "1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-83",
+      "operator": "neq",
+      "a": "1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-84",
+      "operator": "neq",
+      "a": "1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-85",
+      "operator": "neq",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-86",
+      "operator": "neq",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-87",
+      "operator": "neq",
+      "a": "9223372036854775806",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-88",
+      "operator": "neq",
+      "a": "9223372036854775806",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-89",
+      "operator": "neq",
+      "a": "9223372036854775806",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-90",
+      "operator": "neq",
+      "a": "9223372036854775806",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-91",
+      "operator": "neq",
+      "a": "9223372036854775806",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-92",
+      "operator": "neq",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-93",
+      "operator": "neq",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-94",
+      "operator": "neq",
+      "a": "9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-95",
+      "operator": "neq",
+      "a": "9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-96",
+      "operator": "neq",
+      "a": "9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-97",
+      "operator": "neq",
+      "a": "9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-98",
+      "operator": "neq",
+      "a": "9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-99",
+      "operator": "<",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-100",
+      "operator": "<",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-101",
+      "operator": "<",
+      "a": "-9223372036854775808",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-102",
+      "operator": "<",
+      "a": "-9223372036854775808",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-103",
+      "operator": "<",
+      "a": "-9223372036854775808",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-104",
+      "operator": "<",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-105",
+      "operator": "<",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-106",
+      "operator": "<",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-107",
+      "operator": "<",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-108",
+      "operator": "<",
+      "a": "-9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-109",
+      "operator": "<",
+      "a": "-9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-110",
+      "operator": "<",
+      "a": "-9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-111",
+      "operator": "<",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-112",
+      "operator": "<",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-113",
+      "operator": "<",
+      "a": "-1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-114",
+      "operator": "<",
+      "a": "-1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-115",
+      "operator": "<",
+      "a": "-1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-116",
+      "operator": "<",
+      "a": "-1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-117",
+      "operator": "<",
+      "a": "-1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-118",
+      "operator": "<",
+      "a": "-1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-119",
+      "operator": "<",
+      "a": "-1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-120",
+      "operator": "<",
+      "a": "0",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-121",
+      "operator": "<",
+      "a": "0",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-122",
+      "operator": "<",
+      "a": "0",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-123",
+      "operator": "<",
+      "a": "0",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-124",
+      "operator": "<",
+      "a": "0",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-125",
+      "operator": "<",
+      "a": "0",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-126",
+      "operator": "<",
+      "a": "0",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-127",
+      "operator": "<",
+      "a": "1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-128",
+      "operator": "<",
+      "a": "1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-129",
+      "operator": "<",
+      "a": "1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-130",
+      "operator": "<",
+      "a": "1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-131",
+      "operator": "<",
+      "a": "1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-132",
+      "operator": "<",
+      "a": "1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-133",
+      "operator": "<",
+      "a": "1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-134",
+      "operator": "<",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-135",
+      "operator": "<",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-136",
+      "operator": "<",
+      "a": "9223372036854775806",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-137",
+      "operator": "<",
+      "a": "9223372036854775806",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-138",
+      "operator": "<",
+      "a": "9223372036854775806",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-139",
+      "operator": "<",
+      "a": "9223372036854775806",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-140",
+      "operator": "<",
+      "a": "9223372036854775806",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-141",
+      "operator": "<",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-142",
+      "operator": "<",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-143",
+      "operator": "<",
+      "a": "9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-144",
+      "operator": "<",
+      "a": "9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-145",
+      "operator": "<",
+      "a": "9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-146",
+      "operator": "<",
+      "a": "9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-147",
+      "operator": "<",
+      "a": "9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-148",
+      "operator": "<=",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-149",
+      "operator": "<=",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-150",
+      "operator": "<=",
+      "a": "-9223372036854775808",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-151",
+      "operator": "<=",
+      "a": "-9223372036854775808",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-152",
+      "operator": "<=",
+      "a": "-9223372036854775808",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-153",
+      "operator": "<=",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-154",
+      "operator": "<=",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-155",
+      "operator": "<=",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-156",
+      "operator": "<=",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-157",
+      "operator": "<=",
+      "a": "-9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-158",
+      "operator": "<=",
+      "a": "-9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-159",
+      "operator": "<=",
+      "a": "-9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-160",
+      "operator": "<=",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-161",
+      "operator": "<=",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-162",
+      "operator": "<=",
+      "a": "-1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-163",
+      "operator": "<=",
+      "a": "-1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-164",
+      "operator": "<=",
+      "a": "-1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-165",
+      "operator": "<=",
+      "a": "-1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-166",
+      "operator": "<=",
+      "a": "-1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-167",
+      "operator": "<=",
+      "a": "-1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-168",
+      "operator": "<=",
+      "a": "-1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-169",
+      "operator": "<=",
+      "a": "0",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-170",
+      "operator": "<=",
+      "a": "0",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-171",
+      "operator": "<=",
+      "a": "0",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-172",
+      "operator": "<=",
+      "a": "0",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-173",
+      "operator": "<=",
+      "a": "0",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-174",
+      "operator": "<=",
+      "a": "0",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-175",
+      "operator": "<=",
+      "a": "0",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-176",
+      "operator": "<=",
+      "a": "1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-177",
+      "operator": "<=",
+      "a": "1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-178",
+      "operator": "<=",
+      "a": "1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-179",
+      "operator": "<=",
+      "a": "1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-180",
+      "operator": "<=",
+      "a": "1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-181",
+      "operator": "<=",
+      "a": "1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-182",
+      "operator": "<=",
+      "a": "1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-183",
+      "operator": "<=",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-184",
+      "operator": "<=",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-185",
+      "operator": "<=",
+      "a": "9223372036854775806",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-186",
+      "operator": "<=",
+      "a": "9223372036854775806",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-187",
+      "operator": "<=",
+      "a": "9223372036854775806",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-188",
+      "operator": "<=",
+      "a": "9223372036854775806",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-189",
+      "operator": "<=",
+      "a": "9223372036854775806",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-190",
+      "operator": "<=",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-191",
+      "operator": "<=",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-192",
+      "operator": "<=",
+      "a": "9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-193",
+      "operator": "<=",
+      "a": "9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-194",
+      "operator": "<=",
+      "a": "9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-195",
+      "operator": "<=",
+      "a": "9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-196",
+      "operator": "<=",
+      "a": "9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-197",
+      "operator": ">",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-198",
+      "operator": ">",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-199",
+      "operator": ">",
+      "a": "-9223372036854775808",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-200",
+      "operator": ">",
+      "a": "-9223372036854775808",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-201",
+      "operator": ">",
+      "a": "-9223372036854775808",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-202",
+      "operator": ">",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-203",
+      "operator": ">",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-204",
+      "operator": ">",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-205",
+      "operator": ">",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-206",
+      "operator": ">",
+      "a": "-9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-207",
+      "operator": ">",
+      "a": "-9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-208",
+      "operator": ">",
+      "a": "-9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-209",
+      "operator": ">",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-210",
+      "operator": ">",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-211",
+      "operator": ">",
+      "a": "-1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-212",
+      "operator": ">",
+      "a": "-1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-213",
+      "operator": ">",
+      "a": "-1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-214",
+      "operator": ">",
+      "a": "-1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-215",
+      "operator": ">",
+      "a": "-1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-216",
+      "operator": ">",
+      "a": "-1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-217",
+      "operator": ">",
+      "a": "-1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-218",
+      "operator": ">",
+      "a": "0",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-219",
+      "operator": ">",
+      "a": "0",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-220",
+      "operator": ">",
+      "a": "0",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-221",
+      "operator": ">",
+      "a": "0",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-222",
+      "operator": ">",
+      "a": "0",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-223",
+      "operator": ">",
+      "a": "0",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-224",
+      "operator": ">",
+      "a": "0",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-225",
+      "operator": ">",
+      "a": "1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-226",
+      "operator": ">",
+      "a": "1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-227",
+      "operator": ">",
+      "a": "1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-228",
+      "operator": ">",
+      "a": "1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-229",
+      "operator": ">",
+      "a": "1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-230",
+      "operator": ">",
+      "a": "1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-231",
+      "operator": ">",
+      "a": "1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-232",
+      "operator": ">",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-233",
+      "operator": ">",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-234",
+      "operator": ">",
+      "a": "9223372036854775806",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-235",
+      "operator": ">",
+      "a": "9223372036854775806",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-236",
+      "operator": ">",
+      "a": "9223372036854775806",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-237",
+      "operator": ">",
+      "a": "9223372036854775806",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-238",
+      "operator": ">",
+      "a": "9223372036854775806",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-239",
+      "operator": ">",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-240",
+      "operator": ">",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-241",
+      "operator": ">",
+      "a": "9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-242",
+      "operator": ">",
+      "a": "9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-243",
+      "operator": ">",
+      "a": "9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-244",
+      "operator": ">",
+      "a": "9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-245",
+      "operator": ">",
+      "a": "9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-246",
+      "operator": ">=",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-247",
+      "operator": ">=",
+      "a": "-9223372036854775808",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775808"
+      }
+    },
+    {
+      "id": "branch-248",
+      "operator": ">=",
+      "a": "-9223372036854775808",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-249",
+      "operator": ">=",
+      "a": "-9223372036854775808",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-250",
+      "operator": ">=",
+      "a": "-9223372036854775808",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-251",
+      "operator": ">=",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-252",
+      "operator": ">=",
+      "a": "-9223372036854775808",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-253",
+      "operator": ">=",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-254",
+      "operator": ">=",
+      "a": "-9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "-9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-255",
+      "operator": ">=",
+      "a": "-9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "-2"
+      }
+    },
+    {
+      "id": "branch-256",
+      "operator": ">=",
+      "a": "-9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-257",
+      "operator": ">=",
+      "a": "-9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-258",
+      "operator": ">=",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-259",
+      "operator": ">=",
+      "a": "-9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-260",
+      "operator": ">=",
+      "a": "-1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-261",
+      "operator": ">=",
+      "a": "-1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-262",
+      "operator": ">=",
+      "a": "-1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-263",
+      "operator": ">=",
+      "a": "-1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "-1"
+      }
+    },
+    {
+      "id": "branch-264",
+      "operator": ">=",
+      "a": "-1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-265",
+      "operator": ">=",
+      "a": "-1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-266",
+      "operator": ">=",
+      "a": "-1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-267",
+      "operator": ">=",
+      "a": "0",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-268",
+      "operator": ">=",
+      "a": "0",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-269",
+      "operator": ">=",
+      "a": "0",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-270",
+      "operator": ">=",
+      "a": "0",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "1"
+      }
+    },
+    {
+      "id": "branch-271",
+      "operator": ">=",
+      "a": "0",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "0"
+      }
+    },
+    {
+      "id": "branch-272",
+      "operator": ">=",
+      "a": "0",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-273",
+      "operator": ">=",
+      "a": "0",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-274",
+      "operator": ">=",
+      "a": "1",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-275",
+      "operator": ">=",
+      "a": "1",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-276",
+      "operator": ">=",
+      "a": "1",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-277",
+      "operator": ">=",
+      "a": "1",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-278",
+      "operator": ">=",
+      "a": "1",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "2"
+      }
+    },
+    {
+      "id": "branch-279",
+      "operator": ">=",
+      "a": "1",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775805"
+      }
+    },
+    {
+      "id": "branch-280",
+      "operator": ">=",
+      "a": "1",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-281",
+      "operator": ">=",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-282",
+      "operator": ">=",
+      "a": "9223372036854775806",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-283",
+      "operator": ">=",
+      "a": "9223372036854775806",
+      "b": "-1",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-284",
+      "operator": ">=",
+      "a": "9223372036854775806",
+      "b": "0",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-285",
+      "operator": ">=",
+      "a": "9223372036854775806",
+      "b": "1",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-286",
+      "operator": ">=",
+      "a": "9223372036854775806",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775807"
+      }
+    },
+    {
+      "id": "branch-287",
+      "operator": ">=",
+      "a": "9223372036854775806",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "return",
+        "value": "9223372036854775806"
+      }
+    },
+    {
+      "id": "branch-288",
+      "operator": ">=",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775808",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-289",
+      "operator": ">=",
+      "a": "9223372036854775807",
+      "b": "-9223372036854775807",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-290",
+      "operator": ">=",
+      "a": "9223372036854775807",
+      "b": "-1",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-291",
+      "operator": ">=",
+      "a": "9223372036854775807",
+      "b": "0",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-292",
+      "operator": ">=",
+      "a": "9223372036854775807",
+      "b": "1",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-293",
+      "operator": ">=",
+      "a": "9223372036854775807",
+      "b": "9223372036854775806",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    },
+    {
+      "id": "branch-294",
+      "operator": ">=",
+      "a": "9223372036854775807",
+      "b": "9223372036854775807",
+      "expected": {
+        "kind": "checked_integer_overflow"
+      }
+    }
+  ]
+}

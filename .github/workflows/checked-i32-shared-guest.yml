@@ -1,0 +1,36 @@
+name: Checked i32 shared guest actual Java execution
+on:
+  pull_request:
+    paths:
+      - 'src/test/resources/conformance/checked-i32-guarded-guest-v1.json'
+      - 'src/test/java/dev/oreslang/CheckedI32SharedGuestCorpusTest.java'
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - '.github/workflows/checked-i32-shared-guest.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Actual shared-source compilation and execution
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/test/resources/conformance/checked-i32-guarded-guest-v1.json)" = feb5b7b3ddeb226af4a96005c87be33821390470
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32SharedGuestCorpusTest' test | tee "$RUNNER_TEMP/shared.log"
+          grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/shared.log"
+          grep -F 'CHECKED_I32_SHARED_POSITIVE_PASS sources=10 values=90 blob=feb5b7b3ddeb226af4a96005c87be33821390470' "$RUNNER_TEMP/shared.log"
+          grep -F 'CHECKED_I32_SHARED_NEGATIVE_PASS sources=8 blob=feb5b7b3ddeb226af4a96005c87be33821390470' "$RUNNER_TEMP/shared.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
