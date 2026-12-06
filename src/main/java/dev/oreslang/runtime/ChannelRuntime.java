@@ -2017,7 +2017,7 @@ public final class ChannelRuntime {
      * the original exception as primary rather than masking it with a later
      * listener, cleanup, or notification failure.
      */
-    private static void runAfterPreservingFailure(
+    static void runAfterPreservingFailure(
             Throwable primaryFailure, Runnable requiredAction) {
         try {
             requiredAction.run();
