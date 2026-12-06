@@ -10,6 +10,7 @@ on:
       - 'tools/formal-standalone/middleware/CheckPolicySlotSeal.java'
       - 'tools/formal-standalone/middleware/CheckPolicySlotDrain.java'
       - 'tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java'
+      - 'tools/formal-standalone/middleware/CheckMiddlewarePolicyLifecycle.java'
       - 'tools/formal-standalone/middleware/CheckSupervisorMiddlewareOrdering.java'
       - 'tools/formal-standalone/middleware/CheckSupervisorPolicyPath.java'
       - 'tools/formal-standalone/middleware/CheckSupervisorPathExhaustive.java'
@@ -39,6 +40,7 @@ jobs:
             src/main/java/dev/oreslang/runtime/ActorMiddlewareValuePipeline.java \
             src/main/java/dev/oreslang/runtime/SupervisorMiddlewarePolicySlot.java \
             tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java \
+            tools/formal-standalone/middleware/CheckMiddlewarePolicyLifecycle.java \
             tools/formal-standalone/middleware/CheckSupervisorMiddlewareOrdering.java \
             tools/formal-standalone/middleware/CheckSupervisorPolicyPath.java \
             tools/formal-standalone/middleware/CheckSupervisorPathExhaustive.java \
@@ -47,6 +49,7 @@ jobs:
             tools/formal-standalone/middleware/CheckPolicySlotSeal.java \
             tools/formal-standalone/middleware/CheckPolicySlotDrain.java
           java -ea -cp target/middleware-owned-completion CheckMiddlewareOwnedCompletion
+          java -ea -cp target/middleware-owned-completion CheckMiddlewarePolicyLifecycle
           java -ea -cp target/middleware-owned-completion CheckSupervisorMiddlewareOrdering
           java -ea -cp target/middleware-owned-completion CheckSupervisorPolicyPath
           java -ea -cp target/middleware-owned-completion CheckSupervisorPathExhaustive
