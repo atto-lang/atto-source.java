@@ -101,7 +101,7 @@ public final class ClosedMetadataScalarV1 {
             for(int j=0;j<fields.size();j++)if(fields.get(j).name().equals(n))m=j;
             if(p>=0)left=leaf(Kind.PARAM,p);else if(m>=0)left=leaf(Kind.META,m);else throw deny();
         }else if(mode==Mode.ENTRY){
-            String n=name();Integer j=n.equals(target)?site(at(DOUBLE_COLON,"::")?binding():List.of()):aliases.get(n);
+            String n=name();Integer j=n.equals(target)?Integer.valueOf(site(at(DOUBLE_COLON,"::")?binding():List.of())):aliases.get(n);
             if(j==null||++calls>32)throw deny();
             need(LPAREN,"(");List<Node> args=list(()->expr(Mode.ARGUMENT,depth+1,0));
             if(args.size()!=params.size())throw deny();
@@ -125,7 +125,7 @@ public final class ClosedMetadataScalarV1 {
             case INT -> numeric(n.value());
             case PARAM -> "p"+i;
             case META -> numeric(context[i]);
-            case NEG -> "(-"+emit(n.children().get(0),context)+")";
+            case NEG -> "(-("+emit(n.children().get(0),context)+"))";
             case ADD,SUB,MUL -> "("+emit(n.children().get(0),context)
                     +switch(n.kind()){case ADD->" + ";case SUB->" - ";default->" * ";}
                     +emit(n.children().get(1),context)+")";
