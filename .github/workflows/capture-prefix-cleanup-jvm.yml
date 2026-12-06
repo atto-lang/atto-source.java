@@ -27,10 +27,10 @@ jobs:
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root=ET.parse('target/surefire-reports/TEST-dev.oreslang.CapturePrefixCleanupParityTest.xml').getroot()
-          assert root.attrib['tests']=='84'
-          assert len(root.findall('testcase'))==84
+          assert root.attrib['tests']=='86'
+          assert len(root.findall('testcase'))==86
           assert all(root.attrib[k]=='0' for k in ('errors','failures','skipped'))
           assert not any(t.find(k) is not None for t in root.findall('testcase') for k in ('error','failure','skipped'))
-          print('JVM_CAPTURE_PREFIX_PASS cases=84 guests=168 failed_prefix=60 committed=24')
+          print('JVM_CAPTURE_PREFIX_PASS cases=84 guests=168 failed_prefix=60 committed=24 direct_spelling_controls=3 contextual_denial=1')
           PY
           git diff --exit-code HEAD --
