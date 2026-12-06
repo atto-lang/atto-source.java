@@ -5,6 +5,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/ActorMiddlewarePipeline.java'
       - 'src/main/java/dev/oreslang/runtime/ActorMiddlewareValuePipeline.java'
       - 'tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java'
+      - 'tools/formal-standalone/middleware/CheckSupervisorMiddlewareOrdering.java'
       - '.github/workflows/middleware-owned-completion.yml'
   workflow_dispatch:
 permissions:
@@ -29,5 +30,7 @@ jobs:
           javac --release 21 -Xlint:all -Werror -d target/middleware-owned-completion \
             src/main/java/dev/oreslang/runtime/ActorMiddlewarePipeline.java \
             src/main/java/dev/oreslang/runtime/ActorMiddlewareValuePipeline.java \
-            tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java
+            tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java \
+            tools/formal-standalone/middleware/CheckSupervisorMiddlewareOrdering.java
           java -ea -cp target/middleware-owned-completion CheckMiddlewareOwnedCompletion
+          java -ea -cp target/middleware-owned-completion CheckSupervisorMiddlewareOrdering
