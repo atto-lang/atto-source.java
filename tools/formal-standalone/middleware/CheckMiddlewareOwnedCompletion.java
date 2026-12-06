@@ -37,7 +37,9 @@ public final class CheckMiddlewareOwnedCompletion {
                     return CompletableFuture.failedFuture(new IllegalStateException("parent failed"));
                 }, false);
             var pipeline = new ActorMiddlewarePipeline(List.of(), List.of(stage), Set.of(), req -> terminal);
-            var outer = pipeline.invoke(request, () -> false).toCompletableFuture();
+            var observation = pipeline.invoke(request, () -> false);
+            var outer = observation.toCompletableFuture();
+            observeOnly(observation, action);
             require(!outer.isDone());
             require(!terminal.isDone());
             if (fail) terminal.completeExceptionally(new IllegalStateException("child failed"));
@@ -52,13 +54,15 @@ public final class CheckMiddlewareOwnedCompletion {
                     return CompletableFuture.failedFuture(new IllegalStateException("parent failed"));
                 }, false);
             var valuePipeline = new ActorMiddlewareValuePipeline<String>(List.of(), List.of(valueStage), Set.of(), req -> valueTerminal);
-            var valueOuter = valuePipeline.invoke(request, () -> false).toCompletableFuture();
+            var valueObservation = valuePipeline.invoke(request, () -> false);
+            var valueOuter = valueObservation.toCompletableFuture();
+            observeOnly(valueObservation, action);
             require(!valueOuter.isDone());
             require(!valueTerminal.isDone());
             if (fail) valueTerminal.completeExceptionally(new IllegalStateException("child failed"));
             else valueTerminal.complete("done");
             rejected(valueOuter);
         }
-        System.out.println("PASS: twelve real pipeline drain scenarios");
+        System.out.println("PASS: twelve real pipeline drain scenarios, both observer boundaries");
     }
 }
