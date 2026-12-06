@@ -45,8 +45,9 @@ final class TaskCancellation {
     private Runnable childrenDrained;
     // Protected by GRAPH_LOCK: completed tokens must not regain authority.
     private boolean retired;
-    private volatile boolean cancelled;
-    private volatile String cancellationReason;
+    // Null while running; a staged reference is authoritative only under GRAPH_LOCK.
+    // Public observations consult the shared transaction's monotonic commit marker.
+    private volatile TaskCancellationBatch cancellation;
     // Protected by GRAPH_LOCK: observers registered after the cancel decision
     // wait until all revokers admitted before that decision have finished.
     private boolean revocationComplete;
@@ -61,9 +62,8 @@ final class TaskCancellation {
             TaskCancellation child = new TaskCancellation();
             child.lifetimeParent = this;
             lifetimeChildren.add(child);
-            if (cancelled) {
-                child.cancellationReason = cancellationReason;
-                child.cancelled = true;
+            if (cancellation != null) {
+                child.cancellation = cancellation;
                 child.revocationComplete = true;
             } else {
                 child.owner = this;
@@ -74,7 +74,7 @@ final class TaskCancellation {
     }
 
     boolean isCancelled() {
-        return cancelled;
+        return cancellationReason() != null;
     }
 
     /**
@@ -113,7 +113,7 @@ final class TaskCancellation {
             // even if physical task quiescence races ahead of that callback.
             // Never discard them here: the cancellation dispatch drains them
             // after publishing revocationComplete under GRAPH_LOCK.
-            if (!cancelled || revocationComplete) {
+            if (cancellation == null || revocationComplete) {
                 detached.addAll(observers);
                 observers.clear();
             }
@@ -166,9 +166,10 @@ final class TaskCancellation {
         }
     }
 
-    /** Null until cancellation; writing reason precedes volatile cancelled. */
+    /** Null until the entire cancellation transaction commits. */
     String cancellationReason() {
-        return cancellationReason;
+        TaskCancellationBatch snapshot = cancellation;
+        return snapshot == null ? null : snapshot.reasonIfCommitted();
     }
 
     boolean isOwnedBy(TaskCancellation expectedOwner) {
@@ -186,8 +187,8 @@ final class TaskCancellation {
             if (newOwner.retired || newOwner.childAdmissionSealed) {
                 throw new IllegalStateException("cannot adopt into sealed task owner");
             }
-            if (cancelled) throw new IllegalStateException("cannot transfer cancelled task");
-            if (newOwner.cancelled) throw new IllegalStateException("cannot adopt into cancelled owner");
+            if (cancellation != null) throw new IllegalStateException("cannot transfer cancelled task");
+            if (newOwner.cancellation != null) throw new IllegalStateException("cannot adopt into cancelled owner");
             if (owner == null) throw new IllegalStateException("cannot transfer a root authority");
             for (TaskCancellation cursor = newOwner; cursor != null; cursor = cursor.owner) {
                 if (cursor == this) throw new IllegalArgumentException("ownership cycle");
@@ -214,25 +215,7 @@ final class TaskCancellation {
         }
         List<TaskCancellation> marked = new ArrayList<>();
         List<Registration> revoke = new ArrayList<>();
-        synchronized (GRAPH_LOCK) {
-            if (retired || cancelled) return false;
-            ArrayDeque<TaskCancellation> queue = new ArrayDeque<>();
-            queue.addLast(this);
-            while (!queue.isEmpty()) {
-                TaskCancellation node = queue.removeFirst();
-                if (node.cancelled) continue;
-                node.cancellationReason = reason;
-                node.cancelled = true;
-                queue.addAll(node.children);
-                node.children.clear();
-                if (node.owner != null) node.owner.children.remove(node);
-                node.owner = null; // terminal token cannot retain old owner tree
-                revoke.addAll(node.revokers);
-                node.revokers.clear();
-                marked.add(node);
-            }
-        }
-        dispatch(() -> {
+        Runnable delivery = () -> {
             // Marked before any callback; observer delivery is buffered until
             // this entire admission batch has completed revocation callbacks.
             Error firstFatal = null;
@@ -263,7 +246,34 @@ final class TaskCancellation {
             // Propagate fatal host errors, but never strand late observers
             // behind an incomplete revocation barrier.
             if (firstFatal != null) throw firstFatal;
-        });
+        };
+        synchronized (GRAPH_LOCK) {
+            if (retired || cancellation != null) return false;
+            TaskCancellationBatch batch = new TaskCancellationBatch(reason);
+            // Discover the subtree and collect existing revokers before any
+            // publication. Array/list growth and iterator allocation occur
+            // in preparation, not in the indexed mutation loop.
+            marked.add(this);
+            for (int i = 0; i < marked.size(); i++) {
+                TaskCancellation node = marked.get(i);
+                for (TaskCancellation child : node.children) {
+                    if (child.cancellation == null) marked.add(child);
+                }
+                revoke.addAll(node.revokers);
+            }
+            // Graph lock excludes admission and ownership changes. Readers
+            // cannot observe cancellation or reason until the shared commit.
+            for (int i = 0; i < marked.size(); i++) {
+                TaskCancellation node = marked.get(i);
+                node.cancellation = batch;
+                node.children.clear();
+                if (node.owner != null) node.owner.children.remove(node);
+                node.owner = null;
+                node.revokers.clear();
+            }
+            batch.commit();
+        }
+        dispatch(delivery);
         return true;
     }
 
@@ -313,7 +323,7 @@ final class TaskCancellation {
             // A completed task cannot accept new listeners that keep its
             // captured actor/guest state alive indefinitely.
             discard = retired;
-            deliver = !discard && cancelled && (revoke || revocationComplete);
+            deliver = !discard && cancellation != null && (revoke || revocationComplete);
             if (!discard && !deliver) {
                 (revoke ? revokers : observers).add(registration);
             }
