@@ -3,6 +3,8 @@ package dev.oreslang.runtime;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /** Trusted host policy snapshot retention, not a deployment authority.
  * The existing supervisor owner must build coherent snapshots and supply
@@ -22,6 +24,7 @@ public final class SupervisorMiddlewarePolicySlot<P> {
     private int pins;
     private long lastGeneration;
     private boolean sealed;
+    private final CompletableFuture<Void> drain = new CompletableFuture<>();
 
     public SupervisorMiddlewarePolicySlot(long initialGeneration, P initial,
             int maxGenerations, int maxPins) {
@@ -43,12 +46,25 @@ public final class SupervisorMiddlewarePolicySlot<P> {
      * Already acquired leases remain valid until trusted cleanup; no user
      * callbacks run under the slot lock. A drained slot is not a code-unload receipt.
      */
-    public synchronized void seal() {
-        if (sealed) return;
-        sealed = true;
-        if (current.pins == 0) retained.remove(current.generation);
-        current = null;
+    public void seal() {
+        boolean notify;
+        synchronized (this) {
+            if (!sealed) {
+                sealed = true;
+                if (current.pins == 0) retained.remove(current.generation);
+                current = null;
+            }
+            notify = pins == 0;
+        }
+        if (notify) drain.complete(null);
     }
+
+    /** Non-owning observation of sealed-and-empty retention. Completion
+     * may run inline on the notifying thread, outside the slot lock. A
+     * supervisor must enqueue its own CONTROL continuation on its owner lane.
+     * This is not an authenticated physical reclamation receipt.
+     */
+    public CompletionStage<Void> drained() { return drain.minimalCompletionStage(); }
 
     public synchronized boolean isSealed() { return sealed; }
     public synchronized boolean isDrained() { return sealed && pins == 0; }
@@ -93,13 +109,16 @@ public final class SupervisorMiddlewarePolicySlot<P> {
          * Dropping this slot's reference is not proof of physical code reclamation.
          */
         public void releaseAfterCleanup() {
+            boolean notify;
             synchronized (SupervisorMiddlewarePolicySlot.this) {
                 if (entry == null) throw new IllegalStateException("policy lease already released");
                 entry.pins--;
                 pins--;
                 if (entry != current && entry.pins == 0) retained.remove(entry.generation);
                 entry = null; // A released lease must not itself retain the old policy.
+                notify = sealed && pins == 0;
             }
+            if (notify) drain.complete(null);
         }
     }
 }
