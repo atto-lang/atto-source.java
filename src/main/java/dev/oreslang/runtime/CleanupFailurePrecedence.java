@@ -15,12 +15,17 @@ final class CleanupFailurePrecedence {
     static Throwable merge(Throwable current, Throwable next) {
         Objects.requireNonNull(next, "next");
         if (current == null || current == next) return current == null ? next : current;
-        if (hasSuppressedIdentity(current, next)) return current;
         if (isVmFatal(next) && !isVmFatal(current)) {
-            if (!hasSuppressedIdentity(next, current)) next.addSuppressed(current);
+            // Do not create a suppression cycle if the current aggregate
+            // already directly contains the promoted fatal instance.
+            if (!hasSuppressedIdentity(next, current)
+                    && !hasSuppressedIdentity(current, next)) {
+                next.addSuppressed(current);
+            }
             return next;
         }
-        current.addSuppressed(next);
+        if (hasSuppressedIdentity(current, next)) return current;
+        if (!hasSuppressedIdentity(next, current)) current.addSuppressed(next);
         return current;
     }
 
