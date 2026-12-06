@@ -66,4 +66,13 @@ final class CleanupFailurePrecedenceTest {
         assertSame(failure, CleanupFailurePrecedence.merge(failure, failure));
         assertEquals(0, failure.getSuppressed().length);
     }
+
+    @Test
+    void repeatedCleanupThrowableIsSuppressedOnlyOnceByIdentity() {
+        var primary = new IllegalStateException("primary");
+        var repeated = new IllegalStateException("same cleanup object");
+        assertSame(primary, CleanupFailurePrecedence.merge(primary, repeated));
+        assertSame(primary, CleanupFailurePrecedence.merge(primary, repeated));
+        assertArrayEquals(new Throwable[]{repeated}, primary.getSuppressed());
+    }
 }
