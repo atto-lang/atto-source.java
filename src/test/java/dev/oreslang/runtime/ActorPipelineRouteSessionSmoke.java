@@ -327,11 +327,20 @@ public final class ActorPipelineRouteSessionSmoke {
         var publishedSink = published.forward(publishedWorker);
         var publishedReply = published.returnToOrigin(publishedSink);
         ActorPipelineRouteSession.claimMailboxAdmission(publishedReply);
+        reject(() -> published.restoreRejectedReturn(publishedSink, publishedReply),
+                "in-flight claimed reply was improperly restored for retry");
+        check(published.outstanding() == 3,
+                "rejected in-flight restoration altered route credits");
         ActorPipelineRouteSession.markMailboxPublished(publishedReply);
         check(ActorPipelineRouteSession.wasMailboxPublished(publishedReply),
                 "published reply lost monotonic mailbox marker");
-        reject(() -> ActorPipelineRouteSession.markMailboxPublished(publishedReply),
-                "one route frame published into multiple envelopes");
+        reject(() -> ActorPipelineRouteSession.claimMailboxAdmission(publishedReply),
+                "one route frame acquired authority for multiple envelopes");
+        // Post-enqueue marking is deliberately non-throwing and idempotent.
+        // Exclusive publication is enforced before enqueue, at the claim.
+        ActorPipelineRouteSession.markMailboxPublished(publishedReply);
+        check(ActorPipelineRouteSession.wasMailboxPublished(publishedReply),
+                "duplicate marker cleared committed publication");
         reject(() -> published.restoreRejectedReturn(publishedSink, publishedReply),
                 "published reply was improperly restored for retry");
         ActorPipelineRouteSession.retireDelivered(publishedReply);
@@ -341,6 +350,9 @@ public final class ActorPipelineRouteSessionSmoke {
         published.complete(publishedWorker);
         check(published.outstanding() == 0,
                 "published reply teardown leaked route credits");
+        published.advanceGeneration(24);
+        check(published.generation() == 24 && published.outstanding() == 0,
+                "duplicate publication marker corrupted the claim counter");
 
         var successfulReply = retry.returnToOrigin(retrySink);
         check(successfulReply.receiver().equals("source")

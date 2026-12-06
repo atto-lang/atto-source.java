@@ -419,7 +419,8 @@ final class ActorPipelineRouteSession {
                 || !rejected.returning
                 || rejected.returnParent != original
                 || rejected.rollbackConsumed
-                || rejected.publicationState.get() == 2
+                // Only an unclaimed, never-published attempt can be restored.
+                || rejected.publicationState.get() != 0
                 || original.flowId != rejected.flowId
                 || !original.actorPath.equals(rejected.actorPath)
                 || active.containsKey(original)) {
