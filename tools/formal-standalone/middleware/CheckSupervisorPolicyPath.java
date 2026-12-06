@@ -90,7 +90,7 @@ public final class CheckSupervisorPolicyPath {
         invalid(()->ActorMiddlewareValuePipeline.fromSupervisorPath(List.of(List.of(s),List.of(s)),List.of(),Set.of(),t));
         invalid(()->ActorMiddlewareValuePipeline.fromSupervisorPath(List.of(List.of(typed("wrong",ACT,log))),List.of(),Set.of(),t));
         invalid(()->ActorMiddlewareValuePipeline.fromSupervisorPath(List.of(List.of(s)),List.of(),Set.of(new ActorMiddlewarePipeline.Key("missing","1")),t));
-        var max=new ArrayList<ActorMiddlewareValuePipeline.Stage<String>>();for(int i=0;i<16;i++) max.add(typed("s"+i,SUP,new ArrayList<>()));
+        var max=new ArrayList<ActorMiddlewareValuePipeline.Stage<String>>();for(int i=0;i<16;i++)max.add(typed("s"+i,SUP,new ArrayList<>()));
         require(ActorMiddlewareValuePipeline.fromSupervisorPath(List.of(max.subList(0,8),max.subList(8,16)),List.of(),Set.of(),t).invoke(REQUEST,()->false).toCompletableFuture().join() instanceof ActorMiddlewareValuePipeline.Reply<?>);
         return 10;
     }
