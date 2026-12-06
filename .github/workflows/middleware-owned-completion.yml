@@ -1,0 +1,32 @@
+name: Middleware owned completion (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorMiddlewarePipeline.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorMiddlewareValuePipeline.java'
+      - 'tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java'
+      - '.github/workflows/middleware-owned-completion.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-component:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Compile and execute the actual host pipeline classes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          javac -version
+          mkdir -p target/middleware-owned-completion
+          javac --release 21 -Xlint:all -Werror -d target/middleware-owned-completion \
+            src/main/java/dev/oreslang/runtime/ActorMiddlewarePipeline.java \
+            src/main/java/dev/oreslang/runtime/ActorMiddlewareValuePipeline.java \
+            tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java
+          java -ea -cp target/middleware-owned-completion CheckMiddlewareOwnedCompletion
