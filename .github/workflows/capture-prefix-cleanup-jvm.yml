@@ -24,13 +24,13 @@ jobs:
         run: |
           set -euo pipefail
           mvn -B -ntp -Dmaven.compiler.release=22 -Dmaven.compiler.useIncrementalCompilation=false -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest=CapturePrefixCleanupParityTest test
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          root=ET.parse('target/surefire-reports/TEST-dev.oreslang.CapturePrefixCleanupParityTest.xml').getroot()
-          assert root.attrib['tests']=='86'
-          assert len(root.findall('testcase'))==86
-          assert all(root.attrib[k]=='0' for k in ('errors','failures','skipped'))
-          assert not any(t.find(k) is not None for t in root.findall('testcase') for k in ('error','failure','skipped'))
-          print('JVM_CAPTURE_PREFIX_PASS cases=84 guests=168 failed_prefix=60 committed=24 direct_spelling_controls=3 contextual_denial=1')
-          PY
+          report=target/surefire-reports/TEST-dev.oreslang.CapturePrefixCleanupParityTest.xml
+          test -s "$report"
+          grep -q 'tests="86"' "$report"
+          grep -q 'errors="0"' "$report"
+          grep -q 'failures="0"' "$report"
+          grep -q 'skipped="0"' "$report"
+          test "$(grep -o '<testcase' "$report" | wc -l)" -eq 86
+          ! grep -Eq '<(error|failure|skipped)([ >])' "$report"
+          echo 'JVM_CAPTURE_PREFIX_PASS cases=84 guests=168 failed_prefix=60 committed=24 direct_spelling_controls=3 contextual_denial=1'
           git diff --exit-code HEAD --
