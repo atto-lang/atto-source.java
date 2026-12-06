@@ -32,6 +32,8 @@ jobs:
           test "$(timeout 30s node formal/SharedActorAuthority547Mutants.mjs)" = '{"cases":448,"allowed":40,"denied":408,"witnesses":{"shared_write":20,"private_read":4,"foreign_runtime":40,"foreign_owner":12}}'
           test "$(timeout 30s node tests/auxiliary-shutdown-stage-conservation.mjs)" = '{"cases":256,"quarantined":255,"clean":1,"aliasCases":135,"mutations":{"omitLast":192,"replacePrimary":210,"selfSuppress":135,"reverseLabels":243}}'
           test "$(timeout 30s node tests/auxiliary-shutdown-stage-mutants.mjs)" = '{"cases":256,"clean":1,"quarantined":255,"mutationWitnesses":{"omitVM":256,"replacePrimary":210,"selfSuppress":135,"reverseLabels":243}}'
+          test "$(git hash-object tests/auxiliary-shutdown-stage-composition.mjs)" = bfe0cccacc1c3d4155e102a316346230fbd5818c
+          test "$(timeout 30s node tests/auxiliary-shutdown-stage-composition.mjs)" = '{"vectors":256,"partitions":3840,"associations":7680,"mutants":{"localDedup":1386,"reverseSegments":2511,"dropEmptyPrimary":1578}}'
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
           echo 'ACTOR_REFERENCE_BATCH_PASS; implementation_refinement=false'
