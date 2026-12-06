@@ -762,7 +762,15 @@ public final class OresContext implements AutoCloseable {
         // were asked to stop. Only now close stdout admission and drain the
         // accepted records. The seal and timed join never acquire writer locks.
         // On a stalled sink, preserve the context quarantine.
-        asyncStdio.sealAdmission();
+        //
+        // Sealing is a cleanup action too: if it fails, retain that failure,
+        // continue with the bounded drain and VM close, and preserve any
+        // already-observed fatal failure as the primary throwable.
+        try {
+            asyncStdio.sealAdmission();
+        } catch (RuntimeException | Error sealingFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, sealingFailure);
+        }
         try {
             asyncStdio.close();
         } catch (RuntimeException | Error stdioFailure) {
