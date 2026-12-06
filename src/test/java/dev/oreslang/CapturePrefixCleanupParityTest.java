@@ -5,6 +5,8 @@ import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.Test;
+import dev.oreslang.parser.Parser;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -62,5 +64,21 @@ final class CapturePrefixCleanupParityTest {
             }
         assertEquals(84,tests.size());assertEquals(60,failed);assertEquals(24,complete);
         return tests.stream();
+    }
+    @Test void directCleanupSpellingsNormalizeToSameExecution() throws Exception {
+        for(String registration:List.of("defer { stdio.println(7); };",
+                "defer _ -> { stdio.println(7); };", "defer || -> { stdio.println(7); };")){
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            String guest="pub fnc main(): int { "+registration+" return 42; }";
+            try(Context ctx=Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()){
+                var result=ctx.eval(Source.newBuilder(OresLanguage.ID,guest,"cleanup.atto")
+                        .mimeType(OresLanguage.MIME_TYPE).cached(false).build());
+                assertEquals(42L,result.asLong());assertEquals("7\n",out.toString(StandardCharsets.UTF_8));
+            }
+        }
+    }
+    @Test void underscoreShorthandDoesNotEscapeRegistrationContext() {
+        assertThrows(IllegalArgumentException.class,()->Parser.parse(
+            "pub fnc main(): int { val callback = _ -> { stdio.println(7); }; return 42; }"));
     }
 }
