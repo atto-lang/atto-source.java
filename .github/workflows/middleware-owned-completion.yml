@@ -6,6 +6,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/ActorMiddlewareValuePipeline.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorMiddlewarePolicySlot.java'
       - 'tools/formal-standalone/middleware/CheckSupervisorPolicySlot.java'
+      - 'tools/formal-standalone/middleware/CheckPolicySlotExhaustive.java'
       - 'tools/formal-standalone/middleware/CheckMiddlewareOwnedCompletion.java'
       - 'tools/formal-standalone/middleware/CheckSupervisorMiddlewareOrdering.java'
       - 'tools/formal-standalone/middleware/CheckSupervisorPolicyPath.java'
@@ -39,9 +40,11 @@ jobs:
             tools/formal-standalone/middleware/CheckSupervisorMiddlewareOrdering.java \
             tools/formal-standalone/middleware/CheckSupervisorPolicyPath.java \
             tools/formal-standalone/middleware/CheckSupervisorPathExhaustive.java \
-            tools/formal-standalone/middleware/CheckSupervisorPolicySlot.java
+            tools/formal-standalone/middleware/CheckSupervisorPolicySlot.java \
+            tools/formal-standalone/middleware/CheckPolicySlotExhaustive.java
           java -ea -cp target/middleware-owned-completion CheckMiddlewareOwnedCompletion
           java -ea -cp target/middleware-owned-completion CheckSupervisorMiddlewareOrdering
           java -ea -cp target/middleware-owned-completion CheckSupervisorPolicyPath
           java -ea -cp target/middleware-owned-completion CheckSupervisorPathExhaustive
           java -ea -cp target/middleware-owned-completion CheckSupervisorPolicySlot
+          java -ea -cp target/middleware-owned-completion CheckPolicySlotExhaustive
