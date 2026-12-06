@@ -180,7 +180,7 @@ public final class ActorMiddlewarePipeline {
     public CompletionStage<Outcome> invoke(Envelope request, BooleanSupplier cancelled) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(cancelled, "cancelled");
-        return run(0, request, cancelled, new ConcurrentHashMap<>());
+        return run(0, request, cancelled, new ConcurrentHashMap<>()).minimalCompletionStage();
     }
 
     private CompletionStage<Outcome> run(int position, Envelope request,
