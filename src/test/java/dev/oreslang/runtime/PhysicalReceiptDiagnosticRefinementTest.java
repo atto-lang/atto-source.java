@@ -40,7 +40,7 @@ final class PhysicalReceiptDiagnosticRefinementTest {
         var observed = retirement.get(3, TimeUnit.SECONDS);
         assertEquals(65, observed.size());
         for (int i = 0; i < 64; i++) assertSame(failures.get(i), observed.get(i));
-        assertEquals(Long.MAX_VALUE + " additional early lease release failures",
+        assertEquals("at least " + Long.MAX_VALUE + " additional early lease release failures",
                 observed.get(64).getMessage());
         assertSame(retirement, registry.releaseOnRetirementAsync());
         assertSame(observed, retirement.get(3, TimeUnit.SECONDS));
