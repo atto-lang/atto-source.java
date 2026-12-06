@@ -502,6 +502,29 @@ public class TaskOwnedLeasesTest {
         assertEquals("1 additional early lease release failures", overflow.get(64).getMessage());
     }
 
+    @Test void earlyFailureSummaryIsConservativeAtSignedSaturation() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var failure = new IllegalStateException("early failure");
+        for (int i = 0; i < 64; i++) {
+            registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        // Seed the otherwise impractical counter boundary in a quiescent registry.
+        var counter = TaskOwnedLeases.Registry.class.getDeclaredField("suppressedEarlyFailures");
+        counter.setAccessible(true);
+        counter.setLong(registry, Long.MAX_VALUE - 1);
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        assertEquals(Long.MAX_VALUE, counter.getLong(registry));
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        assertEquals(Long.MAX_VALUE, counter.getLong(registry));
+        var errors = registry.releaseOnRetirement();
+        assertEquals(65, errors.size());
+        for (int i = 0; i < 64; i++) assertSame(failure, errors.get(i));
+        assertEquals("at least " + Long.MAX_VALUE + " additional early lease release failures",
+                errors.get(64).getMessage());
+        assertEquals(0L, counter.getLong(registry));
+        assertEquals(errors, registry.releaseOnRetirement());
+    }
+
     @Test void wrappedPhysicalSettlementFailurePreservesCauseIdentity() {
         var registry = new TaskOwnedLeases.Registry();
         var cause = new IllegalStateException("wrapped physical settlement failure");

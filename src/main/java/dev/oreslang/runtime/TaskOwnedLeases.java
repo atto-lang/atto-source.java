@@ -212,7 +212,8 @@ public final class TaskOwnedLeases {
                 errors = new ArrayList<>(earlyFailures);
                 if (suppressedEarlyFailures != 0L) {
                     errors.add(new IllegalStateException(
-                            suppressedEarlyFailures + " additional early lease release failures"));
+                            (suppressedEarlyFailures == Long.MAX_VALUE ? "at least " : "")
+                                    + suppressedEarlyFailures + " additional early lease release failures"));
                 }
                 earlyFailures.clear();
                 suppressedEarlyFailures = 0L;
