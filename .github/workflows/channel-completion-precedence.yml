@@ -47,4 +47,4 @@ jobs:
           report=target/surefire-reports/TEST-dev.oreslang.runtime.ChannelRuntimeCompletionPrecedenceTest.xml
           test -s "$report"
           grep -E '<testsuite[^>]*tests="[1-9][0-9]*"[^>]*errors="0"[^>]*failures="0"' "$report"
-          grep -F 'tests="5"' "$report"
+          grep -F 'tests="8"' "$report"
