@@ -589,9 +589,12 @@ final class ActorPipelineRouteSession {
 
     private MailFrame newFrame(long flowId, List<String> path) {
         reserveRouteIds(1);
+        // Consume the route identity only after successful frame publication.
+        long candidateRouteId = nextRouteId;
         MailFrame frame = new MailFrame(this, generation, flowId,
-                nextRouteId++, path);
+                candidateRouteId, path);
         active.put(frame, Boolean.TRUE);
+        nextRouteId = candidateRouteId + 1;
         return frame;
     }
 
