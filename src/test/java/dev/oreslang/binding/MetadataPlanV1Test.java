@@ -27,6 +27,29 @@ public final class MetadataPlanV1Test {
         Plan failed=build(schema,new Item[]{new Item("s0",Type.I64),new Item("bad",Type.I64)},ordinary);
         require(failed.status==Status.UNKNOWN && failed.supplied==0 && failed.defaults==0);
         try{failed.slotAt(0);throw new AssertionError();}catch(IndexOutOfBoundsException expected){}
+        // Mixed-type schemas, rotating required slot; reject atomically.
+        Type[] types={Type.I64,Type.BOOLEAN,Type.STRING};
+        int mixed=0, denied=0;
+        for(int mask=0;mask<=all;mask++) {
+            int required=1<<(mask%CAP);
+            for(int j=0;j<CAP;j++) schema[j]=new Slot("s"+j,types[j%3],(required&(1<<j))==0);
+            for(int reverse=0;reverse<2;reverse++) {
+                Item[] items=new Item[Integer.bitCount(mask)]; int[] expected=new int[items.length]; int n=0;
+                for(int i=0;i<CAP;i++){int j=reverse==0?i:CAP-1-i;if((mask&(1<<j))!=0){items[n]=new Item("s"+j,types[j%3]);expected[n++]=j;}}
+                Plan p=build(schema,items,ordinary);
+                if((mask&required)==0) {
+                    require(p.status==Status.MISSING && p.supplied==0 && p.defaults==0);
+                    try{p.slotAt(0);throw new AssertionError();}catch(IndexOutOfBoundsException expectedFailure){}
+                    denied++;
+                } else {
+                    require(p.status==Status.OK && p.supplied==n && p.defaults==(all^mask));
+                    for(int i=0;i<n;i++)require(p.slotAt(i)==expected[i]);
+                }
+                mixed++;
+            }
+        }
+        require(checks==131072 && mixed==131072 && denied==81920);
+        System.out.println("JAVA_METADATA_MIXED_HOST_ONLY "+mixed+" denied="+denied);
         System.out.println("JAVA_METADATA_HOST_ONLY capacity="+checks+" negatives=25");
     }
 }
