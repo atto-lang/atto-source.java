@@ -20,6 +20,8 @@ public final class SupervisorMiddlewarePolicySlot<P> {
     private final Map<Long, Entry<P>> retained = new HashMap<>();
     private Entry<P> current;
     private int pins;
+    private long lastGeneration;
+    private boolean sealed;
 
     public SupervisorMiddlewarePolicySlot(long initialGeneration, P initial,
             int maxGenerations, int maxPins) {
@@ -29,28 +31,45 @@ public final class SupervisorMiddlewarePolicySlot<P> {
         this.maxPins = maxPins;
         current = new Entry<>(initialGeneration, Objects.requireNonNull(initial));
         retained.put(initialGeneration, current);
+        lastGeneration = initialGeneration;
     }
 
-    public synchronized long generation() { return current.generation; }
+    public synchronized long generation() { return lastGeneration; }
     public synchronized int retainedGenerations() { return retained.size(); }
     public synchronized int activePins() { return pins; }
     public synchronized boolean retains(long generation) { return retained.containsKey(generation); }
 
+    /** Fence admission and publication before supervisor drain. Idempotent.
+     * Already acquired leases remain valid until trusted cleanup; no user
+     * callbacks run under the slot lock. A drained slot is not a code-unload receipt.
+     */
+    public synchronized void seal() {
+        if (sealed) return;
+        sealed = true;
+        if (current.pins == 0) retained.remove(current.generation);
+        current = null;
+    }
+
+    public synchronized boolean isSealed() { return sealed; }
+    public synchronized boolean isDrained() { return sealed && pins == 0; }
+
     /** Expected-generation publication. Rejection leaves the slot unchanged. */
     public synchronized boolean publish(long expected, P replacement) {
         Objects.requireNonNull(replacement);
-        if (expected != current.generation || expected == Long.MAX_VALUE) return false;
+        if (sealed || expected != lastGeneration || expected == Long.MAX_VALUE) return false;
         if (current.pins != 0 && retained.size() == maxGenerations) return false;
         var next = new Entry<>(expected + 1, replacement);
         // Allocate before changing the current entry. No application callbacks under lock.
         retained.put(next.generation, next);
         if (current.pins == 0) retained.remove(current.generation);
         current = next;
+        lastGeneration = next.generation;
         return true;
     }
 
     /** Pin acquisition and publication share the same linearization lock. */
     public synchronized Lease acquire() {
+        if (sealed) throw new IllegalStateException("policy slot sealed");
         if (pins == maxPins) throw new IllegalStateException("policy pin capacity exhausted");
         var lease = new Lease(current);
         current.pins++;
