@@ -117,6 +117,15 @@ public final class ActorMiddlewareValuePipeline<T> {
             throw new IllegalArgumentException("unknown supervisor equivalence key");
     }
 
+    /** Same trusted root-to-leaf snapshot contract as the untyped pipeline. */
+    public static <R> ActorMiddlewareValuePipeline<R> fromSupervisorPath(
+            List<? extends List<Stage<R>>> path, List<Stage<R>> actor,
+            Set<ActorMiddlewarePipeline.Key> trustedEquivalent, Terminal<R> terminal) {
+        return new ActorMiddlewareValuePipeline<>(
+                ActorMiddlewarePipeline.flattenSupervisorPath(path), actor,
+                trustedEquivalent, terminal);
+    }
+
     private static <T> List<Stage<T>> validate(
             List<Stage<T>> stages, ActorMiddlewarePipeline.Phase phase) {
         List<Stage<T>> copy = List.copyOf(stages);
@@ -133,7 +142,7 @@ public final class ActorMiddlewareValuePipeline<T> {
             ActorMiddlewarePipeline.Envelope request, BooleanSupplier cancelled) {
         Objects.requireNonNull(request);
         Objects.requireNonNull(cancelled);
-        return dispatch(0, request, ResponseDraft.defaults(), cancelled, new ConcurrentHashMap<>());
+        return dispatch(0, request, ResponseDraft.defaults(), cancelled, new ConcurrentHashMap<>()).toCompletableFuture().minimalCompletionStage();
     }
 
     private record Receipt(ActorMiddlewarePipeline.Envelope request, ResponseDraft response) {}
@@ -201,7 +210,9 @@ public final class ActorMiddlewareValuePipeline<T> {
             } catch (Throwable failure) {
                 child.completeExceptionally(failure);
             }
-            return child;
+            // Expose observation/composition, never the runtime-owned drain future.
+            // A cancelled observer must not acknowledge physical downstream completion.
+            return child.minimalCompletionStage();
         };
         CompletionStage<Outcome<T>> current;
         try {

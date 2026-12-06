@@ -164,6 +164,30 @@ public final class ActorMiddlewarePipeline {
         }
     }
 
+    /** Compose a trusted, coherent root-to-leaf policy path. The caller must
+     * capture the path under the supervisor authority's publication fence.
+     * This factory never discovers ancestry or publishes a new generation. */
+    public static ActorMiddlewarePipeline fromSupervisorPath(
+            List<? extends List<Stage>> path, List<Stage> actor,
+            Set<Key> verifiedEquivalence, Terminal terminal) {
+        return new ActorMiddlewarePipeline(flattenSupervisorPath(path), actor,
+                verifiedEquivalence, terminal);
+    }
+
+    static <S> List<S> flattenSupervisorPath(List<? extends List<S>> path) {
+        Objects.requireNonNull(path, "supervisor path");
+        if (path.isEmpty() || path.size() > 64)
+            throw new IllegalArgumentException("invalid supervisor path depth");
+        List<S> stages = new ArrayList<>();
+        for (List<S> level : path) {
+            Objects.requireNonNull(level, "supervisor policy level");
+            if (level.size() > 16 - stages.size())
+                throw new IllegalArgumentException("inherited middleware chain exceeds 16 stages");
+            stages.addAll(level);
+        }
+        return List.copyOf(stages);
+    }
+
     private static List<Stage> validateStages(List<Stage> stages, Phase phase) {
         Objects.requireNonNull(stages, "stages");
         if (stages.size() > 16) throw new IllegalArgumentException("middleware chain exceeds 16 stages");
@@ -180,7 +204,7 @@ public final class ActorMiddlewarePipeline {
     public CompletionStage<Outcome> invoke(Envelope request, BooleanSupplier cancelled) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(cancelled, "cancelled");
-        return run(0, request, cancelled, new ConcurrentHashMap<>());
+        return run(0, request, cancelled, new ConcurrentHashMap<>()).toCompletableFuture().minimalCompletionStage();
     }
 
     private CompletionStage<Outcome> run(int position, Envelope request,
@@ -253,7 +277,9 @@ public final class ActorMiddlewarePipeline {
             } catch (Throwable failure) {
                 child.completeExceptionally(failure);
             }
-            return child;
+            // Expose observation/composition, never the runtime-owned drain future.
+            // A cancelled observer must not acknowledge physical downstream completion.
+            return child.minimalCompletionStage();
         };
         CompletionStage<Outcome> result;
         try {
