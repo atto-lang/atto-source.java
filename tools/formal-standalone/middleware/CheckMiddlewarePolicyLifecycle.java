@@ -21,6 +21,7 @@ public final class CheckMiddlewarePolicyLifecycle {
     private static void rejects(Runnable r) {
         try { r.run(); throw new AssertionError("expected rejection"); }
         catch (IllegalStateException expected) { /* expected */ }
+        catch (RuntimeException wrong) { throw new AssertionError("incorrect rejection type",wrong); }
     }
     private record Built<P>(P pipe, Runnable finish, Runnable fail, List<String> events) {}
     private static Built<ActorMiddlewarePipeline> untyped(String version) {
@@ -72,7 +73,7 @@ public final class CheckMiddlewarePolicyLifecycle {
     private static <P> void trial(Built<P> old, Built<P> fresh,
             BiFunction<P, BooleanSupplier, CompletionStage<?>> invoke,
             int action, int disposition, boolean oldFirst) {
-        var slot = new SupervisorMiddlewarePolicySlot<>(1,old.pipe(),2,2);
+        var slot = new SupervisorMiddlewarePolicySlot<>(1,old.pipe(),2,3);
         var oldLease = slot.acquire();
         var cancelled = new AtomicBoolean();
         var observation = invoke.apply(oldLease.policy(),cancelled::get);
