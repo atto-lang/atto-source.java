@@ -253,7 +253,9 @@ public final class ActorMiddlewarePipeline {
             } catch (Throwable failure) {
                 child.completeExceptionally(failure);
             }
-            return child;
+            // Expose observation/composition, never the runtime-owned drain future.
+            // A cancelled observer must not acknowledge physical downstream completion.
+            return child.minimalCompletionStage();
         };
         CompletionStage<Outcome> result;
         try {
