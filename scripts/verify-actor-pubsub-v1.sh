@@ -36,11 +36,17 @@ suites=(
   dev.oreslang.runtime.ActorGroupMembershipMonitorTest
   dev.oreslang.runtime.ActorGroupAtomicMonitorRegistrationTest
   dev.oreslang.runtime.ActorEventBusDetachedTeardownTest
+  dev.oreslang.runtime.ActorEventBusHistoryTraceTest
   dev.oreslang.runtime.ActorPubSubAdversarialAdmissionTest
   dev.oreslang.runtime.SourceActorPubSubTest
 )
 # Maven's selection is explicit, while reports are checked by full class name.
-selection="SourceActorPubSubExecutionTest,PubSubGuestIsolationGateTest,CanonicalSuspendsPubSubGuestTest,ChannelCallableTransportTest,ActorPubSubV1ContractTest,ActorPubSubConcurrencyTest,ActorGroupMembershipMonitorTest,ActorGroupAtomicMonitorRegistrationTest,ActorEventBusDetachedTeardownTest,ActorPubSubAdversarialAdmissionTest,SourceActorPubSubTest"
+selection="SourceActorPubSubExecutionTest,PubSubGuestIsolationGateTest,CanonicalSuspendsPubSubGuestTest,ChannelCallableTransportTest,ActorPubSubV1ContractTest,ActorPubSubConcurrencyTest,ActorGroupMembershipMonitorTest,ActorGroupAtomicMonitorRegistrationTest,ActorEventBusDetachedTeardownTest,ActorEventBusHistoryTraceTest,ActorPubSubAdversarialAdmissionTest,SourceActorPubSubTest"
+command -v node >/dev/null || { echo "Node unavailable" >&2; exit 2; }
+test "$(git hash-object models/theatre-java-reliable-history-v1.mjs)" = 5c9e408f254f1f59be66d685c53f75bad51ad462
+test "$(git hash-object scripts/check-theatre-java-reliable-history-v1.mjs)" = d026a3e91c3a2ce96e497d9fc36cd8c5a9dd9c2f
+node scripts/check-theatre-java-reliable-history-v1.mjs --self-test
+rm -f target/theatre-java-history.jsonl target/surefire-reports/TEST-dev.oreslang.runtime.ActorEventBusHistoryTraceTest.xml
 mvn -B -ntp -Dores.runtime.carriers=native \
   "-Dtest=$selection" -Dsurefire.failIfNoSpecifiedTests=true test
 
@@ -74,6 +80,9 @@ expected = {
     "dev.oreslang.runtime.ActorGroupAtomicMonitorRegistrationTest": {
         "registrationAndConcurrentJoinProvideEitherBaselineOrNextRevision",
         "invalidCapacityNeverAllocatesSnapshotOrMembershipMonitor",
+    },
+    "dev.oreslang.runtime.ActorEventBusHistoryTraceTest": {
+        "overlappingHostPublishersAndActorReadsProduceCompleteHistories",
     },
     "dev.oreslang.runtime.ActorEventBusDetachedTeardownTest": {
         "leaveCannotCompleteReadCallbacksUnderMembershipOrTopicLocks",
@@ -147,4 +156,5 @@ PY
 # exact on-disk hash alongside the executed JUnit methods in CI logs.
 sha256sum contracts/v1/fixtures/actor-pubsub-legacy-fanout-two.atto
 sha256sum contracts/v1/fixtures/actor-pubsub-formal-suspends-v1.atto
+node scripts/check-theatre-java-reliable-history-v1.mjs target/theatre-java-history.jsonl
 echo "ACTOR_PUBSUB_EXACT_HEAD_PASS sha=$actual executed_tests=$total"
