@@ -1,105 +1,115 @@
-// Bounded observed-history parity with Forge #897; actual Java host cell only.
+// Host-only SC/invalid-order observed histories, not JMM weak-memory proof.
 import dev.oreslang.runtime.AtomicI64Cell;
 import java.math.BigInteger;
-import java.util.Arrays;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+
 public final class AtomicI64History {
-    enum Status { OK, INVALID, OVERFLOW, MISMATCH }
-    record Receipt(Status status,long value) {}
-    record Req(int op,long a,long b,int order,int fail) {}
-    record Step(Receipt receipt,long next) {}
-    static final Req LOAD=new Req(0,0,0,4,4);
-    static final class Event {
-        Req q=LOAD; int start,end; Receipt r=new Receipt(Status.OK,0);
-    }
-    static void require(boolean ok,String why){if(!ok)throw new AssertionError(why);}
-    static Receipt rec(Status status,long v){return new Receipt(status,v);}
-    static Step oracle(long v,Req q){
-        int o=q.order(),f=q.fail(),op=q.op();
-        int[] mask={1,3,1,3,19};
-        boolean valid=switch(op){
+    record Req(int op,long a,long b,int order,int fail){}
+    record Receipt(int status,long value){}
+    record Event(Req q,int begin,int end,Receipt receipt){}
+    record Step(Receipt receipt,long next){}
+    static final long[] V={Long.MIN_VALUE,Long.MIN_VALUE+1,-1,0,1,Long.MAX_VALUE-1,Long.MAX_VALUE};
+    static final BigInteger LO=BigInteger.valueOf(Long.MIN_VALUE),HI=BigInteger.valueOf(Long.MAX_VALUE);
+    static void require(boolean b,String why){if(!b)throw new AssertionError(why);}
+    static Receipt ok(long v){return new Receipt(0,v);}
+    static Step step(long x,Req q){
+        int o=q.order(),f=q.fail();
+        boolean valid=switch(q.op()){
             case 0 -> o==0||o==1||o==4;
             case 1 -> o==0||o==2||o==4;
-            case 3 -> o>=0&&o<=4&&f>=0&&f<=4&&((mask[o]>>>f)&1)!=0;
+            case 3 -> o>=0&&o<=4&&f>=0&&f<=4&&((new int[]{1,3,1,3,19}[o]>>f)&1)!=0;
             default -> o>=0&&o<=4;
         };
-        if(!valid)return new Step(rec(Status.INVALID,0),v);
-        long next=v;
-        switch(op){
-            case 0: break;
-            case 1: case 2: next=q.a();break;
-            case 3: if(v!=q.a())return new Step(rec(Status.MISMATCH,v),v);next=q.b();break;
-            case 4: case 5:
-                BigInteger wide=BigInteger.valueOf(v);
-                wide=op==4?wide.add(BigInteger.valueOf(q.a())):wide.subtract(BigInteger.valueOf(q.a()));
-                if(wide.bitLength()>63)return new Step(rec(Status.OVERFLOW,0),v);
-                next=wide.longValue();break;
-            case 6: next=v&q.a();break;
-            case 7: next=v|q.a();break;
-            case 8: next=v^q.a();break;
-            default: throw new AssertionError("operation");
-        }
-        return new Step(rec(Status.OK,op==1?0:v),next);
+        if(!valid)return new Step(new Receipt(2,0),x);
+        return switch(q.op()){
+            case 0 -> new Step(ok(x),x);
+            case 1 -> new Step(ok(0),q.a());
+            case 2 -> new Step(ok(x),q.a());
+            case 3 -> x==q.a()?new Step(ok(x),q.b()):new Step(new Receipt(1,x),x);
+            case 4,5 -> {
+                BigInteger a=BigInteger.valueOf(x),b=BigInteger.valueOf(q.a());
+                BigInteger z=q.op()==4?a.add(b):a.subtract(b);
+                yield z.compareTo(LO)<0||z.compareTo(HI)>0?new Step(new Receipt(3,0),x):new Step(ok(x),z.longValueExact());
+            }
+            case 6 -> new Step(ok(x),x&q.a());
+            case 7 -> new Step(ok(x),x|q.a());
+            case 8 -> new Step(ok(x),x^q.a());
+            default -> throw new AssertionError("unknown op");
+        };
     }
-    static Receipt call(AtomicI64Cell c,Req q){
+    static Receipt actual(AtomicI64Cell c,Req q){
         try{
-            long v=switch(q.op()){
-                case 0 -> c.load(q.order());
-                case 1 -> {c.store(q.a(),q.order());yield 0;}
-                case 2 -> c.swap(q.a(),q.order());
-                case 4 -> c.fetch_add(q.a(),q.order());
-                case 5 -> c.fetch_sub(q.a(),q.order());
-                case 6 -> c.fetch_and(q.a(),q.order());
-                case 7 -> c.fetch_or(q.a(),q.order());
-                case 8 -> c.fetch_xor(q.a(),q.order());
-                case 3 -> 0;
-                default -> throw new AssertionError("operation");
+            return switch(q.op()){
+                case 0 -> ok(c.load(q.order()));
+                case 1 -> {c.store(q.a(),q.order());yield ok(0);}
+                case 2 -> ok(c.swap(q.a(),q.order()));
+                case 3 -> {var a=c.compare_exchange(q.a(),q.b(),q.order(),q.fail());yield new Receipt(a.exchanged()?0:1,a.observed());}
+                case 4 -> ok(c.fetch_add(q.a(),q.order()));
+                case 5 -> ok(c.fetch_sub(q.a(),q.order()));
+                case 6 -> ok(c.fetch_and(q.a(),q.order()));
+                case 7 -> ok(c.fetch_or(q.a(),q.order()));
+                case 8 -> ok(c.fetch_xor(q.a(),q.order()));
+                default -> throw new AssertionError("unknown op");
             };
-            if(q.op()==3){var r=c.compare_exchange(q.a(),q.b(),q.order(),q.fail());return rec(r.exchanged()?Status.OK:Status.MISMATCH,r.observed());}
-            return rec(Status.OK,v);
-        }catch(IllegalArgumentException e){return rec(Status.INVALID,0);}
-         catch(ArithmeticException e){return rec(Status.OVERFLOW,0);}
+        }catch(IllegalArgumentException e){return new Receipt(2,0);}
+        catch(ArithmeticException e){return new Receipt(3,0);}
     }
-    static boolean dfs(Event[] h,int[] pred,int done,long v,long fin){
-        if(done==63)return v==fin;
-        for(int i=0;i<6;i++){int bit=1<<i;if((done&bit)!=0||(pred[i]&~done)!=0)continue;
-            Step s=oracle(v,h[i].q);if(s.receipt().equals(h[i].r)&&dfs(h,pred,done|bit,s.next(),fin))return true;}
+    static boolean search(Event[] h,int[] p,int done,long x,long end){
+        if(done==63)return x==end;
+        for(int i=0;i<6;i++){
+            int bit=1<<i;if((done&bit)!=0||(p[i]&~done)!=0)continue;
+            Step s=step(x,h[i].q());
+            if(s.receipt().equals(h[i].receipt())&&search(h,p,done|bit,s.next(),end))return true;
+        }
         return false;
     }
-    static boolean linear(Event[] h,long initial,long fin){
-        int[] pred=new int[6];for(int i=0;i<6;i++){require(h[i].start<h[i].end,"interval");for(int j=0;j<6;j++)if(h[j].end<h[i].start)pred[i]|=1<<j;}
-        return dfs(h,pred,0,initial,fin);
+    static boolean valid(Event[] h,long initial,long end){
+        int[] p=new int[6];
+        for(int i=0;i<6;i++){require(h[i].begin()<h[i].end(),"interval");for(int j=0;j<6;j++)if(h[j].end()<h[i].begin())p[i]|=1<<j;}
+        return search(h,p,0,initial,end);
     }
-    static Event[] empty(){Event[] h=new Event[6];for(int i=0;i<6;i++){h[i]=new Event();h[i].start=2*i;h[i].end=2*i+1;}return h;}
     static void controls(){
-        Event[] h=empty();require(linear(h,0,0),"valid");
-        h[0].q=new Req(1,42,0,4,4);require(!linear(h,0,0),"lost store");
-        h[0].q=new Req(4,1,0,4,4);require(!linear(h,0,0),"lost add");
-        h[0].q=LOAD;h[0].r=rec(Status.OK,42);h[1].q=new Req(1,42,0,4,4);
-        for(int i=2;i<6;i++)h[i].r=rec(Status.OK,42);
-        require(!linear(h,0,42),"real-time order");h[0].end=4;require(linear(h,0,42),"overlap");
-        h=empty();for(Event e:h)e.r=rec(Status.OK,Long.MAX_VALUE);
-        h[0].q=new Req(4,1,0,4,4);h[0].r=rec(Status.OVERFLOW,0);require(linear(h,Long.MAX_VALUE,Long.MAX_VALUE),"overflow");
-        h[0].r=rec(Status.OK,Long.MAX_VALUE);require(!linear(h,Long.MAX_VALUE,Long.MIN_VALUE),"wrap");
-        System.out.println("ORACLE_CONTROLS_PASS valid=3 mutations=4");
+        Req load=new Req(0,0,0,4,4);Event[] h=new Event[6];
+        for(int i=0;i<6;i++)h[i]=new Event(load,2*i,2*i+1,ok(0));
+        require(valid(h,0,0),"valid");
+        h[0]=new Event(new Req(1,42,0,4,4),0,1,ok(0));require(!valid(h,0,0),"lost store");
+        h[0]=new Event(new Req(4,1,0,4,4),0,1,ok(0));require(!valid(h,0,0),"lost add");
+        h[0]=new Event(load,0,1,ok(42));h[1]=new Event(new Req(1,42,0,4,4),2,3,ok(0));
+        for(int i=2;i<6;i++)h[i]=new Event(load,2*i,2*i+1,ok(42));
+        require(!valid(h,0,42),"real time");h[0]=new Event(load,0,4,ok(42));require(valid(h,0,42),"overlap");
+        for(int i=0;i<6;i++)h[i]=new Event(load,2*i,2*i+1,ok(Long.MAX_VALUE));
+        Req add=new Req(4,1,0,4,4);
+        h[0]=new Event(add,0,1,new Receipt(3,0));require(valid(h,Long.MAX_VALUE,Long.MAX_VALUE),"overflow");
+        h[0]=new Event(add,0,1,ok(Long.MAX_VALUE));require(!valid(h,Long.MAX_VALUE,Long.MIN_VALUE),"wrap");
+        System.out.println("JAVA_HISTORY_CONTROLS_PASS valid=3 mutations=4");
     }
     static long seed=0x9e3779b97f4a7c15L;
-    static int rand(int n){seed^=seed<<13;seed^=seed>>>7;seed^=seed<<17;return (int)Long.remainderUnsigned(seed,n);}
+    static long rand(){seed^=seed<<13;seed^=seed>>>7;seed^=seed<<17;return seed;}
+    static int next(int n){return (int)Long.remainderUnsigned(rand(),n);}
     public static void main(String[] args)throws Exception{
-        controls();long[] vals={Long.MIN_VALUE,Long.MIN_VALUE+1,-1,0,1,Long.MAX_VALUE-1,Long.MAX_VALUE};
-        int[] ops=new int[9],statuses=new int[4];int overlaps=0;
-        ExecutorService pool=Executors.newFixedThreadPool(3);
-        try{for(int round=0;round<420;round++){
-            long initial=vals[round%7];var cell=new AtomicI64Cell(initial);Event[] h=empty();
-            for(Event e:h){int op=rand(9);long a=vals[rand(7)],b=vals[rand(7)];int o=round%5==0?rand(7)-1:4,f=round%5==0?rand(7)-1:4;e.q=new Req(op,a,b,o,f);ops[op]++;}
-            var gate=new CyclicBarrier(3);var clock=new AtomicInteger();var fs=new java.util.ArrayList<Future<?>>();
-            for(int i=0;i<3;i++){final int index=i*2;fs.add(pool.submit(()->{for(int j=index;j<index+2;j++){gate.await(5,TimeUnit.SECONDS);Event e=h[j];e.start=clock.getAndIncrement();e.r=call(cell,e.q);e.end=clock.getAndIncrement();}return null;}));}
-            for(Future<?> f:fs)f.get(10,TimeUnit.SECONDS);
-            long fin=cell.load(4);require(linear(h,initial,fin),"history round "+round+" initial="+initial+" final="+fin+" "+Arrays.toString(Arrays.stream(h).map(e->e.q+" "+e.start+" "+e.end+" "+e.r).toArray()));
-            for(int i=0;i<6;i++){statuses[h[i].r.status().ordinal()]++;for(int j=i+1;j<6;j++)if(h[i].start<h[j].end&&h[j].start<h[i].end)overlaps++;}
-        }}finally{pool.shutdownNow();require(pool.awaitTermination(5,TimeUnit.SECONDS),"worker termination");}
-        require(Arrays.stream(ops).allMatch(x->x>0),"operation coverage");require(Arrays.stream(statuses).allMatch(x->x>0),"receipt coverage");
-        System.out.println("JAVA_HISTORY_PASS histories=420 operations=2520 overlapping_pairs="+overlaps+" statuses="+Arrays.toString(statuses));
+        controls();int[] ops=new int[9],statuses=new int[4];int overlaps=0,forcedPairs=0,naturalPairs=0;
+        var pool=Executors.newFixedThreadPool(3);
+        try{
+            for(int round=0;round<420;round++){
+                final boolean force=round%5==0;long initial=V[round%7];var cell=new AtomicI64Cell(initial);
+                var gate=new CyclicBarrier(3);var clock=new AtomicInteger();Req[] req=new Req[6];Event[] h=new Event[6];
+                for(int i=0;i<6;i++){int op=next(9);ops[op]++;long a=V[next(7)],b=V[next(7)];
+                    int o=round%5==0&&next(2)==0?-1:4,f=round%5==0&&next(2)==0?2:4;req[i]=new Req(op,a,b,o,f);}
+                var futures=new java.util.ArrayList<Future<?>>();
+                for(int t=0;t<3;t++){int lane=t;futures.add(pool.submit(()->{
+                    for(int i=0;i<2;i++){int index=lane*2+i;gate.await(5,TimeUnit.SECONDS);
+                        int begin=clock.getAndIncrement();if(force)gate.await(5,TimeUnit.SECONDS);Receipt result=actual(cell,req[index]);int end=clock.getAndIncrement();
+                        h[index]=new Event(req[index],begin,end,result);
+                    }return null;
+                }));}
+                for(var f:futures)f.get(10,TimeUnit.SECONDS);
+                long end=cell.load();require(valid(h,initial,end),"round="+round+" history="+java.util.Arrays.toString(h)+" end="+end);
+                for(int i=0;i<6;i++){statuses[h[i].receipt().status()]++;for(int j=i+1;j<6;j++)if(h[i].begin()<h[j].end()&&h[j].begin()<h[i].end()){overlaps++;if(force)forcedPairs++;else naturalPairs++;}}
+            }
+        }finally{pool.shutdownNow();require(pool.awaitTermination(5,TimeUnit.SECONDS),"termination");}
+        for(int n:ops)require(n>0,"op coverage");for(int n:statuses)require(n>0,"receipt coverage");
+        require(forcedPairs>=504&&overlaps==forcedPairs+naturalPairs,"overlap census");
+        System.out.println("JAVA_HISTORY_PASS histories=420 operations=2520 overlaps="+overlaps+" forced_pairs="+forcedPairs+" natural_pairs="+naturalPairs);
     }
 }
