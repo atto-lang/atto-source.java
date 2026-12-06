@@ -9,10 +9,15 @@ import java.util.concurrent.CompletionException;
 
 public final class CheckMiddlewareOwnedCompletion {
     private static void require(boolean ok) { if (!ok) throw new AssertionError("drain invariant"); }
-    private static void observeOnly(CompletionStage<?> stage) {
+    private static void observeOnly(CompletionStage<?> stage, int action) {
         var copy = stage.toCompletableFuture();
-        require(copy.cancel(false));
-        require(copy.isCancelled());
+        switch (action) {
+            case 0 -> require(copy.cancel(false));
+            case 1 -> require(copy.complete(null));
+            case 2 -> require(copy.completeExceptionally(new IllegalStateException("observer failed")));
+            default -> throw new AssertionError("unexpected observer action");
+        }
+        require(copy.isDone());
     }
     private static void rejected(CompletableFuture<?> result) {
         require(result.isDone());
@@ -22,12 +27,13 @@ public final class CheckMiddlewareOwnedCompletion {
     public static void main(String[] args) {
         var key = new ActorMiddlewarePipeline.Key("observer", "1");
         var request = new ActorMiddlewarePipeline.Envelope("test", Map.of());
-        for (boolean fail : new boolean[]{false, true}) {
+        for (boolean fail : new boolean[]{false, true}) for (int observer = 0; observer < 3; observer++) {
+            final int action = observer;
             var terminal = new CompletableFuture<ActorMiddlewarePipeline.Outcome>();
             var stage = new ActorMiddlewarePipeline.Stage(key, ActorMiddlewarePipeline.Phase.ACTOR,
                 (req, next) -> {
                     var child = next.proceed(req);
-                    observeOnly(child);
+                    observeOnly(child, action);
                     return CompletableFuture.failedFuture(new IllegalStateException("parent failed"));
                 }, false);
             var pipeline = new ActorMiddlewarePipeline(List.of(), List.of(stage), Set.of(), req -> terminal);
@@ -42,7 +48,7 @@ public final class CheckMiddlewareOwnedCompletion {
             var valueStage = ActorMiddlewareValuePipeline.Stage.<String>around(key, ActorMiddlewarePipeline.Phase.ACTOR,
                 (req, draft, next) -> {
                     var child = next.proceed(req, draft);
-                    observeOnly(child);
+                    observeOnly(child, action);
                     return CompletableFuture.failedFuture(new IllegalStateException("parent failed"));
                 }, false);
             var valuePipeline = new ActorMiddlewareValuePipeline<String>(List.of(), List.of(valueStage), Set.of(), req -> valueTerminal);
@@ -53,6 +59,6 @@ public final class CheckMiddlewareOwnedCompletion {
             else valueTerminal.complete("done");
             rejected(valueOuter);
         }
-        System.out.println("PASS: four real pipeline drain scenarios");
+        System.out.println("PASS: twelve real pipeline drain scenarios");
     }
 }
