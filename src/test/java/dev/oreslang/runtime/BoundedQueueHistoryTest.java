@@ -51,8 +51,11 @@ final class BoundedQueueHistoryTest {
         }
         return false;
     }
-    private static Event run(String op, AtomicLong clock, Callable<String> action) throws Exception {
+    private static Event run(String op, AtomicLong clock, CyclicBarrier barrier, Callable<String> action) throws Exception {
         long start = clock.incrementAndGet();
+        // Include the invocation gate in the recorded client operation interval.
+        // Internal commit/publication overlap is separately forced in BoundedQueueForcedHistoryTest.
+        barrier.await(5, TimeUnit.SECONDS);
         String result = action.call();
         return new Event(op, start, clock.incrementAndGet(), result);
     }
@@ -81,8 +84,7 @@ final class BoundedQueueHistoryTest {
                 List<String> ops = new ArrayList<>(List.of("cancel", "cancel", "close", "read"));
                 java.util.Collections.rotate(ops, i % 4);
                 for (String op : ops) tasks.add(pool.submit(() -> {
-                    barrier.await(5, TimeUnit.SECONDS);
-                    return run(op, clock, () -> switch (op) {
+                    return run(op, clock, barrier, () -> switch (op) {
                         case "cancel" -> Boolean.toString(ticket.cancel());
                         case "close" -> Boolean.toString(q.closeQueue());
                         case "read" -> read(q, seed, payload);
@@ -114,8 +116,8 @@ final class BoundedQueueHistoryTest {
                     decision, drain.toString()), () -> events + " decision=" + decision + " drain=" + drain);
             }
         }
-        assertTrue(overlaps > 0, "no actual overlap observed");
-        System.out.println("QUEUE_HISTORY_PASS histories=240 operations=960 overlapping_pairs=" + overlaps);
+        assertEquals(240 * 6, overlaps, "all four invocation intervals must overlap");
+        System.out.println("QUEUE_HISTORY_PASS histories=240 operations=960 overlapping_invocation_pairs=" + overlaps);
     }
     @Test void checkerRejectsImpossibleHistories() {
         var initial = new Model("pending", true, false, false);
