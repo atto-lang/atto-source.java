@@ -1,0 +1,30 @@
+name: Java atomic mixed histories
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/AtomicI64Cell.java','experiments/AtomicI64History.java','.github/workflows/checked-atomic-history.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual mixed atomic histories
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/AtomicI64Cell.java)" = 1c970498345b0723f193ed7dfe36326797d40d1d
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/AtomicI64Cell.java experiments/AtomicI64History.java
+          for mode in -Xint -Xmixed; do
+            timeout 60 java "$mode" -cp "$RUNNER_TEMP/classes" AtomicI64History | tee "$RUNNER_TEMP/history.log"
+            grep -Fx 'JAVA_HISTORY_CONTROLS_PASS valid=3 mutations=4' "$RUNNER_TEMP/history.log"
+            grep -E '^JAVA_HISTORY_PASS histories=420 operations=2520 overlaps=[0-9]+$' "$RUNNER_TEMP/history.log"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
