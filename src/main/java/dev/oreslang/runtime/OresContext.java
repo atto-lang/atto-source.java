@@ -435,7 +435,7 @@ public final class OresContext implements AutoCloseable {
         return CleanupFailurePrecedence.isVmFatal(failure);
     }
 
-    private static Throwable mergeCloseFailure(Throwable current, Throwable next) {
+    static Throwable mergeCloseFailure(Throwable current, Throwable next) {
         return CleanupFailurePrecedence.merge(current, next);
     }
 
