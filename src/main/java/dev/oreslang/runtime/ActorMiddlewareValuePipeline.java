@@ -133,7 +133,7 @@ public final class ActorMiddlewareValuePipeline<T> {
             ActorMiddlewarePipeline.Envelope request, BooleanSupplier cancelled) {
         Objects.requireNonNull(request);
         Objects.requireNonNull(cancelled);
-        return dispatch(0, request, ResponseDraft.defaults(), cancelled, new ConcurrentHashMap<>()).minimalCompletionStage();
+        return dispatch(0, request, ResponseDraft.defaults(), cancelled, new ConcurrentHashMap<>()).toCompletableFuture().minimalCompletionStage();
     }
 
     private record Receipt(ActorMiddlewarePipeline.Envelope request, ResponseDraft response) {}
