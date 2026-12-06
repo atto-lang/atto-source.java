@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 final class BoundedQueueRuntimeTest {
@@ -326,5 +328,78 @@ final class BoundedQueueRuntimeTest {
         assertEquals(
                 BoundedQueueRuntime.PopStatus.EMPTY,
                 queue.tryPop().status());
+    }
+
+    @Test
+    void cancellationPublishesOutsideTicketMonitorAndClearsPendingReference() throws Exception {
+        var queue = new BoundedQueueRuntime<Integer>(1);
+        assertAdmitted(queue.tryPush(1, queue.newTicket()));
+        var ticket = queue.newTicket();
+        var push = queue.pushAsync(2, ticket);
+        var called = new AtomicInteger();
+        var underLock = new AtomicBoolean();
+        push.whenCompleteRuntime((value, failure) -> {
+            underLock.set(Thread.holdsLock(ticket));
+            called.incrementAndGet();
+        });
+        assertTrue(ticket.cancel());
+        assertRejected(BoundedQueueRuntime.PushStatus.CANCELLED, 2, push.join());
+        assertEquals(1, called.get());
+        assertFalse(underLock.get());
+        var pending = ticket.getClass().getDeclaredField("pendingWrite");
+        pending.setAccessible(true);
+        assertNull(pending.get(ticket));
+    }
+
+    @Test
+    void closeAndImmediateRendezvousPublishOutsideQueueMonitor() throws Exception {
+        var queue = new BoundedQueueRuntime<Integer>(1);
+        var lockField = queue.getClass().getDeclaredField("stateLock");
+        lockField.setAccessible(true);
+        var lock = lockField.get(queue);
+        var reader = queue.popAsync();
+        var count = new AtomicInteger();
+        var held = new AtomicBoolean();
+        var ticket = queue.newTicket();
+        reader.whenCompleteRuntime((value, failure) -> {
+            held.set(Thread.holdsLock(lock) || Thread.holdsLock(ticket));
+            count.incrementAndGet();
+        });
+        assertAdmitted(queue.tryPush(7, ticket));
+        assertEquals(7, reader.join().value());
+        assertEquals(1, count.get());
+        assertFalse(held.get());
+        assertAdmitted(queue.tryPush(8, queue.newTicket()));
+        var waiter = queue.newTicket();
+        var push = queue.pushAsync(9, waiter);
+        push.whenCompleteRuntime((value, failure) -> {
+            held.set(Thread.holdsLock(lock) || Thread.holdsLock(waiter));
+            count.incrementAndGet();
+        });
+        assertTrue(queue.closeQueue());
+        assertRejected(BoundedQueueRuntime.PushStatus.CLOSED, 9, push.join());
+        assertEquals(2, count.get());
+        assertFalse(held.get());
+        assertEquals(8, queue.tryPop().value());
+    }
+
+    @Test
+    void asyncRendezvousPublishesOutsideQueueAndTicketMonitors() throws Exception {
+        var queue = new BoundedQueueRuntime<Integer>(1);
+        var lockField = queue.getClass().getDeclaredField("stateLock");
+        lockField.setAccessible(true);
+        var lock = lockField.get(queue);
+        var ticket = queue.newTicket();
+        var read = queue.popAsync();
+        var called = new AtomicInteger();
+        var underLock = new AtomicBoolean();
+        read.whenCompleteRuntime((value, failure) -> {
+            underLock.set(Thread.holdsLock(lock) || Thread.holdsLock(ticket));
+            called.incrementAndGet();
+        });
+        assertAdmitted(queue.pushAsync(12, ticket).join());
+        assertEquals(12, read.join().value());
+        assertEquals(1, called.get());
+        assertFalse(underLock.get());
     }
 }

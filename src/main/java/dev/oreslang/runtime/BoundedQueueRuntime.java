@@ -169,27 +169,24 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
          * publication has not run yet. Thus true means cancellation really won
          * before admission; it can never revoke a committed payload.</p>
          */
-        public synchronized boolean cancel() {
-            return switch (state) {
-                case ISSUED -> {
+        public boolean cancel() {
+            final OresFuture<Void> pending;
+            synchronized (this) {
+                if (state == TicketState.ISSUED) {
                     state = TicketState.CANCELLED;
-                    yield true;
+                    return true;
                 }
-                case CLAIMED -> {
-                    if (pendingWrite == null) {
-                        throw new IllegalStateException(
-                                "claimed queue ticket has no pending write");
-                    }
-                    boolean won = pendingWrite.cancel(false);
-                    if (won) {
-                        state = TicketState.CANCELLED;
-                    } else if (pendingWrite.isDone()) {
-                        state = TicketState.SETTLED;
-                    }
-                    yield won;
+                if (state != TicketState.CLAIMED) return false;
+                pending = pendingWrite;
+                if (pending == null) {
+                    throw new IllegalStateException("claimed queue ticket has no pending write");
                 }
-                case CANCELLED, SETTLED -> false;
-            };
+            }
+            // Cancellation may synchronously publish runtime notifications.
+            // Never invoke it while holding this ticket's monitor.
+            boolean won = pending.cancel(false);
+            if (won) settleCancelled();
+            return won;
         }
 
         private synchronized PushStatus claimOrTerminal() {
@@ -221,12 +218,14 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
         private synchronized void settle() {
             if (state == TicketState.CLAIMED) {
                 state = TicketState.SETTLED;
+                pendingWrite = null;
             }
         }
 
         private synchronized void settleCancelled() {
             if (state == TicketState.CLAIMED) {
                 state = TicketState.CANCELLED;
+                pendingWrite = null;
             }
         }
 
@@ -260,11 +259,12 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
             throw new IllegalArgumentException(
                     "bounded queue pending registration budget must be positive");
         }
-        long allocated = NEXT_QUEUE_ID.incrementAndGet();
-        if (allocated <= 0) {
-            throw new IllegalStateException(
-                    "bounded queue identity space exhausted");
-        }
+        long allocated = NEXT_QUEUE_ID.updateAndGet(previous -> {
+            if (previous == Long.MAX_VALUE) {
+                throw new IllegalStateException("bounded queue identity space exhausted");
+            }
+            return previous + 1;
+        });
         this.queueId = allocated;
         this.items =
                 new ChannelRuntime.Channel<>(capacity, maxPendingRegistrations);
@@ -298,11 +298,10 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
                 throw new ChannelRuntime.ChannelClosedException(
                         "bounded queue is closed");
             }
-            long sequence = nextTicket++;
-            if (sequence <= 0) {
-                throw new IllegalStateException(
-                        "bounded queue ticket identity space exhausted");
+            if (nextTicket == Long.MAX_VALUE) {
+                throw new IllegalStateException("bounded queue ticket identity space exhausted");
             }
+            long sequence = nextTicket++;
             return new Ticket(queueId, generation, sequence);
         }
     }
@@ -313,31 +312,20 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
     public PushResult<T> tryPush(T value, Ticket ticket) {
         Objects.requireNonNull(value, "value");
         Objects.requireNonNull(ticket, "ticket");
-
-        synchronized (stateLock) {
-            PushStatus preflight = preflight(ticket);
-            if (preflight != null) return PushResult.rejected(preflight, value);
-
-            // Immediate push has no pending Future to act as cancellation
-            // authority. Keep claim -> probe -> settlement under the ticket
-            // monitor so cancel() linearizes wholly before or after this
-            // nonblocking attempt, never through a half-claimed state.
-            synchronized (ticket) {
-                PushStatus claimed = ticket.claimOrTerminal();
-                if (claimed != null) return PushResult.rejected(claimed, value);
-
-                boolean admitted;
-                try {
-                    admitted = items.tryWrite(value);
-                } catch (ChannelRuntime.ChannelClosedException closed) {
-                    ticket.settle();
-                    return PushResult.rejected(PushStatus.CLOSED, value);
+        try (ChannelRuntime.DeferredCommit publication = new ChannelRuntime.DeferredCommit()) {
+            synchronized (stateLock) {
+                PushStatus preflight = preflight(ticket);
+                if (preflight != null) return PushResult.rejected(preflight, value);
+                synchronized (ticket) {
+                    PushStatus claimed = ticket.claimOrTerminal();
+                    if (claimed != null) return PushResult.rejected(claimed, value);
+                    try {
+                        return items.tryWriteDeferred(value, publication)
+                                ? PushResult.admitted() : PushResult.rejected(PushStatus.FULL, value);
+                    } finally {
+                        ticket.settle();
+                    }
                 }
-
-                ticket.settle();
-                return admitted
-                        ? PushResult.admitted()
-                        : PushResult.rejected(PushStatus.FULL, value);
             }
         }
     }
@@ -355,6 +343,7 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
         Objects.requireNonNull(ticket, "ticket");
 
         final OresFuture<Void> pending;
+        try (ChannelRuntime.DeferredCommit publication = new ChannelRuntime.DeferredCommit()) {
         synchronized (stateLock) {
             PushStatus preflight = preflight(ticket);
             if (preflight != null) {
@@ -368,7 +357,7 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
                 }
 
                 try {
-                    pending = items.writeAsync(value);
+                    pending = items.writeAsyncDeferred(value, publication);
                 } catch (ChannelRuntime.ChannelClosedException closed) {
                     ticket.settle();
                     return OresFuture.completed(
@@ -410,6 +399,7 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
         });
 
         return result;
+        }
     }
 
     /**
@@ -509,11 +499,13 @@ public final class BoundedQueueRuntime<T> implements AutoCloseable {
      * data for drain.</p>
      */
     public boolean closeQueue() {
-        synchronized (stateLock) {
-            if (items.isClosed()) return false;
-            generation = Math.addExact(generation, 1L);
-            items.close();
-            return true;
+        try (ChannelRuntime.DeferredCommit publication = new ChannelRuntime.DeferredCommit()) {
+            synchronized (stateLock) {
+                if (items.isClosed()) return false;
+                generation = Math.addExact(generation, 1L);
+                items.closeDeferred(publication);
+                return true;
+            }
         }
     }
 
