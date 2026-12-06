@@ -77,7 +77,8 @@ class DiagnosticProof(unittest.TestCase):
         ]
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(sys, "argv", argv):
-            with patch.object(run, "validate_suite", return_value=(suite, "0" * 64)):
+            with patch.object(run, "validate_suite", return_value=(suite, "0" * 64)), \
+                 patch.object(run, "verify_checkout_revision", return_value="b" * 40):
                 with patch.object(run.subprocess, "run") as compiler:
                     with redirect_stdout(stdout), redirect_stderr(stderr):
                         self.assertEqual(run.main(), 1)
@@ -106,6 +107,7 @@ class DiagnosticProof(unittest.TestCase):
         output, errors = io.StringIO(), io.StringIO()
         with patch.object(sys, "argv", argv), \
              patch.object(run, "validate_suite", return_value=(suite, "0" * 64)), \
+             patch.object(run, "verify_checkout_revision", return_value="b" * 40), \
              patch.object(run, "run_case", return_value=fake) as mock_case, \
              redirect_stdout(output), redirect_stderr(errors):
             self.assertEqual(run.main(), 1)
@@ -133,6 +135,7 @@ class DiagnosticProof(unittest.TestCase):
                 with patch.object(sys, "argv", argv), \
                      patch.object(run, "validate_suite",
                                   return_value=(suite, "0" * 64)), \
+                     patch.object(run, "verify_checkout_revision", return_value="b" * 40), \
                      patch.object(run, "run_case", return_value=fake), \
                      redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(run.main(), expected_result)
