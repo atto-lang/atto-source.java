@@ -87,8 +87,55 @@ public final class AtomicI64History {
     static long seed=0x9e3779b97f4a7c15L;
     static long rand(){seed^=seed<<13;seed^=seed>>>7;seed^=seed<<17;return seed;}
     static int next(int n){return (int)Long.remainderUnsigned(rand(),n);}
+    static void exhaustiveSequences(){
+        Req[] requests={new Req(0,0,0,4,4),
+            new Req(0,0,0,-1,4),
+            new Req(0,0,0,2,4),
+            new Req(1,0,0,4,4),
+            new Req(1,Long.MIN_VALUE,0,4,4),
+            new Req(1,Long.MAX_VALUE,0,4,4),
+            new Req(1,17,0,1,4),
+            new Req(2,0,0,4,4),
+            new Req(2,Long.MAX_VALUE,0,4,4),
+            new Req(2,17,0,5,4),
+            new Req(3,0,1,4,4),
+            new Req(3,Long.MAX_VALUE,Long.MIN_VALUE,4,4),
+            new Req(3,Long.MIN_VALUE,Long.MAX_VALUE,4,4),
+            new Req(3,0,17,0,4),
+            new Req(4,1,0,4,4),
+            new Req(4,-1,0,4,4),
+            new Req(4,Long.MIN_VALUE,0,4,4),
+            new Req(4,Long.MAX_VALUE,0,4,4),
+            new Req(4,1,0,-1,4),
+            new Req(5,1,0,4,4),
+            new Req(5,-1,0,4,4),
+            new Req(5,Long.MIN_VALUE,0,4,4),
+            new Req(5,Long.MAX_VALUE,0,4,4),
+            new Req(5,1,0,5,4),
+            new Req(6,Long.MIN_VALUE,0,4,4),
+            new Req(6,0,0,4,4),
+            new Req(7,Long.MAX_VALUE,0,4,4),
+            new Req(7,-1,0,4,4),
+            new Req(8,-1,0,4,4),
+            new Req(8,Long.MIN_VALUE,0,4,4),
+            new Req(6,17,0,5,4),
+            new Req(8,17,0,-1,4)};
+        int histories=0,transitions=0;int[] statuses=new int[4];
+        for(long initial:V)for(Req a:requests)for(Req b:requests)for(Req c:requests){
+            var cell=new AtomicI64Cell(initial);long state=initial;
+            for(Req q:new Req[]{a,b,c}){
+                Step expected=step(state,q);Receipt got=actual(cell,q);
+                if(!got.equals(expected.receipt())||cell.load()!=expected.next())throw new AssertionError("sequence initial="+initial+" state="+state+" request="+q+" expected="+expected+" got="+got);
+                statuses[got.status()]++;state=expected.next();transitions++;
+            }
+            histories++;
+        }
+        require(histories==229376&&transitions==688128,"sequence census");
+        for(int n:statuses)require(n>0,"sequence status coverage");
+        System.out.println("JAVA_EXHAUSTIVE_SEQUENCE_PASS histories="+histories+" transitions="+transitions+" statuses="+java.util.Arrays.toString(statuses));
+    }
     public static void main(String[] args)throws Exception{
-        controls();int[] ops=new int[9],statuses=new int[4];int overlaps=0,forcedPairs=0,naturalPairs=0;
+        controls();exhaustiveSequences();int[] ops=new int[9],statuses=new int[4];int overlaps=0,forcedPairs=0,naturalPairs=0;
         var pool=Executors.newFixedThreadPool(3);
         try{
             for(int round=0;round<420;round++){
