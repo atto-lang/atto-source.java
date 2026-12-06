@@ -46,9 +46,15 @@ public final class ActorPipelineRouteSessionSmoke {
                         && onlySecond.getFirst().receiver().equals("worker-b"),
                 "selective ActorGroup fanout chose incorrect connected worker");
         selectedLedger.complete(onlySecond.getFirst());
-        reject(() -> selectedLedger.forwardSelected(
-                        groupRoot, List.of(ordered.get(0), ordered.get(0))),
-                "selective fanout admitted duplicate route edges");
+        // Duplicate edges are an authority violation, not a capacity or
+        // ordinary state rejection. Assert the exact exception category.
+        try {
+            selectedLedger.forwardSelected(
+                    groupRoot, List.of(ordered.get(0), ordered.get(0)));
+            throw new AssertionError("selective fanout admitted duplicate route edges");
+        } catch (SecurityException expected) { }
+        check(selectedLedger.outstanding() == 1,
+                "duplicate selection changed live-frame accounting");
         try {
             selectedLedger.forwardSelected(
                     groupRoot, List.of(ordered.get(1), ordered.get(0)));
