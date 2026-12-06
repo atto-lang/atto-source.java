@@ -117,6 +117,15 @@ public final class ActorMiddlewareValuePipeline<T> {
             throw new IllegalArgumentException("unknown supervisor equivalence key");
     }
 
+    /** Same trusted root-to-leaf snapshot contract as the untyped pipeline. */
+    public static <R> ActorMiddlewareValuePipeline<R> fromSupervisorPath(
+            List<? extends List<Stage<R>>> path, List<Stage<R>> actor,
+            Set<ActorMiddlewarePipeline.Key> trustedEquivalent, Terminal<R> terminal) {
+        return new ActorMiddlewareValuePipeline<>(
+                ActorMiddlewarePipeline.flattenSupervisorPath(path), actor,
+                trustedEquivalent, terminal);
+    }
+
     private static <T> List<Stage<T>> validate(
             List<Stage<T>> stages, ActorMiddlewarePipeline.Phase phase) {
         List<Stage<T>> copy = List.copyOf(stages);
