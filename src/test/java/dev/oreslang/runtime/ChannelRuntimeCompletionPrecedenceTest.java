@@ -69,4 +69,31 @@ final class ChannelRuntimeCompletionPrecedenceTest {
                         () -> { throw failure; }))));
         assertEquals(0, failure.getSuppressed().length);
     }
+
+    @Test
+    void requiredFollowUpPromotesLaterVmFatalOverEarlierOrdinaryFailure() {
+        var ordinary = new IllegalStateException("earlier");
+        var fatal = new OutOfMemoryError("follow-up");
+        assertSame(fatal, assertThrows(OutOfMemoryError.class,
+                () -> ChannelRuntime.runAfterPreservingFailure(
+                        ordinary, () -> { throw fatal; })));
+        assertArrayEquals(new Throwable[]{ordinary}, fatal.getSuppressed());
+    }
+
+    @Test
+    void requiredFollowUpRetainsExistingFatalPrimary() {
+        var fatal = new LinkageError("primary");
+        var ordinary = new IllegalStateException("follow-up");
+        assertDoesNotThrow(() -> ChannelRuntime.runAfterPreservingFailure(
+                fatal, () -> { throw ordinary; }));
+        assertArrayEquals(new Throwable[]{ordinary}, fatal.getSuppressed());
+    }
+
+    @Test
+    void requiredFollowUpPropagatesFailureWhenNoPrimaryExists() {
+        var failure = new IllegalStateException("only failure");
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> ChannelRuntime.runAfterPreservingFailure(
+                        null, () -> { throw failure; })));
+    }
 }
