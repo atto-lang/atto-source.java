@@ -730,16 +730,22 @@ public final class OresContext implements AutoCloseable {
         try {
             joinActorsAndNativeIo(actors, nativeIo);
             vm.confirmOwnedActorRetirement(actors);
-        } catch (RuntimeException incomplete) {
+        } catch (RuntimeException | Error incomplete) {
             // Physical retirement is incomplete: reject new output without
             // waiting for (or re-entering) the potentially blocked sink.
             // Quarantine retains the context, native I/O, actors, and worker.
-            asyncStdio.sealAdmission();
+            Throwable finalFailure = incomplete;
+            try {
+                asyncStdio.sealAdmission();
+            } catch (RuntimeException | Error sealingFailure) {
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, sealingFailure);
+            }
             // A blocked async writer owns PrintWriter's monitor; do not re-enter
             // that lock on an already-failed physical retirement path.
+            if (finalFailure instanceof Error fatal) throw fatal;
             throw new IllegalStateException(
                     "Oreslang context cleanup incomplete; physical state quarantined",
-                    incomplete);
+                    finalFailure);
         }
         Throwable failure = null;
         try {
