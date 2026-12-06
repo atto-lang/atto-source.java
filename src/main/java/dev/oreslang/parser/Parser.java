@@ -12482,15 +12482,29 @@ public final class Parser {
                 if (!seenLabels.add(name)) {
                     throw error(previous(), "duplicate named argument '" + name + "'");
                 }
-                args.add(new Ast.NamedArgExpr(name, canonicalAttoSource ? parseRecordFieldValue() : parseExpression()));
+                args.add(new Ast.NamedArgExpr(name, parseCallArgumentValue(true)));
                 continue;
             }
             if (namedStarted) {
                 throw error(peek(), "positional arguments cannot follow named arguments");
             }
-            args.add(parseExpression());
+            args.add(parseCallArgumentValue(false));
         } while (match(COMMA));
         return List.copyOf(args);
+    }
+
+    // Call-only sugar for an explicit exclusive request on a named owner.
+    // Reuse the existing checked mutable-borrow AST; do not grant authority
+    // in the parser or extend general unary/aggregate expression syntax.
+    private Ast.Expr parseCallArgumentValue(boolean named) {
+        if (match(MUT)) {
+            Token owner = consume(IDENT, "expected named owner after mutable call argument");
+            if (!check(COMMA) && !check(RPAREN)) {
+                throw error(peek(), "mutable call argument requires a named owner");
+            }
+            return new Ast.UnaryExpr("&mut", new Ast.NameExpr(owner.lexeme()));
+        }
+        return named && canonicalAttoSource ? parseRecordFieldValue() : parseExpression();
     }
 
     private List<Ast.Expr> parseArgumentsUntil(Token.Type terminator) {
