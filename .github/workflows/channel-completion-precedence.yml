@@ -1,0 +1,50 @@
+name: Channel completion fatal precedence exact-head
+
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ChannelRuntime.java'
+      - 'src/test/java/dev/oreslang/runtime/ChannelRuntimeCompletionPrecedenceTest.java'
+      - '.github/workflows/channel-completion-precedence.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: channel-completion-precedence-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  focused-jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact PR source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git diff --exit-code HEAD --
+      - name: Set up GraalVM JDK 25
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Compile and execute channel completion precedence tests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=ChannelRuntimeCompletionPrecedenceTest test
+          report=target/surefire-reports/TEST-dev.oreslang.runtime.ChannelRuntimeCompletionPrecedenceTest.xml
+          test -s "$report"
+          grep -E '<testsuite[^>]*tests="[1-9][0-9]*"[^>]*errors="0"[^>]*failures="0"' "$report"
+          grep -F 'tests="5"' "$report"
