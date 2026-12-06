@@ -3,6 +3,7 @@ import static dev.oreslang.binding.MetadataPlanV1.*;
 public final class MetadataPlanV1Test {
     static void require(boolean v) { if (!v) throw new AssertionError(); }
     public static void main(String[] args) {
+        MetadataPermutationV1Test.main(args);
         Slot[] schema=new Slot[CAP];
         for(int i=0;i<CAP;i++) schema[i]=new Slot("s"+i,Type.I64,true);
         int all=(1<<CAP)-1, checks=0;
