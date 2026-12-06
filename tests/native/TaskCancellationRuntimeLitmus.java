@@ -1,5 +1,7 @@
 package dev.oreslang.runtime;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -10,7 +12,50 @@ public final class TaskCancellationRuntimeLitmus {
         if (!condition) throw new AssertionError("runtime cancellation invariant");
     }
 
+    private static void nestedCancellationAndFatalRecovery() {
+        for (int i = 0; i < 100; i++) {
+            TaskCancellation root = new TaskCancellation();
+            TaskCancellation first = new TaskCancellation();
+            TaskCancellation second = new TaskCancellation();
+            List<Integer> order = new ArrayList<>();
+            LinkageError fatal = new LinkageError("first fatal");
+            root.onCancel(() -> {
+                order.add(0);
+                first.cancel("nested-first");
+                second.cancel("nested-second");
+                throw fatal;
+            });
+            root.onCancel(() -> order.add(1));
+            first.onRevoke(() -> {
+                order.add(2);
+                throw new LinkageError("second fatal");
+            });
+            second.onRevoke(() -> order.add(3));
+            TaskCancellation.Subscription removed = second.onCancel(() -> order.add(99));
+            removed.close();
+            second.onCancel(() -> order.add(4));
+            try { root.cancel("root"); throw new AssertionError("fatal lost"); }
+            catch (LinkageError actual) { check(actual == fatal); }
+            check(order.equals(List.of(0, 1, 2, 3, 4)));
+            check("nested-first".equals(first.cancellationReason()));
+            check("nested-second".equals(second.cancellationReason()));
+            root.retire(); first.retire(); second.retire();
+        }
+        TaskCancellation root = new TaskCancellation();
+        TaskCancellation previous = root;
+        for (int i = 0; i < 8000; i++) {
+            TaskCancellation next = new TaskCancellation();
+            next.linkCancellationFrom(previous);
+            previous = next;
+        }
+        check(root.cancel("stop"));
+        check(previous.isCancelled());
+        check("linked:stop".equals(previous.cancellationReason()));
+        System.out.println("TASK_CANCELLATION_NESTED_RUNTIME_PASS rounds=100 chain=8000");
+    }
+
     public static void main(String[] args) throws Exception {
+        nestedCancellationAndFatalRecovery();
         for (int i = 0; i < 300; i++) {
             TaskCancellation root = new TaskCancellation();
             TaskCancellation[] children = new TaskCancellation[64];
