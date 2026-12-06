@@ -1,6 +1,5 @@
 package dev.oreslang.runtime;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -20,9 +19,6 @@ final class TaskCancellation {
     private static final Object GRAPH_LOCK = new Object();
     private static final String DEFAULT_REASON = "cancelled";
     private static final int MAX_REASON_LENGTH = 256;
-    // A linked chain may contain thousands of cancellation edges. Drain events
-    // iteratively rather than recursively calling another cancellation hook.
-    private static final ThreadLocal<ArrayDeque<Runnable>> DISPATCH = new ThreadLocal<>();
 
     private final Set<TaskCancellation> children =
             Collections.newSetFromMap(new IdentityHashMap<>());
@@ -219,9 +215,9 @@ final class TaskCancellation {
             // Marked before any callback; observer delivery is buffered until
             // this entire admission batch has completed revocation callbacks.
             Error firstFatal = null;
-            for (Registration hook : revoke) {
+            for (int i = 0; i < revoke.size(); i++) {
                 try {
-                    hook.deliver();
+                    revoke.get(i).deliver();
                 } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
                     // This subtree is already marked cancelled. A failed
                     // trusted revoker must not abandon sibling revocations.
@@ -247,6 +243,7 @@ final class TaskCancellation {
             // behind an incomplete revocation barrier.
             if (firstFatal != null) throw firstFatal;
         };
+        TaskCancellationDispatch.Prepared prepared;
         synchronized (GRAPH_LOCK) {
             if (retired || cancellation != null) return false;
             TaskCancellationBatch batch = new TaskCancellationBatch(reason);
@@ -261,19 +258,28 @@ final class TaskCancellation {
                 }
                 revoke.addAll(node.revokers);
             }
-            // Graph lock excludes admission and ownership changes. Readers
-            // cannot observe cancellation or reason until the shared commit.
-            for (int i = 0; i < marked.size(); i++) {
-                TaskCancellation node = marked.get(i);
-                node.cancellation = batch;
-                node.children.clear();
-                if (node.owner != null) node.owner.children.remove(node);
-                node.owner = null;
-                node.revokers.clear();
+            // Queue node and thread-local storage are prepared before mutation.
+            // No callbacks or further dispatch preparation occur in this interval.
+            prepared = TaskCancellationDispatch.prepare(delivery);
+            boolean committed = false;
+            try {
+                // Graph lock excludes admission and ownership changes. Readers
+                // cannot observe cancellation or reason until the shared commit.
+                for (int i = 0; i < marked.size(); i++) {
+                    TaskCancellation node = marked.get(i);
+                    node.cancellation = batch;
+                    node.children.clear();
+                    if (node.owner != null) node.owner.children.remove(node);
+                    node.owner = null;
+                    node.revokers.clear();
+                }
+                batch.commit();
+                committed = true;
+            } finally {
+                if (!committed) prepared.discard();
             }
-            batch.commit();
         }
-        dispatch(delivery);
+        prepared.submit();
         return true;
     }
 
@@ -329,35 +335,8 @@ final class TaskCancellation {
             }
         }
         if (discard) registration.close();
-        else if (deliver) dispatch(registration::deliver);
+        else if (deliver) TaskCancellationDispatch.dispatch(registration::deliver);
         return registration;
-    }
-
-    private static void dispatch(Runnable action) {
-        ArrayDeque<Runnable> current = DISPATCH.get();
-        if (current != null) {
-            current.addLast(action);
-            return;
-        }
-        ArrayDeque<Runnable> queue = new ArrayDeque<>();
-        DISPATCH.set(queue);
-        try {
-            queue.addLast(action);
-            Error firstFatal = null;
-            while (!queue.isEmpty()) {
-                try {
-                    queue.removeFirst().run();
-                } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
-                    // Nested cancellation is queued on this thread. Do not
-                    // discard already-admitted descendant cancellation batches
-                    // merely because a previous trusted hook failed.
-                    if (firstFatal == null) firstFatal = fatal;
-                }
-            }
-            if (firstFatal != null) throw firstFatal;
-        } finally {
-            DISPATCH.remove();
-        }
     }
 
     interface Subscription extends AutoCloseable {
