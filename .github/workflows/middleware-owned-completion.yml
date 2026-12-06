@@ -23,6 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           git rev-parse HEAD
+          export PATH="${JAVA_HOME_21_X64:?JDK 21 missing}/bin:$PATH"
           javac -version
           mkdir -p target/middleware-owned-completion
           javac --release 21 -Xlint:all -Werror -d target/middleware-owned-completion \
