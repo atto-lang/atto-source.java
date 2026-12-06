@@ -432,20 +432,11 @@ public final class OresContext implements AutoCloseable {
      * before deciding whether context teardown may advance to guest runtimes.
      */
     private static boolean isVmFatalCloseFailure(Throwable failure) {
-        return failure instanceof VirtualMachineError
-                || failure instanceof ThreadDeath
-                || failure instanceof LinkageError;
+        return CleanupFailurePrecedence.isVmFatal(failure);
     }
 
     private static Throwable mergeCloseFailure(Throwable current, Throwable next) {
-        Objects.requireNonNull(next, "next");
-        if (current == null || current == next) return current == null ? next : current;
-        if (isVmFatalCloseFailure(next) && !isVmFatalCloseFailure(current)) {
-            next.addSuppressed(current);
-            return next;
-        }
-        current.addSuppressed(next);
-        return current;
+        return CleanupFailurePrecedence.merge(current, next);
     }
 
     private static void rethrowCloseFailure(Throwable failure) {

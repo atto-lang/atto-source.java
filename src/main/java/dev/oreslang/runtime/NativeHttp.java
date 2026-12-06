@@ -1010,9 +1010,7 @@ public final class NativeHttp implements AutoCloseable {
      * admission. Preserve cancellation failure and suppress cleanup failure.
      */
     static boolean isVmFatal(Throwable failure) {
-        return failure instanceof VirtualMachineError
-                || failure instanceof ThreadDeath
-                || failure instanceof LinkageError;
+        return CleanupFailurePrecedence.isVmFatal(failure);
     }
 
     /**
@@ -1021,14 +1019,7 @@ public final class NativeHttp implements AutoCloseable {
      * independently admitted cleanup action is still attempted.
      */
     static Throwable mergeCleanupFailure(Throwable current, Throwable next) {
-        Objects.requireNonNull(next, "next");
-        if (current == null || current == next) return current == null ? next : current;
-        if (isVmFatal(next) && !isVmFatal(current)) {
-            next.addSuppressed(current);
-            return next;
-        }
-        current.addSuppressed(next);
-        return current;
+        return CleanupFailurePrecedence.merge(current, next);
     }
 
     static void rethrowCleanupFailure(Throwable failure) {
