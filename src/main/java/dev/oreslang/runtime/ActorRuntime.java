@@ -3809,14 +3809,17 @@ public final class ActorRuntime implements AutoCloseable {
                     "pipeline routing requires the current actor receive turn");
         }
         synchronized (cell.lifecycleLock) {
-            if (cell.activeMail == null) {
-                throw new SecurityException(
-                        "pipeline routing requires an admitted DATA receive");
-            }
+            // Termination can retire activeMail before the current handler
+            // returns. Keep the terminal diagnostic stable without relaxing
+            // either the lifecycle or scheduler-owned DATA admission fence.
             if (cell.stopped.get() || cell.finalized || cell.endRequested
                     || cell.forceKillFenced || closed.get()) {
                 throw new IllegalStateException(
                         "pipeline routing is fenced by actor termination");
+            }
+            if (cell.activeMail == null) {
+                throw new SecurityException(
+                        "pipeline routing requires an admitted DATA receive");
             }
         }
     }
