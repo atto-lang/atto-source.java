@@ -85,7 +85,7 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
             Map<String, ActorRuntime.ActorRef<M>> bindings,
             long generation, int maxActiveFrames,
             ActorRuntime.ActorGroup group) {
-        this(runtime, plan, bindings, generation, maxActiveFrames, false);
+        this(runtime, plan, bindings, generation, maxActiveFrames, group, false);
     }
 
     ActorPipelineCorrelatedMailboxRouter(
@@ -93,6 +93,16 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
             ActorPipelineRoutePlan plan,
             Map<String, ActorRuntime.ActorRef<M>> bindings,
             long generation, int maxActiveFrames,
+            boolean sourceRootRegistration) {
+        this(runtime, plan, bindings, generation, maxActiveFrames, null, sourceRootRegistration);
+    }
+
+    private ActorPipelineCorrelatedMailboxRouter(
+            ActorRuntime runtime,
+            ActorPipelineRoutePlan plan,
+            Map<String, ActorRuntime.ActorRef<M>> bindings,
+            long generation, int maxActiveFrames,
+            ActorRuntime.ActorGroup group,
             boolean sourceRootRegistration) {
         owner = Objects.requireNonNull(runtime);
         this.sourceRootRegistration = sourceRootRegistration;

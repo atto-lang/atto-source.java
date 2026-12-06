@@ -3577,13 +3577,13 @@ public final class TypeChecker {
                     throw new IllegalArgumentException(
                             "ActorStream<T> requires exactly one mailbox domain");
                 }
-                return switch (member.member()) {
-                    case "send", "get_done" -> throw new IllegalArgumentException(
+                if (member.member().equals("send") || member.member().equals("get_done")) {
+                    throw new IllegalArgumentException(
                             "ActorStream." + member.member()
                                     + " is direct-call-only; invoke it with (...)");
-                    default -> throw new IllegalArgumentException(
-                            "unknown ActorStream member '" + member.member() + "'");
-                };
+                }
+                throw new IllegalArgumentException(
+                        "unknown ActorStream member '" + member.member() + "'");
             }
 
             if (sumReceiver instanceof Named actorRef
