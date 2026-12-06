@@ -1,0 +1,24 @@
+name: Actual pool slot race history
+on:
+  pull_request:
+    paths: ['verification/PoolSlotRaceV1.java', 'verification/pool-slot-race-oracle.mjs', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/pool-slot-race.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual concurrent ledger and real-time oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/PoolSlotRaceV1.java)" = 9e62b978bc9978df8589ecddfc0bd6825b57c4dd
+          test "$(git hash-object verification/pool-slot-race-oracle.mjs)" = 8cb7d3ee9c852c27311528339cfd63b4ef6a250a
+          javac -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java verification/PoolSlotRaceV1.java
+          timeout 60s java -cp "$RUNNER_TEMP/classes" PoolSlotRaceV1 > "$RUNNER_TEMP/history"
+          node verification/pool-slot-race-oracle.mjs < "$RUNNER_TEMP/history"
