@@ -15,12 +15,21 @@ final class CleanupFailurePrecedence {
     static Throwable merge(Throwable current, Throwable next) {
         Objects.requireNonNull(next, "next");
         if (current == null || current == next) return current == null ? next : current;
+        if (hasSuppressedIdentity(current, next)) return current;
         if (isVmFatal(next) && !isVmFatal(current)) {
-            next.addSuppressed(current);
+            if (!hasSuppressedIdentity(next, current)) next.addSuppressed(current);
             return next;
         }
         current.addSuppressed(next);
         return current;
+    }
+
+    /** Avoid duplicate direct suppression when independent cleanup stages reuse one failure object. */
+    private static boolean hasSuppressedIdentity(Throwable parent, Throwable candidate) {
+        for (Throwable suppressed : parent.getSuppressed()) {
+            if (suppressed == candidate) return true;
+        }
+        return false;
     }
 
     static void throwUnchecked(Throwable failure) {
