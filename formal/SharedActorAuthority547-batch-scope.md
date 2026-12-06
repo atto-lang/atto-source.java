@@ -1,0 +1,7 @@
+# Historical actor authority and shutdown reference batch
+
+This is a model-only content stack, not a production compiler change. The sampled anchor is #2476 (head 9e4c1651b9f1b39234d5d3c924a4f32367d5041c); it overlaps #2449 and #2444. Budget models already exist on the pinned main, so they are not replayed. The historical policy is **proposed**, not a decision to remove currently admitted synchronized shared-state capabilities. The original runtime-bound workflow pins have drifted and are deliberately not reused. #2435 contributes two independent abstract shutdown models; its original runtime test is absent from the pinned main. Do not interpret this as current runtime refinement.
+
+The combined gate verifies exact model blobs and exact transcripts. The new authority mutation program actually executes four incorrect candidate variants, rather than only counting predicates for hypothetical mutants. All enumerations are finite, single-threaded models: no JMM, AOT, zero-GC, full compiler, or sibling-backend implementation claim. A backend may reuse these reference oracles but must separately execute canonical guest fixtures to claim parity.
+
+Pinned main: 03e8219f12b576d06d400336cfc2d25b478acb9b. No original PR base/head is rewritten. No external source mirror or approval policy change. This partial reference-only recovery does not integrate the historical runtime changes or close original PRs.
