@@ -1096,6 +1096,21 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Opaque scheduler-owned capability for the currently authenticated
+     * routed DATA turn. It is carried only beside the mailbox envelope and
+     * is never serialized into ActorMail<T> or exposed as a guest value.
+     */
+    interface PipelineTurnAuthority {
+        boolean authenticates(ActorPipelineRouteSession.MailFrame frame);
+        void routeForward(Object value);
+        void routeForwardRoundRobin(Object value);
+        void routeForwardTo(String target, Object value);
+        void routeForwardByKey(String key, Object value);
+        void routeBackward(Object value);
+        void routeReply(Object value);
+    }
+
     private record MessageEnvelope(
             Object value,
             Runnable release,
@@ -1103,18 +1118,28 @@ public final class ActorRuntime implements AutoCloseable {
             ActorId sender,
             long sequence,
             ActorPipelineRouteSession.MailFrame pipelineFrame,
+            PipelineTurnAuthority pipelineAuthority,
             AtomicBoolean pipelineClaimed) implements AutoCloseable {
         private static MessageEnvelope message(
                 Object value,
                 Runnable release,
                 ActorId sender,
                 long sequence,
-                ActorPipelineRouteSession.MailFrame pipelineFrame) {
+                ActorPipelineRouteSession.MailFrame pipelineFrame,
+                PipelineTurnAuthority pipelineAuthority) {
             if (sequence < 0) {
                 throw new IllegalArgumentException("actor mailbox sequence cannot be negative");
             }
+            if ((pipelineFrame == null) != (pipelineAuthority == null)) {
+                throw new IllegalArgumentException(
+                        "pipeline frame and turn authority must be installed together");
+            }
+            if (pipelineFrame != null && !pipelineAuthority.authenticates(pipelineFrame)) {
+                throw new SecurityException(
+                        "pipeline frame does not belong to the supplied turn authority");
+            }
             return new MessageEnvelope(value, release, null, sender, sequence,
-                    pipelineFrame, new AtomicBoolean());
+                    pipelineFrame, pipelineAuthority, new AtomicBoolean());
         }
 
         private static MessageEnvelope continuation(Runnable continuation) {
@@ -1123,7 +1148,7 @@ public final class ActorRuntime implements AutoCloseable {
                     null,
                     Objects.requireNonNull(continuation, "continuation"),
                     null,
-                    -1L, null, new AtomicBoolean());
+                    -1L, null, null, new AtomicBoolean());
         }
 
         private boolean isContinuation() {
@@ -1962,6 +1987,7 @@ public final class ActorRuntime implements AutoCloseable {
                     cell.sourceReceiveSuspended = false;
                     ActorPipelineRouteSession.retireDelivered(cell.activePipelineFrame);
                     cell.activePipelineFrame = null;
+                    cell.activePipelineAuthority = null;
                     cell.activeMail = null;
                     cell.lifecycleLock.notifyAll();
                 }
@@ -1986,6 +2012,7 @@ public final class ActorRuntime implements AutoCloseable {
                         cell.sourceReceiveSuspended = false;
                         ActorPipelineRouteSession.retireDelivered(cell.activePipelineFrame);
                         cell.activePipelineFrame = null;
+                    cell.activePipelineAuthority = null;
                         cell.activeMail = null;
                         failActor = true;
                     }
@@ -2399,6 +2426,11 @@ public final class ActorRuntime implements AutoCloseable {
         private final int memberLimit;
         private final int eventTopicLimit;
         private final Set<ActorId> members = ConcurrentHashMap.newKeySet();
+        /** Immutable copy-on-write selection snapshot. Mutations publish
+         * while already holding groupMembershipLock; user DATA turns never
+         * block a carrier on join, leave, or event-bus teardown. */
+        private final AtomicReference<Set<ActorId>> pipelineMembers =
+                new AtomicReference<>(Set.of());
         // Explicitly lifecycle-managed workers, distinct from cooperating
         // members: membership never grants cancellation authority.
         private final Map<ActorId, ActorRef<?>> managedWorkers = new ConcurrentHashMap<>();
@@ -2434,9 +2466,41 @@ public final class ActorRuntime implements AutoCloseable {
                             creatorPolicy.maxMailboxMessages()));
             this.eventBus = new ActorEventBus(ActorRuntime.this, this);
             if (creator != null) members.add(creator);
+            pipelineMembers.set(Set.copyOf(members));
+        }
+
+        /** Must be called under groupMembershipLock after membership changes.
+         * Out-of-memory during snapshot materialization must never leave an
+         * old grant to an actor that just left or terminated. Publishing the
+         * shared empty immutable set is allocation-free and fail closed. */
+        private void publishPipelineMembers() {
+            try {
+                pipelineMembers.set(Set.copyOf(members));
+            } catch (OutOfMemoryError memoryExhausted) {
+                pipelineMembers.set(Set.of());
+                throw memoryExhausted;
+            }
         }
 
         public ActorGroupId id() { return id; }
+
+        /** Internal routing authority: a group may select only its own
+         * runtime's actors. Neither a guest ActorGroupId nor a Mailman may
+         * substitute for the supervisor-installed group object. */
+        boolean ownedByRuntime(ActorRuntime runtime) {
+            return ActorRuntime.this == runtime;
+        }
+
+        /** Snapshot admitted cooperative membership at one boundary. The
+         * checked graph further intersects this with its authorized edges.
+         * Join/leave after selection affects later selections, never the
+         * immutable return path of already-admitted DATA. */
+        Set<ActorId> pipelineMemberSnapshot() {
+            requireCallerRuntimeAffinity("snapshot ActorGroup routing members");
+            requireNotActorGroupMailman("snapshot ActorGroup routing members");
+            requireOpen();
+            return pipelineMembers.get();
+        }
 
         public Optional<ActorId> creatorId() {
             requireObserver("inspect ActorGroup creator");
@@ -2792,6 +2856,7 @@ public final class ActorRuntime implements AutoCloseable {
                         if (joined.isEmpty()) groupMemberships.remove(actorId);
                         throw new IllegalStateException("ActorGroup or actor closed during join");
                     }
+                    publishPipelineMembers();
                 }
             }
         }
@@ -2878,6 +2943,7 @@ public final class ActorRuntime implements AutoCloseable {
                     joined.remove(id);
                     if (joined.isEmpty()) groupMemberships.remove(actorId);
                 }
+                publishPipelineMembers();
                 // Rejoin must not overtake subscription draining for the old
                 // membership and inadvertently inherit a previous channel.
                 eventBus.removeActor(actorId);
@@ -2930,6 +2996,7 @@ public final class ActorRuntime implements AutoCloseable {
                     }
                 }
                 members.clear();
+                pipelineMembers.set(Set.of());
                 if (creator != null) {
                     Set<ActorGroupId> created = createdGroupsByActor.get(creator);
                     if (created != null) {
@@ -3742,14 +3809,17 @@ public final class ActorRuntime implements AutoCloseable {
                     "pipeline routing requires the current actor receive turn");
         }
         synchronized (cell.lifecycleLock) {
-            if (cell.activeMail == null) {
-                throw new SecurityException(
-                        "pipeline routing requires an admitted DATA receive");
-            }
+            // Termination can retire activeMail before the current handler
+            // returns. Keep the terminal diagnostic stable without relaxing
+            // either the lifecycle or scheduler-owned DATA admission fence.
             if (cell.stopped.get() || cell.finalized || cell.endRequested
                     || cell.forceKillFenced || closed.get()) {
                 throw new IllegalStateException(
                         "pipeline routing is fenced by actor termination");
+            }
+            if (cell.activeMail == null) {
+                throw new SecurityException(
+                        "pipeline routing requires an admitted DATA receive");
             }
         }
     }
@@ -3768,6 +3838,62 @@ public final class ActorRuntime implements AutoCloseable {
             }
             return cell.activePipelineFrame;
         }
+    }
+
+    private PipelineTurnAuthority currentPipelineTurnAuthority() {
+        // Validate the scheduler-owned route frame first so an authority
+        // object can never be used as a stand-alone bearer capability.
+        currentPipelineRouteFrame();
+        ActorCell<?> cell = currentActor.get();
+        synchronized (cell.lifecycleLock) {
+            if (cell.activePipelineAuthority == null) {
+                throw new SecurityException(
+                        "current DATA receive has no authenticated pipeline turn authority");
+            }
+            if (!cell.activePipelineAuthority.authenticates(cell.activePipelineFrame)) {
+                throw new SecurityException(
+                        "current pipeline frame/turn authority pair is stale or mismatched");
+            }
+            return cell.activePipelineAuthority;
+        }
+    }
+
+    /** Compiler bridge for sealed source self.forward(value). */
+    public void routeCurrentPipelineForward(Object value) {
+        currentPipelineTurnAuthority().routeForward(Objects.requireNonNull(
+                value, "pipeline payload"));
+    }
+
+    /** Compiler bridge for sealed source self.forward_round_robin(value). */
+    public void routeCurrentPipelineForwardRoundRobin(Object value) {
+        currentPipelineTurnAuthority().routeForwardRoundRobin(Objects.requireNonNull(
+                value, "pipeline payload"));
+    }
+
+    /** Compiler bridge for sealed source self.forward_to(target, value). */
+    public void routeCurrentPipelineForwardTo(String target, Object value) {
+        currentPipelineTurnAuthority().routeForwardTo(
+                Objects.requireNonNull(target, "pipeline target"),
+                Objects.requireNonNull(value, "pipeline payload"));
+    }
+
+    /** Compiler bridge for sealed source self.forward_by_key(key, value). */
+    public void routeCurrentPipelineForwardByKey(String key, Object value) {
+        currentPipelineTurnAuthority().routeForwardByKey(
+                Objects.requireNonNull(key, "pipeline key"),
+                Objects.requireNonNull(value, "pipeline payload"));
+    }
+
+    /** Compiler bridge for sealed source self.backward(value). */
+    public void routeCurrentPipelineBackward(Object value) {
+        currentPipelineTurnAuthority().routeBackward(Objects.requireNonNull(
+                value, "pipeline payload"));
+    }
+
+    /** Compiler bridge for sealed source self.reply(value). */
+    public void routeCurrentPipelineReply(Object value) {
+        currentPipelineTurnAuthority().routeReply(Objects.requireNonNull(
+                value, "pipeline payload"));
     }
 
     void requirePipelineRegistrationHostAuthority() {
@@ -5202,15 +5328,21 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public <M> void send(ActorRef<M> ref, M message) {
-        sendWithPipelineFrame(ref, message, null);
+        sendWithPipelineFrame(ref, message, null, null);
     }
 
-    /** Package-owned metadata lane: route frames never enter guest payloads.
-     * Only a validated host graph may install a frame on an actual mailbox. */
+    /** Package-owned metadata lane: route frames and their matching turn
+     * authority never enter guest payloads. Only a validated host graph may
+     * install this pair on an actual mailbox. */
     @SuppressWarnings("unchecked")
     <M> void sendWithPipelineFrame(
             ActorRef<M> ref, M message,
-            ActorPipelineRouteSession.MailFrame pipelineFrame) {
+            ActorPipelineRouteSession.MailFrame pipelineFrame,
+            PipelineTurnAuthority pipelineAuthority) {
+        if ((pipelineFrame == null) != (pipelineAuthority == null)) {
+            throw new IllegalArgumentException(
+                    "pipeline frame and turn authority must be installed together");
+        }
         requireCallerRuntimeAffinity("send messages");
         if (currentActorKind() == ActorKind.UNTRUSTED) {
             throw new SecurityException("untrusted actors cannot send actor messages");
@@ -5223,6 +5355,16 @@ public final class ActorRuntime implements AutoCloseable {
         }
         ActorCell<M> cell = (ActorCell<M>) actors.get(ref.id());
         if (cell == null || cell.stopped.get()) throw terminated(ref);
+        if (pipelineFrame != null) {
+            // Independent from the graph router and envelope authority pair:
+            // a valid route token cannot be affixed to another actor's mail.
+            // Validate BEFORE reserving a mailbox slot or copying DATA.
+            if (cell.kind != ActorKind.SHARED)
+                throw new SecurityException(
+                        "routed DATA requires a SHARED mailbox recipient");
+            ActorPipelineRouteSession.requireMailboxRecipient(
+                    pipelineFrame, ref.id());
+        }
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized) throw terminated(ref);
             if (cell.sealing) throw new ActorSealedException(ref.id());
@@ -5231,7 +5373,14 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
         boolean mailboxSlotTransferred = false;
+        // A rejected competing claim must NEVER undo the other sender's
+        // successful claim in the common rejection/finally cleanup.
+        boolean thisSendClaimedFrame = false;
         try {
+        // One frame may be offered to at most one mailbox at a time.
+        // Acquire before any fallible preparation or enqueue operation.
+        ActorPipelineRouteSession.claimMailboxAdmission(pipelineFrame);
+        thisSendClaimedFrame = pipelineFrame != null;
         validateMessageGraph(message);
         if (cell.kind == ActorKind.UNTRUSTED) {
             rejectUntrustedInboundCapabilities(message, new IdentityHashMap<>(), 0);
@@ -5324,10 +5473,17 @@ public final class ActorRuntime implements AutoCloseable {
                                 exhausted);
                     }
                     envelope = MessageEnvelope.message(
-                            prepared, release, sender, sequence, pipelineFrame);
+                            prepared, release, sender, sequence,
+                            pipelineFrame, pipelineAuthority);
                     if (!cell.mailbox.tryWrite(envelope)) {
                         throw new ActorMailboxFullException(ref.id());
                     }
+                    // The mailbox DATA has crossed the irrevocable
+                    // publication point. Mark the sealed frame before any
+                    // further mutex bookkeeping or scheduler operation can
+                    // fail. Never allow a later exception to make it
+                    // appear safe to restore the source/retry this message.
+                    ActorPipelineRouteSession.markMailboxPublished(pipelineFrame);
                     cell.nextUserMessageSequence = nextSequence;
                     mailboxSlotTransferred = true;
                     admitted = true;
@@ -5356,7 +5512,11 @@ public final class ActorRuntime implements AutoCloseable {
             // branch. Admission does not promise eventual processing.
         }
         } finally {
-            if (!mailboxSlotTransferred) cell.releaseMailboxSlot(false);
+            if (!mailboxSlotTransferred) {
+                if (thisSendClaimedFrame)
+                    ActorPipelineRouteSession.abortMailboxAdmission(pipelineFrame);
+                cell.releaseMailboxSlot(false);
+            }
         }
     }
 
@@ -6966,6 +7126,8 @@ public final class ActorRuntime implements AutoCloseable {
         private ActorInboxMail<M> activeMail;
         /** Sealed VM metadata, never a component of user ActorInboxMail<M>. */
         private ActorPipelineRouteSession.MailFrame activePipelineFrame;
+        /** Matching opaque route authority for the exact active envelope. */
+        private PipelineTurnAuthority activePipelineAuthority;
         /** Bounded control channel: completion threads enqueue, never invoke guest code. */
         private final ChannelRuntime.Channel<MessageEnvelope> continuationMailbox =
                 new ChannelRuntime.Channel<>(INTERNAL_CONTINUATION_SLOTS);
@@ -7752,6 +7914,7 @@ public final class ActorRuntime implements AutoCloseable {
                             activeMail = mail;
                             activeEnvelope.claimPipelineFrame();
                             activePipelineFrame = activeEnvelope.pipelineFrame();
+                            activePipelineAuthority = activeEnvelope.pipelineAuthority();
                             try {
                                 if (codeExecutor != null) {
                                     if (codeActorState == null
@@ -7777,6 +7940,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 if (!sourceReceiveSuspended) {
                                     ActorPipelineRouteSession.retireDelivered(activePipelineFrame);
                                     activePipelineFrame = null;
+                                    activePipelineAuthority = null;
                                     activeMail = null;
                                 }
                             }
@@ -7869,6 +8033,7 @@ public final class ActorRuntime implements AutoCloseable {
             // here as well as the unclaimed queued envelopes drained above.
             ActorPipelineRouteSession.retireDelivered(activePipelineFrame);
             activePipelineFrame = null;
+            activePipelineAuthority = null;
             activeMail = null;
         }
 
