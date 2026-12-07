@@ -112,6 +112,44 @@ public final class PostgresActivationWakeSmoke {
         check(!store.acknowledgeActivationWake(expired), "late expired claim ack denied");
         check(store.acknowledgeActivationWake(replacement), "current claim ack accepted");
 
+        // A partial batch which hibernates with unread durable mail must
+        // re-arm a new wake revision even if the previous provider wake was acked.
+        var hibernateKey = new DurableActorStore.Address(
+                "tenant-wake", "workflow", "hibernate", "actor");
+        check(store.initialize(hibernateKey, initial), "initialize hibernate actor");
+        check(store.enqueue(hibernateKey,
+                new DurableActorStore.Inbound("hibernate-1", bytes("one"))), "hibernate enqueue one");
+        check(store.enqueue(hibernateKey,
+                new DurableActorStore.Inbound("hibernate-2", bytes("two"))), "hibernate enqueue two");
+        var hibernateWake = store.claimActivationWakes(4).stream()
+                .filter(w -> w.address().equals(hibernateKey)).findFirst().orElseThrow();
+        check(hibernateWake.revision() == 2, "two enqueues coalesce into latest wake revision");
+        check(store.acknowledgeActivationWake(hibernateWake), "provider accepted batch wake");
+        var active = store.activate(hibernateKey);
+        check(active.inbox().size() == 2, "wake acknowledgement did not consume inbox messages");
+        var afterOne = new DurableActorStore.Snapshot(
+                0, 1, "code-v1", 1, bytes("after-one"));
+        check(store.commitTurn(new DurableActorStore.Turn(
+                hibernateKey, active.epoch(), 0, "hibernate-1", afterOne, List.of())) == 1,
+                "commit one item from the batch");
+        store.hibernate(hibernateKey, active.epoch());
+        var rearmed = store.claimActivationWakes(4).stream()
+                .filter(w -> w.address().equals(hibernateKey)).findFirst().orElseThrow();
+        check(rearmed.revision() == 3, "hibernate with unread inbox re-arms wake revision");
+        check(store.acknowledgeActivationWake(rearmed), "second activation accepted");
+        var activeAgain = store.activate(hibernateKey);
+        check(activeAgain.epoch() == 2 && activeAgain.inbox().size() == 1,
+                "second activation resumes remaining inbox");
+        var afterTwo = new DurableActorStore.Snapshot(
+                0, 1, "code-v1", 2, bytes("after-two"));
+        check(store.commitTurn(new DurableActorStore.Turn(
+                hibernateKey, activeAgain.epoch(), 1, "hibernate-2", afterTwo, List.of())) == 2,
+                "commit final inbox item");
+        store.hibernate(hibernateKey, activeAgain.epoch());
+        check(store.claimActivationWakes(4).stream()
+                .noneMatch(w -> w.address().equals(hibernateKey)),
+                "empty inbox does not create another wake obligation");
+
         // Concurrent scanners may claim different actors, but only one can
         // claim the same actor/revision at a time (SKIP LOCKED + row fencing).
         var racing = new DurableActorStore.Address("tenant-wake", "workflow", "race", "actor");
