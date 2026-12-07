@@ -14,6 +14,8 @@ The host may `initialize(address, snapshot-v0)` exactly once, then `activate(add
 
 A successful, non-duplicate `enqueue(address, message)` now inserts the inbox row and increments `activation_wake_revision` in the **same PostgreSQL transaction**. A process crash cannot commit the accepted message while losing the corresponding durable wake obligation. Duplicate delivery IDs return false and do not create another revision. Revision exhaustion fails closed and rolls back the inbox insert.
 
+When `hibernate(address, epoch)` releases an execution placement while unconsumed inbox rows remain, it also increments the wake revision in the **same transaction** as the inactive transition. This covers partial-batch shutdown: an older provider wake may already be acknowledged, but the remaining durable inbox is not stranded. Hibernation with an empty inbox does not generate another wake. Enqueue and hibernate lock the actor row, so a racing message is either observed by the hibernate re-arm check or creates its own enqueue revision after hibernation.
+
 A separate control-plane worker periodically calls `claimActivationWakes(limit)`. The store:
 - scans only rows where `activation_wake_revision > activation_wake_delivered_revision`;
 - uses `FOR UPDATE SKIP LOCKED` and a bounded batch (1..256);
