@@ -160,6 +160,17 @@ public interface DurableActorStore {
     /** Idempotent durable ingestion. Must work even while the actor is dormant. */
     boolean enqueue(Address address, Inbound message);
 
+    int MAX_PULL_BATCH = 256;
+
+    /**
+     * Read a bounded FIFO prefix for the current active placement. This is the
+     * operation an already-running actor uses after an external wake nudge.
+     * It does not lease or consume rows; commitTurn is the only consume path.
+     */
+    default List<Inbound> pullPending(Address address, long epoch, int limit) {
+        throw new UnsupportedOperationException("durable inbox pull is not supported");
+    }
+
     /**
      * Consume delivery ID, write the next snapshot, and insert outbox intents
      * atomically. Events/timers will be added when their contract is pinned.
