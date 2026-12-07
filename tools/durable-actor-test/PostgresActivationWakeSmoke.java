@@ -1,0 +1,143 @@
+package dev.oreslang.runtime;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.postgresql.ds.PGSimpleDataSource;
+
+/**
+ * Real PostgreSQL coverage for atomic inbox/wake admission and leased wake
+ * reconciliation. This tests the host persistence adapter only; it does not
+ * claim ActorRuntime scheduler or provider integration.
+ */
+public final class PostgresActivationWakeSmoke {
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void check(boolean value, String message) {
+        if (!value) throw new AssertionError(message);
+    }
+
+    private static void rejects(Runnable work, String message) {
+        try {
+            work.run();
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new AssertionError("expected rejection: " + message);
+    }
+
+    private static void expireClaim(PGSimpleDataSource ds, DurableActorStore.Address key)
+            throws Exception {
+        try (Connection c = ds.getConnection();
+             var p = c.prepareStatement(
+                 "UPDATE ores_durable_actor SET activation_wake_claim_until=" +
+                 "clock_timestamp()-interval '1 second' WHERE tenant_id=? AND workflow_id=?" +
+                 " AND run_id=? AND node_id=?")) {
+            p.setString(1, key.tenantId());
+            p.setString(2, key.workflowId());
+            p.setString(3, key.runId());
+            p.setString(4, key.nodeId());
+            check(p.executeUpdate() == 1, "wake claim expiry fixture");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        String jdbc = System.getenv("ORES_TEST_PG_JDBC_URL");
+        String user = System.getenv("ORES_TEST_PG_USER");
+        String pass = System.getenv("ORES_TEST_PG_PASSWORD");
+        String schema = System.getenv("ORES_TEST_PG_SCHEMA");
+        if (jdbc == null || user == null || pass == null || schema == null) {
+            throw new IllegalStateException("isolated PostgreSQL test environment required");
+        }
+        var ds = new PGSimpleDataSource();
+        ds.setURL(jdbc);
+        ds.setUser(user);
+        ds.setPassword(pass);
+        try (Connection c = ds.getConnection();
+             var statement = c.createStatement()) {
+            statement.execute(java.nio.file.Files.readString(
+                    java.nio.file.Path.of(schema), StandardCharsets.UTF_8));
+        }
+
+        var store = new PostgresDurableActorStore(ds);
+        var address = new DurableActorStore.Address("tenant-wake", "workflow", "revision", "actor");
+        var initial = new DurableActorStore.Snapshot(0, 1, "code-v1", 0, bytes("zero"));
+        check(store.initialize(address, initial), "initialize wake actor");
+        rejects(() -> store.claimActivationWakes(0), "zero claim batch");
+        rejects(() -> store.claimActivationWakes(DurableActorStore.MAX_WAKE_CLAIM_BATCH + 1),
+                "oversized claim batch");
+        check(store.claimActivationWakes(4).isEmpty(), "no wake before first enqueue");
+
+        var first = new DurableActorStore.Inbound("delivery-1", bytes("first"));
+        var second = new DurableActorStore.Inbound("delivery-2", bytes("second"));
+        check(store.enqueue(address, first), "first message and wake obligation commit");
+        var claim1 = store.claimActivationWakes(4);
+        check(claim1.size() == 1 && claim1.get(0).revision() == 1, "first wake revision claimed");
+        check(store.claimActivationWakes(4).isEmpty(), "live claim is not double-issued");
+        check(!store.enqueue(address, first), "duplicate delivery is idempotent");
+        check(store.enqueue(address, second), "new delivery while wake claim is in flight");
+        check(store.acknowledgeActivationWake(claim1.get(0)), "provider acceptance settles exact revision");
+        check(!store.acknowledgeActivationWake(claim1.get(0)), "duplicate wake ack is inert");
+
+        // The second enqueue happened after claim1. Acknowledging revision 1
+        // must leave revision 2 claimable; an old claim must not clear it.
+        var claim2 = store.claimActivationWakes(1);
+        check(claim2.size() == 1 && claim2.get(0).revision() == 2, "newer enqueue remains pending");
+        check(store.releaseActivationWake(claim2.get(0)), "known failed dispatch releases exact claim");
+        var claim3 = store.claimActivationWakes(1);
+        check(claim3.size() == 1 && claim3.get(0).revision() == 2, "released revision retried");
+        check(!claim3.get(0).token().equals(claim2.get(0).token()), "retry receives fresh capability");
+        check(!store.acknowledgeActivationWake(claim2.get(0)), "old token cannot settle replacement");
+        check(!store.releaseActivationWake(claim2.get(0)), "old token cannot release replacement");
+        check(store.acknowledgeActivationWake(claim3.get(0)), "replacement claim acknowledged");
+        check(store.claimActivationWakes(1).isEmpty(), "all accepted wake revisions settled");
+
+        // An expired worker claim is retried with a new token; a late response
+        // from the previous worker cannot erase the replacement.
+        check(store.enqueue(address,
+                new DurableActorStore.Inbound("delivery-3", bytes("third"))), "third enqueue");
+        var expired = store.claimActivationWakes(1).get(0);
+        check(expired.revision() == 3, "third activation revision");
+        expireClaim(ds, address);
+        var replacement = store.claimActivationWakes(1).get(0);
+        check(replacement.revision() == 3 &&
+              !replacement.token().equals(expired.token()), "expired claim replaced");
+        check(!store.acknowledgeActivationWake(expired), "late expired claim ack denied");
+        check(store.acknowledgeActivationWake(replacement), "current claim ack accepted");
+
+        // Concurrent scanners may claim different actors, but only one can
+        // claim the same actor/revision at a time (SKIP LOCKED + row fencing).
+        var racing = new DurableActorStore.Address("tenant-wake", "workflow", "race", "actor");
+        check(store.initialize(racing, initial), "initialize race actor");
+        check(store.enqueue(racing,
+                new DurableActorStore.Inbound("race-delivery", bytes("race"))), "race enqueue");
+        var start = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(8);
+        var wins = new AtomicInteger();
+        var futures = new ArrayList<java.util.concurrent.Future<?>>();
+        try {
+            for (int i = 0; i < 8; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    if (!store.claimActivationWakes(1).isEmpty()) wins.incrementAndGet();
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var future : futures) future.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        check(wins.get() == 1, "one current claimant per actor/revision");
+        var finalClaim = store.claimActivationWakes(1);
+        check(finalClaim.isEmpty(), "claim already held by sole winner");
+        System.out.println("POSTGRES_DURABLE_ACTIVATION_WAKE_PASS|assertions=28|guest_runtime=NOT_TESTED");
+    }
+}
