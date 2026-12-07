@@ -3,6 +3,12 @@
 CREATE TABLE IF NOT EXISTS ores_durable_actor (
   tenant_id text NOT NULL, workflow_id text NOT NULL, run_id text NOT NULL, node_id text NOT NULL,
   activation_epoch bigint NOT NULL DEFAULT 0 CHECK (activation_epoch >= 0),
+  -- Durable control-plane wake obligation; notifications are only hints.
+  activation_wake_revision bigint NOT NULL DEFAULT 0 CHECK (activation_wake_revision >= 0),
+  activation_wake_delivered_revision bigint NOT NULL DEFAULT 0 CHECK (activation_wake_delivered_revision >= 0),
+  activation_wake_claim_revision bigint NOT NULL DEFAULT 0 CHECK (activation_wake_claim_revision >= 0),
+  activation_wake_claim_token text,
+  activation_wake_claim_until timestamptz,
   active boolean NOT NULL DEFAULT false,
   lease_owner text,
   lease_expires_at timestamptz,
@@ -13,6 +19,51 @@ CREATE TABLE IF NOT EXISTS ores_durable_actor (
   encoded_state bytea NOT NULL,
   PRIMARY KEY (tenant_id, workflow_id, run_id, node_id)
 );
+
+-- Upgrade-safe additions for databases created by an earlier v0 draft.
+ALTER TABLE ores_durable_actor
+  ADD COLUMN IF NOT EXISTS activation_wake_revision bigint NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS activation_wake_delivered_revision bigint NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS activation_wake_claim_revision bigint NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS activation_wake_claim_token text,
+  ADD COLUMN IF NOT EXISTS activation_wake_claim_until timestamptz;
+
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'ores_durable_actor_wake_revision_order'
+      AND conrelid = 'ores_durable_actor'::regclass
+  ) THEN
+    ALTER TABLE ores_durable_actor
+      ADD CONSTRAINT ores_durable_actor_wake_revision_order
+      CHECK (activation_wake_delivered_revision <= activation_wake_revision);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'ores_durable_actor_wake_claim_shape'
+      AND conrelid = 'ores_durable_actor'::regclass
+  ) THEN
+    ALTER TABLE ores_durable_actor
+      ADD CONSTRAINT ores_durable_actor_wake_claim_shape
+      CHECK (
+        (activation_wake_claim_token IS NULL
+          AND activation_wake_claim_until IS NULL
+          AND activation_wake_claim_revision = 0)
+        OR
+        (activation_wake_claim_token IS NOT NULL
+          AND length(activation_wake_claim_token) BETWEEN 1 AND 128
+          AND activation_wake_claim_until IS NOT NULL
+          AND activation_wake_claim_revision > activation_wake_delivered_revision
+          AND activation_wake_claim_revision <= activation_wake_revision)
+      );
+  END IF;
+END $;
+
+CREATE INDEX IF NOT EXISTS ores_durable_pending_activation_wakes
+  ON ores_durable_actor (activation_wake_revision, tenant_id, workflow_id, run_id, node_id)
+  WHERE activation_wake_revision > activation_wake_delivered_revision;
+
 CREATE TABLE IF NOT EXISTS ores_durable_inbox (
   sequence_number bigint GENERATED ALWAYS AS IDENTITY,
   tenant_id text NOT NULL, workflow_id text NOT NULL, run_id text NOT NULL, node_id text NOT NULL,
