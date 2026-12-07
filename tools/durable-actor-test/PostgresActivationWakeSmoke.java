@@ -199,6 +199,44 @@ public final class PostgresActivationWakeSmoke {
                 .noneMatch(w -> w.address().equals(activeKey)),
                 "hibernating with an empty inbox does not generate another wake");
 
+        // FIFO is enforced at commit, not only by the order in which
+        // pullPending happens to return rows.
+        var fifoKey = new DurableActorStore.Address(
+                "tenant-wake", "workflow", "fifo", "actor");
+        check(store.initialize(fifoKey, initial), "initialize FIFO actor");
+        check(store.enqueue(fifoKey,
+                new DurableActorStore.Inbound("fifo-1", bytes("one"))), "enqueue FIFO first");
+        check(store.enqueue(fifoKey,
+                new DurableActorStore.Inbound("fifo-2", bytes("two"))), "enqueue FIFO second");
+        var fifoActivation = store.activate(fifoKey);
+        var fifoSecondSnapshot = new DurableActorStore.Snapshot(
+                0, 1, "code-v1", 1, bytes("must-not-commit"));
+        try {
+            store.commitTurn(new DurableActorStore.Turn(
+                    fifoKey, fifoActivation.epoch(), 0, "fifo-2",
+                    fifoSecondSnapshot, List.of()));
+            throw new AssertionError("out-of-order durable commit must be rejected");
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().contains("FIFO"), "FIFO rejection diagnostic");
+        }
+        var fifoRemaining = store.pullPending(fifoKey, fifoActivation.epoch(), 8);
+        check(fifoRemaining.size() == 2 &&
+                fifoRemaining.get(0).deliveryId().equals("fifo-1") &&
+                fifoRemaining.get(1).deliveryId().equals("fifo-2"),
+                "out-of-order commit did not consume either delivery");
+        var fifoOne = new DurableActorStore.Snapshot(0, 1, "code-v1", 1, bytes("one"));
+        check(store.commitTurn(new DurableActorStore.Turn(
+                fifoKey, fifoActivation.epoch(), 0, "fifo-1", fifoOne, List.of())) == 1,
+                "oldest durable delivery commits first");
+        var fifoTwo = new DurableActorStore.Snapshot(0, 1, "code-v1", 2, bytes("two"));
+        check(store.commitTurn(new DurableActorStore.Turn(
+                fifoKey, fifoActivation.epoch(), 1, "fifo-2", fifoTwo, List.of())) == 2,
+                "second durable delivery commits next");
+        store.hibernate(fifoKey, fifoActivation.epoch());
+        check(store.claimActivationWakes(8).stream()
+                .noneMatch(w -> w.address().equals(fifoKey)),
+                "FIFO actor drained without residual wake");
+
         // Concurrent scanners may claim different actors, but only one can
         // claim the same actor/revision at a time (SKIP LOCKED + row fencing).
         var racing = new DurableActorStore.Address("tenant-wake", "workflow", "race", "actor");
