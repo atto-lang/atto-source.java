@@ -1786,4 +1786,70 @@ final class ActorRuntimeTest {
     }
 
 
+
+    @Test
+    void hostMemoryDiagnosticsExposePrivateActorChargesButNoHeapCapability() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            CountDownLatch reserved = new CountDownLatch(1);
+            AtomicReference<Throwable> actorInspectionFailure = new AtomicReference<>();
+
+            var ref = runtime.<String>spawnPrivate(() -> (message, context) -> {
+                var memory = context.privateMemory().orElseThrow();
+                memory.reserveHeap(1024);
+                try {
+                    context.runtime().actorMemoryDiagnostics(context.self());
+                    actorInspectionFailure.set(new AssertionError(
+                            "guest actor code accessed host-only memory diagnostics"));
+                } catch (SecurityException expected) {
+                    // Inspection is reserved for the host/supervisor boundary.
+                }
+                reserved.countDown();
+            });
+
+            ref.send("reserve");
+            assertTrue(reserved.await(2, TimeUnit.SECONDS), "private actor did not reserve memory");
+            assertNull(actorInspectionFailure.get());
+
+            ActorRuntime.ActorMemoryDiagnostics memory = runtime.actorMemoryDiagnostics(ref);
+            assertEquals(ref.id(), memory.actorId());
+            assertEquals(ref.generation(), memory.generation());
+            assertTrue(memory.privateHeapUsedBytes().isPresent());
+            assertTrue(memory.privateHeapLimitBytes().isPresent());
+            assertTrue(memory.privateHeapUsedBytes().getAsLong() >= 1024);
+            assertTrue(memory.privateHeapLimitBytes().getAsLong()
+                    >= memory.privateHeapUsedBytes().getAsLong());
+        }
+    }
+
+    @Test
+    void sharedActorMemoryDiagnosticsDoNotInventPrivateHeapUsage() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            CountDownLatch ready = new CountDownLatch(1);
+            var ref = runtime.<String>spawnShared(() -> (message, context) -> ready.countDown());
+
+            ref.send("ready");
+            assertTrue(ready.await(2, TimeUnit.SECONDS), "shared actor did not become ready");
+
+            ActorRuntime.ActorMemoryDiagnostics memory = runtime.actorMemoryDiagnostics(ref);
+            assertEquals(ref.id(), memory.actorId());
+            assertEquals(ref.generation(), memory.generation());
+            assertTrue(memory.privateHeapUsedBytes().isEmpty());
+            assertTrue(memory.privateHeapLimitBytes().isEmpty());
+            assertTrue(memory.shardReservedBytes() >= 0);
+            assertTrue(memory.sharedMailboxBytes() >= 0);
+            assertTrue(memory.outputBytes() >= 0);
+        }
+    }
+
+    @Test
+    void memoryDiagnosticsRejectForeignActorReferences() {
+        try (ActorRuntime first = new ActorRuntime();
+             ActorRuntime second = new ActorRuntime()) {
+            var ref = first.<String>spawnPrivate(() -> (message, context) -> { });
+            assertThrows(
+                    ActorRuntime.ActorInvalidReferenceException.class,
+                    () -> second.actorMemoryDiagnostics(ref));
+        }
+    }
+
 }
