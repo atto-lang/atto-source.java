@@ -472,6 +472,19 @@ public final class PostgresDurableActorStore implements DurableActorStore {
                     !next.codeGeneration().equals(prior.codeGeneration())) {
                 throw new IllegalArgumentException("unreviewed schema/code migration");
             }
+            // Enforce FIFO at the authoritative consume boundary. A caller
+            // cannot skip the oldest durable delivery even if it has retained
+            // or forged a later delivery ID from an earlier pull snapshot.
+            try (PreparedStatement p = c.prepareStatement(
+                    "SELECT delivery_id FROM ores_durable_inbox WHERE " + KEY +
+                    " AND NOT consumed ORDER BY sequence_number LIMIT 1 FOR UPDATE")) {
+                bind(p, key);
+                try (ResultSet rs = p.executeQuery()) {
+                    if (!rs.next() || !turn.consumedDeliveryId().equals(rs.getString(1))) {
+                        throw new IllegalStateException("durable inbox deliveries must commit in FIFO order");
+                    }
+                }
+            }
             try (PreparedStatement p = c.prepareStatement(
                     "UPDATE ores_durable_inbox SET consumed=true WHERE " + KEY +
                     " AND delivery_id=? AND NOT consumed")) {
