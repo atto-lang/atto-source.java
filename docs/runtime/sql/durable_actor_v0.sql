@@ -28,8 +28,35 @@ ALTER TABLE ores_durable_actor
   ADD COLUMN IF NOT EXISTS activation_wake_claim_token text,
   ADD COLUMN IF NOT EXISTS activation_wake_claim_until timestamptz;
 
-DO $
+DO $wake$
 BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'ores_durable_actor_wake_revision_nonnegative'
+      AND conrelid = 'ores_durable_actor'::regclass
+  ) THEN
+    ALTER TABLE ores_durable_actor
+      ADD CONSTRAINT ores_durable_actor_wake_revision_nonnegative
+      CHECK (activation_wake_revision >= 0);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'ores_durable_actor_wake_delivered_nonnegative'
+      AND conrelid = 'ores_durable_actor'::regclass
+  ) THEN
+    ALTER TABLE ores_durable_actor
+      ADD CONSTRAINT ores_durable_actor_wake_delivered_nonnegative
+      CHECK (activation_wake_delivered_revision >= 0);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'ores_durable_actor_wake_claim_revision_nonnegative'
+      AND conrelid = 'ores_durable_actor'::regclass
+  ) THEN
+    ALTER TABLE ores_durable_actor
+      ADD CONSTRAINT ores_durable_actor_wake_claim_revision_nonnegative
+      CHECK (activation_wake_claim_revision >= 0);
+  END IF;
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conname = 'ores_durable_actor_wake_revision_order'
@@ -58,7 +85,7 @@ BEGIN
           AND activation_wake_claim_revision <= activation_wake_revision)
       );
   END IF;
-END $;
+END $wake$;
 
 CREATE INDEX IF NOT EXISTS ores_durable_pending_activation_wakes
   ON ores_durable_actor (activation_wake_revision, tenant_id, workflow_id, run_id, node_id)
