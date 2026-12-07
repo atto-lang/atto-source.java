@@ -84,6 +84,14 @@ If TLS terminates inside the Java runtime in a later phase, TLS engine, keys, pe
 - Reply path: worker -> reply topic -> resident Atto listener/ChannelActor -> current SessionLease.
 - Cross-instance fanout needs Pub/Sub, Memorystore Redis or equivalent external shared infrastructure, never another instance's in-memory channel state.
 
+The two queue-consumption modes are distinct and selectable per subscription/consumer group:
+
+- **Provider-managed activation:** SQS event source mapping invokes Lambda, or Pub/Sub push invokes Cloud Run. Atto ChannelActor publishes the durable request and routes reply results. No Atto queue poller is required.
+- **Atto-resident pull dispatcher:** one long-lived ChannelActor per configured queue/channel/partition pulls bounded deliveries and forwards them to the approved worker. This is the specialized Atto listener/mostly-passthrough deployment. It requires an independently managed minimum of one live dispatcher placement and cannot be suspended or scaled to zero while pull consumption is promised. AWS uses bounded SQS long-poll + asynchronous Lambda/worker handoff; GCP uses Pub/Sub pull + authenticated Cloud Run dispatch. Source visibility/ack leases are extended only while bounded work is in flight, and the source message is ACKed only after durable next-hop acceptance. Worker effect completion and client reply delivery remain separate receipts.
+- Do not enable a provider event-source/push consumer and an Atto puller against the same subscription unless competing-consumer behavior is explicitly intended and covered by the conformance tests.
+
+The raw TCP listener minimum and queue-dispatcher minimum are separate deployment controls. An API Gateway or Cloud Run WebSocket edge may own the physical client session while a separate Atto ChannelActor remains resident as the queue puller.
+
 The provider client/adapter must define acknowledgement, ordering, retry, maximum delivery, idempotency and result retention. A generic WorkerDispatch interface cannot claim identical provider semantics.
 
 ## 7. Incremental implementation plan
@@ -111,8 +119,9 @@ The provider client/adapter must define acknowledgement, ordering, retry, maximu
 - Preserve NETWORK capability checks and fail closed when public ingress is unsupported.
 
 **J4 — Provider adapters**
-- AWS SQS producer/receipt plus Lambda event-source deployment example.
-- GCP Pub/Sub publisher and authenticated push/pull worker deployment example.
+- AWS: SQS producer plus provider-managed Lambda event-source mode and separate Atto-resident SQS pull/async-Lambda dispatch mode.
+- GCP: Pub/Sub publisher plus push-triggered Cloud Run mode and separate Atto-resident Pub/Sub pull/Cloud Run dispatch mode.
+- Both modes require provider-specific ACK/visibility/deadline, retry, idempotency and handoff receipt contracts.
 - Contract tests for retry/ack/ordering/duplicate behavior; actual cloud integration receipts are separate from local loopback tests.
 
 ## 8. Required tests
