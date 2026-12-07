@@ -88,7 +88,7 @@ BEGIN
 END $wake$;
 
 CREATE INDEX IF NOT EXISTS ores_durable_pending_activation_wakes
-  ON ores_durable_actor (activation_wake_revision, tenant_id, workflow_id, run_id, node_id)
+  ON ores_durable_actor (tenant_id, workflow_id, run_id, node_id)
   WHERE activation_wake_revision > activation_wake_delivered_revision;
 
 CREATE TABLE IF NOT EXISTS ores_durable_inbox (
