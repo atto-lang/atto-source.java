@@ -151,6 +151,54 @@ public final class PostgresActivationWakeSmoke {
                 .noneMatch(w -> w.address().equals(hibernateKey)),
                 "empty inbox does not create another wake obligation");
 
+        // A wake delivered while the actor is already active is routed to
+        // the current placement, which can pull new inbox rows under its epoch.
+        var activeKey = new DurableActorStore.Address(
+                "tenant-wake", "workflow", "active", "actor");
+        check(store.initialize(activeKey, initial), "initialize active actor");
+        check(store.enqueue(activeKey,
+                new DurableActorStore.Inbound("active-1", bytes("one"))), "active enqueue one");
+        var activeWake1 = store.claimActivationWakes(8).stream()
+                .filter(w -> w.address().equals(activeKey)).findFirst().orElseThrow();
+        check(store.acknowledgeActivationWake(activeWake1), "first active wake accepted");
+        var activePlacement = store.activate(activeKey);
+        check(activePlacement.inbox().size() == 1, "initial activation inbox snapshot");
+        var activeAfterOne = new DurableActorStore.Snapshot(
+                0, 1, "code-v1", 1, bytes("active-one"));
+        check(store.commitTurn(new DurableActorStore.Turn(
+                activeKey, activePlacement.epoch(), 0, "active-1",
+                activeAfterOne, List.of())) == 1, "active actor commits first message");
+
+        check(store.enqueue(activeKey,
+                new DurableActorStore.Inbound("active-2", bytes("two"))),
+                "enqueue while actor placement remains active");
+        var activeWake2 = store.claimActivationWakes(8).stream()
+                .filter(w -> w.address().equals(activeKey)).findFirst().orElseThrow();
+        check(activeWake2.revision() == 2, "enqueue while active advances wake revision");
+        check(store.acknowledgeActivationWake(activeWake2), "active-placement wake accepted");
+        var pulled = store.pullPending(activeKey, activePlacement.epoch(), 8);
+        check(pulled.size() == 1 && pulled.get(0).deliveryId().equals("active-2"),
+                "active placement pulls newly arrived message");
+        check(store.pullPending(activeKey, activePlacement.epoch(), 8).equals(pulled),
+                "pull is non-consuming until commit");
+        var activeAfterTwo = new DurableActorStore.Snapshot(
+                0, 1, "code-v1", 2, bytes("active-two"));
+        check(store.commitTurn(new DurableActorStore.Turn(
+                activeKey, activePlacement.epoch(), 1, "active-2",
+                activeAfterTwo, List.of())) == 2, "active placement commits pulled message");
+        check(store.pullPending(activeKey, activePlacement.epoch(), 8).isEmpty(),
+                "committed inbox is no longer pullable");
+        store.hibernate(activeKey, activePlacement.epoch());
+        try {
+            store.pullPending(activeKey, activePlacement.epoch(), 8);
+            throw new AssertionError("hibernated activation must not pull");
+        } catch (PostgresDurableActorStore.StaleActivationException expected) {
+            // A stale placement cannot continue reading after hibernation.
+        }
+        check(store.claimActivationWakes(8).stream()
+                .noneMatch(w -> w.address().equals(activeKey)),
+                "hibernating with an empty inbox does not generate another wake");
+
         // Concurrent scanners may claim different actors, but only one can
         // claim the same actor/revision at a time (SKIP LOCKED + row fencing).
         var racing = new DurableActorStore.Address("tenant-wake", "workflow", "race", "actor");
