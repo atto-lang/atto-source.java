@@ -138,6 +138,6 @@ public final class PostgresActivationWakeSmoke {
         check(wins.get() == 1, "one current claimant per actor/revision");
         var finalClaim = store.claimActivationWakes(1);
         check(finalClaim.isEmpty(), "claim already held by sole winner");
-        System.out.println("POSTGRES_DURABLE_ACTIVATION_WAKE_PASS|assertions=28|guest_runtime=NOT_TESTED");
+        System.out.println("POSTGRES_DURABLE_ACTIVATION_WAKE_PASS|guest_runtime=NOT_TESTED");
     }
 }
