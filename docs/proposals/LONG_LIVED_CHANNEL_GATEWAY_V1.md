@@ -8,6 +8,12 @@
 - [Shared session/channel contract](https://github.com/atto-lang/atto-common-source/pull/287)
 - [Cross-backend conformance registry](https://github.com/atto-lang/atto-platform-conformance/pull/1561)
 
+## AttoCo deployment references
+
+- [Control-plane connection gateway intent #10](https://github.com/atto-co/atto-cloud-control-plane.rs/pull/10).
+- [Network ingress contract #5](https://github.com/atto-co/atto-network.rs/pull/5).
+- [AWS/GCP infrastructure blueprint #3](https://github.com/atto-co/atto-infra/pull/3).
+
 ## 1. Current host foundations and gaps
 
 Existing relevant host components:
