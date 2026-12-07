@@ -2,6 +2,12 @@
 
 **Status: IMPLEMENTATION PLAN / NOT IMPLEMENTED.** This proposal targets the existing Java runtime. It deliberately reuses VmNioTcpListener, AsyncNioTcp, SourceActorPubSub, TcpPoolLeaseLedger, durable actor store/activation work and the shared TCP pool contract. It does not add a second socket pool or expose raw OS handles to guest code.
 
+## Canonical design references
+
+- [Language architecture proposal](https://github.com/atto-lang/atto-spec/pull/586)
+- [Shared session/channel contract](https://github.com/atto-lang/atto-common-source/pull/287)
+- [Cross-backend conformance registry](https://github.com/atto-lang/atto-platform-conformance/pull/1561)
+
 ## 1. Current host foundations and gaps
 
 Existing relevant host components:
