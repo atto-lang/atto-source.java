@@ -490,6 +490,22 @@ public final class PostgresDurableActorStore implements DurableActorStore {
                 p.setString(6, leaseOwner);
                 if (p.executeUpdate() != 1) throw new StaleActivationException("hibernate fenced");
             }
+            // If this execution is stopping with unread durable mail, re-arm
+            // the activation obligation in the same transaction as passivation.
+            // This deliberately permits a duplicate wake if an older dispatcher
+            // is still in flight; the old claim can settle only its old revision.
+            Pending pending = pendingCount(c, "ores_durable_inbox", key);
+            if (pending.count() > 0) {
+                try (PreparedStatement p = c.prepareStatement(
+                        "UPDATE ores_durable_actor SET activation_wake_revision=activation_wake_revision+1" +
+                        " WHERE " + KEY + " AND activation_wake_revision < ?")) {
+                    bind(p, key);
+                    p.setLong(5, Long.MAX_VALUE);
+                    if (p.executeUpdate() != 1) {
+                        throw new IllegalStateException("durable activation wake revision exhausted on hibernate");
+                    }
+                }
+            }
             return null;
         });
     }
