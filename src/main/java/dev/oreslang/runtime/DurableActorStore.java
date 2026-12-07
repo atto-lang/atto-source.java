@@ -166,6 +166,8 @@ public interface DurableActorStore {
      * Read a bounded FIFO prefix for the current active placement. This is the
      * operation an already-running actor uses after an external wake nudge.
      * It does not lease or consume rows; commitTurn is the only consume path.
+     * The scheduler must serialize actor turns; concurrent pulls may observe the
+     * same uncommitted prefix, and only the fenced commit can consume a delivery.
      */
     default List<Inbound> pullPending(Address address, long epoch, int limit) {
         throw new UnsupportedOperationException("durable inbox pull is not supported");
