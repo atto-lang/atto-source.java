@@ -208,6 +208,9 @@ public final class PostgresActivationWakeSmoke {
                 new DurableActorStore.Inbound("fifo-1", bytes("one"))), "enqueue FIFO first");
         check(store.enqueue(fifoKey,
                 new DurableActorStore.Inbound("fifo-2", bytes("two"))), "enqueue FIFO second");
+        var fifoWake = store.claimActivationWakes(8).stream()
+                .filter(w -> w.address().equals(fifoKey)).findFirst().orElseThrow();
+        check(store.acknowledgeActivationWake(fifoWake), "FIFO activation wake accepted");
         var fifoActivation = store.activate(fifoKey);
         var fifoSecondSnapshot = new DurableActorStore.Snapshot(
                 0, 1, "code-v1", 1, bytes("must-not-commit"));
