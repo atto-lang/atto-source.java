@@ -265,6 +265,46 @@ public final class PostgresDurableActorStore implements DurableActorStore {
         });
     }
 
+    /**
+     * Re-read a bounded FIFO prefix after a wake nudge to an already-active
+     * placement. Rows remain pending until commitTurn consumes their delivery
+     * IDs; an expired/superseded placement cannot use this read to continue.
+     */
+    @Override
+    public List<Inbound> pullPending(Address key, long epoch, int limit) {
+        Objects.requireNonNull(key, "address");
+        if (epoch <= 0) throw new IllegalArgumentException("invalid activation epoch");
+        if (limit < 1 || limit > DurableActorStore.MAX_PULL_BATCH) {
+            throw new IllegalArgumentException(
+                    "pull batch must be within 1.." + DurableActorStore.MAX_PULL_BATCH);
+        }
+        return transact(c -> {
+            try (PreparedStatement p = c.prepareStatement(
+                    "SELECT activation_epoch,active,lease_owner," +
+                    " (lease_expires_at IS NOT NULL AND lease_expires_at>clock_timestamp())" +
+                    " FROM ores_durable_actor WHERE " + KEY + " FOR UPDATE")) {
+                bind(p, key);
+                try (ResultSet rs = p.executeQuery()) {
+                    if (!rs.next() || rs.getLong(1) != epoch || !rs.getBoolean(2) ||
+                            !leaseOwner.equals(rs.getString(3)) || !rs.getBoolean(4)) {
+                        throw new StaleActivationException("pull requires the current live activation");
+                    }
+                }
+            }
+            List<Inbound> messages = new ArrayList<>();
+            try (PreparedStatement p = c.prepareStatement(
+                    "SELECT delivery_id,payload FROM ores_durable_inbox WHERE " + KEY +
+                    " AND NOT consumed ORDER BY sequence_number LIMIT ?")) {
+                bind(p, key);
+                p.setInt(5, limit);
+                try (ResultSet rs = p.executeQuery()) {
+                    while (rs.next()) messages.add(new Inbound(rs.getString(1), rs.getBytes(2)));
+                }
+            }
+            return List.copyOf(messages);
+        });
+    }
+
     private record WakeCandidate(Address address, long revision) { }
 
     /**
