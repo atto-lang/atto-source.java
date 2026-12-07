@@ -8,6 +8,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.postgresql.ds.PGSimpleDataSource;
 
 /**
@@ -159,12 +160,17 @@ public final class PostgresActivationWakeSmoke {
         var start = new CountDownLatch(1);
         var pool = Executors.newFixedThreadPool(8);
         var wins = new AtomicInteger();
+        var winningClaim = new AtomicReference<DurableActorStore.WakeClaim>();
         var futures = new ArrayList<java.util.concurrent.Future<?>>();
         try {
             for (int i = 0; i < 8; i++) {
                 futures.add(pool.submit(() -> {
                     start.await();
-                    if (!store.claimActivationWakes(1).isEmpty()) wins.incrementAndGet();
+                    var claimed = store.claimActivationWakes(1);
+                    if (!claimed.isEmpty()) {
+                        wins.incrementAndGet();
+                        winningClaim.set(claimed.get(0));
+                    }
                     return null;
                 }));
             }
@@ -173,9 +179,11 @@ public final class PostgresActivationWakeSmoke {
         } finally {
             pool.shutdownNow();
         }
-        check(wins.get() == 1, "one current claimant per actor/revision");
+        check(wins.get() == 1 && winningClaim.get() != null,
+                "one current claimant per actor/revision");
+        check(store.acknowledgeActivationWake(winningClaim.get()), "winning scanner settles claim");
         var finalClaim = store.claimActivationWakes(1);
-        check(finalClaim.isEmpty(), "claim already held by sole winner");
+        check(finalClaim.isEmpty(), "claim fully settled after sole winner");
         System.out.println("POSTGRES_DURABLE_ACTIVATION_WAKE_PASS|guest_runtime=NOT_TESTED");
     }
 }
