@@ -25,6 +25,8 @@ public final class PostgresDurableActorStore implements DurableActorStore {
     private final DataSource source;
     private final String leaseOwner = UUID.randomUUID().toString();
     private static final int LEASE_SECONDS = 60;
+    private static final int WAKE_LEASE_SECONDS = 30;
+    private static final int MAX_WAKE_BATCH = DurableActorStore.MAX_WAKE_CLAIM_BATCH;
     private final int maxPendingInbox;
     private final int maxPendingOutbox;
 
@@ -236,12 +238,157 @@ public final class PostgresDurableActorStore implements DurableActorStore {
                 pending.bytes() + message.payload().length > MAX_PENDING_BYTES) {
                 throw new IllegalStateException("durable inbox admission quota exhausted");
             }
+            int inserted;
             try (PreparedStatement p = c.prepareStatement(
                     "INSERT INTO ores_durable_inbox (tenant_id,workflow_id,run_id,node_id," +
                     "delivery_id,payload) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING")) {
                 bind(p, key);
                 p.setString(5, message.deliveryId());
                 bindPayload(p, 6, message.payload());
+                inserted = p.executeUpdate();
+            }
+            if (inserted == 0) return false; // duplicate delivery creates no new wake revision
+
+            // The durable wake obligation commits in the SAME transaction as
+            // the accepted inbox row. A process crash cannot strand accepted mail
+            // between enqueue and a best-effort broker publish.
+            try (PreparedStatement p = c.prepareStatement(
+                    "UPDATE ores_durable_actor SET activation_wake_revision=activation_wake_revision+1" +
+                    " WHERE " + KEY + " AND activation_wake_revision < ?")) {
+                bind(p, key);
+                p.setLong(5, Long.MAX_VALUE);
+                if (p.executeUpdate() != 1) {
+                    throw new IllegalStateException("durable activation wake revision exhausted");
+                }
+            }
+            return true;
+        });
+    }
+
+    private record WakeCandidate(Address address, long revision) { }
+
+    /**
+     * Claim authoritative pending wake obligations using database time and
+     * SKIP LOCKED. Duplicate hints are expected; the revision/token pair fences
+     * late acknowledgements and an expired claim is safely retried.
+     */
+    @Override
+    public List<WakeClaim> claimActivationWakes(int limit) {
+        if (limit < 1 || limit > MAX_WAKE_BATCH) {
+            throw new IllegalArgumentException("wake batch must be within 1.." + MAX_WAKE_BATCH);
+        }
+        return transact(c -> {
+            List<WakeCandidate> candidates = new ArrayList<>();
+            try (PreparedStatement p = c.prepareStatement(
+                    "SELECT tenant_id,workflow_id,run_id,node_id,activation_wake_revision" +
+                    " FROM ores_durable_actor" +
+                    " WHERE activation_wake_revision > activation_wake_delivered_revision" +
+                    " AND (activation_wake_claim_token IS NULL OR" +
+                    " activation_wake_claim_until <= clock_timestamp())" +
+                    " ORDER BY tenant_id,workflow_id,run_id,node_id" +
+                    " LIMIT ? FOR UPDATE SKIP LOCKED")) {
+                p.setInt(1, limit);
+                try (ResultSet rs = p.executeQuery()) {
+                    while (rs.next()) {
+                        candidates.add(new WakeCandidate(
+                                new Address(rs.getString(1), rs.getString(2),
+                                            rs.getString(3), rs.getString(4)),
+                                rs.getLong(5)));
+                    }
+                }
+            }
+
+            List<WakeClaim> claims = new ArrayList<>(candidates.size());
+            for (WakeCandidate candidate : candidates) {
+                String token = UUID.randomUUID().toString();
+                try (PreparedStatement p = c.prepareStatement(
+                        "UPDATE ores_durable_actor SET activation_wake_claim_token=?," +
+                        " activation_wake_claim_revision=?," +
+                        " activation_wake_claim_until=clock_timestamp()+make_interval(secs => ?)" +
+                        " WHERE " + KEY +
+                        " AND activation_wake_revision=? AND" +
+                        " activation_wake_revision > activation_wake_delivered_revision" +
+                        " AND (activation_wake_claim_token IS NULL OR" +
+                        " activation_wake_claim_until <= clock_timestamp())")) {
+                    p.setString(1, token);
+                    p.setLong(2, candidate.revision());
+                    p.setInt(3, WAKE_LEASE_SECONDS);
+                    bindShifted(p, 4, candidate.address());
+                    p.setLong(8, candidate.revision());
+                    if (p.executeUpdate() != 1) {
+                        throw new IllegalStateException("locked activation wake claim unexpectedly changed");
+                    }
+                }
+                claims.add(new WakeClaim(candidate.address(), candidate.revision(), token));
+            }
+            return List.copyOf(claims);
+        });
+    }
+
+    /**
+     * Acknowledge only the exact, unexpired claim. If a newer enqueue committed
+     * during dispatch, this advances delivered_revision only through the older
+     * claimed revision and leaves the newer obligation visible for another scan.
+     */
+    @Override
+    public boolean acknowledgeActivationWake(WakeClaim claim) {
+        Objects.requireNonNull(claim, "claim");
+        return transact(c -> {
+            long delivered;
+            long currentRevision;
+            long claimRevision;
+            String currentToken;
+            boolean unexpired;
+            try (PreparedStatement p = c.prepareStatement(
+                    "SELECT activation_wake_revision,activation_wake_delivered_revision," +
+                    " activation_wake_claim_revision,activation_wake_claim_token," +
+                    " (activation_wake_claim_until IS NOT NULL AND" +
+                    " activation_wake_claim_until > clock_timestamp())" +
+                    " FROM ores_durable_actor WHERE " + KEY + " FOR UPDATE")) {
+                bind(p, claim.address());
+                try (ResultSet rs = p.executeQuery()) {
+                    if (!rs.next()) return false;
+                    currentRevision = rs.getLong(1);
+                    delivered = rs.getLong(2);
+                    claimRevision = rs.getLong(3);
+                    currentToken = rs.getString(4);
+                    unexpired = rs.getBoolean(5);
+                }
+            }
+            if (!claim.token().equals(currentToken) || claim.revision() != claimRevision ||
+                    !unexpired || claim.revision() > currentRevision ||
+                    delivered >= claim.revision()) {
+                return false;
+            }
+            long nextDelivered = Math.max(delivered, claim.revision());
+            try (PreparedStatement p = c.prepareStatement(
+                    "UPDATE ores_durable_actor SET activation_wake_delivered_revision=?," +
+                    " activation_wake_claim_revision=0,activation_wake_claim_token=NULL," +
+                    " activation_wake_claim_until=NULL WHERE " + KEY +
+                    " AND activation_wake_claim_token=? AND activation_wake_claim_revision=?" +
+                    " AND activation_wake_claim_until > clock_timestamp()")) {
+                p.setLong(1, nextDelivered);
+                bindShifted(p, 2, claim.address());
+                p.setString(6, claim.token());
+                p.setLong(7, claim.revision());
+                return p.executeUpdate() == 1;
+            }
+        });
+    }
+
+    /** Release only the exact claim; a stale worker cannot clear a replacement. */
+    @Override
+    public boolean releaseActivationWake(WakeClaim claim) {
+        Objects.requireNonNull(claim, "claim");
+        return transact(c -> {
+            try (PreparedStatement p = c.prepareStatement(
+                    "UPDATE ores_durable_actor SET activation_wake_claim_revision=0," +
+                    " activation_wake_claim_token=NULL,activation_wake_claim_until=NULL" +
+                    " WHERE " + KEY + " AND activation_wake_claim_token=?" +
+                    " AND activation_wake_claim_revision=?")) {
+                bind(p, claim.address());
+                p.setString(5, claim.token());
+                p.setLong(6, claim.revision());
                 return p.executeUpdate() == 1;
             }
         });
