@@ -4,9 +4,9 @@ CREATE TABLE IF NOT EXISTS ores_durable_actor (
   tenant_id text NOT NULL, workflow_id text NOT NULL, run_id text NOT NULL, node_id text NOT NULL,
   activation_epoch bigint NOT NULL DEFAULT 0 CHECK (activation_epoch >= 0),
   -- Durable control-plane wake obligation; notifications are only hints.
-  activation_wake_revision bigint NOT NULL DEFAULT 0 CHECK (activation_wake_revision >= 0),
-  activation_wake_delivered_revision bigint NOT NULL DEFAULT 0 CHECK (activation_wake_delivered_revision >= 0),
-  activation_wake_claim_revision bigint NOT NULL DEFAULT 0 CHECK (activation_wake_claim_revision >= 0),
+  activation_wake_revision bigint NOT NULL DEFAULT 0,
+  activation_wake_delivered_revision bigint NOT NULL DEFAULT 0,
+  activation_wake_claim_revision bigint NOT NULL DEFAULT 0,
   activation_wake_claim_token text,
   activation_wake_claim_until timestamptz,
   active boolean NOT NULL DEFAULT false,
