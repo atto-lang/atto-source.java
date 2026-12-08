@@ -4,6 +4,7 @@ on:
     paths:
       - 'experiments/mailbox-spsc-v1/MailboxSpscHandoffV1.java'
       - 'experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java'
+      - 'experiments/mailbox-spsc-v1/MailboxMpscSupervisorV1.java'
       - '.github/workflows/mailbox-spsc-varhandle-v1.yml'
   workflow_dispatch:
 permissions:
@@ -36,3 +37,10 @@ jobs:
           javap -p -c -classpath "$RUNNER_TEMP" 'MailboxMpscCancelV1$Queue' > "$RUNNER_TEMP/queue-bytecode.txt"
           grep -F 'Method reserve:()J' "$RUNNER_TEMP/queue-bytecode.txt"
           if grep -E 'Long\.valueOf|Long\.longValue' "$RUNNER_TEMP/queue-bytecode.txt"; then exit 1; fi
+          test "$(git hash-object experiments/mailbox-spsc-v1/MailboxMpscSupervisorV1.java)" = 303d0e603e33039f31a7b51c15830ec6f73eb058
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" experiments/mailbox-spsc-v1/MailboxMpscSupervisorV1.java
+          timeout 40 java -cp "$RUNNER_TEMP" MailboxMpscSupervisorV1
+          timeout 40 java -Xint -cp "$RUNNER_TEMP" MailboxMpscSupervisorV1
+          javap -p -c -classpath "$RUNNER_TEMP" 'MailboxMpscSupervisorV1$Queue' > "$RUNNER_TEMP/supervisor-bytecode.txt"
+          grep -F 'Method reserve:(I)J' "$RUNNER_TEMP/supervisor-bytecode.txt"
+          if grep -E 'Long\.valueOf|Long\.longValue' "$RUNNER_TEMP/supervisor-bytecode.txt"; then exit 1; fi
