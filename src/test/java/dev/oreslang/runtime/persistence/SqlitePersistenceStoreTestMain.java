@@ -11,6 +11,42 @@ public final class SqlitePersistenceStoreTestMain {
     private static Write write(String actor,String operation,long epoch,long version,Kind kind,int value) {
         return new Write(new Identity("tenant-a",actor,"main"),operation,epoch,version,1,kind,new byte[]{(byte)value});
     }
+    private static void denySnapshot(SqlitePersistenceStore store, Identity id) throws Exception {
+        boolean denied=false;
+        try { store.loadFenced(id,1); }
+        catch(java.sql.SQLException expected) { denied=expected.getMessage().startsWith("INVALID_ACTOR_SNAPSHOT"); }
+        check(denied,"invalid snapshot evidence accepted");
+    }
+
+    private static void snapshotProofAndEmptyPayload(Path file) throws Exception {
+        Identity id=new Identity("tenant-a","snapshot-proof","main");
+        try(var store=new SqlitePersistenceStore(file);
+            var raw=java.sql.DriverManager.getConnection("jdbc:sqlite:"+file);
+            var sql=raw.createStatement()) {
+            store.grantEpoch(id.tenant(),id.actor(),1);
+            var snapshot=new Write(id,"snap",1,0,1,Kind.SNAPSHOT,new byte[0]);
+            var event=new Write(id,"evt",1,1,1,Kind.EVENT,new byte[0]);
+            check(store.commit(List.of(snapshot,event)).stream().allMatch(Result::durable),"empty payload commit failed");
+            var recovered=store.loadFenced(id,1);
+            check(recovered.snapshotVersion()==1 && recovered.snapshot().length==0
+                && recovered.events().size()==1 && recovered.events().get(0).payload().length==0,
+                "empty BLOB recovery failed");
+            String scope=" WHERE tenant='tenant-a' AND actor='snapshot-proof' AND slot='main'";
+            check(sql.executeUpdate("UPDATE state SET snapshot=X'01'"+scope)==1,"alter snapshot fixture");
+            denySnapshot(store,id);
+            check(sql.executeUpdate("UPDATE state SET snapshot=X''"+scope)==1,"restore snapshot fixture");
+            check(sql.executeUpdate("UPDATE state SET snapshot_schema=4294967297"+scope)==1,"wide schema fixture");
+            denySnapshot(store,id);
+            check(sql.executeUpdate("UPDATE state SET snapshot_schema=1"+scope)==1,"restore schema fixture");
+            check(sql.executeUpdate("INSERT INTO ops SELECT tenant,actor,slot,'snap-copy',epoch,expected,kind,schema,payload,version FROM ops"+scope+" AND op='snap'")==1,"duplicate proof fixture");
+            denySnapshot(store,id);
+            check(sql.executeUpdate("DELETE FROM ops"+scope+" AND op='snap-copy'")==1,"remove duplicate fixture");
+            check(store.loadFenced(id,1).snapshotVersion()==1,"restored snapshot rejected");
+            check(sql.executeUpdate("DELETE FROM ops"+scope+" AND op='snap'")==1,"missing proof fixture");
+            denySnapshot(store,id);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length==2 && args[0].equals("child")){
             try(var store=new SqlitePersistenceStore(Path.of(args[1]))){
@@ -148,6 +184,7 @@ public final class SqlitePersistenceStoreTestMain {
                     check(rejected,"malformed persisted actor state was published: "+actor);
                 }
             }
+            snapshotProofAndEmptyPayload(file);
             Process child=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                 "-cp",System.getProperty("java.class.path"),SqlitePersistenceStoreTestMain.class.getName(),"child",file.toString())
                 .redirectErrorStream(true).start();

@@ -254,26 +254,38 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
     /** Called only while the owning Connection is inside an explicit read transaction. */
     private Recovery readRestoreWithinCurrentTransaction(Identity id) throws SQLException {
         long version=0, snapshotVersion=0;int snapshotSchema=0;byte[] snapshot=new byte[0];
-        try(PreparedStatement q=db.prepareStatement("SELECT version,snapshot_version,snapshot_schema,length(snapshot),substr(snapshot,1,1048577) "
-            + "FROM state WHERE tenant=? AND actor=? AND slot=?")) {
+        try(PreparedStatement q=db.prepareStatement("SELECT s.version,s.snapshot_version,s.snapshot_schema,length(s.snapshot),CASE WHEN length(s.snapshot)=0 THEN zeroblob(0) ELSE substr(s.snapshot,1,1048577) END,typeof(s.version),typeof(s.snapshot_version),typeof(s.snapshot_schema),typeof(s.snapshot), (SELECT COUNT(*) FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version), (SELECT COUNT(*) FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=s.snapshot_version-1 AND typeof(o.kind)='integer' AND o.kind=1 AND typeof(o.schema)='integer' AND o.schema=s.snapshot_schema AND typeof(o.payload)='blob' AND o.payload=s.snapshot) FROM state s WHERE s.tenant=? AND s.actor=? AND s.slot=?")) {
             bindKey(q,id);
             try(ResultSet r=q.executeQuery()){
                 if(r.next()){
-                    version=r.getLong(1);snapshotVersion=r.getLong(2);snapshotSchema=r.getInt(3);
-                    int bytesLength=r.getInt(4);
-                    if(bytesLength>1048576)throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                    version=r.getLong(1);snapshotVersion=r.getLong(2);
+                    long schemaValue=r.getLong(3);
+                    if (!"integer".equals(r.getString(6)) || !"integer".equals(r.getString(7))
+                            || !"integer".equals(r.getString(8)) || schemaValue<0 || schemaValue>Integer.MAX_VALUE)
+                        throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                    snapshotSchema=(int)schemaValue;
+                    long bytesLength=r.getLong(4);
+                    if(bytesLength>1048576 || bytesLength<0)throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                    if(snapshotVersion>0 && (!"blob".equals(r.getString(9)) || r.getLong(10)!=1 || r.getLong(11)!=1))
+                        throw new SQLException("INVALID_ACTOR_SNAPSHOT_PROOF");
+                    if(snapshotVersion==0 && !"null".equals(r.getString(9)))
+                        throw new SQLException("INVALID_ACTOR_SNAPSHOT");
                     byte[] bytes=r.getBytes(5);
                     if(version<0 || snapshotVersion<0 || snapshotVersion>version || snapshotSchema<0 ||
                        (snapshotVersion>0 && (snapshotSchema==0 || bytes==null)) ||
                        (snapshotVersion==0 && (snapshotSchema!=0 || bytes!=null)) ||
                        (bytes!=null && bytes.length>1048576))
                         throw new SQLException("INVALID_ACTOR_SNAPSHOT");
-                    if(bytes!=null)snapshot=bytes;
+                    if(bytes!=null){
+                        if(bytes.length!=bytesLength)throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                        snapshot=bytes;
+                    }
+                    if(r.next())throw new SQLException("INVALID_ACTOR_SNAPSHOT_DUPLICATE");
                 }
             }
         }
         List<Event> events=new ArrayList<>();
-        try(PreparedStatement q=db.prepareStatement("SELECT e.version,e.schema,length(e.payload),substr(e.payload,1,1048577), (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version), (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=e.version-1 AND typeof(o.kind)='integer' AND o.kind=2 AND typeof(o.schema)='integer' AND o.schema=e.schema AND typeof(o.payload)='blob' AND o.payload=e.payload), typeof(e.version),typeof(e.schema),typeof(e.payload) FROM events e WHERE e.tenant=? AND e.actor=? AND e.slot=? AND e.version>? ORDER BY e.version ASC")){
+        try(PreparedStatement q=db.prepareStatement("SELECT e.version,e.schema,length(e.payload),CASE WHEN length(e.payload)=0 THEN zeroblob(0) ELSE substr(e.payload,1,1048577) END, (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version), (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=e.version-1 AND typeof(o.kind)='integer' AND o.kind=2 AND typeof(o.schema)='integer' AND o.schema=e.schema AND typeof(o.payload)='blob' AND o.payload=e.payload), typeof(e.version),typeof(e.schema),typeof(e.payload) FROM events e WHERE e.tenant=? AND e.actor=? AND e.slot=? AND e.version>? ORDER BY e.version ASC")){
             bindKey(q,id);q.setLong(4,snapshotVersion);
             try(ResultSet r=q.executeQuery()){
                 long expected=snapshotVersion;
@@ -281,6 +293,11 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                 while(r.next()){
                     long next=r.getLong(1);
                     long schemaValue=r.getLong(2);
+                    long eventLength=r.getLong(3);
+                    if(eventLength<0 || eventLength>1048576 || eventLength>16777216L-replayBytes)
+                        throw new SQLException("ACTOR_EVENT_REPLAY_BYTES_LIMIT");
+                    if(expected==Long.MAX_VALUE || next!=expected+1)
+                        throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
                     if (r.getLong(5)!=1 || r.getLong(6)!=1 || !"integer".equals(r.getString(7))
                             || !"integer".equals(r.getString(8)) || !"blob".equals(r.getString(9))
                             || schemaValue<=0 || schemaValue>Integer.MAX_VALUE)
@@ -288,11 +305,8 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                     int eventSchema=(int)schemaValue;
                     if(expected==Long.MAX_VALUE || next!=expected+1 || eventSchema<=0)
                         throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
-                    int eventLength=r.getInt(3);
-                    if(eventLength>1048576 || eventLength>16777216L-replayBytes)
-                        throw new SQLException("ACTOR_EVENT_REPLAY_BYTES_LIMIT");
                     byte[] payload=r.getBytes(4);
-                    if(payload==null)throw new SQLException("NULL_ACTOR_EVENT");
+                    if(payload==null || payload.length!=eventLength)throw new SQLException("INVALID_ACTOR_EVENT_LENGTH");
                     if(payload.length>1048576 || payload.length>16777216L-replayBytes)
                         throw new SQLException("ACTOR_EVENT_REPLAY_BYTES_LIMIT");
                     replayBytes+=payload.length;
