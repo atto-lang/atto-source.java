@@ -1,10 +1,10 @@
 name: JVM physical reservation many-owner parity
 on:
   pull_request:
-    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java','.github/workflows/physical-reservation-many-owner.yml']
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java', 'verification/PhysicalReservationExhaustionRace.java','.github/workflows/physical-reservation-many-owner.yml']
   push:
     branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java','.github/workflows/physical-reservation-many-owner.yml']
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java', 'verification/PhysicalReservationExhaustionRace.java','.github/workflows/physical-reservation-many-owner.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,13 +27,16 @@ jobs:
             test "$(git hash-object --no-filters "$f")" = "$(git rev-parse "HEAD:$f")"
           done
           test "$(git hash-object --no-filters 'verification/PhysicalReservationManyOwner.java')" = 207a64f1e065dcbfb7f0a2335ddad200c7cb27e2
+          test "$(git hash-object --no-filters 'verification/PhysicalReservationExhaustionRace.java')" = c849f0a7cbb5151f47ae7edc95a1fcdf35fa6074
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           mkdir -p "$RUNNER_TEMP/classes"
-          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java 'verification/PhysicalReservationManyOwner.java'
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java 'verification/PhysicalReservationManyOwner.java' 'verification/PhysicalReservationExhaustionRace.java'
           for mode in default interpreted; do
             flags=()
             if test "$mode" = interpreted; then flags=(-Xint); fi
             timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/classes" PhysicalReservationManyOwner | tee "$RUNNER_TEMP/ledger-$mode.log"
             grep -Fx 'JAVA_MANY_OWNER_PASS cases=48 attempts=720 grants=228 denials=492 stale=228 foreign=228 max=1' "$RUNNER_TEMP/ledger-$mode.log"
+            timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/classes" PhysicalReservationExhaustionRace | tee "$RUNNER_TEMP/exhaustion-$mode.log"
+            grep -Fx 'JAVA_EXHAUSTION_RACE_PASS rounds=32 issued=64 denied=448 reclaimed=64 duplicates=960 retired=64 namespaces=2 namespace_denied=14' "$RUNNER_TEMP/exhaustion-$mode.log"
           done
           git diff --exit-code HEAD --
