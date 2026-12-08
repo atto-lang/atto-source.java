@@ -16,6 +16,7 @@ final class ProxyStreamCreditLedgerV1 {
         final Handle handle;
         final long window;
         long sent, acked;
+        boolean closing;
         Stream(Handle handle, long window) { this.handle = handle; this.window = window; }
         long outstanding() { return sent - acked; }
     }
@@ -43,7 +44,7 @@ final class ProxyStreamCreditLedgerV1 {
     }
     synchronized boolean reserve(Handle h, long n) {
         Stream s = resolve(h);
-        if (s == null || n <= 0 || n > s.window - s.outstanding() || n > maxBytes - outstanding
+        if (s == null || s.closing || n <= 0 || n > s.window - s.outstanding() || n > maxBytes - outstanding
                 || Long.compareUnsigned(n, ~s.sent) > 0) return false;
         s.sent += n;
         outstanding += n;
@@ -51,16 +52,23 @@ final class ProxyStreamCreditLedgerV1 {
     }
     synchronized boolean ack(Handle h, long offset) {
         Stream s = resolve(h);
-        if (s == null || Long.compareUnsigned(offset, s.acked) < 0 || Long.compareUnsigned(offset, s.sent) > 0) return false;
+        if (s == null || s.closing || Long.compareUnsigned(offset, s.acked) < 0 || Long.compareUnsigned(offset, s.sent) > 0) return false;
         long released = offset - s.acked;
         s.acked = offset;
         outstanding -= released;
         return true;
     }
+    /** Fence admission and ACKs without releasing outstanding bytes or identity. */
+    synchronized boolean beginClose(Handle h) {
+        Stream s = resolve(h);
+        if (s == null) return false;
+        s.closing = true;
+        return true;
+    }
     /** Trusted owner only, after actual pending bytes are disposed. */
     synchronized boolean retireAfterDisposal(Handle h) {
         Stream s = resolve(h);
-        if (s == null) return false;
+        if (s == null || !s.closing) return false;
         outstanding -= s.outstanding();
         streams.remove(h.key);
         return true;
