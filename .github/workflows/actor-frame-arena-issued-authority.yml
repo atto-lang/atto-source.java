@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/runtime/ActorFrameArena.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
+      - 'experiments/frame-arena/ActorFrameBudgetHostCheck.java'
       - 'src/main/java/dev/oreslang/runtime/ExecutionContext.java'
       - 'experiments/frame-arena/ActorFrameArenaHostCheck.java'
       - '.github/workflows/actor-frame-arena-issued-authority.yml'
@@ -24,10 +26,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = ff7e792b5ff9b7ae2b0504ec1fbe7b2365447648
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = 15128012a72e444859775eb2761ef2829f4ecc41
           test "$(git hash-object experiments/frame-arena/ActorFrameArenaHostCheck.java)" = 6f5613a5838da310f2b7ff905ec0c3bfd6999a10
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
-          "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/frame-arena" src/main/java/dev/oreslang/runtime/ExecutionContext.java src/main/java/dev/oreslang/runtime/ActorFrameArena.java experiments/frame-arena/ActorFrameArenaHostCheck.java
+          "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/frame-arena" src/main/java/dev/oreslang/runtime/ExecutionContext.java src/main/java/dev/oreslang/runtime/ActorFrameArena.java src/main/java/dev/oreslang/runtime/ActorChargeLedger.java experiments/frame-arena/ActorFrameArenaHostCheck.java experiments/frame-arena/ActorFrameBudgetHostCheck.java
           timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameArenaHostCheck
           timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameArenaHostCheck
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorChargeLedger.java)" = 42c48726720aa470bbce617ade3494af3fd6c618
+          test "$(git hash-object experiments/frame-arena/ActorFrameBudgetHostCheck.java)" = d0068cea553e78770332defbdd41eed4775dbd79
+          timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameBudgetHostCheck
+          timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameBudgetHostCheck

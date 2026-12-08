@@ -3,6 +3,7 @@ package dev.oreslang.runtime;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.Objects;
+import java.util.function.LongConsumer;
 
 /** Bounded host frame storage. Scheduler must authenticate physical access and quiescence. */
 final class ActorFrameArena {
@@ -24,6 +25,8 @@ final class ActorFrameArena {
     private final Object arenaIdentity = new Object();
     private final ExecutionContext.AllocationDomain owner;
     private final int maxFrames, maxBytes;
+    private final ActorChargeLedger ledger;
+    private final LongConsumer runtimeCharge, runtimeRefund;
     private final IdentityHashMap<ExecutionContext, Stack> issued = new IdentityHashMap<>();
     private final long synchronousDomain;
     private long nextLogicalExecution = 1;
@@ -31,7 +34,15 @@ final class ActorFrameArena {
     private boolean poisoned, retired;
 
     ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes) {
+        this(owner, maxFrames, maxBytes, new ActorChargeLedger(maxBytes), n -> {}, n -> {});
+    }
+    /** Budget callbacks must be fail-atomic, non-reentrant, and acquire only the runtime budget lock. */
+    ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes,
+            ActorChargeLedger ledger, LongConsumer runtimeCharge, LongConsumer runtimeRefund) {
         this.owner = Objects.requireNonNull(owner);
+        this.ledger = Objects.requireNonNull(ledger);
+        this.runtimeCharge = Objects.requireNonNull(runtimeCharge);
+        this.runtimeRefund = Objects.requireNonNull(runtimeRefund);
         if (owner.kind() != ExecutionContext.AllocationKind.ACTOR || maxFrames < 1 || maxFrames > 4096
                 || maxBytes < 1 || maxBytes > (1 << 24)) throw new IllegalArgumentException("invalid arena quota/domain");
         this.maxFrames = maxFrames; this.maxBytes = maxBytes;
@@ -95,6 +106,9 @@ final class ActorFrameArena {
         byte[] bytes = new byte[size];
         if (prefix != null) System.arraycopy(prefix, 0, bytes, 0, prefix.length);
         Frame prepared = new Frame(f, bytes, s.top);
+        // Prepared but unpublished JVM storage is bounded by maxBytes.
+        // Charge logical retained payload, not JVM object overhead or transient allocation.
+        ledger.reserve(ActorChargeLedger.Kind.FRAME, size, runtimeCharge);
         // No allocation or callback after publication begins.
         s.top = prepared; frames++; usedBytes += size; peakBytes = Math.max(peakBytes, usedBytes);
         return f;
@@ -114,21 +128,34 @@ final class ActorFrameArena {
     synchronized void resume(ExecutionContext e, FrameRef f) {
         Stack s = top(e, f); requireExecutable(); if (!s.suspended) throw protocol(); s.suspended = false;
     }
-    private void clear(Frame f) { Arrays.fill(f.bytes, (byte) 0); frames--; usedBytes -= f.bytes.length; }
+    private void clearTop(Stack s) {
+        Frame f = s.top;
+        Arrays.fill(f.bytes, (byte) 0);
+        try {
+            ledger.release(ActorChargeLedger.Kind.FRAME, f.bytes.length, runtimeRefund);
+        } catch (RuntimeException | Error failure) {
+            // Keep the zeroed frame linked and charged. No guest use after failure.
+            poisoned = true;
+            throw failure;
+        }
+        s.top = f.previous;
+        frames--; usedBytes -= f.bytes.length;
+    }
     synchronized void pop(ExecutionContext e, FrameRef f) {
         Stack s = top(e, f); if (s.suspended) throw protocol();
-        Frame f0 = s.top; s.top = f0.previous;
-        clear(f0); if (s.top == null) issued.remove(e);
+        clearTop(s); if (s.top == null) issued.remove(e);
     }
     /** Trusted quiesced cleanup only; numeric lookalikes cannot settle issued executions. */
     synchronized void cancel(ExecutionContext e) {
-        domain(e); Stack s = issued.remove(e); if (s == null) return;
-        for (Frame f = s.top; f != null; f = f.previous) clear(f);
+        domain(e); Stack s = issued.get(e); if (s == null) return;
+        while (s.top != null) clearTop(s);
+        issued.remove(e);
     }
     /** Caller must establish physical scheduler quiescence before invoking. */
     synchronized void retireQuiesced() {
         if (retired) return;
-        for (Stack s : issued.values()) for (Frame f = s.top; f != null; f = f.previous) clear(f);
+        poisoned = true;
+        for (Stack s : issued.values()) while (s.top != null) clearTop(s);
         issued.clear(); poisoned = true; retired = true;
     }
     synchronized int usedBytes() { return usedBytes; }

@@ -4,7 +4,7 @@ import java.util.function.LongConsumer;
 
 /** Per-actor logical charges; callbacks may only acquire the runtime budget lock. */
 final class ActorChargeLedger {
-    enum Kind { HEAP, MAILBOX, OUTPUT, SLICE, SHARD }
+    enum Kind { HEAP, MAILBOX, OUTPUT, SLICE, SHARD, FRAME }
     private final long limit;
     private final long[] used = new long[Kind.values().length];
     private long total;
