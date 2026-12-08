@@ -1864,4 +1864,40 @@ final class ActorRuntimeTest {
         }
     }
 
+    @Test
+    void canonicalMemoryMetricsPreserveMeasuredBytesAndUnsupportedCategories() {
+        var memory = new ActorRuntime.ActorMemoryDiagnostics(
+                ActorRuntime.ActorId.create(), 1,
+                java.util.OptionalLong.of(9_007_199_254_740_993L),
+                java.util.OptionalLong.of(Long.MAX_VALUE), 0, 8, 16);
+        var metrics = memory.canonicalMetricsV1();
+        assertEquals(15, metrics.size());
+        assertEquals(java.util.Map.of("state", "supported", "value", "9007199254740993"),
+                metrics.get("private_heap_used_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "9223372036854775807"),
+                metrics.get("private_heap_limit_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "0"),
+                metrics.get("actor_shard_reserved_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "8"),
+                metrics.get("shared_mailbox_queued_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "16"),
+                metrics.get("output_queued_bytes"));
+        for (String category : java.util.List.of(
+                "private_shard_reserved_bytes", "shared_shard_reserved_bytes",
+                "native_attributed_bytes", "stack_attributed_bytes", "unattributed_actor_bytes",
+                "allocated_total_bytes", "freed_total_bytes", "process_rss_bytes",
+                "process_unattributed_bytes", "attributed_total_bytes")) {
+            assertEquals(java.util.Map.of("state", "unsupported"), metrics.get(category));
+        }
+        assertThrows(UnsupportedOperationException.class,
+                () -> metrics.put("extra", java.util.Map.of()));
+        assertThrows(UnsupportedOperationException.class,
+                () -> metrics.get("actor_shard_reserved_bytes").put("value", "1"));
+        var shared = new ActorRuntime.ActorMemoryDiagnostics(
+                ActorRuntime.ActorId.create(), 2, java.util.OptionalLong.empty(),
+                java.util.OptionalLong.empty(), 0, 0, 0).canonicalMetricsV1();
+        assertEquals(java.util.Map.of("state", "unsupported"), shared.get("private_heap_used_bytes"));
+        assertEquals(java.util.Map.of("state", "unsupported"), shared.get("private_heap_limit_bytes"));
+    }
+
 }

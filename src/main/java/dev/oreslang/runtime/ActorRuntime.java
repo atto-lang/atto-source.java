@@ -769,6 +769,16 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalArgumentException("actor memory accounting cannot be negative");
             }
         }
+
+        /**
+         * Canonical v1 metrics only, not a process/actor observation envelope.
+         * The trusted host must separately bind process identity and sample time.
+         * No aggregate, allocation ledger, or shard split is inferred.
+         */
+        public java.util.Map<String, java.util.Map<String, String>> canonicalMetricsV1() {
+            return ActorMemoryMetricsV1.fromCharges(privateHeapUsedBytes, privateHeapLimitBytes,
+                    shardReservedBytes, sharedMailboxBytes, outputBytes);
+        }
     }
 
     /** Bounded process/runtime-level actor diagnostics. */
