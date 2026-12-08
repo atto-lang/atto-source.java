@@ -156,8 +156,8 @@ public final class NamespaceActorIngressV3 {
             throw denied("typed critical method set mismatch");
         }
 
-        String nominal = packageIdentity + ":" + source.namespace() + "." + mailEnum.name();
-        OresSymbol typeSymbol = OresSymbol.process(nominal);
+        OresSymbol typeSymbol = ActorMailNominalV3.type(
+                packageIdentity, source.namespace(), mailEnum.name());
         Map<String, Variant> variants = new LinkedHashMap<>();
         for (var v : mailEnum.variants()) {
             List<Field> fields = new ArrayList<>();
@@ -170,7 +170,8 @@ public final class NamespaceActorIngressV3 {
                 fields.add(new Field(p.name(), primitive));
             }
             if (variants.putIfAbsent(v.name(),
-                    new Variant(OresSymbol.process(nominal + "." + v.name()), fields)) != null) {
+                    new Variant(ActorMailNominalV3.variant(
+                            packageIdentity, source.namespace(), mailEnum.name(), v.name()), fields)) != null) {
                 throw denied("duplicate variant");
             }
         }
