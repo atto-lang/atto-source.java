@@ -13,11 +13,11 @@ public final class MobileCapabilityGate {
         final long[] ids=new long[256];
         final int[] caps=new int[256];
     }
-    private Slot lookup(int slot,long owner){return slot>=0&&slot<2&&owner>0&&slots[slot].owner==owner?slots[slot]:null;}
+    private Slot lookup(int slot,long owner){return slot>=0&&slot<2&&owner!=0&&slots[slot].owner==owner?slots[slot]:null;}
     public int open(int slot,long owner,int capacity,int grants){
-        if(slot<0||slot>=2||owner<=0||capacity<1||capacity>256||(grants&~31)!=0)return BAD;
+        if(slot<0||slot>=2||owner==0||capacity<1||capacity>256||(grants&~31)!=0)return BAD;
         if(!lock.tryLock())return BUSY;
-        try{Slot s=slots[slot];if(s.owner!=0||owner<=highwater)return DENIED;
+        try{Slot s=slots[slot];if(s.owner!=0||Long.compareUnsigned(owner,highwater)<=0)return DENIED;
             s.owner=owner;s.next=0;s.phase=0;s.grants=grants;s.capacity=capacity;s.size=0;highwater=owner;return OK;
         }finally{lock.unlock();}
     }
