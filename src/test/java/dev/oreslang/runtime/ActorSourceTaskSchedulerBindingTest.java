@@ -47,6 +47,14 @@ final class ActorSourceTaskSchedulerBindingTest {
                     var chain = frame.callContinuation();
                     if (phase == 0) {
                         taskRef.set(frame); execution.set(e); chainRef.set(chain);
+                        // A nested host CONTROL binding is not the admitted
+                        // logical Task. Both ambient capabilities must be hidden.
+                        OresScheduler.current().runBound(() -> {
+                            assertNull(OresScheduler.currentExecutionContext());
+                            assertNull(OresScheduler.currentActorSourceTaskFrame());
+                        });
+                        assertSame(e, OresScheduler.currentExecutionContext());
+                        assertSame(frame, OresScheduler.currentActorSourceTaskFrame());
                         dispatch.set(OresScheduler.currentDispatchId());
                         chain.pushFrame(1, 0, 1, 1);
                         chain.writeLocal(0, 42L);

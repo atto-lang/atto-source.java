@@ -845,14 +845,17 @@ public final class OresScheduler implements AutoCloseable {
         OresScheduler prior = state.current;
         long priorDispatch = state.dispatchId;
         ActorSourceTaskFrame priorFrame = state.actorFrame;
+        ExecutionContext priorExecution = state.executionContext;
         long id = nextDispatchId(state);
         state.actorFrame = null;
+        state.executionContext = null;
         state.current = this;
         state.dispatchId = id;
         try {
             turn.run();
         } finally {
             state.actorFrame = priorFrame;
+            state.executionContext = priorExecution;
             state.dispatchId = priorDispatch;
             state.current = prior;
         }
@@ -1075,7 +1078,12 @@ public final class OresScheduler implements AutoCloseable {
             } else {
                 if (ActorRuntime.currentActorFrameArena() != sourceActorFrameArena)
                     throw new SecurityException("source task admission requires owning actor carrier");
-                ExecutionContext issued = sourceActorFrameArena.newActorTaskExecution(schedulerDomain, parentExecution);
+                ExecutionContext parent = parentExecution == 0 ? null : active;
+                if (parent != null && (admitting.actorFrame == null
+                        || admitting.actorFrame.executionContext() != parent
+                        || admitting.actorFrame.arena() != sourceActorFrameArena))
+                    throw new SecurityException("parent SourceTask is not bound to this dispatch");
+                ExecutionContext issued = sourceActorFrameArena.newActorTaskExecution(schedulerDomain, parent);
                 try {
                     this.actorFrame = new ActorSourceTaskFrame(sourceActorFrameArena, issued);
                 } catch (RuntimeException | Error failure) {
