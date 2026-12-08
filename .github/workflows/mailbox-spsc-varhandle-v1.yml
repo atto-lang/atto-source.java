@@ -5,6 +5,7 @@ on:
       - 'experiments/mailbox-spsc-v1/MailboxSpscHandoffV1.java'
       - 'experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java'
       - 'experiments/mailbox-spsc-v1/MailboxMpscSupervisorV1.java'
+      - 'experiments/mailbox-spsc-v1/ArenaMultiPinFfmV1.java'
       - '.github/workflows/mailbox-spsc-varhandle-v1.yml'
   workflow_dispatch:
 permissions:
@@ -44,3 +45,12 @@ jobs:
           javap -p -c -classpath "$RUNNER_TEMP" 'MailboxMpscSupervisorV1$Queue' > "$RUNNER_TEMP/supervisor-bytecode.txt"
           grep -F 'Method reserve:(I)J' "$RUNNER_TEMP/supervisor-bytecode.txt"
           if grep -E 'Long\.valueOf|Long\.longValue' "$RUNNER_TEMP/supervisor-bytecode.txt"; then exit 1; fi
+      - name: Execute JDK 21 preview foreign-memory pin reference
+        run: |
+          set -euo pipefail
+          test "$(git hash-object experiments/mailbox-spsc-v1/ArenaMultiPinFfmV1.java)" = 6e38e6b3700d63e47f051729035c5dfa4c47f1db
+          jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
+          "$jdk/bin/java" -version
+          "$jdk/bin/javac" --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP" experiments/mailbox-spsc-v1/ArenaMultiPinFfmV1.java
+          timeout 40 "$jdk/bin/java" --enable-preview -cp "$RUNNER_TEMP" ArenaMultiPinFfmV1
+          timeout 40 "$jdk/bin/java" --enable-preview -Xint -cp "$RUNNER_TEMP" ArenaMultiPinFfmV1
