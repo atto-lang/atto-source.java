@@ -1,0 +1,34 @@
+name: Exact Java cancellation link retirement
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/TaskCancellation.java'
+      - 'verification/TaskCancellationLinkReceiptTest.java'
+      - '.github/workflows/task-cancellation-link-receipt.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  link-receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and actual JVM execution
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/TaskCancellation.java)" = 9b6f4d0d16f41dc40d81c2fe4c2963b06ea9a586
+          test "$(git hash-object verification/TaskCancellationLinkReceiptTest.java)" = c9e297c4a7dde87f73ab42174ab9c7882aad79ce
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          javac -Xlint:all,-removal -Werror -d "$RUNNER_TEMP/link-classes" src/main/java/dev/oreslang/runtime/TaskCancellation.java verification/TaskCancellationLinkReceiptTest.java
+          timeout 120s java -cp "$RUNNER_TEMP/link-classes" dev.oreslang.runtime.TaskCancellationLinkReceiptTest | tee "$RUNNER_TEMP/link-result"
+          grep -E '^JAVA_LINK_RECEIPT_PASS closed=10000 immediate=1000 races=1536 delivered=[0-9]+ barrier=1$' "$RUNNER_TEMP/link-result"
+          git diff --exit-code HEAD --

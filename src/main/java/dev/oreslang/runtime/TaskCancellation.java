@@ -283,7 +283,7 @@ final class TaskCancellation {
     Subscription linkCancellationFrom(TaskCancellation source) {
         Objects.requireNonNull(source, "source");
         if (source == this) throw new IllegalArgumentException("self cancellation link");
-        Subscription link = source.onCancel(() -> {
+        return source.register(() -> {
             String from = Objects.requireNonNullElse(
                     source.cancellationReason(), DEFAULT_REASON);
             String linked = from.startsWith("linked:") ? from : "linked:" + from;
@@ -291,31 +291,27 @@ final class TaskCancellation {
                 linked = linked.substring(0, MAX_REASON_LENGTH);
             }
             cancel(linked);
-        });
-        boolean discard;
-        synchronized (GRAPH_LOCK) {
-            // Registration can race task completion. A link installed before
-            // retirement is owned by this target; one installed afterward
-            // is immediately closed instead of pinning this target on source.
-            discard = retired;
-            if (!discard) upstreamLinks.add(link);
-        }
-        if (discard) link.close();
-        return link;
+        }, false, this);
     }
 
     private Subscription register(Runnable hook, boolean revoke) {
+        return register(hook, revoke, null);
+    }
+
+    private Subscription register(Runnable hook, boolean revoke, TaskCancellation target) {
         Objects.requireNonNull(hook, "hook");
-        Registration registration = new Registration(this, hook, revoke);
+        Registration registration = new Registration(this, hook, revoke, target);
         boolean deliver;
         boolean discard;
         synchronized (GRAPH_LOCK) {
             // A completed task cannot accept new listeners that keep its
             // captured actor/guest state alive indefinitely.
-            discard = retired;
+            // Admit both endpoints together, before even immediate delivery.
+            discard = retired || (target != null && target.retired);
             deliver = !discard && cancelled && (revoke || revocationComplete);
-            if (!discard && !deliver) {
-                (revoke ? revokers : observers).add(registration);
+            if (!discard) {
+                if (!deliver) (revoke ? revokers : observers).add(registration);
+                if (target != null) target.upstreamLinks.add(registration);
             }
         }
         if (discard) registration.close();
@@ -356,21 +352,39 @@ final class TaskCancellation {
 
     private static final class Registration implements Subscription {
         private TaskCancellation owner;
+        private TaskCancellation target;
         private Runnable hook;
         private final boolean revoke;
         private final AtomicBoolean active = new AtomicBoolean(true);
 
-        private Registration(TaskCancellation owner, Runnable hook, boolean revoke) {
+        private Registration(TaskCancellation owner, Runnable hook, boolean revoke,
+                             TaskCancellation target) {
             this.owner = owner;
             this.hook = hook;
             this.revoke = revoke;
+            this.target = target;
+        }
+
+        // Close and delivery share one exact retirement edge. Both endpoint
+        // memberships and captures disappear before invoking any callback.
+        private Runnable takeHook() {
+            synchronized (GRAPH_LOCK) {
+                if (!active.compareAndSet(true, false)) return null;
+                Runnable call = hook;
+                if (owner != null) {
+                    (revoke ? owner.revokers : owner.observers).remove(this);
+                }
+                if (target != null) target.upstreamLinks.remove(this);
+                owner = null;
+                target = null;
+                hook = null;
+                return call;
+            }
         }
 
         private void deliver() {
-            if (!active.compareAndSet(true, false)) return;
-            Runnable call = hook;
-            owner = null;
-            hook = null; // a retained Subscription cannot pin the source graph
+            Runnable call = takeHook();
+            if (call == null) return;
             try {
                 call.run();
             } catch (RuntimeException | Error failure) {
@@ -383,15 +397,7 @@ final class TaskCancellation {
         }
 
         @Override public void close() {
-            if (!active.compareAndSet(true, false)) return;
-            TaskCancellation previousOwner = owner;
-            owner = null;
-            hook = null;
-            synchronized (GRAPH_LOCK) {
-                if (previousOwner != null) {
-                    (revoke ? previousOwner.revokers : previousOwner.observers).remove(this);
-                }
-            }
+            takeHook();
         }
     }
 }
