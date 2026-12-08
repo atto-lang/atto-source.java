@@ -25,9 +25,10 @@ jobs:
       - name: Compile and execute host reference
         run: |
           set -euo pipefail
-          javac --release 21 -Xlint:all -Werror -d /tmp/auth-v1 contracts/v1/SparseAuthInvalidationHostV1.java contracts/v1/AuthenticatedEventV1.java contracts/v1/AuthenticatedCertificateV1.java
+          javac --release 21 -Xlint:all -Werror -d /tmp/auth-v1 contracts/v1/SparseAuthInvalidationHostV1.java contracts/v1/AuthenticatedEventV1.java contracts/v1/AuthenticatedCertificateV1.java contracts/v1/AuthenticatedCacheV1.java
           java -cp /tmp/auth-v1 SparseAuthInvalidationHostV1
           java -cp /tmp/auth-v1 AuthenticatedEventV1
+          java -cp /tmp/auth-v1 AuthenticatedCacheV1
       - name: Execute canonical unsigned storage codec
         run: |
           set -euo pipefail
