@@ -1,9 +1,9 @@
 name: Java framed host transport
 on:
   push:
-    paths: ['src/main/java/dev/oreslang/runtime/Proxy*SessionV1.java', 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java', 'tools/formal-standalone/ProxyFramedSessionHarness.java', '.github/workflows/proxy-framed-session.yml']
+    paths: ['src/main/java/dev/oreslang/runtime/Proxy*SessionV1.java', 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java', 'tools/formal-standalone/ProxyFramedSessionHarness.java', 'tools/formal-standalone/ProxyInboundHarness.java', '.github/workflows/proxy-framed-session.yml']
   pull_request:
-    paths: ['src/main/java/dev/oreslang/runtime/Proxy*SessionV1.java', 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java', 'tools/formal-standalone/ProxyFramedSessionHarness.java', '.github/workflows/proxy-framed-session.yml']
+    paths: ['src/main/java/dev/oreslang/runtime/Proxy*SessionV1.java', 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java', 'tools/formal-standalone/ProxyFramedSessionHarness.java', 'tools/formal-standalone/ProxyInboundHarness.java', '.github/workflows/proxy-framed-session.yml']
 permissions:
   contents: read
 jobs:
@@ -20,5 +20,6 @@ jobs:
           java-version: '21'
       - run: |
           mkdir -p /tmp/transport
-          javac -Xlint:all -Werror -d /tmp/transport src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java src/main/java/dev/oreslang/runtime/ProxyFramedSessionV1.java tools/formal-standalone/ProxyFramedSessionHarness.java
+          javac -Xlint:all -Werror -d /tmp/transport src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java src/main/java/dev/oreslang/runtime/ProxyFramedSessionV1.java tools/formal-standalone/ProxyFramedSessionHarness.java tools/formal-standalone/ProxyInboundHarness.java
           java -cp /tmp/transport dev.oreslang.runtime.ProxyFramedSessionHarness
+          java -cp /tmp/transport dev.oreslang.runtime.ProxyInboundHarness
