@@ -4,6 +4,7 @@ on:
     paths:
       - 'verification/CheckedMemoryBudgetV1.java'
       - 'verification/CachedPayloadLedgerV1.java'
+      - 'verification/EscrowAuthorityV2.java'
       - 'verification/MailboxReceiptV2.java'
       - '.github/workflows/checked-memory-budget-java.yml'
 permissions:
@@ -32,3 +33,6 @@ jobs:
           javac -Xlint:all -Werror -d /tmp/budget-java verification/MailboxReceiptV2.java
           java -Xint -cp /tmp/budget-java MailboxReceiptV2 | grep -E '^PASS races=2048 receive=[0-9]+ cancel=[0-9]+ live=0$'
           java -cp /tmp/budget-java MailboxReceiptV2 | grep -E '^PASS races=2048 receive=[0-9]+ cancel=[0-9]+ live=0$'
+          javac -Xlint:all -Werror -d /tmp/budget-java verification/EscrowAuthorityV2.java
+          java -Xint -cp /tmp/budget-java EscrowAuthorityV2 | grep -Fx 'PASS receipt cases=384'
+          java -cp /tmp/budget-java EscrowAuthorityV2 | grep -Fx 'PASS receipt cases=384'
