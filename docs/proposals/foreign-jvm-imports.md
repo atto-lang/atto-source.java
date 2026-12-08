@@ -20,3 +20,7 @@ let result = math.sqrt(144.0);
 Positive: Math.sqrt(144.0) returns 12.0 in JVM and GraalVM Native Image executable. Negative: missing type, missing member, wrong arity, ambiguous overload, alias collision, unsupported backend, undeclared dependency. Verify no foreign initialization during metadata discovery. Compare diagnostic categories with sibling backend. No pass claims until actual execution.
 
 Coordinate grammar and diagnostics with atto-spec, formatter and platform conformance. Audit existing parser and lowering before implementation.
+
+## Unsafe and Zed integration
+
+Foreign imports alone do not execute code. Calls, constructors and property access require lexical unsafe authorization; closure bodies must establish their own authorization. Preserve type and ownership checks. Consume verified target-specific Zed manifest without network fallback. Reject missing unsafe, wrong target, and mismatched artifact hashes. See atto-lang/atto-spec#589 and zed-pkg/zed-interfaces#187.
