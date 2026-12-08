@@ -61,7 +61,8 @@ final class ActorSourceTaskFrame {
     /** Package-private admission check used only by the unified call-chain owner. */
     void requireContinuationTurn() {
         if (ActorRuntime.currentActorFrameArena() != arena
-                || OresScheduler.currentExecutionContext() != execution) {
+                || OresScheduler.currentExecutionContext() != execution
+                || OresScheduler.currentActorSourceTaskFrame() != this) {
             throw new SecurityException(
                     "actor source frame accessed outside its owning scheduler turn");
         }
