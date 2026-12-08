@@ -21,7 +21,9 @@ verify_blob() {
   fi
 }
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java de75c2b5fa589bb44c22bb4078eb45c38f54498f
-verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java 7deeae4547f92d5639774394ad1c635b60b9b0aa
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java fb9b2a44a5616e63454dddf860a425ae4c4c2af1
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
 verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java b8ae572328743ecedc1be7206f0a5b5608782e19
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java d212513d12b790385d85d18e7fe76df3f1113bda
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
@@ -38,6 +40,9 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRac
 bash scripts/verify-supervisor-failure-escrow-v1.sh
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java
+java -cp "$work" dev.oreslang.runtime.SupervisorControlIdentityV1Standalone | tee "$work/control-id.txt"
+grep -Fxq "PASS CONTROL_IDENTITY rounds=32 attempts=32768 admitted=4064 rejected=28704 invalid=500 post_exhaustion=32" "$work/control-id.txt"
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 

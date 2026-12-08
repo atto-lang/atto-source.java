@@ -5,6 +5,8 @@ on:
       - 'src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowV1Standalone.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java'
+      - 'src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java'
+      - 'src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorEscrowDataAdmissionRaceStandalone.java'
