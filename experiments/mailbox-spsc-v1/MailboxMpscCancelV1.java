@@ -20,15 +20,15 @@ public final class MailboxMpscCancelV1 {
         long head,tail; boolean closed; int delivered,cancelled;
         Queue(long start){head=tail=start;for(int i=0;i<CAP;i++)slots[i]=new Slot();}
         Slot slot(long t){return slots[(int)(t & (CAP-1))];}
-        // Return null only on terminal denial; caller retries full capacity under gate.
-        Long reserve(){for(;;){synchronized(gate){
-            if(closed||tail==END)return null;
+        // END is never issued; primitive sentinel covers the full admitted unsigned range.
+        long reserve(){for(;;){synchronized(gate){
+            if(closed||tail==END)return END;
             Slot s=slot(tail);
             if((int)STATE.getAcquire(s)==FREE){long t=tail++;STATE.set(s,RESERVED);return t;}
         }Thread.onSpinWait();}}
         void close(){synchronized(gate){closed=true;}}
         void produce(int p){for(int i=0;i<N;i++){
-            Long t=reserve();if(t==null)return;started.incrementAndGet();
+            long t=reserve();if(t==END)return;started.incrementAndGet();
             Slot s=slot(t);if((t&7)==0)Thread.yield();
             s.producer=p;s.item=i;s.ticket=t;
             STATE.setRelease(s,i%7==0?CANCELLED:READY);
@@ -54,7 +54,7 @@ public final class MailboxMpscCancelV1 {
         require(q.head==q.tail&&q.tail-start==total&&q.started.get()==total&&q.cancelled>0);
         for(int[] row:q.seen){boolean gap=false;for(int value:row){if(value==0)gap=true;else require(!gap);}}
         for(Slot s:q.slots)require((int)STATE.getAcquire(s)==FREE);
-        require(q.reserve()==null);
+        require(q.reserve()==END);
         if(start!=0)require(q.tail==END&&total==17);else if(!early)require(total==P*N);else require(total>=1000&&total<=P*N);
         System.out.printf("early=%d boundary=%d accepted=%d delivered=%d cancelled=%d%n",early?1:0,start==0?0:1,total,q.delivered,q.cancelled);
     }
