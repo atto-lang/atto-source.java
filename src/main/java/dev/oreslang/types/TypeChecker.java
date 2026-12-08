@@ -4466,7 +4466,7 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "to_string is a direct-call-only primitive conversion: use to_string(value)");
             }
-            throw new IllegalArgumentException("unknown name '" + name.name() + "'");
+            throw new UnresolvedValueDiagnostic(name.name());
         }
         if (expr instanceof Ast.AssignExpr assignment) {
             if (strictAttoEquality) {
