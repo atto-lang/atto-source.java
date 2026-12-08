@@ -14,3 +14,7 @@ Status: design proposal; depends on statically resolved foreign imports. No runt
 ## Acceptance gates
 
 Run real foreign fixtures for synchronous return, exception, async success/failure, cancellation race, duplicate completion, actor teardown, blocking saturation and scheduler progress. Negative compile tests for foreign handle transfer and invalid lifetime. Verify native executable behavior, not merely compilation. Model completion/cancellation/teardown state machine and check at-most-once resume and no resume after teardown; report model bounds and assumptions. Share fixtures and diagnostics with sibling backend and platform conformance.
+
+## Unsafe boundary integration
+
+Unsafe does not waive actor isolation or permission checks. Foreign references remain non-Sendable by default. Safe wrapper authors must establish a sound contract. Test closure boundaries, foreign reference escape, and cancellation/teardown races. See atto-lang/atto-spec#589 and atto-lang/atto-platform-conformance#1593.
