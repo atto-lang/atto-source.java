@@ -131,16 +131,39 @@ final class SupervisorFailureEscrowV1 {
         try {
             publisher.run();
         } catch (RuntimeException | Error failure) {
-            Cell removed = nodes.get(id);
-            if (removed == null || removed.terminal != null || !removed.alive
-                    || removed.dataInFlight != 0 || hasDescendants(removed)) {
-                throw new IllegalStateException(
+            try {
+                rollbackUnpublishedChild(id, parentId, generation);
+            } catch (RuntimeException | Error cleanup) {
+                var invariant = new IllegalStateException(
                         "unpublished CONTROL child rollback invariant violated", failure);
+                invariant.addSuppressed(cleanup);
+                throw invariant;
             }
-            nodes.remove(id);
-            removeTerminalIndex(removed);
             throw failure;
         }
+    }
+
+    /**
+     * Runtime-owned rollback of an unpublished reservation. The caller must
+     * hold the publication transaction until physical registry cleanup ends.
+     * Retain evidence of any terminal event or DATA activity; never erase a
+     * child with descendants. Remove both indexes under the same monitor.
+     */
+    synchronized void rollbackUnpublishedChild(long id, long parentId, long generation) {
+        Cell cell = requireNode(id);
+        if (id == rootId || cell.parentId != parentId || cell.generation != generation
+                || !cell.alive || cell.fenced || cell.pending || cell.terminal != null
+                || cell.dataInFlight != 0 || cell.dataCommitted != 0 || cell.dataAborted != 0
+                || hasDescendants(cell)) {
+            throw new IllegalStateException("cannot roll back a published CONTROL child");
+        }
+        if (findTerminalNode(id) != cell) {
+            throw new IllegalStateException("CONTROL terminal index identity changed");
+        }
+        if (nodes.remove(id) != cell) {
+            throw new IllegalStateException("CONTROL rollback identity changed");
+        }
+        removeTerminalIndex(cell);
     }
 
     /** In-flight descendants may themselves fail after an ancestor is fenced. */

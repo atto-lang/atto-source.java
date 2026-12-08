@@ -40,7 +40,7 @@ final class SupervisorFailureEscrowRuntimeBridgeV1 {
      * call this before ready/send, never after an actor starts executing.
      * Physical ActorRef identity/generation are checked by ActorRuntime.
      */
-    synchronized long attach(ActorRuntime.ActorRef<?> actor, ActorRuntime.ActorRef<?> supervisor) {
+    long attach(ActorRuntime.ActorRef<?> actor, ActorRuntime.ActorRef<?> supervisor) {
         runtime.requireSupervisorShutdownAuthority("attach supervisor CONTROL child");
         Objects.requireNonNull(actor, "actor");
         long parentId = GUARDIAN;
@@ -133,17 +133,19 @@ final class SupervisorFailureEscrowRuntimeBridgeV1 {
 
     /** Install one trusted, opt-in CONTROL coordinator. No actor guest may call
      * this method and no second coordinator may compete for this ledger. */
-    synchronized void installRecovery(SupervisorEscrowSubtreeRecoveryV1 coordinator) {
+    void installRecovery(SupervisorEscrowSubtreeRecoveryV1 coordinator) {
         runtime.requireSupervisorShutdownAuthority("install supervisor recovery CONTROL");
         Objects.requireNonNull(coordinator, "coordinator");
-        if (recovery != null) throw new IllegalStateException("CONTROL coordinator already installed");
-        // Late installation would leave already-attached refs absent from the
-        // coordinator cancellation index. Require an empty attachment set.
-        if (!ids.isEmpty()) {
-            throw new IllegalStateException(
-                    "CONTROL coordinator must install before first actor attachment");
+        // The ledger monitor is the common admission/publication boundary.
+        // Never acquire a bridge monitor ahead of ActorRuntime lifecycle locks.
+        synchronized (ledger) {
+            if (recovery != null) throw new IllegalStateException("CONTROL coordinator already installed");
+            if (!ids.isEmpty() || ledger.snapshot().size() != 1) {
+                throw new IllegalStateException(
+                        "CONTROL coordinator must install before first actor attachment");
+            }
+            recovery = coordinator;
         }
-        recovery = coordinator;
     }
 
     /** An internal mapping used only for generation-fenced replacement checks. */
