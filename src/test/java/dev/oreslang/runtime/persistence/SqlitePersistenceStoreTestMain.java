@@ -47,6 +47,35 @@ public final class SqlitePersistenceStoreTestMain {
         }
     }
 
+    private static void denyOrphanRecovery(SqlitePersistenceStore store, Identity id) throws Exception {
+        boolean denied=false;
+        try { store.loadFenced(id,1); }
+        catch(java.sql.SQLException expected) { denied=expected.getMessage().contains("INCOMPLETE_ACTOR_JOURNAL"); }
+        check(denied,"orphaned journal evidence accepted");
+    }
+
+    private static void orphanedJournalEvidence(Path file) throws Exception {
+        try(var store=new SqlitePersistenceStore(file);
+            var raw=java.sql.DriverManager.getConnection("jdbc:sqlite:"+file);
+            var sql=raw.createStatement()) {
+            Identity fresh=new Identity("tenant-a","orphan-fresh","main");
+            store.grantEpoch(fresh.tenant(),fresh.actor(),1);
+            check(store.loadFenced(fresh,1).version()==0,"fresh actor rejected");
+            for(String actor:List.of("orphan-op","orphan-event","orphan-ahead","orphan-zero")) {
+                store.grantEpoch("tenant-a",actor,1);
+                check(store.commit(List.of(write(actor,"one",1,0,actor.equals("orphan-op")?Kind.SNAPSHOT:Kind.EVENT,7))).get(0).durable(),"fixture commit");
+            }
+            check(sql.executeUpdate("DELETE FROM state WHERE actor='orphan-op'")==1,"missing snapshot head fixture");
+            check(sql.executeUpdate("DELETE FROM state WHERE actor='orphan-event'")==1,"missing event head fixture");
+            check(sql.executeUpdate("DELETE FROM ops WHERE actor='orphan-event'")==1,"event-only orphan fixture");
+            check(sql.executeUpdate("UPDATE state SET version=0 WHERE actor='orphan-ahead'")==1,"truncated head fixture");
+            check(sql.executeUpdate("UPDATE events SET version=0 WHERE actor='orphan-zero'")==1,"hidden invalid event fixture");
+            for(String actor:List.of("orphan-op","orphan-event","orphan-ahead","orphan-zero"))
+                denyOrphanRecovery(store,new Identity("tenant-a",actor,"main"));
+            check(store.loadFenced(fresh,1).version()==0,"cross-actor evidence contaminated fresh recovery");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length==2 && args[0].equals("child")){
             try(var store=new SqlitePersistenceStore(Path.of(args[1]))){
@@ -185,6 +214,7 @@ public final class SqlitePersistenceStoreTestMain {
                 }
             }
             snapshotProofAndEmptyPayload(file);
+            orphanedJournalEvidence(file);
             Process child=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                 "-cp",System.getProperty("java.class.path"),SqlitePersistenceStoreTestMain.class.getName(),"child",file.toString())
                 .redirectErrorStream(true).start();
