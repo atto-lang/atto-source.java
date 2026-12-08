@@ -1,6 +1,7 @@
 package dev.oreslang.nodes;
 
 import org.junit.jupiter.api.Test;
+import dev.oreslang.runtime.ActorStateLoans;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -66,5 +67,39 @@ final class AttoCriticalCommitQuarantineTest {
         assertSame(failure, observed);
         assertEquals(2, calls.get());
         assertTrue(poisoned.get());
+    }
+    @Test
+    void rejectedAdmissionReleasesGrantedLoanBeforeNextTurn() {
+        try (var loans = new ActorStateLoans(0)) {
+            var first = new Object();
+            var loan = loans.acquireAsync(first).join();
+            assertTrue(loan.heldBy(first));
+            var failure = new SecurityException("injected final admission rejection");
+            CriticalActorTruffleV1.releaseRejectedLoan(loan, failure);
+            assertEquals(0, loans.activeCount());
+            assertEquals(0, loans.pendingCount());
+            assertFalse(loan.heldBy(first));
+            assertEquals(0, failure.getSuppressed().length);
+            try (var next = loans.acquireAsync(new Object()).join()) {
+                assertEquals(1, loans.activeCount());
+                assertTrue(next.epoch() > loan.epoch());
+            }
+            assertEquals(0, loans.activeCount());
+        }
+    }
+
+    @Test
+    void rejectedAdmissionAfterRetirementStillReleasesPhysicalLoan() {
+        var loans = new ActorStateLoans(0);
+        var owner = new Object();
+        var loan = loans.acquireAsync(owner).join();
+        loans.close();
+        assertFalse(loan.heldBy(owner));
+        assertEquals(1, loans.activeCount());
+        var failure = new AssertionError("injected fatal admission failure");
+        CriticalActorTruffleV1.releaseRejectedLoan(loan, failure);
+        assertEquals(0, loans.activeCount());
+        assertEquals(0, loans.pendingCount());
+        assertEquals(0, failure.getSuppressed().length);
     }
 }
