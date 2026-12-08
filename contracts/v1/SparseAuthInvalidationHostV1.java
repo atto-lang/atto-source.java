@@ -1,0 +1,77 @@
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Standalone host reference; trusted adapter owns authentication, clock and canonical ID mapping.
+ *  A disabled instance never recovers in place. No eviction or guest integration. */
+public final class SparseAuthInvalidationHostV1 {
+    enum Kind { USER, SESSION, TENANT, POLICY }
+    enum Decision { INVALID, CHECK_AUTHORITY, CLAIMS_ELIGIBLE }
+    record Key(Kind kind, long id) {}
+    record Floor(Key key, long version) {}
+    record Certificate(long generation, long cursor, long issued, long expires, boolean authenticated) {}
+    record Tuple(long user, long session, long tenant, long policy) {}
+    private final Map<Key,Long> floors = new HashMap<>();
+    private final long generation;
+    private long cursor, lastNow;
+    private final int capacity;
+    private boolean ready;
+    private static boolean less(long a,long b) { return Long.compareUnsigned(a,b)<0; }
+    SparseAuthInvalidationHostV1(long generation,long cursor,int capacity,List<Floor> entries,boolean verified) {
+        this.generation=generation; this.cursor=cursor; this.capacity=capacity;
+        ready=verified && capacity>=0 && entries.size()<=capacity;
+        if (ready) for (Floor f:entries) {
+            if (f.key()==null || f.key().kind()==null || floors.putIfAbsent(f.key(),f.version())!=null) {
+                ready=false; break;
+            }
+        }
+    }
+    synchronized boolean apply(long gen,long seq,Key key,long version,boolean authenticated) {
+        if (!ready || !authenticated || gen!=generation || cursor==-1L || seq!=cursor+1 ||
+            key==null || key.kind()==null || less(version,floors.getOrDefault(key,0L)) ||
+            (!floors.containsKey(key) && floors.size()>=capacity)) { ready=false; return false; }
+        try { floors.put(key,version); } catch (OutOfMemoryError ex) { ready=false; throw ex; }
+        cursor=seq; return true;
+    }
+    synchronized Decision check(Tuple ids,Tuple versions,boolean envelopeValid,boolean strong,Certificate cert,long now) {
+        if (less(now,lastNow)) ready=false;
+        if (less(lastNow,now)) lastNow=now;
+        if (!envelopeValid || ids==null || versions==null) return Decision.INVALID;
+        if (strong || !ready || cert==null || !cert.authenticated() || cert.generation()!=generation ||
+            cert.cursor()!=cursor || less(now,cert.issued()) || less(cert.expires(),now))
+            return Decision.CHECK_AUTHORITY;
+        if (less(versions.user(),floors.getOrDefault(new Key(Kind.USER,ids.user()),0L)) ||
+            less(versions.session(),floors.getOrDefault(new Key(Kind.SESSION,ids.session()),0L)) ||
+            less(versions.tenant(),floors.getOrDefault(new Key(Kind.TENANT,ids.tenant()),0L)) ||
+            less(versions.policy(),floors.getOrDefault(new Key(Kind.POLICY,ids.policy()),0L)))
+            return Decision.CHECK_AUTHORITY;
+        return Decision.CLAIMS_ELIGIBLE;
+    }
+    private static Tuple tuple(long v) { return new Tuple(v,v,v,v); }
+    private static Certificate cert(long c) { return new Certificate(1,c,10,20,true); }
+    private static void require(boolean ok) { if (!ok) throw new AssertionError("authorization reference regression"); }
+    public static void main(String[] args) {
+        int checks=0;
+        for (Kind kind:Kind.values()) {
+            var c=new SparseAuthInvalidationHostV1(1,0,4,List.of(),true);
+            require(c.check(tuple(7),tuple(0),true,false,cert(0),10)==Decision.CLAIMS_ELIGIBLE);
+            require(c.apply(1,1,new Key(kind,7),2,true));
+            require(c.check(tuple(7),tuple(2),true,false,cert(0),11)==Decision.CHECK_AUTHORITY);
+            require(c.check(tuple(7),tuple(1),true,false,cert(1),11)==Decision.CHECK_AUTHORITY);
+            require(c.check(tuple(7),tuple(2),true,false,cert(1),11)==Decision.CLAIMS_ELIGIBLE);
+            require(c.check(tuple(7),tuple(2),true,true,cert(1),11)==Decision.CHECK_AUTHORITY);
+            checks+=6;
+        }
+        var c=new SparseAuthInvalidationHostV1(1,0,1,List.of(),true);
+        require(c.apply(1,1,new Key(Kind.USER,7),1,true));
+        require(!c.apply(1,2,new Key(Kind.SESSION,7),1,true));
+        require(!c.apply(1,2,new Key(Kind.USER,7),2,true));
+        require(c.check(tuple(7),tuple(2),true,false,cert(1),11)==Decision.CHECK_AUTHORITY);
+        c=new SparseAuthInvalidationHostV1(1,0,1,List.of(),true);
+        require(c.check(tuple(7),tuple(0),true,false,cert(0),21)==Decision.CHECK_AUTHORITY);
+        require(c.check(tuple(7),tuple(0),true,false,cert(0),15)==Decision.CHECK_AUTHORITY);
+        c=new SparseAuthInvalidationHostV1(1,-1L,1,List.of(),true);
+        require(!c.apply(1,0,new Key(Kind.USER,7),1,true));
+        System.out.println("SPARSE_AUTH_HOST_V1_PASS checks="+(checks+7));
+    }
+}
