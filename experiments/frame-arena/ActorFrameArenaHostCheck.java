@@ -1,0 +1,42 @@
+package dev.oreslang.runtime;
+import java.util.Arrays;
+final class ActorFrameArenaHostCheck {
+    static void check(boolean b){if(!b)throw new AssertionError();}
+    static void reject(Class<? extends Throwable> type,Runnable r){try{r.run();}catch(Throwable e){if(type.isInstance(e))return;throw new AssertionError(e);}throw new AssertionError("accepted invalid action");}
+    public static void main(String[] args){
+        var origin=ExecutionContext.actor(20,1,30,7,1,0,0);
+        var a=new ActorFrameArena(origin.allocationDomain(),4,64);
+        int stale=0,forged=0;
+        var other=new ActorFrameArena(origin.allocationDomain(),4,64);
+        var first=a.newSynchronousExecution();var second=other.newSynchronousExecution();
+        check(!first.id().equals(second.id()));
+        a.cancel(first);other.cancel(second);
+        long scheduler=ExecutionContext.allocateRuntimeDomain();
+        for(int i=0;i<1000;i++){
+            var parent=a.newActorTaskExecution(scheduler);
+            var child=a.newActorTaskExecution(scheduler,parent.id().execution());
+            check(child.parentExecution()==parent.id().execution()&&!child.id().equals(parent.id()));
+            reject(SecurityException.class,()->other.newActorTaskExecution(scheduler,parent.id().execution()));
+            a.cancel(child);a.cancel(parent);
+            reject(SecurityException.class,()->a.newActorTaskExecution(scheduler,parent.id().execution()));
+        }
+        System.out.println("parent_lineage=1000 foreign_stale_parent_denials=2000 PASS");
+        for(int i=0;i<10000;i++){
+            var x=a.newActorTaskExecution(20);var y=a.newSynchronousExecution();
+            var f=a.push(x,8);var g=a.push(x,16);var peer=a.push(y,8);
+            var fake=ExecutionContext.actor(x.id().runtimeDomain(),x.id().execution(),30,7,1,0,0);
+            reject(SecurityException.class,()->a.read(fake,g,0,1));reject(SecurityException.class,()->a.push(fake,1));a.cancel(fake);forged+=3;
+            check(a.liveFrames()==3&&a.usedBytes()==32);a.write(x,g,0,new byte[]{42});a.suspend(x,g);
+            a.write(y,peer,0,new byte[]{7});a.cancel(y);a.resume(x,g);check(Arrays.equals(a.read(x,g,0,1),new byte[]{42}));
+            a.pop(x,g);check(Arrays.equals(a.read(x,f,0,8),new byte[8]));a.pop(x,f);a.cancel(x);
+            reject(SecurityException.class,()->a.push(x,1));reject(SecurityException.class,()->a.read(x,f,0,1));stale+=2;
+            check(a.liveFrames()==0&&a.usedBytes()==0&&!a.isPoisoned());
+        }
+        other.retireQuiesced();
+        check(a.peakBytes()==32);var z=a.newActorTaskExecution(20);a.cancel(z);reject(SecurityException.class,()->a.push(z,1));a.retireQuiesced();check(a.isRetired());
+        reject(IllegalStateException.class,()->a.newSynchronousExecution());
+        var b=new ActorFrameArena(origin.allocationDomain(),1,8);var x=b.newSynchronousExecution();var f=b.push(x,8);reject(ActorFrameArena.BudgetExceeded.class,()->b.push(x,1));b.pop(x,f);check(b.usedBytes()==0&&b.isPoisoned());
+        var c=new ActorFrameArena(origin.allocationDomain(),2,16);var q=c.newSynchronousExecution();var bottom=c.push(q,8);c.push(q,8);reject(IllegalStateException.class,()->c.pop(q,bottom));c.cancel(q);check(c.usedBytes()==0&&c.isPoisoned());
+        System.out.printf("cycles=10000 frames=30000 stale=%d forged=%d quota_lifo_retirement=PASS%n",stale,forged);
+    }
+}

@@ -327,11 +327,8 @@ final class ActorSourceTaskFrameTest {
         ActorFrameArena frames = new ActorFrameArena(actor.allocationDomain(), 4, 256);
         try (OresScheduler scheduler = OresScheduler.runtimeOwned(
                 "unauthenticated-actor-source", 1, Runnable::run, Runnable::run, frames)) {
-            OresFuture<Integer> result =
-                    scheduler.start(resume -> OresScheduler.done(44));
-            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
-                    () -> result.get(3, TimeUnit.SECONDS));
-            assertInstanceOf(SecurityException.class, failure.getCause(),
+            assertThrows(SecurityException.class,
+                    () -> scheduler.start(resume -> OresScheduler.done(44)),
                     "a scheduler handle alone grants no actor-turn execution");
             assertEquals(0, frames.usedBytes());
             assertFalse(frames.isPoisoned(),

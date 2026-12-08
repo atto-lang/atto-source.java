@@ -1,0 +1,33 @@
+name: Actor frame arena issued authority
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorFrameArena.java'
+      - 'src/main/java/dev/oreslang/runtime/ExecutionContext.java'
+      - 'experiments/frame-arena/ActorFrameArenaHostCheck.java'
+      - '.github/workflows/actor-frame-arena-issued-authority.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head storage component with repository ExecutionContext
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = a7d43cc8624dc782243c762764862397eac76615
+          test "$(git hash-object experiments/frame-arena/ActorFrameArenaHostCheck.java)" = 2bf4066c9d7efcb946cebdfc77ce09e58be5876f
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
+          "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/frame-arena" src/main/java/dev/oreslang/runtime/ExecutionContext.java src/main/java/dev/oreslang/runtime/ActorFrameArena.java experiments/frame-arena/ActorFrameArenaHostCheck.java
+          timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameArenaHostCheck
+          timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameArenaHostCheck
