@@ -91,6 +91,30 @@ public final class SqlitePersistenceStoreTestMain {
         }
     }
 
+    private static void snapshotReceiptEvidence(Path file) throws Exception {
+        try(var store=new SqlitePersistenceStore(file);
+            var raw=java.sql.DriverManager.getConnection("jdbc:sqlite:"+file);
+            var sql=raw.createStatement()) {
+            var first=write("snapshot-receipt","first",1,0,Kind.SNAPSHOT,3);
+            var second=write("snapshot-receipt","second",1,1,Kind.SNAPSHOT,4);
+            store.grantEpoch("tenant-a","snapshot-receipt",1);
+            var a=store.commit(List.of(first)).get(0);
+            check(store.verifyDurableCommit(first,a),"active receipt denied");
+            var b=store.commit(List.of(second)).get(0);
+            check(store.verifyDurableCommit(first,a) && store.verifyDurableCommit(second,b),"valid supersession denied");
+            check(store.commit(List.of(first)).get(0).status()==Status.DUPLICATE,"historical retry denied");
+            check(sql.executeUpdate("UPDATE state SET snapshot=X'05' WHERE actor='snapshot-receipt'")==1,"tamper fixture");
+            check(!store.verifyDurableCommit(first,a) && !store.verifyDurableCommit(second,b),"invalid active evidence accepted");
+            boolean rejected=false;
+            try { store.commit(List.of(second)); } catch(java.sql.SQLException expected) { rejected=true; }
+            check(rejected,"corrupt snapshot acknowledged");
+            check(sql.executeUpdate("UPDATE state SET snapshot=X'04' WHERE actor='snapshot-receipt'")==1,"restore fixture");
+            check(store.verifyDurableCommit(first,a),"restored supersession denied");
+            check(sql.executeUpdate("INSERT INTO events VALUES('tenant-a','snapshot-receipt','main',2,1,X'04')")==1,"conflicting kind fixture");
+            check(!store.verifyDurableCommit(first,a) && !store.verifyDurableCommit(second,b),"event at snapshot version accepted");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length==2 && args[0].equals("child")){
             try(var store=new SqlitePersistenceStore(Path.of(args[1]))){
@@ -229,6 +253,7 @@ public final class SqlitePersistenceStoreTestMain {
                 }
             }
             snapshotProofAndEmptyPayload(file);
+            snapshotReceiptEvidence(file);
             orphanedJournalEvidence(file);
             Process child=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                 "-cp",System.getProperty("java.class.path"),SqlitePersistenceStoreTestMain.class.getName(),"child",file.toString())

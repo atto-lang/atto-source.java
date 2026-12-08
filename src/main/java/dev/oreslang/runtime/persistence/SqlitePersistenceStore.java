@@ -129,8 +129,8 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                 if(seen){
                     long prior=w.expectedVersion()+1;
                     boolean same=matchesOperation(w,prior);
-                    if(same && (prior>before || !matchesEvent(w,prior)))
-                        throw new SQLException("UNVERIFIABLE_ACTOR_EVENT");
+                    if(same && (prior>before || !matchesStoredEffect(w,prior)))
+                        throw new SQLException("UNVERIFIABLE_ACTOR_EFFECT");
                     out.add(new Result(w.operationId(),same?Status.DUPLICATE:Status.OP_ID_CONFLICT,
                             same?prior:-1,false));
                     continue;
@@ -184,10 +184,15 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
             try(ResultSet r=q.executeQuery()){return r.next() && r.getLong(1)==1;}
         }
     }
-    private boolean matchesEvent(Write w,long committedVersion) throws SQLException {
-        // Superseded snapshots retain historical operation evidence only.
-        // Active snapshot integrity is independently checked during recovery.
-        if(w.kind()!=Kind.EVENT)return true;
+    private boolean matchesStoredEffect(Write w,long committedVersion) throws SQLException {
+        // A superseded snapshot can receive a historical receipt only if
+        // the active snapshot has independent, canonical ledger evidence.
+        if(w.kind()==Kind.SNAPSHOT){
+            try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*) FROM state s WHERE s.tenant=? AND s.actor=? AND s.slot=? AND typeof(s.version)='integer' AND typeof(s.snapshot_version)='integer' AND s.snapshot_version>=? AND s.snapshot_version<=s.version AND typeof(s.snapshot_schema)='integer' AND s.snapshot_schema BETWEEN 1 AND 2147483647 AND typeof(s.snapshot)='blob' AND length(s.snapshot)<=1048576 AND (SELECT COUNT(*) FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version)=1 AND EXISTS(SELECT 1 FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=s.snapshot_version-1 AND typeof(o.kind)='integer' AND o.kind=1 AND typeof(o.schema)='integer' AND o.schema=s.snapshot_schema AND typeof(o.payload)='blob' AND o.payload=s.snapshot) AND NOT EXISTS(SELECT 1 FROM events e WHERE e.tenant=s.tenant AND e.actor=s.actor AND e.slot=s.slot AND (e.version=s.snapshot_version OR e.version=?))")){
+                bindKey(q,w.id());q.setLong(4,committedVersion);q.setLong(5,committedVersion);
+                try(ResultSet r=q.executeQuery()){return r.next() && r.getLong(1)==1;}
+            }
+        }
         try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*), COALESCE(SUM(CASE WHEN typeof(version)='integer' AND typeof(schema)='integer' AND schema=? AND typeof(payload)='blob' AND payload=? THEN 1 ELSE 0 END),0) FROM events WHERE tenant=? AND actor=? AND slot=? AND version=?")){
             q.setInt(1,w.schemaVersion());q.setBytes(2,w.ownedPayload());
             q.setString(3,w.id().tenant());q.setString(4,w.id().actor());
@@ -224,7 +229,7 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                 long head=version(id);
                 requireJournalWithinHead(id,head);
                 valid=receipt.version()<=head && matchesOperation(write,receipt.version())
-                        && matchesEvent(write,receipt.version());
+                        && matchesStoredEffect(write,receipt.version());
             }
             commitTransaction();
             return valid;
