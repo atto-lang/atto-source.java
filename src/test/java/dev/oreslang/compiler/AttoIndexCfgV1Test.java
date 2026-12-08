@@ -41,6 +41,33 @@ class AttoIndexCfgV1Test {
         assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(CHAIN,"x".repeat(1048576)));
     }
 
+    @Test void flatWhileCarriesHeaderStateAndRetiresTemporary() {
+        for(String source:new String[]{
+            "fnc main(): int { let int i = 0; while i neq 10 { set i = i + 1; } return i; }",
+            "fnc main(): int { let int i = 0; while i neq 0 { set i = i + 1; } return i; }",
+            "fnc main(): int { let int i = 3; let int a = 7; let int b = 9; while i neq 0 { val int old = a; set a = b; set b = old; set i = i - 1; } return a; }"
+        }) {
+            String text=AttoIndexCfgV1.emit(source,"src/loop.atto");
+            assertEquals(text,AttoIndexCfgV1.emit(source,"src/loop.atto"));
+            assertTrue(text.contains("\"id\":\"b1\",\"params\":[{\"id\":"),text);
+            assertTrue(text.contains("\"op\":\"NotEqualI64\""),text);
+            assertTrue(text.contains("\"op\":\"branch\""),text);
+            assertTrue(text.contains("\"op\":\"jump\",\"edge\":{\"target\":\"b1\",\"args\":["),text);
+        }
+        String swap=AttoIndexCfgV1.emit(
+            "fnc main(): int { let int i = 3; let int a = 7; let int b = 9; while i neq 0 { val int old = a; set a = b; set b = old; set i = i - 1; } return a; }",
+            "src/loop.atto");
+        assertTrue(swap.contains("\"op\":\"jump\",\"edge\":{\"target\":\"b1\",\"args\":[9,5,4]}"),swap);
+        assertTrue(swap.contains("\"op\":\"return\",\"value\":4"),swap);
+    }
+    @Test void unsupportedLoopShapesRemainDenied() {
+        for(String source:new String[]{
+            "fnc main():int{let int i=0; while i neq 1 { break; } return i;}",
+            "fnc main():int{let int i=0; while i neq 1 { while i neq 2 { set i=i+1; } } return i;}",
+            "fnc main():int{let int i=0; while i neq 1 { val int old=i; set i=i+1; } return old;}",
+            "fnc main():int{let int i=0; while i neq 1 { return i; } return i;}"
+        }) assertThrows(RuntimeException.class,()->AttoIndexCfgV1.emit(source,"src/loop.atto"),source);
+    }
     @Test void unsupportedOrMalformedInputsReject() {
         for(String source: new String[]{
             "fnc main(): int { return missing; }",
