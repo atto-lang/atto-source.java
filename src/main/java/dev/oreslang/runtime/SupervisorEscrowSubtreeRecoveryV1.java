@@ -82,7 +82,13 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         // admission transaction. A concurrent supervisor failure cannot
         // observe a registered ledger node without this physical ActorRef.
         // Do not hold coordinator.lock when acquiring runtime lifecycle locks.
-        return bridge.attach(ref, supervisor);
+        long nodeId = bridge.attach(ref, supervisor);
+        synchronized (lock) {
+            if (refs.get(nodeId) != ref) {
+                throw new IllegalStateException("host actor CONTROL attachment was not atomically published");
+            }
+        }
+        return nodeId;
     }
 
     /**
@@ -90,7 +96,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
      * held and before a spawned child is visible in the actors registry.
      * Does not execute guest callbacks or schedule CONTROL work.
      */
-    void registerSpawnedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
+    void registerInheritedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
         synchronized (lock) {
             if (controlFault.get() != null) {
                 throw new IllegalStateException("CONTROL coordinator is faulted");
@@ -101,7 +107,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
     }
 
-    void rollbackSpawnedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
+    void rollbackInheritedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
         synchronized (lock) {
             if (!refs.remove(nodeId, ref)) {
                 throw new IllegalStateException("CONTROL child rollback lost its registration");

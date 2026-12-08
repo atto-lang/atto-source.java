@@ -345,4 +345,41 @@ final class SupervisorEscrowAdmissionLinearizationIntegrationTest {
             SPAWN_DENIED.set(null);
         }
     }
+
+    @Test
+    void unpublishedChildCONTROLReservationRollsBackWithoutResidualAuthority()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             ExecutorService control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> false);
+            ActorRuntime.ActorRef<String> parent = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> notPublished = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            long parentId = recovery.attach(parent, null);
+            long candidateId;
+            synchronized (bridge) {
+              synchronized (bridge.ledgerPublicationMonitorFromRuntime()) {
+                candidateId = bridge.reserveInheritedChildFromRuntime(
+                        notPublished, parentId, parent.generation());
+                assertEquals(parentId, bridge.snapshot().get(candidateId).parentId());
+                bridge.rollbackInheritedChildFromRuntime(
+                        notPublished, candidateId, parentId);
+              }
+            }
+            assertFalse(bridge.snapshot().containsKey(candidateId),
+                    "rollback may not leave a dangling CONTROL child");
+            assertEquals(2, bridge.snapshot().size(),
+                    "only the guardian and original parent may remain");
+            assertEquals(0, bridge.pendingCount(),
+                    "aborted child publication must not forge terminal failure");
+            // The cancelled provisional reservation does not preclude a
+            // legitimate fresh host attach of the still-unscheduled ActorRef.
+            long rebound = recovery.attach(notPublished, parent);
+            assertNotEquals(candidateId, rebound, "CONTROL identity cannot be reused");
+            assertEquals(parentId, bridge.snapshot().get(rebound).parentId());
+        }
+    }
 }
