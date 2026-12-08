@@ -1,0 +1,39 @@
+name: JVM physical reservation many-owner parity
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java','.github/workflows/physical-reservation-many-owner.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java','.github/workflows/physical-reservation-many-owner.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact JVM ledger in default and interpreted modes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for f in 'src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java' 'verification/PhysicalReservationManyOwner.java'; do
+            test "$(git hash-object --no-filters "$f")" = "$(git rev-parse "HEAD:$f")"
+          done
+          test "$(git hash-object --no-filters 'verification/PhysicalReservationManyOwner.java')" = 207a64f1e065dcbfb7f0a2335ddad200c7cb27e2
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java 'verification/PhysicalReservationManyOwner.java'
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/classes" PhysicalReservationManyOwner | tee "$RUNNER_TEMP/ledger-$mode.log"
+            grep -Fx 'JAVA_MANY_OWNER_PASS cases=48 attempts=720 grants=228 denials=492 stale=228 foreign=228 max=1' "$RUNNER_TEMP/ledger-$mode.log"
+          done
+          git diff --exit-code HEAD --
