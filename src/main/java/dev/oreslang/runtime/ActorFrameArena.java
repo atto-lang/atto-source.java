@@ -41,11 +41,17 @@ final class ActorFrameArena {
     ExecutionContext.AllocationDomain allocationDomain() { return owner; }
     synchronized ExecutionContext newSynchronousExecution() { return newActorTaskExecution(synchronousDomain); }
     synchronized ExecutionContext newActorTaskExecution(long schedulerDomain) {
-        if (schedulerDomain <= 0) throw new IllegalArgumentException("invalid scheduler domain");
+        return newActorTaskExecution(schedulerDomain, 0);
+    }
+    synchronized ExecutionContext newActorTaskExecution(long schedulerDomain, long parentExecution) {
+        if (schedulerDomain <= 0 || parentExecution < 0) throw new IllegalArgumentException("invalid scheduler domain or parent");
+        if (parentExecution != 0 && issued.keySet().stream().noneMatch(e ->
+                e.id().runtimeDomain() == schedulerDomain && e.id().execution() == parentExecution))
+            throw new SecurityException("parent execution is not live in this arena");
         requireExecutable();
         if (issued.size() == maxFrames || nextLogicalExecution == Long.MAX_VALUE) throw budget();
         ExecutionContext e = ExecutionContext.actor(schedulerDomain, nextLogicalExecution,
-                owner.domain(), owner.owner(), owner.generation(), 0, 0);
+                owner.domain(), owner.owner(), owner.generation(), parentExecution, 0);
         issued.put(e, new Stack());
         nextLogicalExecution++;
         return e;
