@@ -26,6 +26,7 @@ final class ActorFrameArena {
     private final ExecutionContext.AllocationDomain owner;
     private final int maxFrames, maxBytes;
     private final IdentityHashMap<ExecutionContext, Stack> issued = new IdentityHashMap<>();
+    private final long synchronousDomain;
     private long nextLogicalExecution = 1;
     private int frames, usedBytes, peakBytes;
     private boolean poisoned, retired;
@@ -35,9 +36,10 @@ final class ActorFrameArena {
         if (owner.kind() != ExecutionContext.AllocationKind.ACTOR || maxFrames < 1 || maxFrames > 4096
                 || maxBytes < 1 || maxBytes > (1 << 24)) throw new IllegalArgumentException("invalid arena quota/domain");
         this.maxFrames = maxFrames; this.maxBytes = maxBytes;
+        this.synchronousDomain = ExecutionContext.allocateRuntimeDomain();
     }
     ExecutionContext.AllocationDomain allocationDomain() { return owner; }
-    synchronized ExecutionContext newSynchronousExecution() { return newActorTaskExecution(owner.domain()); }
+    synchronized ExecutionContext newSynchronousExecution() { return newActorTaskExecution(synchronousDomain); }
     synchronized ExecutionContext newActorTaskExecution(long schedulerDomain) {
         if (schedulerDomain <= 0) throw new IllegalArgumentException("invalid scheduler domain");
         requireExecutable();
