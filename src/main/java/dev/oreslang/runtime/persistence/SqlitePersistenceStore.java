@@ -38,6 +38,7 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
             execute("CREATE TABLE IF NOT EXISTS state(tenant TEXT NOT NULL, actor TEXT NOT NULL, slot TEXT NOT NULL, version INTEGER NOT NULL, snapshot_version INTEGER NOT NULL DEFAULT 0, snapshot_schema INTEGER NOT NULL DEFAULT 0, snapshot BLOB, PRIMARY KEY(tenant,actor,slot))");
             execute("CREATE TABLE IF NOT EXISTS ops(tenant TEXT NOT NULL, actor TEXT NOT NULL, slot TEXT NOT NULL, op TEXT NOT NULL, epoch INTEGER NOT NULL, expected INTEGER NOT NULL, kind INTEGER NOT NULL, schema INTEGER NOT NULL, payload BLOB NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(tenant,actor,slot,op))");
             execute("CREATE TABLE IF NOT EXISTS events(tenant TEXT NOT NULL, actor TEXT NOT NULL, slot TEXT NOT NULL, version INTEGER NOT NULL, schema INTEGER NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(tenant,actor,slot,version))");
+            execute("CREATE INDEX IF NOT EXISTS ops_replay_version ON ops(tenant,actor,slot,version)");
         } catch (SQLException e) { db.close(); throw e; }
     }
     private void execute(String sql) throws SQLException { try (Statement q=db.createStatement()) { q.execute(sql); } }
@@ -272,15 +273,19 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
             }
         }
         List<Event> events=new ArrayList<>();
-        try(PreparedStatement q=db.prepareStatement("SELECT version,schema,length(payload),substr(payload,1,1048577) "
-            + "FROM events WHERE tenant=? AND actor=? AND slot=? AND version>? ORDER BY version ASC")){
+        try(PreparedStatement q=db.prepareStatement("SELECT e.version,e.schema,length(e.payload),substr(e.payload,1,1048577), (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version), (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=e.version-1 AND typeof(o.kind)='integer' AND o.kind=2 AND typeof(o.schema)='integer' AND o.schema=e.schema AND typeof(o.payload)='blob' AND o.payload=e.payload), typeof(e.version),typeof(e.schema),typeof(e.payload) FROM events e WHERE e.tenant=? AND e.actor=? AND e.slot=? AND e.version>? ORDER BY e.version ASC")){
             bindKey(q,id);q.setLong(4,snapshotVersion);
             try(ResultSet r=q.executeQuery()){
                 long expected=snapshotVersion;
                 long replayBytes=0;
                 while(r.next()){
                     long next=r.getLong(1);
-                    int eventSchema=r.getInt(2);
+                    long schemaValue=r.getLong(2);
+                    if (r.getLong(5)!=1 || r.getLong(6)!=1 || !"integer".equals(r.getString(7))
+                            || !"integer".equals(r.getString(8)) || !"blob".equals(r.getString(9))
+                            || schemaValue<=0 || schemaValue>Integer.MAX_VALUE)
+                        throw new SQLException("UNVERIFIABLE_ACTOR_EVENT");
+                    int eventSchema=(int)schemaValue;
                     if(expected==Long.MAX_VALUE || next!=expected+1 || eventSchema<=0)
                         throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
                     int eventLength=r.getInt(3);

@@ -144,6 +144,13 @@ public final class ActorRuntimeEventJournalIntegrationTestMain {
         }
     }
 
+    private static void checkReplayDenied(SqlitePersistenceStore store, Identity id) throws Exception {
+        boolean rejected = false;
+        try { store.loadFenced(id, 1); }
+        catch (java.sql.SQLException expected) { rejected = true; }
+        check(rejected, "corrupt event replay was accepted");
+    }
+
     /** A matching immutable operation record alone must not prove a missing or altered event. */
     private static void checkEventProofRequiresJournalRow(Path database) throws Exception {
         Identity id = new Identity("tenant-proof", "actor-proof", "ledger");
@@ -158,10 +165,18 @@ public final class ActorRuntimeEventJournalIntegrationTestMain {
             String scope = " WHERE tenant='tenant-proof' AND actor='actor-proof' AND slot='ledger' AND version=1";
             check(sql.executeUpdate("UPDATE events SET payload=X'040506'" + scope) == 1, "fixture payload");
             check(!store.verifyDurableCommit(write, receipt), "altered event payload verified");
+            checkReplayDenied(store, id);
             check(sql.executeUpdate("UPDATE events SET payload=X'010203',schema=2" + scope) == 1, "fixture schema");
             check(!store.verifyDurableCommit(write, receipt), "altered event schema verified");
+            checkReplayDenied(store, id);
             check(sql.executeUpdate("UPDATE events SET schema=1" + scope) == 1, "fixture restore");
             check(store.verifyDurableCommit(write, receipt), "restored event proof rejected");
+            check(store.loadFenced(id, 1).events().size()==1, "intact event replay rejected");
+            check(sql.executeUpdate("INSERT INTO ops SELECT tenant,actor,slot,'duplicate-proof',epoch,expected,kind,schema,payload,version FROM ops WHERE op='event-proof'")==1, "duplicate fixture");
+            checkReplayDenied(store, id);
+            check(sql.executeUpdate("DELETE FROM ops WHERE op='duplicate-proof'")==1, "remove duplicate fixture");
+            check(sql.executeUpdate("DELETE FROM ops WHERE op='event-proof'")==1, "remove proof fixture");
+            checkReplayDenied(store, id);
             check(sql.executeUpdate("DELETE FROM events" + scope) == 1, "fixture deletion");
             check(!store.verifyDurableCommit(write, receipt), "missing event verified");
         }
