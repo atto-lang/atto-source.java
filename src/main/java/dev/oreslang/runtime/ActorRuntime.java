@@ -11556,11 +11556,18 @@ public final class ActorRuntime implements AutoCloseable {
                     }
                 };
 
+                // Untrusted task quota/cleanup behavior remains unchanged.
+                // Trusted source tasks bind to the exact physical cell arena.
+                ActorFrameArena frames = kind == ActorKind.UNTRUSTED
+                        ? null : currentActorFrameArena();
+                if (kind != ActorKind.UNTRUSTED && frames == null)
+                    throw new SecurityException("trusted source scheduler requires owning actor turn");
                 sourceScheduler = OresScheduler.runtimeOwned(
                         "ores-actor-" + ref.id(),
                         1,
                         mailboxExecutor,
-                        Runnable::run);
+                        Runnable::run,
+                        frames);
                 return sourceScheduler;
             }
         }
