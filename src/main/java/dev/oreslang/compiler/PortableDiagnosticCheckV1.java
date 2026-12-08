@@ -18,8 +18,8 @@ public final class PortableDiagnosticCheckV1 {
     private static boolean identifier(String s) { return s.matches("[A-Za-z_][A-Za-z0-9_]{0,127}"); }
     private static int failure(PrintStream err, String code, String phase, String message) {
         // Fixed literals only; never render host exceptions or user-controlled text.
-        err.println("{\"schemaVersion\":1,\"code\":\""+code+"\",\"severity\":\"error\",\"phase\":\""+phase
-            +"\",\"message\":\""+message+"\",\"subject\":null,\"primary\":null,\"related\":[],\"fixes\":[]}");
+        err.print("{\"schemaVersion\":1,\"code\":\""+code+"\",\"severity\":\"error\",\"phase\":\""+phase
+            +"\",\"message\":\""+message+"\",\"subject\":null,\"primary\":null,\"related\":[],\"fixes\":[]}\n");
         return 2;
     }
     private static int unsupported(PrintStream err) {
@@ -86,9 +86,9 @@ public final class PortableDiagnosticCheckV1 {
             if(offset<0||!source.startsWith(subject,offset))return unsupported(err);
             int start=source.substring(0,offset).getBytes(StandardCharsets.UTF_8).length;
             int end=start+subject.length(); // ASCII-only validated above.
-            err.println("{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\","
+            err.print("{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\","
                 +"\"message\":\"Cannot resolve name '"+subject+"'.\",\"subject\":\""+subject+"\",\"primary\":{\"file\":\""+file
-                +"\",\"startByte\":"+start+",\"endByte\":"+end+"},\"related\":[],\"fixes\":[]}");
+                +"\",\"startByte\":"+start+",\"endByte\":"+end+"},\"related\":[],\"fixes\":[]}\n");
             return 1;
         } catch(IllegalArgumentException ex){return unsupported(err);}
         catch(RuntimeException ex){return failure(err,"ATTO-E-INTERNAL","internal","Compiler check failed.");}
