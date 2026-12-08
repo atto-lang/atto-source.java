@@ -14,13 +14,16 @@ final class ActorFrameArenaHostCheck {
         long scheduler=ExecutionContext.allocateRuntimeDomain();
         for(int i=0;i<1000;i++){
             var parent=a.newActorTaskExecution(scheduler);
-            var child=a.newActorTaskExecution(scheduler,parent.id().execution());
+            var child=a.newActorTaskExecution(scheduler,parent);
             check(child.parentExecution()==parent.id().execution()&&!child.id().equals(parent.id()));
-            reject(SecurityException.class,()->other.newActorTaskExecution(scheduler,parent.id().execution()));
+            reject(SecurityException.class,()->other.newActorTaskExecution(scheduler,parent));
+            var lookalike=ExecutionContext.actor(scheduler,parent.id().execution(),30,7,1,0,0);
+            reject(SecurityException.class,()->a.newActorTaskExecution(scheduler,lookalike));
+            reject(SecurityException.class,()->a.newActorTaskExecution(scheduler+1,parent));
             a.cancel(child);a.cancel(parent);
-            reject(SecurityException.class,()->a.newActorTaskExecution(scheduler,parent.id().execution()));
+            reject(SecurityException.class,()->a.newActorTaskExecution(scheduler,parent));
         }
-        System.out.println("parent_lineage=1000 foreign_stale_parent_denials=2000 PASS");
+        System.out.println("parent_lineage=1000 foreign_stale_forged_wrong_scheduler_denials=4000 PASS");
         for(int i=0;i<10000;i++){
             var x=a.newActorTaskExecution(20);var y=a.newSynchronousExecution();
             var f=a.push(x,8);var g=a.push(x,16);var peer=a.push(y,8);
