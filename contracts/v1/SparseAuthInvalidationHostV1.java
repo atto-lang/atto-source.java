@@ -3,7 +3,7 @@ import java.util.List;
 import java.util.Map;
 
 /** Standalone host reference; trusted adapter owns authentication, clock and canonical ID mapping.
- *  A disabled instance never recovers in place. No eviction or guest integration. */
+ *  Recovery requires a verified newer generation retaining every known floor. No eviction or guest integration. */
 public final class SparseAuthInvalidationHostV1 {
     enum Kind { USER, SESSION, TENANT, POLICY }
     enum Decision { INVALID, CHECK_AUTHORITY, CLAIMS_ELIGIBLE }
@@ -11,8 +11,8 @@ public final class SparseAuthInvalidationHostV1 {
     record Floor(Key key, long version) {}
     record Certificate(long generation, long cursor, long issued, long expires, boolean authenticated) {}
     record Tuple(long user, long session, long tenant, long policy) {}
-    private final Map<Key,Long> floors = new HashMap<>();
-    private final long generation;
+    private Map<Key,Long> floors = new HashMap<>();
+    private long generation;
     private long cursor, lastNow;
     private final int capacity;
     private boolean ready;
@@ -32,6 +32,17 @@ public final class SparseAuthInvalidationHostV1 {
             (!floors.containsKey(key) && floors.size()>=capacity)) { ready=false; return false; }
         try { floors.put(key,version); } catch (OutOfMemoryError ex) { ready=false; throw ex; }
         cursor=seq; if (seq==-1L) ready=false; return true;
+    }
+    synchronized boolean recover(long gen,long seq,List<Floor> entries,boolean verified,boolean clockTrusted,long now) {
+        if (ready || !verified || !clockTrusted || less(now,lastNow) || !less(generation,gen)) return false;
+        var candidate=new SparseAuthInvalidationHostV1(gen,seq,capacity,entries,true);
+        if (!candidate.ready) return false;
+        for (var old:floors.entrySet()) {
+            Long incoming=candidate.floors.get(old.getKey());
+            if (incoming==null || less(incoming,old.getValue())) return false;
+        }
+        floors=candidate.floors; generation=gen; cursor=seq; lastNow=now; ready=true;
+        return true;
     }
     synchronized Decision check(Tuple ids,Tuple versions,boolean envelopeValid,boolean strong,Certificate cert,long now) {
         if (less(now,lastNow)) ready=false;
@@ -87,6 +98,21 @@ public final class SparseAuthInvalidationHostV1 {
         require(c.check(tuple(7),tuple(0),true,false,cert(0),10)==Decision.CHECK_AUTHORITY);
         c=new SparseAuthInvalidationHostV1(1,0,4,java.util.Arrays.asList((Floor)null),true);
         require(c.check(tuple(7),tuple(0),true,false,cert(0),10)==Decision.CHECK_AUTHORITY);
-        System.out.println("SPARSE_AUTH_HOST_V1_PASS checks="+(checks+12));
+        var key=new Key(Kind.USER,7);
+        c=new SparseAuthInvalidationHostV1(1,1,4,List.of(new Floor(key,2)),true);
+        require(c.check(tuple(7),tuple(2),true,false,cert(1),11)==Decision.CLAIMS_ELIGIBLE);
+        require(!c.apply(1,3,key,3,true));
+        require(!c.recover(1,1,List.of(new Floor(key,2)),true,true,12));
+        require(!c.recover(2,0,List.of(),true,true,12));
+        require(!c.recover(2,0,List.of(new Floor(key,1)),true,true,12));
+        require(!c.recover(2,0,List.of(new Floor(key,2)),false,true,12));
+        require(!c.recover(2,0,List.of(new Floor(key,2)),true,false,12));
+        require(!c.recover(2,0,List.of(new Floor(key,2)),true,true,10));
+        require(c.recover(2,0,List.of(new Floor(key,3)),true,true,12));
+        require(c.check(tuple(7),tuple(3),true,false,cert(0),12)==Decision.CHECK_AUTHORITY);
+        var fresh=new Certificate(2,0,10,20,true);
+        require(c.check(tuple(7),tuple(2),true,false,fresh,12)==Decision.CHECK_AUTHORITY);
+        require(c.check(tuple(7),tuple(3),true,false,fresh,12)==Decision.CLAIMS_ELIGIBLE);
+        System.out.println("SPARSE_AUTH_HOST_V1_PASS checks="+(checks+24));
     }
 }
