@@ -40,3 +40,8 @@ jobs:
           set -euo pipefail
           javac --release 21 -Xlint:all -Werror -d /tmp/receipt-v1 contracts/v1/AuthenticatedOutboxReceiptV1.java
           java -cp /tmp/receipt-v1 AuthenticatedOutboxReceiptV1
+      - name: Execute authenticated delivery wire parity
+        run: |
+          set -euo pipefail
+          javac --release 21 -Xlint:all -Werror -d /tmp/delivery-v1 contracts/v1/AuthenticatedDeliveryV1.java
+          java -cp /tmp/delivery-v1 AuthenticatedDeliveryV1
