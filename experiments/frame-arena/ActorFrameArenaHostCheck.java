@@ -10,7 +10,17 @@ final class ActorFrameArenaHostCheck {
         var other=new ActorFrameArena(origin.allocationDomain(),4,64);
         var first=a.newSynchronousExecution();var second=other.newSynchronousExecution();
         check(!first.id().equals(second.id()));
-        a.cancel(first);other.cancel(second);other.retireQuiesced();
+        a.cancel(first);other.cancel(second);
+        long scheduler=ExecutionContext.allocateRuntimeDomain();
+        for(int i=0;i<1000;i++){
+            var parent=a.newActorTaskExecution(scheduler);
+            var child=a.newActorTaskExecution(scheduler,parent.id().execution());
+            check(child.parentExecution()==parent.id().execution()&&!child.id().equals(parent.id()));
+            reject(SecurityException.class,()->other.newActorTaskExecution(scheduler,parent.id().execution()));
+            a.cancel(child);a.cancel(parent);
+            reject(SecurityException.class,()->a.newActorTaskExecution(scheduler,parent.id().execution()));
+        }
+        System.out.println("parent_lineage=1000 foreign_stale_parent_denials=2000 PASS");
         for(int i=0;i<10000;i++){
             var x=a.newActorTaskExecution(20);var y=a.newSynchronousExecution();
             var f=a.push(x,8);var g=a.push(x,16);var peer=a.push(y,8);
@@ -22,6 +32,7 @@ final class ActorFrameArenaHostCheck {
             reject(SecurityException.class,()->a.push(x,1));reject(SecurityException.class,()->a.read(x,f,0,1));stale+=2;
             check(a.liveFrames()==0&&a.usedBytes()==0&&!a.isPoisoned());
         }
+        other.retireQuiesced();
         check(a.peakBytes()==32);var z=a.newActorTaskExecution(20);a.cancel(z);reject(SecurityException.class,()->a.push(z,1));a.retireQuiesced();check(a.isRetired());
         reject(IllegalStateException.class,()->a.newSynchronousExecution());
         var b=new ActorFrameArena(origin.allocationDomain(),1,8);var x=b.newSynchronousExecution();var f=b.push(x,8);reject(ActorFrameArena.BudgetExceeded.class,()->b.push(x,1));b.pop(x,f);check(b.usedBytes()==0&&b.isPoisoned());
