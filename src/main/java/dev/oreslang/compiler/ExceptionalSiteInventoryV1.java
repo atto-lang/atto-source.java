@@ -39,6 +39,10 @@ public final class ExceptionalSiteInventoryV1 {
 
     /** Neither caller-supplied checked AST nor caller-supplied proof labels are admitted. */
     public static Report analyze(String source, Profile profile) {
+        return analyzeProgram(source, profile, checkedProgram(source, profile));
+    }
+
+    private static Ast.Program checkedProgram(String source, Profile profile) {
         Objects.requireNonNull(source);
         Objects.requireNonNull(profile);
         if (source.length() > 262144 || !AttoIndexFactsV1.exactUtf8Text(source))
@@ -50,6 +54,10 @@ public final class ExceptionalSiteInventoryV1 {
                 ? OresCompiler.parseAndTypeCheckStrictAtto(source)
                 : OresCompiler.parseAndTypeCheck(source);
         if (!program.imports().isEmpty()) throw new IllegalArgumentException("E_ERROR_SITE_IMPORT_GRAPH");
+        return program;
+    }
+
+    private static Report analyzeProgram(String source, Profile profile, Ast.Program program) {
         if (program.modules().size() > 4096) throw new IllegalArgumentException("E_ERROR_SITE_BUDGET");
         List<Function> functions = new ArrayList<>();
         List<String> gaps = new ArrayList<>(List.of("operand-and-implicit-effects",
@@ -116,7 +124,10 @@ public final class ExceptionalSiteInventoryV1 {
     public static ExceptionalCallSidecarV1.Bundle emitCallBundle(String source, String unit, Profile profile) {
         if (!ExceptionalSiteSidecarV1.validUnit(unit))
             throw new IllegalArgumentException("E_ERROR_SITE_UNIT");
-        Report report = analyze(source, profile);
+        return callBundle(unit, analyze(source, profile), profile);
+    }
+
+    private static ExceptionalCallSidecarV1.Bundle callBundle(String unit, Report report, Profile profile) {
         var functions = report.functions().stream().map(f ->
                 new ExceptionalSiteSidecarV1.Function(f.moduleOrdinal(), f.declarationOrdinal(),
                         f.arity(), f.name(), f.nodes())).toList();
@@ -127,6 +138,26 @@ public final class ExceptionalSiteInventoryV1 {
                         ExceptionalCallSidecarV1.Boundary.valueOf(t.boundary().name()))).toList();
         return ExceptionalCallSidecarV1.encode(unit, report.sourceSha256(),
                 ExceptionalSiteSidecarV1.Profile.valueOf(profile.name()), functions, links);
+    }
+
+    /** Same checked AST produces the existing parent bundle and the new path projection.
+     * Boundary is supplied by the operator, not inferred or certified by this API.
+     * Unsupported bodies produce GAP, never a proof or a complete inventory.
+     */
+    public record PathBundle(ExceptionalCallSidecarV1.Bundle parent, String path) {}
+    public static PathBundle emitPathBundle(String source, String unit, Profile profile,
+            int module, int declaration, ExceptionalPathSidecarV1.Boundary boundary) {
+        if (!ExceptionalSiteSidecarV1.validUnit(unit))
+            throw new IllegalArgumentException("E_ERROR_SITE_UNIT");
+        Ast.Program program = checkedProgram(source, profile);
+        Report report = analyzeProgram(source, profile, program);
+        if (report.functions().stream().noneMatch(f -> f.moduleOrdinal() == module
+                && f.declarationOrdinal() == declaration))
+            throw new IllegalArgumentException("E_ERROR_PATH_DECLARATION");
+        var fn = (Ast.FunctionDecl) program.modules().get(module).declarations().get(declaration);
+        var parent = callBundle(unit, report, profile);
+        return new PathBundle(parent, CheckedPathProjectionV1.emit(fn.body(), parent.calls(),
+                module, declaration, boundary));
     }
 
     private static final class Walker {
