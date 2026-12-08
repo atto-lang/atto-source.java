@@ -231,8 +231,16 @@ public final class CriticalActorTruffleV1 {
                 throw new IllegalStateException("critical state loan is busy");
             }
             var loan = grant.join();
-            require(mail, context, loan);
-            return loan;
+            try {
+                require(mail, context, loan);
+                return loan;
+            } catch (RuntimeException | Error failure) {
+                // A granted loan is already active even when the final
+                // runtime/mail/owner check rejects. Transfer it to the
+                // caller only after successful admission.
+                releaseRejectedLoan(loan, failure);
+                throw failure;
+            }
         }
 
         private long[] snapshot(ActorRuntime.ActorInboxMail<Object> mail,
@@ -277,6 +285,15 @@ public final class CriticalActorTruffleV1 {
             retired = true;
             loans.close();
             arena.close();
+        }
+    }
+
+    /** Preserve the original admission error while releasing its acquired loan. */
+    static void releaseRejectedLoan(ActorStateLoans.ExclusiveLoan loan, Throwable failure) {
+        try {
+            loan.close();
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
         }
     }
 
