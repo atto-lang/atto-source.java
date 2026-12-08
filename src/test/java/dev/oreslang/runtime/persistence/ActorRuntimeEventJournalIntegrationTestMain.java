@@ -144,6 +144,29 @@ public final class ActorRuntimeEventJournalIntegrationTestMain {
         }
     }
 
+    /** A matching immutable operation record alone must not prove a missing or altered event. */
+    private static void checkEventProofRequiresJournalRow(Path database) throws Exception {
+        Identity id = new Identity("tenant-proof", "actor-proof", "ledger");
+        Write write = new Write(id, "event-proof", 1, 0, 1, Kind.EVENT, new byte[]{1,2,3});
+        try (SqlitePersistenceStore store = new SqlitePersistenceStore(database);
+             java.sql.Connection raw = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database);
+             java.sql.Statement sql = raw.createStatement()) {
+            store.grantEpoch(id.tenant(), id.actor(), 1);
+            Result receipt = store.commit(List.of(write)).get(0);
+            check(receipt.durable() && store.verifyDurableCommit(write, receipt),
+                    "intact journal proof rejected");
+            String scope = " WHERE tenant='tenant-proof' AND actor='actor-proof' AND slot='ledger' AND version=1";
+            check(sql.executeUpdate("UPDATE events SET payload=X'040506'" + scope) == 1, "fixture payload");
+            check(!store.verifyDurableCommit(write, receipt), "altered event payload verified");
+            check(sql.executeUpdate("UPDATE events SET payload=X'010203',schema=2" + scope) == 1, "fixture schema");
+            check(!store.verifyDurableCommit(write, receipt), "altered event schema verified");
+            check(sql.executeUpdate("UPDATE events SET schema=1" + scope) == 1, "fixture restore");
+            check(store.verifyDurableCommit(write, receipt), "restored event proof rejected");
+            check(sql.executeUpdate("DELETE FROM events" + scope) == 1, "fixture deletion");
+            check(!store.verifyDurableCommit(write, receipt), "missing event verified");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Path directory = Files.createTempDirectory("ores-event-ledger-");
         Path database = directory.resolve("ledger.sqlite");
@@ -193,6 +216,7 @@ public final class ActorRuntimeEventJournalIntegrationTestMain {
                         "old writer not fenced at provider");
             }
             checkForgedEventReceiptRejected();
+            checkEventProofRequiresJournalRow(directory.resolve("proof.sqlite"));
             System.out.println("PASS host ActorRuntime EVENT journal -> SQLite -> new actor arena -> replay");
         } finally {
             try (var files = Files.walk(directory)) {

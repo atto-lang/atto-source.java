@@ -187,6 +187,22 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                     }
                 }
             }
+            // The operation ledger is historical metadata, not proof that the
+            // corresponding event row still exists with the expected bytes.
+            if (valid && write.kind() == Kind.EVENT) {
+                try (PreparedStatement q = db.prepareStatement(
+                        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN typeof(version)='integer' AND typeof(schema)='integer' AND schema=? AND typeof(payload)='blob' AND payload=? THEN 1 ELSE 0 END),0) FROM events WHERE tenant=? AND actor=? AND slot=? AND version=?")) {
+                    q.setInt(1, write.schemaVersion());
+                    q.setBytes(2, write.ownedPayload());
+                    q.setString(3, id.tenant());
+                    q.setString(4, id.actor());
+                    q.setString(5, id.state());
+                    q.setLong(6, receipt.version());
+                    try (ResultSet row = q.executeQuery()) {
+                        valid = row.next() && row.getLong(1) == 1 && row.getLong(2) == 1;
+                    }
+                }
+            }
             commitTransaction();
             return valid;
         } catch (Exception error) {
