@@ -27,6 +27,7 @@ final class CbcOwnershipMirV1Test {
         assertThrows(IllegalArgumentException.class,()->validate(List.of(new Symbol("r",Type.I64)),List.of(b("a",List.of(i(Op.ACQUIRE)))),"a"));
         assertThrows(IllegalArgumentException.class,()->validate(List.of(SYMS.get(0),SYMS.get(0)),List.of(b("a",List.of())),"a"));
     }
+    @Test void boundedWorkProbe() { CbcOwnershipMirBudgetProbe.main(new String[0]); }
     @Test void immutableVerifiedInput() {
         var symbols=new ArrayList<>(SYMS);
         var ops=new ArrayList<>(List.of(i(Op.ACQUIRE),i(Op.CONSUME)));
