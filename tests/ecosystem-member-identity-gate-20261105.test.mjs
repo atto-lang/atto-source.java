@@ -6,11 +6,11 @@ import {lstatSync, readFileSync} from "node:fs";
 const expected = {
   "schemaVersion": 1,
   "protocol": "oreslang-ecosystem-integration",
-  "repository": "ores-truffle-oreslang/oreslang-source.java",
+  "repository": "atto-lang/atto-source.java",
   "role": "compiler",
   "upstreams": [
-    "oreslang-common-source",
-    "oreslang-target-profiles"
+    "atto-common-source",
+    "atto-target-profiles"
   ],
   "evidence": "not-attested",
   "note": "Declared integration touchpoints only; no CI or runtime parity is asserted."
@@ -46,6 +46,7 @@ test("reject missing, replaced and duplicate authority, including escaped aliase
   delete absent.repository;
   assert.throws(() => check_member(Buffer.from(canonical(absent))));
   assert.throws(() => check_member(Buffer.from(canonical({...expected,repository:"attacker/mirror"}))));
+  assert.throws(() => check_member(Buffer.from(canonical({...expected,repository:"ores-truffle-oreslang/oreslang-source.java"}))));
   const valid = canonical(expected);
   assert.throws(() => check_member(Buffer.from(valid.replace('"role": "compiler",', '"role": "host",\n  "role": "compiler",'))));
   assert.throws(() => check_member(Buffer.from(valid.replace('"role": "compiler",', '"\\u0072ole": "host",\n  "role": "compiler",'))));
@@ -53,7 +54,7 @@ test("reject missing, replaced and duplicate authority, including escaped aliase
 });
 
 test("reject omitted, reordered, duplicate and foreign upstream contracts", () => {
-  for (const upstreams of [[],["oreslang-source.js"],[...expected.upstreams].reverse(),[...expected.upstreams,expected.upstreams[0]]]) {
+  for (const upstreams of [[],["oreslang-source.js"],["oreslang-common-source","oreslang-target-profiles"],[...expected.upstreams].reverse(),[...expected.upstreams,expected.upstreams[0]]]) {
     assert.throws(() => check_member(Buffer.from(canonical({...expected,upstreams}))));
   }
 });

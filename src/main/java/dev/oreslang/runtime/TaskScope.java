@@ -17,6 +17,11 @@ import java.util.concurrent.RejectedExecutionException;
  * actor/tenant cancellation rights or a source-language TaskScope type.</p>
  */
 public final class TaskScope implements AutoCloseable {
+    /** Distinguish the scope seal fence from downstream executor rejection. */
+    static final class SealedAdmissionException extends RejectedExecutionException {
+        SealedAdmissionException() { super("TaskScope is sealed"); }
+    }
+
     private final OresScheduler scheduler;
     private final TaskCancellation cancellation = new TaskCancellation();
     private final Object admissionLock = new Object();
@@ -60,7 +65,7 @@ public final class TaskScope implements AutoCloseable {
         Objects.requireNonNull(onPhysicalQuiescence, "onPhysicalQuiescence");
         synchronized (admissionLock) {
             if (sealed) {
-                throw new RejectedExecutionException("TaskScope is sealed");
+                throw new SealedAdmissionException();
             }
             // Reservation linearizes against seal/cancel. Keep the monitor
             // free of scheduler dispatch: runtime-owned schedulers may run a
@@ -122,6 +127,14 @@ public final class TaskScope implements AutoCloseable {
         synchronized (admissionLock) {
             if (active <= 0) {
                 throw new IllegalStateException("TaskScope child accounting underflow");
+            }
+            // A post-quiescence callback is part of the compiler/runtime
+            // ownership retirement chain. If it fails, the child did exit,
+            // but the scope has NOT proved that its resources/loans were
+            // reclaimed safely. Retain the exact failure and fail getDone()
+            // closed; firstNonSuccessOutcome() alone is only diagnostic.
+            if (observationFailure != null) {
+                releaseErrors.add(observationFailure);
             }
             releaseErrors.addAll(failedReleases);
             // A failure outranks an earlier cancellation: a deliberately
@@ -208,7 +221,7 @@ public final class TaskScope implements AutoCloseable {
         return done;
     }
 
-    /** Child logical-lease release failures, fixed before scope retirement. */
+    /** Child lease and compiler-owned quiescence-hook failures, fixed before scope retirement. */
     public OresFuture<List<Throwable>> cleanupFailures() {
         return cleanupFailures;
     }

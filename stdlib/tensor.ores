@@ -1,7 +1,43 @@
-// Native Oreslang tensor geometry predicates, no host language numerical code.
-// Descriptors do NOT grant allocation, ownership, accelerator or alias authority.
-// All calculations are signed-i64 checked before they are evaluated.
+// Native Oreslang tensor-view *metadata*, not a buffer or access authority.
+// This module intentionally contains no Java/host interop, device driver calls,
+// implicit transfers or actor access. Runtime-owned buffers and loans must be
+// validated separately before dereferencing any described view.
 define module tensor as
+
+  pub define class TensorSpan as
+    pub val int backing_elements;
+    pub val int start_element;
+    pub val int element_count;
+    pub val int element_stride;
+  end
+
+  // All fields are signed i64. Check bounds before arithmetic. The
+  // division-based last-index bound cannot overflow even for i64::MAX.
+  // The empty view may start at backing_elements, never beyond it, and
+  // every span (even empty) requires a positive stride.
+  pub fnc valid_tensor_span(&TensorSpan span): bool {
+    if span.backing_elements < 0 || span.start_element < 0; do
+      return false;
+    fi
+    if span.element_count < 0 || span.element_stride <= 0; do
+      return false;
+    fi
+    if span.start_element > span.backing_elements; do
+      return false;
+    fi
+    if span.element_count == 0; do
+      return true;
+    fi
+    if span.start_element == span.backing_elements; do
+      return false;
+    fi
+    return (span.element_count - 1) <=
+      ((span.backing_elements - 1 - span.start_element) / span.element_stride);
+  }
+
+
+  // Reconciled rank-2 metadata predicates; preserve existing span API.
+
   pub define class TensorView2D as
     pub val int rows;
     pub val int cols;
@@ -15,7 +51,7 @@ define module tensor as
   // This is a rank-2 non-negative-stride view, not a general tensor allocator.
   // Writable views use a conservative row-major no-overlap sufficient proof.
   // Read-only views may broadcast with zero strides.
-  pub fnc valid_tensor_view_2d(borrow TensorView2D view): bool {
+  pub fnc valid_tensor_view_2d(&TensorView2D view): bool {
     if view.rows < 0 || view.cols < 0; do
       return false;
     fi
@@ -77,8 +113,8 @@ define module tensor as
 
   // An exact row-major, canonical, owned-layout descriptor. Byte capacity
   // must match the logical matrix size exactly; no padding or hidden bytes.
-  pub fnc valid_contiguous_tensor_2d(borrow TensorView2D view): bool {
-    if !valid_tensor_view_2d(rt borrow view); do
+  pub fnc valid_contiguous_tensor_2d(&TensorView2D view): bool {
+    if !valid_tensor_view_2d(view); do
       return false;
     fi
     if view.col_stride != 1 || view.row_stride != view.cols; do

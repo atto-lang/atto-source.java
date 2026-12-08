@@ -7,7 +7,7 @@ import java.util.Objects;
 public final class Types {
     private Types() { }
 
-    public sealed interface Type permits Primitive, Named, SelfType, Borrow, ClassNamespace, Record, Function, ListType, Tuple, Union, Generic, StringLiteral, BoolLiteral, Not, Unknown { }
+    public sealed interface Type permits Primitive, Named, SelfType, Borrow, ClassNamespace, Record, Function, DiscardFunction, ListType, Tuple, Union, Generic, StringLiteral, BoolLiteral, Not, Unknown { }
 
     /** Distinguishes runtime records, internal structural contracts, and concrete structs. */
     public enum AggregateKind { RECORD, CONTRACT, STRUCT }
@@ -134,6 +134,9 @@ public final class Types {
                     result, CheckedEffects.none());
         }
     }
+
+    /** A `_ : T -> e` lambda: callable with any bounded arity, never assignable to a Function. */
+    public record DiscardFunction(Type result) implements Type { }
 
     public record ListType(Type element) implements Type { }
 
@@ -359,21 +362,19 @@ public final class Types {
             return isAssignable(source.result(), target.result());
         }
 
-        return numericWidening(from, to);
-    }
-
-    private static boolean numericWidening(Type from, Type to) {
-        if (from == Primitive.INT && (to == Primitive.FLOAT || to == Primitive.DECIMAL || to == Primitive.COMPLEX)) return true;
-        if ((from == Primitive.FLOAT || from == Primitive.DECIMAL) && to == Primitive.COMPLEX) return true;
+        // P0: every numeric representation change must be explicit. A
+        // contextual literal's exact type is handled before this relation;
+        // ordinary INT -> FLOAT/DECIMAL/COMPLEX is not assignment.
         return false;
     }
 
+    /**
+     * Source numeric expressions cannot silently widen either operand.
+     * Explicit checked casts produce matching types before reaching this
+     * operation. Division may have a language-defined output type.
+     */
     public static Type numericJoin(Type left, Type right) {
-        if (!isNumeric(left) || !isNumeric(right)) return Unknown.INSTANCE;
-        if (left == Primitive.COMPLEX || right == Primitive.COMPLEX) return Primitive.COMPLEX;
-        if (left == Primitive.DECIMAL || right == Primitive.DECIMAL) return Primitive.DECIMAL;
-        if (left == Primitive.FLOAT || right == Primitive.FLOAT) return Primitive.FLOAT;
-        return Primitive.INT;
+        return isNumeric(left) && left.equals(right) ? left : Unknown.INSTANCE;
     }
 
     public static Type unionOf(Type left, Type right) {

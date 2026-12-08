@@ -16,7 +16,7 @@ import java.util.function.Function;
  * checked critical syntax, field identity and non-suspending effects.</p>
  *
  * <p>Every read/write revalidates the runtime-minted actor identity, execution
- * segment and the active {@link ActorStateLoans} ticket. Retirement fences
+ * segment and the active {@link ActorReadWriteLoans} ticket. Retirement fences
  * access immediately and waits for the lexical finally release before
  * reclaiming scalar storage. No mutable state object/array escapes a view.</p>
  */
@@ -26,14 +26,15 @@ final class SealedActorStateRegion
     private final ActorRuntime runtime;
     private final ActorRuntime.ActorId actorId;
     private final Object executionDomain;
+    private final boolean serialReceive;
     private final LinkedHashMap<String, Slot> slots = new LinkedHashMap<>();
-    private final ActorStateLoans loans = new ActorStateLoans(0);
+    private final ActorReadWriteLoans loans = new ActorReadWriteLoans();
     private long generation = 1;
     private boolean retired;
     private boolean physicalTasksQuiesced;
     private boolean reclaimed;
 
-    private record Slot(Class<?> type, Object initial) {
+    private record Slot(Class<?> type, Object initial, boolean rebindable) {
         Slot {
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(initial, "initial");
@@ -86,6 +87,7 @@ final class SealedActorStateRegion
             throw new IllegalArgumentException("not a valid compiler-sealed actor schema");
         }
         Map<String, Object> initialized = new LinkedHashMap<>();
+        java.util.Set<String> immutableFields = new java.util.LinkedHashSet<>();
         for (Ast.ProtectedStateField field : declaration.sealedStateFields()) {
             if (!(field.initializer() instanceof Ast.LiteralExpr literal)) {
                 throw new IllegalArgumentException("sealed initializer must be literal");
@@ -93,17 +95,24 @@ final class SealedActorStateRegion
             Object value = literal.value();
             boolean typed = (field.type().name().equals("int") && value instanceof Long)
                     || (field.type().name().equals("bool") && value instanceof Boolean);
-            if (!typed || !field.type().arguments().isEmpty()) {
+            if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
                 throw new IllegalArgumentException("sealed schema initializer type mismatch");
             }
             if (initialized.putIfAbsent(field.name(), value) != null) {
                 throw new IllegalArgumentException("duplicate compiler-sealed state field");
             }
+            if (!field.rebindable()) immutableFields.add(field.name());
         }
-        return allocate(initialized);
+        return allocate(initialized, declaration.actorConcurrency().serialReceive(), immutableFields);
     }
 
     static SealedActorStateRegion allocate(Map<String, ?> literalInitializers) {
+        return allocate(literalInitializers, false, java.util.Set.of());
+    }
+
+    private static SealedActorStateRegion allocate(
+            Map<String, ?> literalInitializers, boolean serialReceive,
+            java.util.Set<String> immutableFields) {
         ActorRuntime current = ActorRuntime.currentActorRuntime();
         ActorRuntime.ActorId id = ActorRuntime.currentActorId().orElseThrow(
                 () -> new SecurityException("sealed region allocation requires an actor turn"));
@@ -111,17 +120,22 @@ final class SealedActorStateRegion
         if (current == null || domain == null) {
             throw new SecurityException("sealed region allocation requires runtime actor authority");
         }
-        return new SealedActorStateRegion(current, id, domain, literalInitializers);
+        return new SealedActorStateRegion(current, id, domain, literalInitializers, serialReceive, immutableFields);
     }
 
     private SealedActorStateRegion(ActorRuntime runtime, ActorRuntime.ActorId actorId,
-                                   Object executionDomain, Map<String, ?> initializers) {
+                                   Object executionDomain, Map<String, ?> initializers,
+                                   boolean serialReceive, java.util.Set<String> immutableFields) {
         this.runtime = Objects.requireNonNull(runtime);
         this.actorId = Objects.requireNonNull(actorId);
         this.executionDomain = Objects.requireNonNull(executionDomain);
+        this.serialReceive = serialReceive;
         Objects.requireNonNull(initializers, "sealed schema");
         if (initializers.isEmpty() || initializers.size() > 64) {
             throw new IllegalArgumentException("sealed state requires 1..64 fields");
+        }
+        if (!initializers.keySet().containsAll(immutableFields)) {
+            throw new IllegalArgumentException("immutable field not in sealed schema");
         }
         for (Map.Entry<String, ?> field : initializers.entrySet()) {
             String name = field.getKey();
@@ -129,8 +143,9 @@ final class SealedActorStateRegion
             if (name == null || !name.matches("[A-Za-z_][A-Za-z_0-9]*")) {
                 throw new IllegalArgumentException("invalid sealed field identifier");
             }
-            if (initial instanceof Long) slots.put(name, new Slot(Long.class, initial));
-            else if (initial instanceof Boolean) slots.put(name, new Slot(Boolean.class, initial));
+            boolean rebindable = !immutableFields.contains(name);
+            if (initial instanceof Long) slots.put(name, new Slot(Long.class, initial, rebindable));
+            else if (initial instanceof Boolean) slots.put(name, new Slot(Boolean.class, initial, rebindable));
             else throw new IllegalArgumentException("sealed field must initialize int/bool only");
         }
         values = slots.values().stream().map(Slot::initial).toArray();
@@ -139,6 +154,10 @@ final class SealedActorStateRegion
     @Override
     public ActorRuntime.ActorId ownerActorId() {
         return actorId;
+    }
+
+    @Override public boolean serialReceive() {
+        return serialReceive;
     }
 
     private Object requireActorTurn() {
@@ -157,13 +176,13 @@ final class SealedActorStateRegion
      * user-visible state handle.
      */
     final class LoanView {
-        private final ActorStateLoans.ExclusiveLoan ticket;
+        private final ActorReadWriteLoans.Ticket ticket;
         private final Object executionSegment;
         private final long issuedGeneration;
         private final boolean writable;
         private boolean released;
 
-        private LoanView(ActorStateLoans.ExclusiveLoan ticket, Object executionSegment,
+        private LoanView(ActorReadWriteLoans.Ticket ticket, Object executionSegment,
                          long issuedGeneration, boolean writable) {
             this.ticket = ticket;
             this.executionSegment = executionSegment;
@@ -187,6 +206,9 @@ final class SealedActorStateRegion
                     if (entry.getKey().equals(field)) {
                         if (entry.getValue().type() != requiredType) {
                             throw new IllegalArgumentException("sealed field type mismatch");
+                        }
+                        if (mutation && !entry.getValue().rebindable()) {
+                            throw new SecurityException("immutable sealed val field cannot be rebound");
                         }
                         return i;
                     }
@@ -232,21 +254,19 @@ final class SealedActorStateRegion
     private <T> T withLoan(boolean mutable, Function<LoanView, T> block) {
         Objects.requireNonNull(block, "state loan callback");
         Object segment = requireActorTurn();
-        ActorStateLoans.ExclusiveLoan ticket;
+        ActorReadWriteLoans.Ticket ticket;
         long currentGeneration;
         synchronized (lock) {
             if (retired || reclaimed) {
                 throw new IllegalStateException("sealed actor state retired");
             }
             currentGeneration = generation;
-            // A critical block must never queue or suspend to acquire a loan.
-            // ActorStateLoans(maxPending=0) returns an immediate grant/failure.
-            OresFuture<ActorStateLoans.ExclusiveLoan> candidate =
-                    loans.acquireAsync(segment);
-            if (!candidate.isDone() || candidate.isCompletedExceptionally()) {
-                throw new IllegalStateException("critical state loan unavailable or reentrant");
+            // A critical block cannot queue or suspend a carrier. Multiple
+            // distinct logical handlers can read, but writes are exclusive.
+            ticket = mutable ? loans.tryWrite(segment) : loans.tryRead(segment);
+            if (ticket == null) {
+                throw new IllegalStateException("critical state loan unavailable");
             }
-            ticket = candidate.join();
         }
         LoanView view = new LoanView(ticket, segment, currentGeneration, mutable);
         try {

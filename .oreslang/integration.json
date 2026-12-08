@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "protocol": "oreslang-ecosystem-integration",
-  "repository": "ores-truffle-oreslang/oreslang-source.java",
+  "repository": "atto-lang/atto-source.java",
   "role": "compiler",
   "upstreams": [
-    "oreslang-common-source",
-    "oreslang-target-profiles"
+    "atto-common-source",
+    "atto-target-profiles"
   ],
   "evidence": "not-attested",
   "note": "Declared integration touchpoints only; no CI or runtime parity is asserted."

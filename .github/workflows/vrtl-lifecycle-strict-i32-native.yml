@@ -1,0 +1,50 @@
+name: Derived virtual lifecycle strict i32 guest Native Image
+on:
+  pull_request:
+    paths:
+      - 'tests/vrtl-lifecycle/**'
+      - 'scripts/test_vrtl_lifecycle_strict_i32_native.sh'
+      - 'tools/ci/AttoLifecycleStrictI32Build.java'
+      - 'tools/ci/AttoStrictI32NativeGuestEntry.java'
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/parser/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'pom.xml'
+      - '.github/workflows/vrtl-lifecycle-strict-i32-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  static-i32:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Execute application-specific static i32 lifecycle image
+        run: bash scripts/test_vrtl_lifecycle_strict_i32_native.sh
+      - name: Recheck exact tracked source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          git diff --exit-code HEAD --

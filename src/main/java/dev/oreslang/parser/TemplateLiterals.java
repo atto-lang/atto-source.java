@@ -120,6 +120,20 @@ final class TemplateLiterals {
     }
 
     static Ast.Expr lower(String raw) {
+        return lower(raw, Parser::parseInterpolatedExpression);
+    }
+
+    static Ast.Expr lowerStaticKey(String raw) {
+        if (raw.length() > 4096) throw syntax("static template key length limit");
+        return lower(raw, source -> {
+            List<Token> tokens = new Lexer(source).scan();
+            if (tokens.size() != 2 || tokens.getFirst().type() != Token.Type.STRING)
+                throw syntax("static template key requires a single string literal interpolation");
+            return new Ast.LiteralExpr(tokens.getFirst().lexeme());
+        });
+    }
+
+    private static Ast.Expr lower(String raw, java.util.function.Function<String, Ast.Expr> interpolation) {
         List<Ast.Expr> pieces = new ArrayList<>();
         StringBuilder literal = new StringBuilder();
         int interpolations = 0;
@@ -164,7 +178,7 @@ final class TemplateLiterals {
                 int close = interpolationEnd(raw, at + 1, 0);
                 String source = raw.substring(at + 1, close);
                 if (source.isBlank()) throw syntax("empty template interpolation");
-                pieces.add(Parser.parseInterpolatedExpression(source));
+                pieces.add(interpolation.apply(source));
                 at = close + 1;
                 continue;
             }

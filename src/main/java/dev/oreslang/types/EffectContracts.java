@@ -24,7 +24,31 @@ public final class EffectContracts {
         ACTOR, SCHEDULER, SYNCHRONIZATION, FFI_UNKNOWN, UNKNOWN_CALL,
         THROW, RAISE, PANIC, CANCELLATION,
         // Compiler resource/control effects: separate from observational purity.
-        ALLOC, BLOCK, SUSPEND
+        ALLOC, BLOCK, SUSPEND,
+        // Internal resumability, never a source-level suspension annotation.
+        RUNTIME_PARK
+    }
+
+    /** Lowering policy for a checked, overload-resolved effect row.
+     * UNKNOWN_CALL and FFI_UNKNOWN never prove that a frame cannot park.
+     * This classification grants no host capability and is not a source checker.
+     */
+    public record ParkingPolicy(boolean explicitSuspend, boolean runtimePark, boolean unresolved) {
+        public boolean requiresResumableFrame() {
+            return explicitSuspend || runtimePark || unresolved;
+        }
+        public boolean requiresSuspendAnnotation() { return explicitSuspend; }
+        public boolean safeWithExclusiveLoan() {
+            return !requiresResumableFrame();
+        }
+    }
+
+    public static ParkingPolicy parkingPolicy(Set<Effect> inferred) {
+        Objects.requireNonNull(inferred, "checked effect row");
+        return new ParkingPolicy(inferred.contains(Effect.SUSPEND),
+                inferred.contains(Effect.RUNTIME_PARK),
+                inferred.contains(Effect.UNKNOWN_CALL) || inferred.contains(Effect.FFI_UNKNOWN)
+                        || inferred.contains(Effect.BLOCK));
     }
 
     /** Pure is an observational guarantee, not a no-throw/no-panic guarantee. */
@@ -34,20 +58,29 @@ public final class EffectContracts {
                 Effect.ALLOC));
     }
 
-    public record Call(String target) {
+    /**
+     * A callback slot is distinct from a resolved function symbol. In an
+     * unspecialized effect graph it is UNKNOWN_CALL, never silently pure.
+     */
+    public record Call(String target, boolean callbackParameter) {
         public Call {
             Objects.requireNonNull(target, "target");
-            if (target.isBlank() || target.length() > 256) {
+            if (invalidSymbol(target)) {
                 throw new IllegalArgumentException("invalid effect call target");
             }
+            if (callbackParameter && !target.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+                throw new IllegalArgumentException("invalid callback parameter name");
+            }
         }
-        public static Call direct(String target) { return new Call(target); }
+        public Call(String target) { this(target, false); }
+        public static Call direct(String target) { return new Call(target, false); }
+        public static Call callback(String parameter) { return new Call(parameter, true); }
     }
 
     public record Callable(String symbol, Set<Effect> direct, List<Call> calls, Set<Effect> allowed, boolean trapsThrow) {
         public Callable {
             Objects.requireNonNull(symbol, "symbol");
-            if (symbol.isBlank() || symbol.length() > 256) {
+            if (invalidSymbol(symbol)) {
                 throw new IllegalArgumentException("invalid callable symbol");
             }
             direct = Set.copyOf(direct);
@@ -103,6 +136,10 @@ public final class EffectContracts {
                 for (Callable def : definitions.values()) {
                     EnumSet<Effect> acc = enumCopy(def.direct());
                     for (Call call : def.calls()) {
+                        if (call.callbackParameter()) {
+                            acc.add(Effect.UNKNOWN_CALL); // requires explicit call-site specialization
+                            continue;
+                        }
                         Set<Effect> from = results.get(call.target());
                         if (from == null) {
                             acc.add(Effect.UNKNOWN_CALL); // fail closed across unknown/imported/FFI targets
@@ -125,10 +162,126 @@ public final class EffectContracts {
             return Collections.unmodifiableMap(immutable);
         }
 
+        /**
+         * Bind the callback slots of a specific higher-order callable to
+         * overload-resolved target symbols. Other callables remain unbound and
+         * fail closed; this does not globally assume a callback is pure.
+         *
+         * The compiler must provide real resolved symbols after type checking.
+         * This API does not infer callback targets from source text.
+         */
+        private Graph specializedForInvocation(String symbol, Map<String, String> callbacks) {
+            Objects.requireNonNull(symbol, "symbol");
+            if (invalidSymbol(symbol)) {
+                throw new IllegalArgumentException("invalid invocation symbol");
+            }
+            Callable root = definitions.get(symbol);
+            if (root == null) {
+                throw new IllegalArgumentException("unknown effect callable: " + symbol);
+            }
+            Objects.requireNonNull(callbacks, "callbacks");
+            // Resolve once: caller-owned mutable maps cannot alter the target
+            // between validation and graph construction (effect laundering).
+            Map<String, String> fixed = Map.copyOf(callbacks);
+            Set<String> slots = new java.util.HashSet<>();
+            for (Call call : root.calls()) {
+                if (call.callbackParameter()) slots.add(call.target());
+            }
+            if (fixed.size() > slots.size()) {
+                throw new IllegalArgumentException("too many callback bindings");
+            }
+            for (Map.Entry<String, String> entry : fixed.entrySet()) {
+                if (!entry.getKey().matches("[A-Za-z_][A-Za-z0-9_]*")
+                        || entry.getKey().length() > 256) {
+                    throw new IllegalArgumentException("invalid callback binding name");
+                }
+                if (!slots.contains(entry.getKey())) {
+                    throw new IllegalArgumentException("undeclared callback slot: " + entry.getKey());
+                }
+                // A missing symbol remains an UNKNOWN_CALL after inference.
+                Call.direct(entry.getValue());
+            }
+
+            Graph specialized = new Graph();
+            for (Callable def : definitions.values()) {
+                if (!def.symbol().equals(symbol)) {
+                    specialized.add(def);
+                    continue;
+                }
+                List<Call> bound = new ArrayList<>(def.calls().size());
+                for (Call call : def.calls()) {
+                    if (call.callbackParameter() && fixed.containsKey(call.target())) {
+                        bound.add(Call.direct(fixed.get(call.target())));
+                    } else {
+                        bound.add(call);
+                    }
+                }
+                specialized.add(new Callable(def.symbol(), def.direct(), bound,
+                        def.allowed(), def.trapsThrow()));
+            }
+            // A binding belongs to this entry invocation only. A direct or
+            // indirect recursive call may supply a different callback. This
+            // graph has no call-site binding provenance for that re-entry.
+            // Retain known effects but make the missing context explicit.
+            if (!fixed.isEmpty() && specialized.reachesEntryAgain(symbol)) {
+                Callable entry = specialized.definitions.get(symbol);
+                EnumSet<Effect> direct = enumCopy(entry.direct());
+                direct.add(Effect.UNKNOWN_CALL);
+                specialized.definitions.put(symbol, new Callable(entry.symbol(),
+                        direct, entry.calls(), entry.allowed(), entry.trapsThrow()));
+            }
+            return specialized;
+        }
+
+        private boolean reachesEntryAgain(String entry) {
+            java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>();
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            pending.add(entry);
+            seen.add(entry);
+            while (!pending.isEmpty()) {
+                Callable current = definitions.get(pending.removeFirst());
+                for (Call call : current.calls()) {
+                    if (call.callbackParameter()) continue;
+                    String target = call.target();
+                    if (target.equals(entry)) return true;
+                    if (definitions.containsKey(target) && seen.add(target)) {
+                        pending.addLast(target);
+                    }
+                }
+            }
+            return false;
+        }
+
+        /** Effect row of one higher-order invocation; not source-language execution proof. */
+        public Set<Effect> inferInvocation(String symbol, Map<String, String> callbacks) {
+            Graph specialized = specializedForInvocation(symbol, callbacks);
+            return specialized.infer().get(symbol);
+        }
+
+        /** Check the declared upper bound for this particular callback binding. */
+        public Set<Effect> validateInvocation(String symbol, Map<String, String> callbacks) {
+            Graph specialized = specializedForInvocation(symbol, callbacks);
+            Map<String, Set<Effect>> inferred = specialized.infer();
+            Callable root = specialized.definitions.get(symbol);
+            if (root.allowed() != null) {
+                requireVerifiableAllowance(root);
+                EnumSet<Effect> forbidden = enumCopy(inferred.get(symbol));
+                forbidden.removeAll(root.allowed());
+                if (!forbidden.isEmpty()) {
+                    Effect first = forbidden.iterator().next();
+                    throw new IllegalArgumentException("effect contract violation in "
+                            + symbol + ": " + first
+                            + specialized.explainPath(symbol, first, inferred));
+                }
+            }
+            return inferred.get(symbol);
+        }
+
         public Map<String, Set<Effect>> validate() {
             Map<String, Set<Effect>> inferred = infer();
             for (Callable def : definitions.values()) {
                 if (def.allowed() == null) continue;
+                requireVerifiableAllowance(def);
                 EnumSet<Effect> forbidden = enumCopy(inferred.get(def.symbol()));
                 forbidden.removeAll(def.allowed());
                 if (!forbidden.isEmpty()) {
@@ -138,6 +291,17 @@ public final class EffectContracts {
                 }
             }
             return inferred;
+        }
+
+        // An unknown effect is evidence of missing resolution, not authority.
+        // Keep inferred open-world reports available, but never let an explicit
+        // contract (including a specialized callback invocation) authorize it.
+        private static void requireVerifiableAllowance(Callable def) {
+            if (def.allowed().contains(Effect.UNKNOWN_CALL)
+                    || def.allowed().contains(Effect.FFI_UNKNOWN)) {
+                throw new IllegalArgumentException(
+                        "unverifiable effect allowance in " + def.symbol());
+            }
         }
 
         private String explainPath(String from, Effect wanted, Map<String, Set<Effect>> inferred) {
@@ -153,6 +317,13 @@ public final class EffectContracts {
                     return " via " + formatPath(symbol, parent);
                 }
                 for (Call call : def.calls()) {
+                    if (call.callbackParameter()) {
+                        if (wanted == Effect.UNKNOWN_CALL) {
+                            return " via " + formatPath(symbol, parent)
+                                    + " -> callback(" + call.target() + ")";
+                        }
+                        continue;
+                    }
                     String target = call.target();
                     if (wanted == Effect.THROW && definitions.containsKey(target)
                             && definitions.get(target).trapsThrow()) continue;
@@ -177,6 +348,16 @@ public final class EffectContracts {
             return String.join(" -> ", reversed);
         }
 
+    }
+
+    // Prevent multiline and invisible-control spoofing in diagnostic routes.
+    private static boolean invalidSymbol(String symbol) {
+        return symbol.isBlank() || symbol.length() > 256
+                || symbol.codePoints().anyMatch(cp -> Character.isISOControl(cp)
+                        || Character.getType(cp) == Character.FORMAT
+                        || Character.getType(cp) == Character.LINE_SEPARATOR
+                        || Character.getType(cp) == Character.PARAGRAPH_SEPARATOR
+                        || Character.getType(cp) == Character.SURROGATE);
     }
 
     private static EnumSet<Effect> enumCopy(Set<Effect> source) {
