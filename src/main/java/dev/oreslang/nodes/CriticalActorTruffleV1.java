@@ -261,6 +261,8 @@ public final class CriticalActorTruffleV1 {
         private final long[] handles;
         private final ActorStateLoans loans = new ActorStateLoans(0);
         private volatile boolean retired;
+        // A failed physical publication may have changed a prefix of slots.
+        private volatile boolean commitPoisoned;
 
         private OwnedState(ActorRuntime.ActorId owner,
                            SharedCodeImageStore.CodeImage image,
@@ -276,7 +278,7 @@ public final class CriticalActorTruffleV1 {
         private void require(ActorRuntime.ActorInboxMail<Object> mail,
                              ActorRuntime.ActorContext<Object> context,
                              ActorStateLoans.ExclusiveLoan loan) {
-            if (retired || ActorRuntime.currentActorRuntime() != context.runtime()
+            if (retired || commitPoisoned || ActorRuntime.currentActorRuntime() != context.runtime()
                     || !owner.equals(ActorRuntime.currentActorId().orElse(null))
                     || context.currentMail().orElse(null) != mail
                     || mail.recipient() != owner
@@ -288,7 +290,7 @@ public final class CriticalActorTruffleV1 {
         private ActorStateLoans.ExclusiveLoan begin(
                 ActorRuntime.ActorInboxMail<Object> mail,
                 ActorRuntime.ActorContext<Object> context) {
-            if (retired || context.self().id() != owner) {
+            if (retired || commitPoisoned || context.self().id() != owner) {
                 throw new SecurityException("actor retired or has foreign state");
             }
             var grant = loans.acquireAsync(mail);
@@ -299,8 +301,16 @@ public final class CriticalActorTruffleV1 {
                 throw new IllegalStateException("critical state loan is busy");
             }
             var loan = grant.join();
-            require(mail, context, loan);
-            return loan;
+            try {
+                require(mail, context, loan);
+                return loan;
+            } catch (RuntimeException | Error failure) {
+                // A granted loan is already active even when the final
+                // runtime/mail/owner check rejects. Transfer it to the
+                // caller only after successful admission.
+                releaseRejectedLoan(loan, failure);
+                throw failure;
+            }
         }
 
         private long[] snapshot(ActorRuntime.ActorInboxMail<Object> mail,
@@ -321,11 +331,9 @@ public final class CriticalActorTruffleV1 {
             require(mail, context, loan);
             if (values.length != handles.length)
                 throw new SecurityException("critical field layout changed");
-            for (int i = 0; i < handles.length; i++) {
-                if (!arena.putLong(handles[i], 0, values[i])) {
-                    throw new IllegalStateException("actor state arena retired during commit");
-                }
-            }
+            writeFieldsOrQuarantine(values,
+                    (slot, value) -> arena.putLong(handles[slot], 0, value),
+                    () -> commitPoisoned = true);
         }
 
         /**
@@ -343,6 +351,43 @@ public final class CriticalActorTruffleV1 {
             retired = true;
             loans.close();
             arena.close();
+        }
+    }
+
+    /** Preserve the original admission error while releasing its acquired loan. */
+    static void releaseRejectedLoan(ActorStateLoans.ExclusiveLoan loan, Throwable failure) {
+        try {
+            loan.close();
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
+        }
+    }
+
+    @FunctionalInterface
+    interface ScalarFieldWriter {
+        boolean write(int slot, long value);
+    }
+
+    /**
+     * Publish a staged scalar state image. A failed slot write (including an
+     * exception) must poison the owner before the caller can release its
+     * exclusive loan. In particular it must never return partial success.
+     * Package-scoped to exercise the failure path with deterministic writers.
+     */
+    static void writeFieldsOrQuarantine(
+            long[] values, ScalarFieldWriter writer, Runnable quarantine) {
+        Objects.requireNonNull(values, "staged actor fields");
+        Objects.requireNonNull(writer, "actor-owned field writer");
+        Objects.requireNonNull(quarantine, "actor quarantine action");
+        try {
+            for (int i = 0; i < values.length; i++) {
+                if (!writer.write(i, values[i])) {
+                    throw new IllegalStateException("actor state arena retired during commit");
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            quarantine.run();
+            throw failure;
         }
     }
 
