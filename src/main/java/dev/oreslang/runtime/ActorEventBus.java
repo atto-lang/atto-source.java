@@ -746,9 +746,8 @@ public final class ActorEventBus implements AutoCloseable {
                             reserved.add(subscription);
                         }
                     } catch (Throwable failure) {
-                        for (Subscription<?> admitted : reserved) {
-                            admitted.releaseReliableEvent();
-                        }
+                        ReliableAdmissionUnwind.releaseFrom(reserved, 0,
+                                Subscription::releaseReliableEvent, failure);
                         throw failure;
                     }
                 }
@@ -773,9 +772,8 @@ public final class ActorEventBus implements AutoCloseable {
                     // If event allocation or the commit hook fails after the
                     // successful preflight, no write has started yet.
                     if (reserved != null) {
-                        for (Subscription<?> admitted : reserved) {
-                            admitted.releaseReliableEvent();
-                        }
+                        ReliableAdmissionUnwind.releaseFrom(reserved, 0,
+                                Subscription::releaseReliableEvent, failure);
                     }
                     throw failure;
                 }
@@ -800,12 +798,11 @@ public final class ActorEventBus implements AutoCloseable {
                                     subscription.writeReliableReserved(event));
                         }
                     } catch (Throwable failure) {
-                        for (OresFuture<Void> write : writes) {
+                        ReliableAdmissionUnwind.releaseFrom(writes, 0, write -> {
                             if (!write.isDone()) write.cancel(false);
-                        }
-                        for (int i = started + 1; i < reserved.size(); i++) {
-                            reserved.get(i).releaseReliableEvent();
-                        }
+                        }, failure);
+                        ReliableAdmissionUnwind.releaseFrom(reserved, started + 1,
+                                Subscription::releaseReliableEvent, failure);
                         throw failure;
                     }
 
@@ -1264,14 +1261,20 @@ public final class ActorEventBus implements AutoCloseable {
         }
 
         private OresFuture<Void> writeReliableReserved(Event<T> event) {
-            event.retainDelivery();
             try {
-                if (subscriptionClosed.get()) {
-                    event.releaseDelivery();
-                    releaseReliableEvent();
-                    return OresFuture.failed(
-                            new IllegalStateException("event subscription is closed"));
-                }
+                event.retainDelivery();
+            } catch (RuntimeException | Error failure) {
+                // The credit was reserved before retain; no event ref was acquired.
+                ReliableAdmissionUnwind.attempt(failure, this::releaseReliableEvent);
+                throw failure;
+            }
+            if (subscriptionClosed.get()) {
+                IllegalStateException failure = new IllegalStateException("event subscription is closed");
+                ReliableAdmissionUnwind.attempt(failure, event::releaseDelivery);
+                ReliableAdmissionUnwind.attempt(failure, this::releaseReliableEvent);
+                return OresFuture.failed(failure);
+            }
+            try {
                 OresFuture<Void> write = channel.writeAsync(event);
                 write.whenCompleteRuntime((ignored, failure) -> {
                     if (failure != null) {
@@ -1281,8 +1284,8 @@ public final class ActorEventBus implements AutoCloseable {
                 });
                 return write;
             } catch (Throwable failure) {
-                event.releaseDelivery();
-                releaseReliableEvent();
+                ReliableAdmissionUnwind.attempt(failure, event::releaseDelivery);
+                ReliableAdmissionUnwind.attempt(failure, this::releaseReliableEvent);
                 throw failure;
             }
         }
