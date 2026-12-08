@@ -1585,6 +1585,11 @@ public final class ActorRuntime implements AutoCloseable {
         if (cell == null || cell.ref != ref) throw terminated(ref);
 
         synchronized (cell.lifecycleLock) {
+            // A lookup before acquiring this lock may race physical retirement.
+            // Do not return counters from a finalized or replaced actor cell.
+            if (cell.finalized || actors.get(ref.id()) != cell || cell.ref != ref) {
+                throw terminated(ref);
+            }
             ActorMemorySlice slice = cell.memorySlice;
             return new ActorMemoryDiagnostics(
                     ref.id(),

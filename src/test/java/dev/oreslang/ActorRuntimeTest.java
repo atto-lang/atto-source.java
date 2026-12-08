@@ -1852,4 +1852,16 @@ final class ActorRuntimeTest {
         }
     }
 
+    @Test
+    void memoryDiagnosticsRejectPhysicallyRetiredActor() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnShared(() -> (message, context) -> {});
+            assertEquals(ref.id(), runtime.actorMemoryDiagnostics(ref).actorId());
+            ref.stop();
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+            assertThrows(ActorRuntime.ActorTerminatedException.class,
+                    () -> runtime.actorMemoryDiagnostics(ref));
+        }
+    }
+
 }
