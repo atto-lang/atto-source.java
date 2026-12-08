@@ -1,0 +1,50 @@
+name: Linked guest tail transfer regression (JVM)
+on:
+  pull_request:
+    paths:
+      - 'src/main/**'
+      - 'src/test/java/dev/oreslang/CrossUnitTailTransferTest.java'
+      - '.github/workflows/linked-tail-transfer-guest.yml'
+permissions:
+  contents: read
+jobs:
+  linked-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify immutable source
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          test -z "$(git status --porcelain)"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Execute linked guest and existing tail-call controls
+        run: mvn -B -ntp -DfailIfNoTests=true -Dtest=CrossUnitTailTransferTest,ProperTailCallTest,LinkedFunctionContractStabilityTest clean test
+      - name: Require all five linked regression methods without skips
+        run: |
+          set -euo pipefail
+          report=target/surefire-reports/TEST-dev.oreslang.CrossUnitTailTransferTest.xml
+          test -s "$report"
+          for method in shallowLinkedCycleEstablishesFixtureAdmission deepNamedImportCycleReturnsCorrectAccumulator deepExplicitImportCycleReturnsCorrectAccumulator crossUnitDeferRunsExactlyOnceAfterCallee incompatibleProviderReturnRejectedAtLinkTime; do
+            grep -Fq "name=\"$method\"" "$report"
+          done
+          if grep -Eq '<testsuite[^>]*(errors|failures|skipped)="[1-9][0-9]*"|<skipped([ >])' "$report"; then exit 1; fi
+          echo 'LINKED_TAIL_GUEST_JVM=EXECUTED; PHYSICAL_RETENTION=NOT_MEASURED; NATIVE_AOT=NOT_EXECUTED'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linked-tail-transfer-surefire
+          path: target/surefire-reports/
+          if-no-files-found: warn

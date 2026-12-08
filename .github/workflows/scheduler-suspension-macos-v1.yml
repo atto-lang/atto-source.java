@@ -1,0 +1,101 @@
+name: Scheduler suspension macOS exact-head qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
+      - 'src/main/java/dev/oreslang/runtime/OresFuture.java'
+      - 'src/main/java/dev/oreslang/runtime/SuspensionReleaseAuthority.java'
+      - 'src/test/java/dev/oreslang/runtime/**'
+      - '.github/workflows/scheduler-suspension-macos-v1.yml'
+permissions:
+  contents: read
+jobs:
+  exact-head-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(uname -m)" = arm64
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Execute actual scheduler regression suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          mvn -B -ntp -Dtest=SchedulerSuspensionReasonTest,SchedulerQueuedCancellationQuiescenceTest,OresSchedulerTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          cat > "$RUNNER_TEMP/CheckReceipts.java" <<'JAVA'
+          import java.nio.file.*;
+          import java.util.*;
+          import javax.xml.XMLConstants;
+          import javax.xml.parsers.*;
+          import org.w3c.dom.*;
+          class CheckReceipts {
+            public static void main(String[] args) throws Exception {
+              var factory = DocumentBuilderFactory.newInstance();
+              factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+              factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+              factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+              var expected = Map.of(
+                "SchedulerSuspensionReasonTest", 11,
+                "SchedulerQueuedCancellationQuiescenceTest", 1,
+                "OresSchedulerTest", 20);
+              var names = Set.of("stableSemanticIds",
+                "classifyExistingStepsWithoutChangingFutureOrTimerState",
+                "separateReadyPendingAndCooperativeAdmission",
+                "pendingRegistrationCanCompleteBeforePhysicalTurnRelease",
+                "atomicReleasePublicationAuthority",
+                "cancellationBeforeReleaseSuppressesReadyContinuation",
+                "cancellationAfterReleaseRejectsAlreadyQueuedResume",
+                "epochRegistrationPreservesIdentityAcrossDeliveryAndDetach",
+                "epochRegistrationHandlesSettledFailureCancellationAndDetach",
+                "consecutiveWaitEpochsKeepSeparateReleaseAccounting",
+                "claimedOldFailureCannotPublishIntoShieldedCleanupWait");
+              int total = 0;
+              for (var item : expected.entrySet()) {
+                var file = Path.of("target/surefire-reports/TEST-dev.oreslang.runtime." + item.getKey() + ".xml");
+                var root = factory.newDocumentBuilder().parse(file.toFile()).getDocumentElement();
+                var cases = root.getElementsByTagName("testcase");
+                if (cases.getLength() < item.getValue() ||
+                    Integer.parseInt(root.getAttribute("tests")) != cases.getLength())
+                  throw new AssertionError("missing tests: " + file);
+                for (var attr : List.of("errors", "failures", "skipped"))
+                  if (Integer.parseInt(root.getAttribute(attr)) != 0)
+                    throw new AssertionError(attr + ": " + file);
+                var seen = new HashSet<String>();
+                for (int i = 0; i < cases.getLength(); i++) {
+                  var test = (Element)cases.item(i);
+                  for (var tag : List.of("error", "failure", "skipped"))
+                    if (test.getElementsByTagName(tag).getLength() != 0)
+                      throw new AssertionError(tag + ": " + test.getAttribute("name"));
+                  seen.add(test.getAttribute("name"));
+                }
+                if (item.getKey().equals("SchedulerSuspensionReasonTest") && !seen.containsAll(names))
+                  throw new AssertionError("missing required suspension methods");
+                total += cases.getLength();
+                System.out.println("EXECUTED " + item.getKey() + " " + cases.getLength());
+              }
+              System.out.println("SCHEDULER_EXACT_HEAD_RECEIPT total=" + total);
+            }
+          }
+          JAVA
+          java "$RUNNER_TEMP/CheckReceipts.java"
+      - name: Preserve test receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scheduler-macos-surefire-receipts
+          path: target/surefire-reports/TEST-dev.oreslang.runtime.*.xml
+          if-no-files-found: error

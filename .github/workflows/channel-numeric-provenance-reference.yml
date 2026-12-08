@@ -1,0 +1,33 @@
+name: Strict channel numeric provenance reference model
+on:
+  pull_request:
+    paths:
+      - 'tests/channel-numeric-provenance-reference-v1.mjs'
+      - '.github/workflows/channel-numeric-provenance-reference.yml'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact bounded reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/channel-numeric-provenance-reference-v1.mjs)" = f47eac103979678e168b03cc1d64eee8f1c2fe20
+          node tests/channel-numeric-provenance-reference-v1.mjs | tee "$RUNNER_TEMP/channel-provenance.txt"
+          test "$(grep -Fxc ATTO_CHANNEL_NUMERIC_PROVENANCE_REFERENCE_PASS "$RUNNER_TEMP/channel-provenance.txt")" = 1
+          test "$(wc -l < "$RUNNER_TEMP/channel-provenance.txt")" = 7
+          git diff --exit-code

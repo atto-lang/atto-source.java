@@ -1,0 +1,26 @@
+name: Theatre candidate shard index (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/TheatreShardIndexV1.java'
+      - 'src/test/java/dev/oreslang/runtime/TheatreShardIndexV1Regression.java'
+      - '.github/workflows/theatre-shard-index-v1.yml'
+permissions:
+  contents: read
+jobs:
+  shard-index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head host regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -Xlint:all -Werror -d /tmp/theatre-shard src/main/java/dev/oreslang/runtime/TheatreShardIndexV1.java src/test/java/dev/oreslang/runtime/TheatreShardIndexV1Regression.java
+          java -cp /tmp/theatre-shard dev.oreslang.runtime.TheatreShardIndexV1Regression
+          echo 'HOST_ONLY; no guest or distributed placement certification'
