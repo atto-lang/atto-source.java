@@ -24,8 +24,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = 3d76e070e46469924989295d65c364c3de4e56f9
-          test "$(git hash-object experiments/frame-arena/ActorFrameArenaHostCheck.java)" = 8b8a45be79c57284082e5a022963992b3419095a
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = ff7e792b5ff9b7ae2b0504ec1fbe7b2365447648
+          test "$(git hash-object experiments/frame-arena/ActorFrameArenaHostCheck.java)" = 6f5613a5838da310f2b7ff905ec0c3bfd6999a10
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
           "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/frame-arena" src/main/java/dev/oreslang/runtime/ExecutionContext.java src/main/java/dev/oreslang/runtime/ActorFrameArena.java experiments/frame-arena/ActorFrameArenaHostCheck.java

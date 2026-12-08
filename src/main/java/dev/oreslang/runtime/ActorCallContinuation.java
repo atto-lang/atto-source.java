@@ -108,22 +108,24 @@ final class ActorCallContinuation {
         if (byteCount > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("actor call frame exceeds representable size");
         }
-        ActorFrameArena.FrameRef ref = arena.push(execution, (int) byteCount);
+        // Prepare all header bytes and list capacity before changing arena state.
+        byte[] header = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
+                .putInt(MAGIC)
+                .putInt(functionId)
+                .putInt(0) // program counter
+                .putInt(returnPc)
+                .putInt(localCount)
+                .putInt(operandCapacity)
+                .putInt(0) // operand stack pointer
+                .array();
+        activations.ensureCapacity(Math.max(10, activations.size() + 1));
+        ActorFrameArena.FrameRef ref = arena.pushInitialized(execution, (int) byteCount, header);
         try {
-            byte[] header = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.BIG_ENDIAN)
-                    .putInt(MAGIC)
-                    .putInt(functionId)
-                    .putInt(0) // program counter
-                    .putInt(returnPc)
-                    .putInt(localCount)
-                    .putInt(operandCapacity)
-                    .putInt(0) // operand stack pointer
-                    .array();
-            arena.write(execution, ref, 0, header);
             activations.add(new Activation(functionId, localCount, operandCapacity, ref));
         } catch (RuntimeException | Error failure) {
-            arena.cancel(execution);
-            activations.clear();
+            // The root and existing caller frames remain owned by this task.
+            // Only the new, unpublished activation is rolled back.
+            arena.pop(execution, ref);
             throw failure;
         }
     }

@@ -1,6 +1,5 @@
 package dev.oreslang.runtime;
 
-import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.Objects;
@@ -10,19 +9,19 @@ final class ActorFrameArena {
     static final int DEFAULT_MAX_FRAMES = 64;
     static final int DEFAULT_MAX_BYTES = 64 * 1024;
     static final class FrameRef {
-        private final ActorFrameArena arena;
+        private final Object arenaIdentity;
         private final ExecutionContext execution;
-        private FrameRef(ActorFrameArena arena, ExecutionContext execution) {
-            this.arena = arena; this.execution = execution;
+        private FrameRef(Object arenaIdentity, ExecutionContext execution) {
+            this.arenaIdentity = arenaIdentity; this.execution = execution;
         }
     }
-    private record Frame(FrameRef ref, byte[] bytes) {
-        Frame(FrameRef ref, int size) { this(ref, new byte[size]); }
-    }
+    private record Frame(FrameRef ref, byte[] bytes, Frame previous) { }
     private static final class Stack {
-        final ArrayDeque<Frame> frames = new ArrayDeque<>();
+        Frame top;
         boolean suspended;
     }
+    // Leaf token: capabilities never retain the arena or other frame payloads.
+    private final Object arenaIdentity = new Object();
     private final ExecutionContext.AllocationDomain owner;
     private final int maxFrames, maxBytes;
     private final IdentityHashMap<ExecutionContext, Stack> issued = new IdentityHashMap<>();
@@ -74,8 +73,8 @@ final class ActorFrameArena {
     }
     private Stack top(ExecutionContext e, FrameRef f) {
         Stack s = stack(e);
-        if (f == null || f.arena != this || f.execution != e) throw new SecurityException("foreign frame");
-        if (s.frames.isEmpty() || s.frames.peekLast().ref != f) throw protocol();
+        if (f == null || f.arenaIdentity != arenaIdentity || f.execution != e) throw new SecurityException("foreign frame");
+        if (s.top == null || s.top.ref != f) throw protocol();
         return s;
     }
     private static void bounds(Frame f, int offset, int length) {
@@ -83,22 +82,31 @@ final class ActorFrameArena {
             throw new IndexOutOfBoundsException("frame bounds");
     }
     synchronized FrameRef push(ExecutionContext e, int size) {
+        return pushInitialized(e, size, null);
+    }
+    /** Allocate and initialize before publishing the new top or its charge. */
+    synchronized FrameRef pushInitialized(ExecutionContext e, int size, byte[] prefix) {
         Stack s = stack(e); requireExecutable();
         if (s.suspended) throw protocol();
-        if (size <= 0) throw new IllegalArgumentException("invalid frame size");
+        if (size <= 0 || (prefix != null && prefix.length > size))
+            throw new IllegalArgumentException("invalid frame size or prefix");
         if (frames == maxFrames || size > maxBytes - usedBytes) throw budget();
-        FrameRef f = new FrameRef(this, e);
-        s.frames.addLast(new Frame(f, size)); frames++; usedBytes += size; peakBytes = Math.max(peakBytes, usedBytes);
+        FrameRef f = new FrameRef(arenaIdentity, e);
+        byte[] bytes = new byte[size];
+        if (prefix != null) System.arraycopy(prefix, 0, bytes, 0, prefix.length);
+        Frame prepared = new Frame(f, bytes, s.top);
+        // No allocation or callback after publication begins.
+        s.top = prepared; frames++; usedBytes += size; peakBytes = Math.max(peakBytes, usedBytes);
         return f;
     }
     synchronized void write(ExecutionContext e, FrameRef f, int offset, byte[] bytes) {
         Stack s = top(e, f); requireExecutable(); if (s.suspended) throw protocol();
-        Frame frame = s.frames.peekLast(); Objects.requireNonNull(bytes); bounds(frame, offset, bytes.length);
+        Frame frame = s.top; Objects.requireNonNull(bytes); bounds(frame, offset, bytes.length);
         System.arraycopy(bytes, 0, frame.bytes, offset, bytes.length);
     }
     synchronized byte[] read(ExecutionContext e, FrameRef f, int offset, int length) {
         Stack s = top(e, f); requireExecutable(); if (s.suspended) throw protocol();
-        Frame frame = s.frames.peekLast(); bounds(frame, offset, length); return Arrays.copyOfRange(frame.bytes, offset, offset + length);
+        Frame frame = s.top; bounds(frame, offset, length); return Arrays.copyOfRange(frame.bytes, offset, offset + length);
     }
     synchronized void suspend(ExecutionContext e, FrameRef f) {
         Stack s = top(e, f); requireExecutable(); if (s.suspended) throw protocol(); s.suspended = true;
@@ -109,17 +117,18 @@ final class ActorFrameArena {
     private void clear(Frame f) { Arrays.fill(f.bytes, (byte) 0); frames--; usedBytes -= f.bytes.length; }
     synchronized void pop(ExecutionContext e, FrameRef f) {
         Stack s = top(e, f); if (s.suspended) throw protocol();
-        clear(s.frames.removeLast()); if (s.frames.isEmpty()) issued.remove(e);
+        Frame f0 = s.top; s.top = f0.previous;
+        clear(f0); if (s.top == null) issued.remove(e);
     }
     /** Trusted quiesced cleanup only; numeric lookalikes cannot settle issued executions. */
     synchronized void cancel(ExecutionContext e) {
         domain(e); Stack s = issued.remove(e); if (s == null) return;
-        for (Frame f : s.frames) clear(f);
+        for (Frame f = s.top; f != null; f = f.previous) clear(f);
     }
     /** Caller must establish physical scheduler quiescence before invoking. */
     synchronized void retireQuiesced() {
         if (retired) return;
-        for (Stack s : issued.values()) for (Frame f : s.frames) clear(f);
+        for (Stack s : issued.values()) for (Frame f = s.top; f != null; f = f.previous) clear(f);
         issued.clear(); poisoned = true; retired = true;
     }
     synchronized int usedBytes() { return usedBytes; }
