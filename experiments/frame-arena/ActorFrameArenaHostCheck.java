@@ -7,6 +7,10 @@ final class ActorFrameArenaHostCheck {
         var origin=ExecutionContext.actor(20,1,30,7,1,0,0);
         var a=new ActorFrameArena(origin.allocationDomain(),4,64);
         int stale=0,forged=0;
+        var other=new ActorFrameArena(origin.allocationDomain(),4,64);
+        var first=a.newSynchronousExecution();var second=other.newSynchronousExecution();
+        check(!first.id().equals(second.id()));
+        a.cancel(first);other.cancel(second);other.retireQuiesced();
         for(int i=0;i<10000;i++){
             var x=a.newActorTaskExecution(20);var y=a.newSynchronousExecution();
             var f=a.push(x,8);var g=a.push(x,16);var peer=a.push(y,8);
