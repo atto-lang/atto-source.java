@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.Objects;
 import java.util.function.LongConsumer;
+import java.util.function.IntFunction;
 
 /** Bounded host frame storage. Scheduler must authenticate physical access and quiescence. */
 final class ActorFrameArena {
@@ -27,6 +28,9 @@ final class ActorFrameArena {
     private final int maxFrames, maxBytes;
     private final ActorChargeLedger ledger;
     private final LongConsumer runtimeCharge, runtimeRefund;
+    private final IntFunction<byte[]> allocator;
+    private ExecutionContext pendingOwner;
+    private int pendingBytes;
     private final IdentityHashMap<ExecutionContext, Stack> issued = new IdentityHashMap<>();
     private final long synchronousDomain;
     private long nextLogicalExecution = 1;
@@ -39,7 +43,14 @@ final class ActorFrameArena {
     /** Budget callbacks must be fail-atomic, non-reentrant, and acquire only the runtime budget lock. */
     ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes,
             ActorChargeLedger ledger, LongConsumer runtimeCharge, LongConsumer runtimeRefund) {
+        this(owner, maxFrames, maxBytes, ledger, runtimeCharge, runtimeRefund, byte[]::new);
+    }
+    /** Trusted allocator must return a fresh zeroed exact-size array, without reentry. */
+    ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes,
+            ActorChargeLedger ledger, LongConsumer runtimeCharge, LongConsumer runtimeRefund,
+            IntFunction<byte[]> allocator) {
         this.owner = Objects.requireNonNull(owner);
+        this.allocator = Objects.requireNonNull(allocator);
         this.ledger = Objects.requireNonNull(ledger);
         this.runtimeCharge = Objects.requireNonNull(runtimeCharge);
         this.runtimeRefund = Objects.requireNonNull(runtimeRefund);
@@ -95,23 +106,31 @@ final class ActorFrameArena {
     synchronized FrameRef push(ExecutionContext e, int size) {
         return pushInitialized(e, size, null);
     }
-    /** Allocate and initialize before publishing the new top or its charge. */
+    /** Reserve before payload allocation; publish only fully initialized frames. */
     synchronized FrameRef pushInitialized(ExecutionContext e, int size, byte[] prefix) {
         Stack s = stack(e); requireExecutable();
         if (s.suspended) throw protocol();
         if (size <= 0 || (prefix != null && prefix.length > size))
             throw new IllegalArgumentException("invalid frame size or prefix");
         if (frames == maxFrames || size > maxBytes - usedBytes) throw budget();
-        FrameRef f = new FrameRef(arenaIdentity, e);
-        byte[] bytes = new byte[size];
-        if (prefix != null) System.arraycopy(prefix, 0, bytes, 0, prefix.length);
-        Frame prepared = new Frame(f, bytes, s.top);
-        // Prepared but unpublished JVM storage is bounded by maxBytes.
-        // Charge logical retained payload, not JVM object overhead or transient allocation.
         ledger.reserve(ActorChargeLedger.Kind.FRAME, size, runtimeCharge);
-        // No allocation or callback after publication begins.
+        pendingOwner = e; pendingBytes = size;
+        final Frame prepared;
+        try {
+            FrameRef f = new FrameRef(arenaIdentity, e);
+            byte[] bytes = allocator.apply(size);
+            if (bytes == null || bytes.length != size) throw new IllegalStateException("invalid frame allocator result");
+            if (prefix != null) System.arraycopy(prefix, 0, bytes, 0, prefix.length);
+            prepared = new Frame(f, bytes, s.top);
+        } catch (RuntimeException | Error failure) {
+            // Refund before acknowledging a failed admission. A failed refund
+            // retains a separate debt, with no published frame or guest authority.
+            refundPending();
+            throw failure;
+        }
         s.top = prepared; frames++; usedBytes += size; peakBytes = Math.max(peakBytes, usedBytes);
-        return f;
+        pendingOwner = null; pendingBytes = 0;
+        return prepared.ref;
     }
     synchronized void write(ExecutionContext e, FrameRef f, int offset, byte[] bytes) {
         Stack s = top(e, f); requireExecutable(); if (s.suspended) throw protocol();
@@ -127,6 +146,16 @@ final class ActorFrameArena {
     }
     synchronized void resume(ExecutionContext e, FrameRef f) {
         Stack s = top(e, f); requireExecutable(); if (!s.suspended) throw protocol(); s.suspended = false;
+    }
+    private void refundPending() {
+        if (pendingBytes == 0) return;
+        try {
+            ledger.release(ActorChargeLedger.Kind.FRAME, pendingBytes, runtimeRefund);
+        } catch (RuntimeException | Error failure) {
+            poisoned = true;
+            throw failure;
+        }
+        pendingBytes = 0; pendingOwner = null;
     }
     private void clearTop(Stack s) {
         Frame f = s.top;
@@ -148,6 +177,7 @@ final class ActorFrameArena {
     /** Trusted quiesced cleanup only; numeric lookalikes cannot settle issued executions. */
     synchronized void cancel(ExecutionContext e) {
         domain(e); Stack s = issued.get(e); if (s == null) return;
+        if (pendingOwner == e) refundPending();
         while (s.top != null) clearTop(s);
         issued.remove(e);
     }
@@ -155,10 +185,12 @@ final class ActorFrameArena {
     synchronized void retireQuiesced() {
         if (retired) return;
         poisoned = true;
+        refundPending();
         for (Stack s : issued.values()) while (s.top != null) clearTop(s);
         issued.clear(); poisoned = true; retired = true;
     }
     synchronized int usedBytes() { return usedBytes; }
+    synchronized int pendingBytes() { return pendingBytes; }
     synchronized int liveFrames() { return frames; }
     synchronized int peakBytes() { return peakBytes; }
     synchronized boolean isPoisoned() { return poisoned; }
