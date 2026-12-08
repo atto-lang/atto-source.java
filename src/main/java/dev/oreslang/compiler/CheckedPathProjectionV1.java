@@ -1,0 +1,101 @@
+package dev.oreslang.compiler;
+
+import dev.oreslang.ast.Ast;
+import java.util.ArrayList;
+import java.util.List;
+import static dev.oreslang.compiler.ExceptionalPathSidecarV1.Kind;
+import static dev.oreslang.compiler.ExceptionalPathSidecarV1.Node;
+
+/** Checked AST projection for a deliberately small structured subset.
+ * No lexical handler, recovery, implicit-effect or lowering completeness.
+ * Unknown statements stop the modeled route rather than inventing success.
+ */
+final class CheckedPathProjectionV1 {
+    private final List<Node> reverse = new ArrayList<>();
+    private int edges;
+
+    static String emit(List<Ast.Stmt> body, String parentCalls, int module,
+            int declaration, ExceptionalPathSidecarV1.Boundary boundary) {
+        var p = new CheckedPathProjectionV1();
+        int unknownExit = p.add(Kind.GAP);
+        int root = p.sequence(body, unknownExit, 0);
+        // Renumber only reachable nodes, deterministically in BFS order.
+        // The entry is node zero; all successors are sorted in wire order.
+        var order = new ArrayList<Integer>();
+        var ids = new int[p.reverse.size()];
+        java.util.Arrays.fill(ids, -1);
+        order.add(root);
+        ids[root] = 0;
+        for (int i = 0; i < order.size(); i++) {
+            for (int target : p.reverse.get(order.get(i)).targets()) {
+                if (ids[target] < 0) {
+                    ids[target] = order.size();
+                    order.add(target);
+                }
+            }
+        }
+        var nodes = order.stream().map(old -> {
+            var n = p.reverse.get(old);
+            return new Node(n.kind(), n.targets().stream().map(t -> ids[t]).sorted().toList());
+        }).toList();
+        return ExceptionalPathSidecarV1.encode(parentCalls, module, declaration, boundary, nodes);
+    }
+
+    private int add(Kind kind, Integer... targets) {
+        if (reverse.size() >= 4096 || targets.length > 32768 - edges)
+            throw new IllegalArgumentException("E_ERROR_PATH_BUDGET");
+        var canonical = java.util.Arrays.stream(targets).distinct().sorted().toList();
+        edges += canonical.size();
+        reverse.add(new Node(kind, canonical));
+        return reverse.size() - 1;
+    }
+
+    private int sequence(List<Ast.Stmt> body, int next, int depth) {
+        if (depth > 30 || body.size() > 4096)
+            throw new IllegalArgumentException("E_ERROR_PATH_DEPTH_OR_BUDGET");
+        for (int i = body.size() - 1; i >= 0; i--) {
+            var statement = body.get(i);
+            if (statement instanceof Ast.BlockStmt block) {
+                next = sequence(block.body(), next, depth + 1);
+            } else if (statement instanceof Ast.ReturnStmt ret) {
+                // Literal or void returns only; arbitrary expression evaluation
+                // can have an unmodeled effect. Never synthesize a return on it.
+                next = ret.value() == null || ret.value() instanceof Ast.LiteralExpr
+                        ? add(Kind.RETURN) : add(Kind.GAP);
+            } else if (statement instanceof Ast.IfStmt iff) {
+                int otherwise = sequence(iff.elseBody(), next, depth + 1);
+                if (iff.branches().size() > 4096)
+                    throw new IllegalArgumentException("E_ERROR_PATH_BUDGET");
+                for (int j = iff.branches().size() - 1; j >= 0; j--) {
+                    var arm = iff.branches().get(j);
+                    int yes = sequence(arm.body(), next, depth + 1);
+                    if (arm.condition() instanceof Ast.LiteralExpr lit && lit.value() instanceof Boolean b) {
+                        otherwise = b ? yes : otherwise;
+                    } else {
+                        // Both branch candidates plus unknown condition effects.
+                        otherwise = add(Kind.STEP, yes, otherwise, add(Kind.GAP));
+                    }
+                }
+                next = otherwise;
+            } else if (statement instanceof Ast.ExprStmt expr
+                    && expr.expression() instanceof Ast.RuntimeCallExpr op
+                    && op.arguments().size() == 1) {
+                // Operand evaluation and dynamic recovery/caller routing remain
+                // unknown. The explicit event is a structural candidate only.
+                int gap = add(Kind.GAP);
+                int event = switch (op.operation()) {
+                    case "throw" -> add(Kind.THROW, add(Kind.PROPAGATE), gap);
+                    case "raise" -> add(Kind.RAISE, add(Kind.PROPAGATE), gap);
+                    case "panic" -> add(Kind.PANIC);
+                    default -> gap;
+                };
+                next = add(Kind.STEP, event, gap);
+            } else {
+                // Includes try/catch/finally, defers, calls, loops, tasks,
+                // binding initialization and all unmodeled resource effects.
+                next = add(Kind.GAP);
+            }
+        }
+        return next;
+    }
+}
