@@ -73,6 +73,21 @@ public final class SqlitePersistenceStoreTestMain {
             for(String actor:List.of("orphan-op","orphan-event","orphan-ahead","orphan-zero"))
                 denyOrphanRecovery(store,new Identity("tenant-a",actor,"main"));
             check(store.loadFenced(fresh,1).version()==0,"cross-actor evidence contaminated fresh recovery");
+            // A rejected later write must roll back earlier work in the same batch.
+            for(String actor:List.of("orphan-op","orphan-event","orphan-ahead","orphan-zero")) {
+                for(String operation:List.of("one","replacement")) {
+                    boolean denied=false;
+                    try { store.commit(List.of(write(fresh.actor(),"fresh-first",1,0,Kind.SNAPSHOT,8),
+                            write(actor,operation,1,0,Kind.SNAPSHOT,7))); }
+                    catch(java.sql.SQLException expected) { denied=expected.getMessage().contains("INCOMPLETE_ACTOR_JOURNAL"); }
+                    check(denied,"orphaned history accepted new write or duplicate");
+                    check(store.loadFenced(fresh,1).version()==0,"failed batch committed earlier actor write");
+                }
+            }
+            check(store.commit(List.of(write(fresh.actor(),"fresh-first",1,0,Kind.SNAPSHOT,8))).get(0).durable(),
+                    "healthy actor could not write after rollback");
+            check(store.loadFenced(fresh,1).version()==1,"healthy actor head incorrect");
+
         }
     }
 

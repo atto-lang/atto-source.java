@@ -64,8 +64,29 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
         }
     }
     private long version(Identity id) throws SQLException {
-        try(PreparedStatement q=db.prepareStatement("SELECT version FROM state WHERE tenant=? AND actor=? AND slot=?")) {
-            bindKey(q,id); try(ResultSet r=q.executeQuery()){return r.next()?r.getLong(1):0;}
+        try(PreparedStatement q=db.prepareStatement("SELECT version,typeof(version) FROM state WHERE tenant=? AND actor=? AND slot=?")) {
+            bindKey(q,id);
+            try(ResultSet r=q.executeQuery()){
+                if(!r.next())return 0;
+                long head=r.getLong(1);
+                if(!"integer".equals(r.getString(2)) || head<0 || r.next())
+                    throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
+                return head;
+            }
+        }
+    }
+    // Caller holds the same explicit SQLite transaction as the protected operation.
+    private void requireJournalWithinHead(Identity id,long version) throws SQLException {
+        // A missing head must not manufacture a fresh actor when durable
+        // operation or event evidence survives. Also reject evidence beyond
+        // the recovered head, including malformed versions hidden by replay filters.
+        try (PreparedStatement q=db.prepareStatement("SELECT EXISTS(SELECT 1 FROM ops WHERE tenant=? AND actor=? AND slot=? AND (typeof(version)<>'integer' OR version<1 OR version>?)), EXISTS(SELECT 1 FROM events WHERE tenant=? AND actor=? AND slot=? AND (typeof(version)<>'integer' OR version<1 OR version>?))")) {
+            bindKey(q,id);q.setLong(4,version);
+            q.setString(5,id.tenant());q.setString(6,id.actor());q.setString(7,id.state());q.setLong(8,version);
+            try(ResultSet r=q.executeQuery()){
+                if(!r.next() || r.getInt(1)!=0 || r.getInt(2)!=0)
+                    throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
+            }
         }
     }
     @Override public synchronized void grantEpoch(String tenant,String actor,long newEpoch) {
@@ -98,6 +119,8 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                 if(epoch(id)!=w.epoch()) {
                     out.add(new Result(w.operationId(),Status.STALE_EPOCH,-1,false));continue;
                 }
+                long before=version(id);
+                requireJournalWithinHead(id,before);
                 try(PreparedStatement q=db.prepareStatement("SELECT epoch,expected,kind,schema,payload,version FROM ops WHERE tenant=? AND actor=? AND slot=? AND op=?")) {
                     bindKey(q,id);q.setString(4,w.operationId());
                     try(ResultSet r=q.executeQuery()){
@@ -111,7 +134,6 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                         }
                     }
                 }
-                long before=version(id);
                 if(before!=w.expectedVersion()){
                     out.add(new Result(w.operationId(),Status.VERSION_CONFLICT,before,false));continue;
                 }
@@ -284,17 +306,7 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                 }
             }
         }
-        // A missing head must not manufacture a fresh actor when durable
-        // operation or event evidence survives. Also reject evidence beyond
-        // the recovered head, including malformed versions hidden by replay filters.
-        try (PreparedStatement q=db.prepareStatement("SELECT EXISTS(SELECT 1 FROM ops WHERE tenant=? AND actor=? AND slot=? AND (typeof(version)<>'integer' OR version<1 OR version>?)), EXISTS(SELECT 1 FROM events WHERE tenant=? AND actor=? AND slot=? AND (typeof(version)<>'integer' OR version<1 OR version>?))")) {
-            bindKey(q,id);q.setLong(4,version);
-            q.setString(5,id.tenant());q.setString(6,id.actor());q.setString(7,id.state());q.setLong(8,version);
-            try(ResultSet r=q.executeQuery()){
-                if(!r.next() || r.getInt(1)!=0 || r.getInt(2)!=0)
-                    throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
-            }
-        }
+        requireJournalWithinHead(id,version);
         List<Event> events=new ArrayList<>();
         try(PreparedStatement q=db.prepareStatement("SELECT e.version,e.schema,length(e.payload),CASE WHEN length(e.payload)=0 THEN zeroblob(0) ELSE substr(e.payload,1,1048577) END, (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version), (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=e.version-1 AND typeof(o.kind)='integer' AND o.kind=2 AND typeof(o.schema)='integer' AND o.schema=e.schema AND typeof(o.payload)='blob' AND o.payload=e.payload), typeof(e.version),typeof(e.schema),typeof(e.payload) FROM events e WHERE e.tenant=? AND e.actor=? AND e.slot=? AND e.version>? ORDER BY e.version ASC")){
             bindKey(q,id);q.setLong(4,snapshotVersion);
