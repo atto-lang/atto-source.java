@@ -1,5 +1,5 @@
 (set-logic QF_LIA)
-; Abstract Java signed-owner domain and caller-owned buffer preflight.
+; Abstract Java unsigned-owner domain and caller-owned buffer preflight.
 (declare-const owner Int)
 (declare-const high Int)
 (declare-const candidate Int)
@@ -10,11 +10,11 @@
 (declare-const capacity Int)
 (declare-const length Int)
 (declare-const acquired Bool)
-(assert (and (<= 0 owner) (<= owner high) (<= high 9223372036854775807)))
+(assert (and (<= 0 owner) (<= owner high) (<= high 18446744073709551615)))
 (assert (and (<= 1 capacity) (<= capacity 256) (<= 0 count) (<= count capacity)))
 (assert (and (<= 0 phase) (<= phase 3) (<= 0 target) (<= target 3)))
 (assert (=> (not (= phase 0)) (= count 0)))
-(assert (and (<= 0 candidate) (<= candidate 9223372036854775807) (<= 0 length)))
+(assert (and (<= 0 candidate) (<= candidate 18446744073709551615) (<= 0 length)))
 (define-fun open () Bool (and acquired (= owner 0) (> candidate high)))
 (define-fun live () Bool (and (> owner 0) (= caller owner)))
 (define-fun transition () Bool (and acquired live (>= length 257) (or (not (= phase 3)) (= target 3))))
