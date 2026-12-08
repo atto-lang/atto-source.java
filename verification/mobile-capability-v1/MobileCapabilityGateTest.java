@@ -32,6 +32,15 @@ public final class MobileCapabilityGateTest {
         check(g.open(0,b+1,1,1)==0);check(g.releaseQuiesced(0,a)==0);check(g.transition(0,a,3,out)==1);check(g.releaseQuiesced(0,a)==1);
         check(g.open(0,a,1,1)==0);check(g.open(0,b+1,1,1)==1);check(g.issue(0,b+1,0,out)==1);check(g.finish(0,a,0)==0);check(g.finish(0,b+1,0)==1);check(g.finish(0,b+1,0)==0);
         check(g.transition(0,b+1,3,new long[1])==-1);check(g.revoke(0,b+1,0,new long[1])==-1);
+        // Full unsigned owner range, cancellation capacity, and short-buffer atomicity.
+        MobileCapabilityGate edge=new MobileCapabilityGate();long hi=Long.MAX_VALUE,top=-1L;
+        check(edge.open(0,hi,256,1)==1);for(int i=0;i<256;i++){check(edge.issue(0,hi,0,out)==1);check(out[0]==i);}
+        check(edge.issue(0,hi,0,out)==0);check(edge.transition(0,hi,3,new long[256])==-1);check(edge.revoke(0,hi,0,new long[256])==-1);
+        check(edge.transition(0,hi,3,out)==1&&out[0]==256);for(int i=0;i<256;i++)check(out[i+1]==i);
+        check(edge.releaseQuiesced(0,hi)==1);check(edge.open(0,Long.MIN_VALUE,1,1)==1);check(edge.open(1,hi,1,1)==0);
+        check(edge.transition(0,Long.MIN_VALUE,3,out)==1);check(edge.releaseQuiesced(0,Long.MIN_VALUE)==1);
+        check(edge.open(0,top,1,1)==1);check(edge.transition(0,top,3,out)==1);check(edge.releaseQuiesced(0,top)==1);
+        check(edge.open(0,0,1,1)==-1);check(edge.open(0,Long.MIN_VALUE,1,1)==0);check(edge.open(0,top,1,1)==0);
         System.out.println("MOBILE_JAVA_GATE_PASS "+owner+" "+steps);
     }
 }
