@@ -96,6 +96,9 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
     private int physicalIoInFlight;
     private int executingCommits;
     private int physicalEffects;
+    // Java monitors are reentrant: count in-monitor host callbacks separately.
+    private boolean enqueueInProgress;
+    private boolean reservationInProgress;
     private static final int MAX_PHYSICAL_EFFECTS = 1024;
 
     SupervisorStorageEpochAuthority(ActorRuntime runtime,
@@ -130,6 +133,8 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
         synchronized (lock) {
             if (closed || poisoned)
                 throw new IllegalStateException("storage supervisor authority retired/poisoned");
+            if (enqueueInProgress || reservationInProgress)
+                throw new IllegalStateException("reentrant supervisor takeover");
             // Revocation linearizes before quiescence check. A retry after
             // all physical loans drain may safely reserve the next epoch.
             active = null;
@@ -140,6 +145,7 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
                 poisoned = true;
                 throw new IllegalStateException("supervisor generation exhausted");
             }
+            reservationInProgress = true;
             try {
                 // Mint the runtime capability BEFORE storage FENCE, so the
                 // durable helper never accepts a token chosen by the bridge.
@@ -150,12 +156,17 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
                 if (persisted != expected + 1) {
                     throw new SecurityException("durable generation was not exactly incremented");
                 }
+                // A trusted store callback may have reentered close/retirement.
+                if (closed || poisoned || runtime.storageEpochRuntimeClosed())
+                    throw new IllegalStateException("authority retired during durable reservation");
                 generation = persisted;
                 active = new Activation(this, persisted, token);
                 return active;
             } catch (RuntimeException | Error ambiguous) {
                 poisoned = true;
                 throw ambiguous;
+            } finally {
+                reservationInProgress = false;
             }
         }
     }
@@ -219,15 +230,18 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
         Objects.requireNonNull(enqueueOnly);
         synchronized (lock) {
             if (io == null || io.gate != this || io.physicalDone
-                    || io.enqueued || !currentLocked(io.activation))
+                    || io.enqueued || enqueueInProgress || reservationInProgress || !currentLocked(io.activation))
                 return false;
             io.enqueued = true;
+            enqueueInProgress = true;
             try {
                 enqueueOnly.run();
             } catch (RuntimeException | Error uncertain) {
                 active = null;
                 poisoned = true;
                 throw uncertain;
+            } finally {
+                enqueueInProgress = false;
             }
             return true;
         }
@@ -244,7 +258,7 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
         Objects.requireNonNull(actorIngressOnly);
         synchronized (lock) {
             if (io == null || io.gate != this || !io.enqueued
-                    || io.dispatched || !currentLocked(io.activation))
+                    || io.dispatched || enqueueInProgress || reservationInProgress || !currentLocked(io.activation))
                 return false;
             if (executingCommits == Integer.MAX_VALUE)
                 throw new IllegalStateException("supervisor executing dispatch quota");
@@ -285,7 +299,8 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
     /** Only covers operations and callbacks registered at THIS gate. */
     public boolean physicallyQuiescent() {
         synchronized (lock) {
-            return physicalIoInFlight == 0 && executingCommits == 0 && physicalEffects == 0;
+            return physicalIoInFlight == 0 && executingCommits == 0 && physicalEffects == 0
+                    && !enqueueInProgress && !reservationInProgress;
         }
     }
 

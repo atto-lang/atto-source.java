@@ -313,6 +313,63 @@ final class SupervisorStorageEpochAuthorityTest {
         assertTrue(gate.physicallyQuiescent());
     }
 
+    @Test void reentrantEnqueueCannotActivateOrDispatchBeforeCallbackReturns() {
+        var store = new Store();
+        try (var runtime = new ActorRuntime()) {
+            var gate = runtime.createSupervisor().registerStoragePartition("reentry", store);
+            var first = gate.activate();
+            var io = gate.beginIo(first);
+            assertTrue(gate.enqueueCommitIfCurrent(io, () -> {
+                io.close();
+                assertFalse(gate.physicallyQuiescent());
+                assertThrows(IllegalStateException.class, gate::activate);
+                assertEquals(1, store.fsyncReservations);
+                assertFalse(gate.dispatchCommitIfCurrent(io, () -> fail("nested dispatch")));
+            }));
+            assertTrue(gate.physicallyQuiescent());
+            assertTrue(gate.dispatchCommitIfCurrent(io, () -> { }));
+            assertEquals(2, gate.activate().generation());
+        }
+    }
+
+    @Test void reentrantReservationCannotPublishNestedGeneration() {
+        try (var runtime = new ActorRuntime()) {
+            var ref = new AtomicReference<SupervisorStorageEpochAuthority>();
+            var store = new SupervisorStorageEpochAuthority.DurableGenerationStore() {
+                long epoch;
+                public long currentGeneration() { return epoch; }
+                public long reserveAndSyncNext(long expected, String token) {
+                    assertEquals(epoch, expected);
+                    assertFalse(ref.get().physicallyQuiescent());
+                    assertThrows(IllegalStateException.class, ref.get()::activate);
+                    return ++epoch;
+                }
+            };
+            var gate = runtime.createSupervisor().registerStoragePartition("reserve", store);
+            ref.set(gate);
+            assertEquals(1, gate.activate().generation());
+            assertEquals(2, gate.activate().generation());
+        }
+    }
+
+    @Test void retirementDuringReservationCannotReturnAnActivation() {
+        try (var runtime = new ActorRuntime()) {
+            var ref = new AtomicReference<SupervisorStorageEpochAuthority>();
+            var store = new SupervisorStorageEpochAuthority.DurableGenerationStore() {
+                public long currentGeneration() { return 0; }
+                public long reserveAndSyncNext(long expected, String token) {
+                    ref.get().close();
+                    return expected+1;
+                }
+            };
+            var gate = runtime.createSupervisor().registerStoragePartition("retire", store);
+            ref.set(gate);
+            assertThrows(IllegalStateException.class, gate::activate);
+            assertThrows(IllegalStateException.class, gate::activate);
+            assertTrue(gate.physicallyQuiescent());
+        }
+    }
+
     @Test void crossPartitionIoAndRuntimeShutdownCannotAuthorizeOldWork() {
         var runtime = new ActorRuntime();
         var s = runtime.createSupervisor();
