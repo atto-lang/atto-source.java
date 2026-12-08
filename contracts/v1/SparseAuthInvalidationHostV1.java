@@ -19,9 +19,9 @@ public final class SparseAuthInvalidationHostV1 {
     private static boolean less(long a,long b) { return Long.compareUnsigned(a,b)<0; }
     SparseAuthInvalidationHostV1(long generation,long cursor,int capacity,List<Floor> entries,boolean verified) {
         this.generation=generation; this.cursor=cursor; this.capacity=capacity;
-        ready=verified && capacity>=0 && entries.size()<=capacity;
+        ready=verified && cursor!=-1L && capacity>=0 && entries!=null && entries.size()<=capacity;
         if (ready) for (Floor f:entries) {
-            if (f.key()==null || f.key().kind()==null || floors.putIfAbsent(f.key(),f.version())!=null) {
+            if (f==null || f.key()==null || f.key().kind()==null || floors.putIfAbsent(f.key(),f.version())!=null) {
                 ready=false; break;
             }
         }
@@ -31,14 +31,14 @@ public final class SparseAuthInvalidationHostV1 {
             key==null || key.kind()==null || less(version,floors.getOrDefault(key,0L)) ||
             (!floors.containsKey(key) && floors.size()>=capacity)) { ready=false; return false; }
         try { floors.put(key,version); } catch (OutOfMemoryError ex) { ready=false; throw ex; }
-        cursor=seq; return true;
+        cursor=seq; if (seq==-1L) ready=false; return true;
     }
     synchronized Decision check(Tuple ids,Tuple versions,boolean envelopeValid,boolean strong,Certificate cert,long now) {
         if (less(now,lastNow)) ready=false;
         if (less(lastNow,now)) lastNow=now;
         if (!envelopeValid || ids==null || versions==null) return Decision.INVALID;
         if (strong || !ready || cert==null || !cert.authenticated() || cert.generation()!=generation ||
-            cert.cursor()!=cursor || less(now,cert.issued()) || less(cert.expires(),now))
+            cert.cursor()!=cursor || less(now,cert.issued()) || !less(now,cert.expires()))
             return Decision.CHECK_AUTHORITY;
         if (less(versions.user(),floors.getOrDefault(new Key(Kind.USER,ids.user()),0L)) ||
             less(versions.session(),floors.getOrDefault(new Key(Kind.SESSION,ids.session()),0L)) ||
@@ -72,6 +72,21 @@ public final class SparseAuthInvalidationHostV1 {
         require(c.check(tuple(7),tuple(0),true,false,cert(0),15)==Decision.CHECK_AUTHORITY);
         c=new SparseAuthInvalidationHostV1(1,-1L,1,List.of(),true);
         require(!c.apply(1,0,new Key(Kind.USER,7),1,true));
-        System.out.println("SPARSE_AUTH_HOST_V1_PASS checks="+(checks+7));
+        for (long now=9;now<=21;now++) {
+            c=new SparseAuthInvalidationHostV1(1,0,4,List.of(),true);
+            Decision expected=now>=10 && now<20 ? Decision.CLAIMS_ELIGIBLE : Decision.CHECK_AUTHORITY;
+            require(c.check(tuple(7),tuple(0),true,false,cert(0),now)==expected);
+            checks++;
+        }
+        c=new SparseAuthInvalidationHostV1(1,-2L,4,List.of(),true);
+        require(c.apply(1,-1L,new Key(Kind.USER,7),1,true));
+        require(c.check(tuple(7),tuple(1),true,false,cert(-1L),10)==Decision.CHECK_AUTHORITY);
+        c=new SparseAuthInvalidationHostV1(1,-1L,4,List.of(),true);
+        require(c.check(tuple(7),tuple(0),true,false,cert(-1L),10)==Decision.CHECK_AUTHORITY);
+        c=new SparseAuthInvalidationHostV1(1,0,4,null,true);
+        require(c.check(tuple(7),tuple(0),true,false,cert(0),10)==Decision.CHECK_AUTHORITY);
+        c=new SparseAuthInvalidationHostV1(1,0,4,java.util.Arrays.asList((Floor)null),true);
+        require(c.check(tuple(7),tuple(0),true,false,cert(0),10)==Decision.CHECK_AUTHORITY);
+        System.out.println("SPARSE_AUTH_HOST_V1_PASS checks="+(checks+12));
     }
 }
