@@ -35,3 +35,8 @@ jobs:
           javac --release 21 -Xlint:all -Werror -d /tmp/auth-codec contracts/v1/AuthU64StorageV1.java
           java -cp /tmp/auth-codec AuthU64StorageV1
           java -cp /tmp/auth-v1 AuthenticatedCertificateV1
+      - name: Execute authenticated outbox receipt wire parity
+        run: |
+          set -euo pipefail
+          javac --release 21 -Xlint:all -Werror -d /tmp/receipt-v1 contracts/v1/AuthenticatedOutboxReceiptV1.java
+          java -cp /tmp/receipt-v1 AuthenticatedOutboxReceiptV1
