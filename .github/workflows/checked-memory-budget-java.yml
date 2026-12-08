@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/CheckedMemoryBudgetV1.java'
+      - 'verification/CachedPayloadLedgerV1.java'
       - '.github/workflows/checked-memory-budget-java.yml'
 permissions:
   contents: read
@@ -24,3 +25,6 @@ jobs:
           javac -Xlint:all -Werror -d /tmp/budget-java verification/CheckedMemoryBudgetV1.java
           java -Xint -cp /tmp/budget-java CheckedMemoryBudgetV1 | grep -Fx 'PASS cases=269434 churn=1000000'
           java -cp /tmp/budget-java CheckedMemoryBudgetV1 | grep -Fx 'PASS cases=269434 churn=1000000'
+          javac -Xlint:all -Werror -d /tmp/budget-java verification/CachedPayloadLedgerV1.java
+          java -Xint -cp /tmp/budget-java CachedPayloadLedgerV1 | grep -Fx 'PASS cached ledger cases=650000'
+          java -cp /tmp/budget-java CachedPayloadLedgerV1 | grep -Fx 'PASS cached ledger cases=650000'
