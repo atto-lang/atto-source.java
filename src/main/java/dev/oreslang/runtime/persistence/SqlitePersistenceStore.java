@@ -121,18 +121,19 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                 }
                 long before=version(id);
                 requireJournalWithinHead(id,before);
-                try(PreparedStatement q=db.prepareStatement("SELECT epoch,expected,kind,schema,payload,version FROM ops WHERE tenant=? AND actor=? AND slot=? AND op=?")) {
+                boolean seen;
+                try(PreparedStatement q=db.prepareStatement("SELECT 1 FROM ops WHERE tenant=? AND actor=? AND slot=? AND op=?")) {
                     bindKey(q,id);q.setString(4,w.operationId());
-                    try(ResultSet r=q.executeQuery()){
-                        if(r.next()){
-                            int kind=w.kind()==Kind.SNAPSHOT?1:2;
-                            boolean same=r.getLong(1)==w.epoch()&&r.getLong(2)==w.expectedVersion()&&
-                                r.getInt(3)==kind&&r.getInt(4)==w.schemaVersion()&&
-                                Arrays.equals(r.getBytes(5),w.ownedPayload());
-                            out.add(new Result(w.operationId(),same?Status.DUPLICATE:Status.OP_ID_CONFLICT,
-                                same?r.getLong(6):-1,false));continue;
-                        }
-                    }
+                    try(ResultSet r=q.executeQuery()){seen=r.next();}
+                }
+                if(seen){
+                    long prior=w.expectedVersion()+1;
+                    boolean same=matchesOperation(w,prior);
+                    if(same && (prior>before || !matchesEvent(w,prior)))
+                        throw new SQLException("UNVERIFIABLE_ACTOR_EVENT");
+                    out.add(new Result(w.operationId(),same?Status.DUPLICATE:Status.OP_ID_CONFLICT,
+                            same?prior:-1,false));
+                    continue;
                 }
                 if(before!=w.expectedVersion()){
                     out.add(new Result(w.operationId(),Status.VERSION_CONFLICT,before,false));continue;
@@ -166,6 +167,34 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
             throw new SQLException("unexpected storage failure",error);
         }
     }
+    // Called inside the same transaction as admission or proof.
+    private boolean matchesOperation(Write w,long committedVersion) throws SQLException {
+        try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*), COALESCE(SUM(CASE WHEN typeof(op)='text' AND typeof(epoch)='integer' AND epoch=? AND typeof(expected)='integer' AND expected=? AND typeof(kind)='integer' AND kind=? AND typeof(schema)='integer' AND schema=? AND typeof(payload)='blob' AND payload=? AND typeof(version)='integer' AND version=? THEN 1 ELSE 0 END),0) FROM ops WHERE tenant=? AND actor=? AND slot=? AND op=?")){
+            q.setLong(1,w.epoch());q.setLong(2,w.expectedVersion());
+            q.setInt(3,w.kind()==Kind.SNAPSHOT?1:2);q.setInt(4,w.schemaVersion());
+            q.setBytes(5,w.ownedPayload());q.setLong(6,committedVersion);
+            q.setString(7,w.id().tenant());q.setString(8,w.id().actor());
+            q.setString(9,w.id().state());q.setString(10,w.operationId());
+            try(ResultSet r=q.executeQuery()){
+                if(!r.next() || r.getLong(1)!=1 || r.getLong(2)!=1)return false;
+            }
+        }
+        try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*) FROM ops WHERE tenant=? AND actor=? AND slot=? AND version=?")){
+            bindKey(q,w.id());q.setLong(4,committedVersion);
+            try(ResultSet r=q.executeQuery()){return r.next() && r.getLong(1)==1;}
+        }
+    }
+    private boolean matchesEvent(Write w,long committedVersion) throws SQLException {
+        // Superseded snapshots retain historical operation evidence only.
+        // Active snapshot integrity is independently checked during recovery.
+        if(w.kind()!=Kind.EVENT)return true;
+        try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*), COALESCE(SUM(CASE WHEN typeof(version)='integer' AND typeof(schema)='integer' AND schema=? AND typeof(payload)='blob' AND payload=? THEN 1 ELSE 0 END),0) FROM events WHERE tenant=? AND actor=? AND slot=? AND version=?")){
+            q.setInt(1,w.schemaVersion());q.setBytes(2,w.ownedPayload());
+            q.setString(3,w.id().tenant());q.setString(4,w.id().actor());
+            q.setString(5,w.id().state());q.setLong(6,committedVersion);
+            try(ResultSet r=q.executeQuery()){return r.next() && r.getLong(1)==1 && r.getLong(2)==1;}
+        }
+    }
     /**
      * Called only by the trusted batch writer after commit(). The receipt
      * alone never authorizes state publication. A short SQLite IMMEDIATE
@@ -192,39 +221,10 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
         try {
             boolean valid = false;
             if (epoch(id) == write.epoch()) {
-                try (PreparedStatement q=db.prepareStatement(
-                        "SELECT epoch,expected,kind,schema,payload,version FROM ops "
-                        + "WHERE tenant=? AND actor=? AND slot=? AND op=?")) {
-                    bindKey(q,id);
-                    q.setString(4,write.operationId());
-                    try (ResultSet row=q.executeQuery()) {
-                        if (row.next()) {
-                            int kind = write.kind() == Kind.SNAPSHOT ? 1 : 2;
-                            valid = row.getLong(1) == write.epoch()
-                                    && row.getLong(2) == write.expectedVersion()
-                                    && row.getInt(3) == kind
-                                    && row.getInt(4) == write.schemaVersion()
-                                    && Arrays.equals(row.getBytes(5),write.ownedPayload())
-                                    && row.getLong(6) == receipt.version();
-                        }
-                    }
-                }
-            }
-            // The operation ledger is historical metadata, not proof that the
-            // corresponding event row still exists with the expected bytes.
-            if (valid && write.kind() == Kind.EVENT) {
-                try (PreparedStatement q = db.prepareStatement(
-                        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN typeof(version)='integer' AND typeof(schema)='integer' AND schema=? AND typeof(payload)='blob' AND payload=? THEN 1 ELSE 0 END),0) FROM events WHERE tenant=? AND actor=? AND slot=? AND version=?")) {
-                    q.setInt(1, write.schemaVersion());
-                    q.setBytes(2, write.ownedPayload());
-                    q.setString(3, id.tenant());
-                    q.setString(4, id.actor());
-                    q.setString(5, id.state());
-                    q.setLong(6, receipt.version());
-                    try (ResultSet row = q.executeQuery()) {
-                        valid = row.next() && row.getLong(1) == 1 && row.getLong(2) == 1;
-                    }
-                }
+                long head=version(id);
+                requireJournalWithinHead(id,head);
+                valid=receipt.version()<=head && matchesOperation(write,receipt.version())
+                        && matchesEvent(write,receipt.version());
             }
             commitTransaction();
             return valid;

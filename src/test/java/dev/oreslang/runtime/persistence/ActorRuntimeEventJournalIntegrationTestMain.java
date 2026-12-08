@@ -165,6 +165,10 @@ public final class ActorRuntimeEventJournalIntegrationTestMain {
             String scope = " WHERE tenant='tenant-proof' AND actor='actor-proof' AND slot='ledger' AND version=1";
             check(sql.executeUpdate("UPDATE events SET payload=X'040506'" + scope) == 1, "fixture payload");
             check(!store.verifyDurableCommit(write, receipt), "altered event payload verified");
+            boolean duplicateDenied=false;
+            try { store.commit(List.of(write)); }
+            catch (java.sql.SQLException expected) { duplicateDenied=true; }
+            check(duplicateDenied,"corrupt event acknowledged as duplicate");
             checkReplayDenied(store, id);
             check(sql.executeUpdate("UPDATE events SET payload=X'010203',schema=2" + scope) == 1, "fixture schema");
             check(!store.verifyDurableCommit(write, receipt), "altered event schema verified");
@@ -172,8 +176,15 @@ public final class ActorRuntimeEventJournalIntegrationTestMain {
             check(sql.executeUpdate("UPDATE events SET schema=1" + scope) == 1, "fixture restore");
             check(store.verifyDurableCommit(write, receipt), "restored event proof rejected");
             check(store.loadFenced(id, 1).events().size()==1, "intact event replay rejected");
+            check(store.commit(List.of(write)).get(0).status()==Status.DUPLICATE,"intact duplicate rejected");
+            check(sql.executeUpdate("UPDATE ops SET schema=4294967297 WHERE op='event-proof'")==1,"wide schema fixture");
+            check(!store.verifyDurableCommit(write,receipt),"narrowed schema verified");
+            check(!store.commit(List.of(write)).get(0).durable(),"narrowed schema duplicate acknowledged");
+            check(sql.executeUpdate("UPDATE ops SET schema=1 WHERE op='event-proof'")==1,"restore schema fixture");
             check(sql.executeUpdate("INSERT INTO ops SELECT tenant,actor,slot,'duplicate-proof',epoch,expected,kind,schema,payload,version FROM ops WHERE op='event-proof'")==1, "duplicate fixture");
             checkReplayDenied(store, id);
+            check(!store.verifyDurableCommit(write,receipt),"ambiguous version proof accepted");
+            check(!store.commit(List.of(write)).get(0).durable(),"ambiguous duplicate acknowledged");
             check(sql.executeUpdate("DELETE FROM ops WHERE op='duplicate-proof'")==1, "remove duplicate fixture");
             check(sql.executeUpdate("DELETE FROM ops WHERE op='event-proof'")==1, "remove proof fixture");
             checkReplayDenied(store, id);
