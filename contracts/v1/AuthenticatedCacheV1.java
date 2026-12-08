@@ -47,6 +47,26 @@ public final class AuthenticatedCacheV1 {
             return cache.check(ids,versions,envelope&&ids!=null&&ids.tenant()==tenant,strong,cert,now);
         } catch(GeneralSecurityException|RuntimeException|Error e){anchored=false;throw e;}
     }
+    private static void race(byte[] key) throws Exception {
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            for(int i=0;i<128;i++) {
+                var c=make(key,true);
+                byte[] old=certificate(4,10,15),ot=AuthenticatedCertificateV1.sign(key,old);
+                byte[] event=AuthenticatedEventV1.encode(new AuthenticatedEventV1.Event(1,2,3,5,0,7,1)),et=AuthenticatedEventV1.sign(key,event);
+                byte[] fresh=certificate(5,10,15),ft=AuthenticatedCertificateV1.sign(key,fresh);
+                var start=new java.util.concurrent.CountDownLatch(1);
+                var read=pool.submit(()->{start.await();return eligible(c,ZERO,old,ot,12,true);});
+                var revoke=pool.submit(()->{start.await();return c.apply(event,et);});
+                start.countDown();
+                read.get(5,java.util.concurrent.TimeUnit.SECONDS); // either serialization is legal
+                require(revoke.get(5,java.util.concurrent.TimeUnit.SECONDS));
+                require(!eligible(c,ONE,old,ot,12,true));
+                require(!eligible(c,ZERO,fresh,ft,12,true));
+                require(eligible(c,ONE,fresh,ft,12,true));
+            }
+        }
+        System.out.println("JAVA_AUTH_CACHE_RACES=128");
+    }
     private static int checks;
     private static void require(boolean b){checks++;if(!b)throw new AssertionError("integrated cache check "+checks);}
     private static final SparseAuthInvalidationHostV1.Tuple IDS=new SparseAuthInvalidationHostV1.Tuple(7,8,2,9),ZERO=new SparseAuthInvalidationHostV1.Tuple(0,0,0,0),ONE=new SparseAuthInvalidationHostV1.Tuple(1,1,1,1);
@@ -55,7 +75,7 @@ public final class AuthenticatedCacheV1 {
     private static boolean eligible(AuthenticatedCacheV1 c,SparseAuthInvalidationHostV1.Tuple v,byte[] f,byte[] t,long now,boolean trusted) throws GeneralSecurityException {
         return c.check(IDS,v,true,false,f,t,now,trusted)==SparseAuthInvalidationHostV1.Decision.CLAIMS_ELIGIBLE;
     }
-    public static void main(String[] args) throws GeneralSecurityException {
+    public static void main(String[] args) throws Exception {
         byte[] k=new byte[32];Arrays.fill(k,(byte)0x42);
         byte[] f=certificate(4,10,15),t=AuthenticatedCertificateV1.sign(k,f);
         long[] ids={7,8,2,9};
@@ -81,6 +101,7 @@ public final class AuthenticatedCacheV1 {
         require(make(k,true).check(new SparseAuthInvalidationHostV1.Tuple(7,8,99,9),ZERO,true,false,f,t,12,true)==SparseAuthInvalidationHostV1.Decision.INVALID);
         c=make(k,true);byte[] e=AuthenticatedEventV1.encode(new AuthenticatedEventV1.Event(1,2,3,5,2,99,1));require(!c.apply(e,AuthenticatedEventV1.sign(k,e)));require(!eligible(c,ZERO,f,t,12,true));
         require(timing==2025&&accepted==105&&tamper==912);
+        race(k);
         System.out.println("JAVA_AUTH_CACHE_PASS checks="+checks+" timing="+timing+" accepted="+accepted+" tamper="+tamper);
     }
 }
