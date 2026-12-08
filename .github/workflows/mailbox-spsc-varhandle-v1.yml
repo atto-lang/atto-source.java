@@ -29,7 +29,10 @@ jobs:
           javac -Xlint:all -Werror -d "$RUNNER_TEMP" experiments/mailbox-spsc-v1/MailboxSpscHandoffV1.java
           timeout 40 java -cp "$RUNNER_TEMP" MailboxSpscHandoffV1
           timeout 40 java -Xint -cp "$RUNNER_TEMP" MailboxSpscHandoffV1
-          test "$(git hash-object experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java)" = 5ffa0e81a4cfda1a07faab3cbd2a44079e287c2d
+          test "$(git hash-object experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java)" = 740079ce5d0195a91843ae36022432bd281bcd55
           javac -Xlint:all -Werror -d "$RUNNER_TEMP" experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java
           timeout 40 java -cp "$RUNNER_TEMP" MailboxMpscCancelV1
           timeout 40 java -Xint -cp "$RUNNER_TEMP" MailboxMpscCancelV1
+          javap -p -c -classpath "$RUNNER_TEMP" 'MailboxMpscCancelV1$Queue' > "$RUNNER_TEMP/queue-bytecode.txt"
+          grep -F 'Method reserve:()J' "$RUNNER_TEMP/queue-bytecode.txt"
+          if grep -E 'Long\.valueOf|Long\.longValue' "$RUNNER_TEMP/queue-bytecode.txt"; then exit 1; fi
