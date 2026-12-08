@@ -9,9 +9,10 @@ import dev.oreslang.types.TypeChecker;
 import org.junit.jupiter.api.Test;
 
 /**
- * Soundness-first inferred data obligations for generics that flow into
- * ordinary Channel<T> payloads. Explicit generic-bound syntax is a later
- * surface feature; unsafe concrete substitutions must already fail closed.
+ * Pending inferred callable exclusion obligations for generics that flow into
+ * ordinary Channel<T> payloads. The current compiler permits local Future/Rc
+ * payloads; cross-domain transport is governed separately. These are target
+ * regression cases, not a claim that inference is implemented.
  */
 final class ChannelGenericDataConstraintTest {
     private static IllegalArgumentException rejected(String source) {
@@ -20,22 +21,22 @@ final class ChannelGenericDataConstraintTest {
                 () -> TypeChecker.check(Parser.parse(source)));
     }
 
-    private static void assertDataOnlyRejected(String source) {
+    private static void assertCallableRejected(String source) {
         IllegalArgumentException error = rejected(source);
         assertTrue(
-                error.getMessage().contains("data-only"),
-                () -> "expected data-only diagnostic, got: " + error.getMessage());
+                error.getMessage().contains("cannot transport functions"),
+                () -> "expected callable channel diagnostic, got: " + error.getMessage());
     }
 
     @Test
-    void genericFunctionInternalChannelRejectsFutureSubstitution() {
-        assertDataOnlyRejected("""
+    void genericFunctionInternalChannelRejectsCallableSubstitution() {
+        assertCallableRejected("""
                 fnc channel_user<T>(T value): void {
                   val Channel<T> values = Channel.new<T>(1);
                   return;
                 }
 
-                fnc bad(Future<int> pending): void {
+                fnc bad(Fnc<int, int> pending): void {
                   channel_user(pending);
                   return;
                 }
@@ -44,7 +45,7 @@ final class ChannelGenericDataConstraintTest {
 
     @Test
     void transitiveGenericWrapperInheritsLaterDeclaredChannelObligation() {
-        assertDataOnlyRejected("""
+        assertCallableRejected("""
                 fnc wrapper<T>(T value): void {
                   channel_user(value);
                   return;
@@ -55,7 +56,7 @@ final class ChannelGenericDataConstraintTest {
                   return;
                 }
 
-                fnc bad(Future<int> pending): void {
+                fnc bad(Fnc<int, int> pending): void {
                   wrapper(pending);
                   return;
                 }
@@ -64,12 +65,12 @@ final class ChannelGenericDataConstraintTest {
 
     @Test
     void genericReturnChannelRejectsUnsafeBindingEvenWhenResultIsDiscarded() {
-        assertDataOnlyRejected("""
+        assertCallableRejected("""
                 fnc make_channel<T>(T value): Channel<T> {
                   return Channel.new<T>(1);
                 }
 
-                fnc bad(Future<int> pending): void {
+                fnc bad(Fnc<int, int> pending): void {
                   make_channel(pending);
                   return;
                 }
@@ -78,13 +79,13 @@ final class ChannelGenericDataConstraintTest {
 
     @Test
     void classChannelFieldConstrainsConcreteNominalInstantiation() {
-        assertDataOnlyRejected("""
+        assertCallableRejected("""
                 define class Box<T> as
                   val Channel<T> values;
                 end
 
                 fnc bad(): void {
-                  new Box<Future<int>>();
+                  new Box<Fnc<int, int>>();
                   return;
                 }
                 """);
@@ -92,7 +93,7 @@ final class ChannelGenericDataConstraintTest {
 
     @Test
     void nestedNominalWrapperPropagatesClassChannelRequirement() {
-        assertDataOnlyRejected("""
+        assertCallableRejected("""
                 define class Box<T> as
                   val Channel<T> values;
                 end
@@ -101,33 +102,21 @@ final class ChannelGenericDataConstraintTest {
                   val Box<T> box;
                 end
 
-                fnc bad(Envelope<Future<int>> value): void {
+                fnc bad(Envelope<Fnc<int, int>> value): void {
                   return;
                 }
                 """);
     }
 
     @Test
-    void objectAndNestedFutureSubstitutionsStayRejected() {
-        assertDataOnlyRejected("""
+    void nestedCallableSubstitutionsStayRejected() {
+        assertCallableRejected("""
                 fnc channel_user<T>(T value): void {
                   val Channel<T> values = Channel.new<T>(1);
                   return;
                 }
 
-                fnc bad(Object opaque): void {
-                  channel_user(opaque);
-                  return;
-                }
-                """);
-
-        assertDataOnlyRejected("""
-                fnc channel_user<T>(T value): void {
-                  val Channel<T> values = Channel.new<T>(1);
-                  return;
-                }
-
-                fnc bad(Option<Future<int>> pending): void {
+                fnc bad(Option<Fnc<int, int>> pending): void {
                   channel_user(pending);
                   return;
                 }
@@ -136,7 +125,7 @@ final class ChannelGenericDataConstraintTest {
 
     @Test
     void instanceMethodInternalChannelConstrainsClassGenericAtCall() {
-        assertDataOnlyRejected("""
+        assertCallableRejected("""
                 define class Worker<T> as
                   use(T value): void {
                     val Channel<T> values = Channel.new<T>(1);
@@ -144,7 +133,7 @@ final class ChannelGenericDataConstraintTest {
                   }
                 end
 
-                fnc bad(Worker<Future<int>> worker, Future<int> pending): void {
+                fnc bad(Worker<Fnc<int, int>> worker, Fnc<int, int> pending): void {
                   worker.use(pending);
                   return;
                 }
@@ -153,7 +142,7 @@ final class ChannelGenericDataConstraintTest {
 
     @Test
     void inferredConstructorBindingHonorsConstructorChannelObligation() {
-        assertDataOnlyRejected("""
+        assertCallableRejected("""
                 define class Maker<T> as
                   constructor(T seed) {
                     val Channel<T> values = Channel.new<T>(1);
@@ -161,7 +150,7 @@ final class ChannelGenericDataConstraintTest {
                   }
                 end
 
-                fnc bad(Future<int> pending): void {
+                fnc bad(Fnc<int, int> pending): void {
                   new Maker<>(pending);
                   return;
                 }
@@ -199,7 +188,7 @@ final class ChannelGenericDataConstraintTest {
                   return;
                 }
 
-                fnc ok(Future<int> pending): void {
+                fnc ok(Fnc<int, int> pending): void {
                   route(pending, pending);
                   return;
                 }
@@ -217,5 +206,22 @@ final class ChannelGenericDataConstraintTest {
                   return;
                 }
                 """)));
+    }
+
+    @Test
+    void localCapabilitySubstitutionsRemainLegal() {
+        for (String type : new String[] {"Future<int>", "Rc<int>"}) {
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                    fnc channel_user<T>(T value): void {
+                      val Channel<T> values = Channel.new<T>(1);
+                      return;
+                    }
+
+                    fnc ok(%s pending): void {
+                      channel_user(pending);
+                      return;
+                    }
+                    """.formatted(type))), "local channel may carry " + type);
+        }
     }
 }

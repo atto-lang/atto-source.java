@@ -1,0 +1,50 @@
+name: Verified interval multiplication reference and host oracle
+on:
+  pull_request:
+    paths:
+      - 'formal/VerifiedIntervalMultiplication.smt2'
+      - 'formal/VerifiedIntervalMultiplicationOracle.java'
+      - 'src/main/java/dev/oreslang/types/RefinementProofs.java'
+      - 'src/main/java/dev/oreslang/types/EffectContracts.java'
+      - '.github/workflows/verified-interval-multiplication.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute pinned proof and host oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/VerifiedIntervalMultiplication.smt2)" = 3c341dc64e942fb95f441824b1eccf7dbc430025
+          test "$(git hash-object formal/VerifiedIntervalMultiplicationOracle.java)" = 9ef0c0306b139c329db2a7b1ae4f60b050003e35
+          test "$(git hash-object src/main/java/dev/oreslang/types/RefinementProofs.java)" = 996897167843ef58c837da34d646f4e6d01bad6f
+          test "$(git hash-object src/main/java/dev/oreslang/types/EffectContracts.java)" = ed46413d4db2e8052e937235259e1db6a5cdb49a
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/VerifiedIntervalMultiplication.smt2 | tee "$RUNNER_TEMP/mul.smt"
+          printf '%s\n' unsat unsat sat sat sat sat | diff -u - "$RUNNER_TEMP/mul.smt"
+          mkdir -p "$RUNNER_TEMP/interval"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/interval" src/main/java/dev/oreslang/types/EffectContracts.java src/main/java/dev/oreslang/types/RefinementProofs.java formal/VerifiedIntervalMultiplicationOracle.java
+          for mode in default interpreter; do
+            args=()
+            if [[ "$mode" = interpreter ]]; then args=(-Xint); fi
+            java "${args[@]}" -cp "$RUNNER_TEMP/interval" dev.oreslang.types.VerifiedIntervalMultiplicationOracle | tee "$RUNNER_TEMP/mul-$mode.log"
+            grep -Fx 'INTERVAL_MULTIPLICATION_ORACLE_PASS pairs=23409 products=938961 safe=99 overflow=70' "$RUNNER_TEMP/mul-$mode.log"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -1,0 +1,60 @@
+name: Scalar stack probe native arithmetic qualification
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarStackProbeArithmetic.smt2'
+      - 'tools/formal-standalone/ScalarStackUsage*.java'
+      - 'tools/formal-standalone/ScalarStackUsage*.c'
+      - 'src/main/java/dev/oreslang/compiler/ScalarBlock*.java'
+      - '.github/workflows/scalar-stack-probe-arithmetic.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Execute exact-head native probe and independent proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
+          gcc --version
+          clang --version
+          z3 --version
+          d="$(mktemp -d)"
+          src=src/main/java/dev/oreslang/compiler
+          probe=tools/formal-standalone/ScalarStackUsageProbe.java
+          driver=tools/formal-standalone/ScalarStackUsageDifferential.c
+          model=formal/ScalarStackProbeArithmetic.smt2
+          for f in "$src/ScalarBlockMir.java" "$src/ScalarBlockStackPlan.java" "$src/ScalarBlockStackC.java" "$probe" "$driver" "$model"; do
+            printf '%s %s\n' "$(git hash-object "$f")" "$f"
+          done
+          javac --release 21 -Xlint:all -Werror -d "$d/classes" "$src/ScalarBlockMir.java" "$src/ScalarBlockStackPlan.java" "$src/ScalarBlockStackC.java" "$probe"
+          java -cp "$d/classes" dev.oreslang.compiler.ScalarStackUsageProbe "$d"
+          for cc in gcc clang; do
+            for opt in 0 2; do
+              "$cc" -std=c11 -Wall -Wextra -Werror -O"$opt" -fstack-usage -Datto_block_guest=chain -c "$d/chain.c" -o "$d/$cc-$opt-chain.o"
+              "$cc" -std=c11 -Wall -Wextra -Werror -O"$opt" -fstack-usage -Datto_block_guest=branch -c "$d/branch.c" -o "$d/$cc-$opt-branch.o"
+              "$cc" -std=c11 -Wall -Wextra -Werror -O"$opt" "$driver" "$d/$cc-$opt-chain.o" "$d/$cc-$opt-branch.o" -o "$d/probe"
+              "$d/probe" | tee "$d/result"
+              grep -Fx 'NATIVE_STACK_DIFFERENTIAL_PASS cases=182 traps=54' "$d/result"
+              cat "$d/$cc-$opt-chain.su" "$d/$cc-$opt-branch.su"
+            done
+          done
+          z3 "$model" | tee "$d/solver"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat > "$d/expected"
+          diff -u "$d/expected" "$d/solver"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

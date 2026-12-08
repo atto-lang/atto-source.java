@@ -1,0 +1,80 @@
+name: Current leading lambda shared guest gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/LeadingLambdaSharedGuestIT.java'
+      - 'src/test/java/dev/oreslang/NestedScalarClosureGuestTest.java'
+      - 'src/test/java/dev/oreslang/LeadingLambda*Test.java'
+      - '.github/workflows/leading-lambda-shared-guest-current.yml'
+      - 'pom.xml'
+permissions:
+  contents: read
+jobs:
+  exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/test/java/dev/oreslang/LeadingLambdaSharedGuestIT.java)" = 653d0193ab945bc70b3b85e5089a03f2ffd92c0e
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute pinned common guest corpus and result-clause regressions
+        run: |
+          set -euo pipefail
+          corpus="$RUNNER_TEMP/leading-corpus"
+          git init "$corpus"
+          git -C "$corpus" fetch --depth=1 --no-tags https://github.com/atto-lang/atto-platform-conformance.git 9d966aad4cca31f030e0a1007c36e7d7bec47ee4
+          test "$(git -C "$corpus" rev-parse FETCH_HEAD)" = 9d966aad4cca31f030e0a1007c36e7d7bec47ee4
+          test "$(git -C "$corpus" rev-parse 'FETCH_HEAD^{tree}')" = 402dd60ee30d5a16efdcec915739bb14fde4a02d
+          git -C "$corpus" checkout --detach FETCH_HEAD
+          test "$(git -C "$corpus" write-tree)" = 402dd60ee30d5a16efdcec915739bb14fde4a02d
+          fixture="$corpus/fixtures/leading-lambda-result-heads-v1"
+          test "$(git hash-object "$fixture/manifest.json")" = ab88f7d3dae1b64e5396a206ceccec4d70dba3d6
+          suites=LeadingLambdaSharedGuestIT,LeadingLambdaResultContractTest,UnifiedLambdaSwitchResultTest,UnifiedSelectArmResultTest,UnifiedValueArmResultTest,ValueArmTreeShaker458Test,NestedScalarClosureGuestTest,LeadingLambdaTypedOptimizerTest,LeadingLambdaV2CheckedTreeShakerTest
+          mvn -B -ntp -Dmaven.compiler.release=22 -Dmaven.compiler.useIncrementalCompilation=false -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest="$suites" -Datto.leading.closure.corpus="$fixture" test
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          suites = 'LeadingLambdaSharedGuestIT LeadingLambdaResultContractTest UnifiedLambdaSwitchResultTest UnifiedSelectArmResultTest UnifiedValueArmResultTest ValueArmTreeShaker458Test NestedScalarClosureGuestTest LeadingLambdaTypedOptimizerTest LeadingLambdaV2CheckedTreeShakerTest'.split()
+          total = 0
+          for name in suites:
+              p = pathlib.Path('target/surefire-reports/TEST-dev.oreslang.' + name + '.xml')
+              assert p.is_file() and not p.is_symlink(), name
+              root = ET.parse(p).getroot()
+              assert root.tag == 'testsuite', name
+              n = int(root.attrib['tests'])
+              assert n > 0 and len(root.findall('testcase')) == n, name
+              assert all(int(root.attrib[k]) == 0 for k in ('failures', 'errors', 'skipped')), name
+              assert not any(t.find(k) is not None for t in root.findall('testcase') for k in ('failure', 'error', 'skipped')), name
+              if name == 'LeadingLambdaSharedGuestIT': assert n == 14, n
+              if name == 'NestedScalarClosureGuestTest': assert n == 9, n
+              total += n
+          print('JVM_GUEST_AND_RESULT_CLAUSE_TESTS=' + str(total))
+          PY
+      - name: Execute existing independent reference models
+        run: |
+          set -euo pipefail
+          node formal/LeadingLambdaResultContract.mjs
+          node formal/ResultClauseComposition.mjs
+      - name: Confirm exact source after tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'JVM_ONLY; NATIVE_AOT_AND_ZERO_GC=NOT_QUALIFIED'

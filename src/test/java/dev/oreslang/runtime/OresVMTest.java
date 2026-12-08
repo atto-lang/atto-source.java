@@ -8,6 +8,189 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 final class OresVMTest {
+
+    @Test
+    void shutdownNowReportsQueuedPhysicalStopNeverStartedExactlyOnce()
+            throws Exception {
+        var runningEntered = new java.util.concurrent.CountDownLatch(1);
+        var runningFinished = new java.util.concurrent.CountDownLatch(1);
+        var releaseRunning = new java.util.concurrent.CountDownLatch(1);
+        var discarded = new java.util.concurrent.CountDownLatch(1);
+        var queuedRan = new java.util.concurrent.atomic.AtomicInteger();
+        var onDiscard = new java.util.concurrent.atomic.AtomicInteger();
+        var runningStarted = new java.util.concurrent.atomic.AtomicInteger();
+        var unexpected = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+
+        // One worker, one queue slot. Deterministic without changing process
+        // properties or depending on availableProcessors().
+        OresVM vm = OresVM.createWithPhysicalStopLimits(1, 1);
+        try {
+            vm.executePhysicalStop(() -> {
+                runningStarted.incrementAndGet();
+                runningEntered.countDown();
+                try {
+                    releaseRunning.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    // shutdownNow() interrupts an ACTUAL running worker;
+                    // the worker's own finally, not the discard callback,
+                    // accounts for physical exit.
+                    Thread.currentThread().interrupt();
+                } finally {
+                    runningFinished.countDown();
+                }
+            }, cause -> unexpected.compareAndSet(null,
+                    new AssertionError("RUNNING worker treated as discarded", cause)));
+            assertTrue(runningEntered.await(3, TimeUnit.SECONDS));
+            vm.executePhysicalStop(queuedRan::incrementAndGet, failure -> {
+                onDiscard.incrementAndGet();
+                if (!(failure instanceof java.util.concurrent.RejectedExecutionException)) {
+                    unexpected.compareAndSet(null, failure);
+                }
+                discarded.countDown();
+            });
+            assertEquals(0, queuedRan.get(), "second job must be queued");
+            assertEquals(0, onDiscard.get(), "queued job is not failed before shutdown");
+            vm.close();
+            assertTrue(discarded.await(3, TimeUnit.SECONDS));
+            assertTrue(runningFinished.await(3, TimeUnit.SECONDS));
+            assertEquals(1, runningStarted.get());
+            assertEquals(0, queuedRan.get(), "cancelled-before-start job must never run");
+            assertEquals(1, onDiscard.get(),
+                    "shutdown must deliver exactly one failure receipt");
+            org.junit.jupiter.api.Assertions.assertNull(unexpected.get(),
+                    () -> String.valueOf(unexpected.get()));
+        } finally {
+            releaseRunning.countDown();
+            vm.close();
+        }
+    }
+
+    @Test
+    void concurrentWorkerStartAndShutdownClaimOneExclusiveReceipt()
+            throws Exception {
+        // CAS winner must own the terminal witness. Shutdown may either
+        // discard the queued task BEFORE worker entry or let the worker start;
+        // it cannot report both, repeat either, or lose the task entirely.
+        for (int round = 0; round < 32; round++) {
+            var holdingEntered = new java.util.concurrent.CountDownLatch(1);
+            var releaseHolding = new java.util.concurrent.CountDownLatch(1);
+            var started = new java.util.concurrent.atomic.AtomicInteger();
+            var discarded = new java.util.concurrent.atomic.AtomicInteger();
+            var unexpected = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            OresVM vm = OresVM.createWithPhysicalStopLimits(1, 1);
+            try {
+                vm.executePhysicalStop(() -> {
+                    holdingEntered.countDown();
+                    try {
+                        releaseHolding.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }, failure -> unexpected.compareAndSet(null,
+                        new AssertionError("first RUNNING job was discarded", failure)));
+                assertTrue(holdingEntered.await(3, TimeUnit.SECONDS));
+                vm.executePhysicalStop(started::incrementAndGet,
+                        failure -> discarded.incrementAndGet());
+                Thread closer = Thread.ofVirtual().start(() -> {
+                    try {
+                        vm.close();
+                    } catch (Throwable failure) {
+                        unexpected.compareAndSet(null, failure);
+                    }
+                });
+                releaseHolding.countDown();
+                closer.join(TimeUnit.SECONDS.toMillis(3));
+                assertTrue(!closer.isAlive(), "VM close hung in round " + round);
+                assertEquals(1, started.get() + discarded.get(),
+                        "physical STOP start and cancel-before-start are exclusive in round " + round);
+                org.junit.jupiter.api.Assertions.assertNull(unexpected.get(),
+                        () -> String.valueOf(unexpected.get()));
+            } finally {
+                releaseHolding.countDown();
+                vm.close();
+            }
+        }
+    }
+
+    @Test
+    void saturatedPhysicalStopQueueRejectsNewSubmissionWithoutFabricatingReceipt()
+            throws Exception {
+        var runningEntered = new java.util.concurrent.CountDownLatch(1);
+        var releaseRunning = new java.util.concurrent.CountDownLatch(1);
+        var rejected = new java.util.concurrent.atomic.AtomicInteger();
+        var thirdRan = new java.util.concurrent.atomic.AtomicInteger();
+        var queuedDiscarded = new java.util.concurrent.atomic.AtomicInteger();
+        OresVM vm = OresVM.createWithPhysicalStopLimits(1, 1);
+        try {
+            vm.executePhysicalStop(() -> {
+                runningEntered.countDown();
+                try {
+                    releaseRunning.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }, cause -> org.junit.jupiter.api.Assertions.fail(
+                    "active worker must not receive neverStarted"));
+            assertTrue(runningEntered.await(3, TimeUnit.SECONDS));
+            vm.executePhysicalStop(() -> { }, failure -> queuedDiscarded.incrementAndGet());
+            org.junit.jupiter.api.Assertions.assertThrows(
+                    java.util.concurrent.RejectedExecutionException.class,
+                    () -> vm.executePhysicalStop(thirdRan::incrementAndGet,
+                            failure -> rejected.incrementAndGet()));
+            assertEquals(0, rejected.get(),
+                    "failed admission is a synchronous exception, not an accepted-discard callback");
+            assertEquals(0, thirdRan.get());
+            vm.close();
+            assertEquals(1, queuedDiscarded.get(),
+                    "shutdown must report the one accepted queued job");
+            assertEquals(0, rejected.get());
+            assertEquals(0, thirdRan.get());
+        } finally {
+            releaseRunning.countDown();
+            vm.close();
+        }
+    }
+
+
+    @Test
+    void blockedPhysicalStopDoesNotStarveVmControlAndShutdownRevokesAdmission()
+            throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var stopped = new java.util.concurrent.CountDownLatch(1);
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        OresVM vm = OresVM.create(Runnable::run);
+        try {
+            vm.executePhysicalStop(() -> {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        failure.set(new AssertionError("test physical STOP never released"));
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    failure.set(interrupted);
+                } finally {
+                    stopped.countDown();
+                }
+            });
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertEquals(73, vm.rootScheduler()
+                    .startSync(() -> 73).get(3, TimeUnit.SECONDS),
+                    "blocked resource teardown must not occupy CONTROL");
+        } finally {
+            release.countDown();
+            assertTrue(stopped.await(3, TimeUnit.SECONDS));
+            vm.close();
+        }
+        org.junit.jupiter.api.Assertions.assertNull(failure.get(),
+                () -> String.valueOf(failure.get()));
+        org.junit.jupiter.api.Assertions.assertThrows(
+                java.util.concurrent.RejectedExecutionException.class,
+                () -> vm.executePhysicalStop(() -> { }),
+                "a closed VM must not admit another physical STOP");
+    }
+
     @Test
     void rootGuestAdmissionCanStayOnCallerAcrossPendingAwait() throws Exception {
         var turns = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
@@ -39,7 +222,7 @@ final class OresVMTest {
         try {
             assertTrue(vm.started());
             assertEquals(
-                    vm.rootScheduler().parallelism(),
+                    vm.controlParallelism(),
                     vm.controlCarrierCount(),
                     "all CONTROL carriers must be resident before root execution");
 
@@ -54,7 +237,7 @@ final class OresVMTest {
                     });
 
             String threadName = first.get(5, TimeUnit.SECONDS);
-            assertTrue(threadName.startsWith("ores-control-plane-"));
+            assertTrue(threadName.startsWith("ores-root-process-"));
         } finally {
             vm.close();
         }
@@ -210,9 +393,80 @@ final class OresVMTest {
             assertTrue(dispatch > 0L);
             vm.startup();
             vm.startup();
-            assertEquals(vm.rootScheduler().parallelism(), vm.controlCarrierCount());
+            assertEquals(vm.controlParallelism(), vm.controlCarrierCount());
+            assertEquals(1, vm.rootScheduler().parallelism());
         } finally {
             vm.close();
+        }
+    }
+    @Test
+    void vmOwnsOneRuntimeAndRetiresActorsBeforeClosingControl() throws Exception {
+        OresVM vm = OresVM.create(Runnable::run);
+        var config = new ActorRuntime.DispatcherConfig(1, 1, 8, 64);
+        ActorRuntime runtime = vm.createActorRuntime(IsolatePolicy.developer(),
+                config, ActorRuntime.TurnExecutor.direct());
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> vm.createActorRuntime(IsolatePolicy.developer(),
+                            config, ActorRuntime.TurnExecutor.direct()));
+            var actor = runtime.<Integer>spawnShared(() -> (message, context) -> {});
+            actor.getReady().get(5, TimeUnit.SECONDS);
+            assertEquals(1, runtime.actorCount());
+            vm.close();
+            assertEquals(0, runtime.actorCount());
+            org.junit.jupiter.api.Assertions.assertFalse(vm.started());
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    () -> vm.createActorRuntime(IsolatePolicy.developer(),
+                            config, ActorRuntime.TurnExecutor.direct()));
+        } finally {
+            vm.close();
+        }
+    }
+
+
+    @Test
+    void blockedRootTurnDoesNotStarveControlOrPermitAnotherRootTurn() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var secondStarted = new java.util.concurrent.atomic.AtomicBoolean();
+        try (OresVM vm = OresVM.createConfigured(Runnable::run, null, "1")) {
+            assertEquals(1, vm.rootScheduler().parallelism());
+            assertEquals(1, vm.rootCarrierCount());
+            OresFuture<Integer> first = vm.rootScheduler().startSync(() -> {
+                entered.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+                return 1;
+            });
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                OresFuture<Integer> second = vm.rootScheduler().startSync(() -> {
+                    secondStarted.set(true);
+                    return 2;
+                });
+                vm.executeControl(() -> {
+                    assertTrue(Thread.currentThread().getName().startsWith("ores-control-plane-"));
+                    assertTrue(!secondStarted.get(), "ROOT turns must be single-flight");
+                }).get(5, TimeUnit.SECONDS);
+                release.countDown();
+                assertEquals(1, first.get(5, TimeUnit.SECONDS));
+                assertEquals(2, second.get(5, TimeUnit.SECONDS));
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void controlKeepsStrictCallerAdmission() throws Exception {
+        var turns = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        try (OresVM vm = OresVM.create(Runnable::run, turns::add)) {
+            Thread caller = Thread.currentThread();
+            assertEquals(0, vm.rootCarrierCount());
+            OresFuture<Void> control = vm.executeControl(() ->
+                    assertEquals(caller, Thread.currentThread()));
+            assertTrue(!control.isDone());
+            java.util.Objects.requireNonNull(turns.poll(5, TimeUnit.SECONDS)).run();
+            control.get(5, TimeUnit.SECONDS);
         }
     }
 }

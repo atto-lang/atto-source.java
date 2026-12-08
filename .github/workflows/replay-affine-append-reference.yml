@@ -1,0 +1,35 @@
+name: Replay affine append reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayAffineAppendReference.mjs'
+      - 'stdlib/replay_stream.atto'
+      - '.github/workflows/replay-affine-append-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute bounded affine append reference and five mutants
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ReplayAffineAppendReference.mjs)" = fb6f427e387c25f4fd62e6617e8b46a20bcbc98a
+          case "$(git hash-object stdlib/replay_stream.atto)" in
+            ec6927a7a76eab469908a033806e863416126fcd|d223d1ac27c0684214173a8d87429f5aae5484ec) ;;
+            *) echo "Review replay source assumptions"; exit 1 ;;
+          esac
+          node --version
+          timeout 30s node formal/ReplayAffineAppendReference.mjs | tee "$RUNNER_TEMP/replay-affine.txt"
+          grep -Fx 'ATTO_REPLAY_AFFINE_APPEND_REFERENCE_PASS mutants=5' "$RUNNER_TEMP/replay-affine.txt"
+          git diff --exit-code

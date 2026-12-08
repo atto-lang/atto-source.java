@@ -1,0 +1,36 @@
+name: Actor local and mailbox quota reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorLocalMailboxQuota.smt2'
+      - '.github/workflows/actor-local-mailbox-quota-smt.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact model and execute all obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ActorLocalMailboxQuota.smt2)" = e0d8f48c502fe642e21b03f62a996275f5c59742
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/ActorLocalMailboxQuota.smt2 > "$RUNNER_TEMP/quota.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/quota.expected"
+          diff -u "$RUNNER_TEMP/quota.expected" "$RUNNER_TEMP/quota.actual"
+          git diff --exit-code
+          echo 'ACTOR_LOCAL_MAILBOX_QUOTA_REFERENCE_ONLY_PASS unsat=8 sat=4'
