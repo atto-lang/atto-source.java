@@ -5,6 +5,7 @@ on:
       - 'contracts/v1/AuthU64StorageV1.java'
       - 'contracts/v1/*uth*'
       - 'contracts/v1/CumulativeAckV1.java'
+      - 'contracts/v1/DurableAckReceiptV1.java'
       - '.github/workflows/sparse-auth-host-v1.yml'
   push:
     branches: [feat/sparse-auth-invalidation-host-v1]
@@ -51,3 +52,8 @@ jobs:
           set -euo pipefail
           javac --release 21 -Xlint:all -Werror -d /tmp/cumulative-ack-v1 contracts/v1/CumulativeAckV1.java
           java -cp /tmp/cumulative-ack-v1 CumulativeAckV1
+      - name: Execute durable acknowledgement receipt parity
+        run: |
+          set -euo pipefail
+          javac --release 21 -Xlint:all -Werror -d /tmp/durable-ack-v1 contracts/v1/DurableAckReceiptV1.java
+          java -cp /tmp/durable-ack-v1 DurableAckReceiptV1
