@@ -74,6 +74,81 @@ public final class AttoIndexCfgV1 {
         static String edge(Block b,List<Value> args) {
             return "{\"target\":"+q(b.id)+",\"args\":"+arr(args.stream().map(v->Integer.toString(v.id())).toList())+"}";
         }
+        // Admit only the closed, flat scalar loop lane. Calls, effects,
+        // captures, early exits and nested control flow remain unsupported.
+        void loopExpression(Ast.Expr e,int depth) {
+            if(depth>128) throw bad("loop expression depth");
+            if(e instanceof Ast.LiteralExpr || e instanceof Ast.NameExpr) return;
+            if(e instanceof Ast.BinaryExpr x) {
+                if(!Set.of("+","-","*","/","eq","neq","<","<=",">",">=").contains(x.operator()))
+                    throw bad("loop binary operator");
+                loopExpression(x.left(),depth+1);loopExpression(x.right(),depth+1);return;
+            }
+            if(e instanceof Ast.UnaryExpr x && x.operator().equals("-")) {
+                loopExpression(x.operand(),depth+1);return;
+            }
+            throw bad("unsupported loop expression");
+        }
+        Value loopValue(Ast.Expr e) {
+            loopExpression(e,0);return lower(e,0);
+        }
+        Value loopInt(Ast.Expr e) {
+            Value v=loopValue(e);
+            if(!v.type().equals("int")) throw bad("loop integer value");
+            return v;
+        }
+        Value flatLoop(Ast.FunctionDecl f) {
+            List<Ast.Stmt> body=f.body();
+            if(body.size()<3 || body.size()>18 || !f.parameters().isEmpty() ||
+                !f.name().equals("main") || !type(f.returnType()).equals("int"))
+                throw bad("loop callable profile");
+            List<String> carried=new ArrayList<>();
+            for(int i=0;i<body.size()-2;i++) {
+                if(!(body.get(i) instanceof Ast.BindingStmt d) || d.kind()!=Ast.BindingKind.LET ||
+                    !name(d.name()) || scope.containsKey(d.name()) || !type(d.declaredType()).equals("int"))
+                    throw bad("loop state declaration");
+                Value init=loopInt(d.initializer());
+                carried.add(d.name());scope.put(d.name(),init);
+            }
+            if(!(body.get(body.size()-2) instanceof Ast.ForStmt loop) || loop.initializer()!=null ||
+                loop.update()!=null || loop.condition()==null || loop.body().isEmpty() ||
+                loop.body().size()>128 || !(body.getLast() instanceof Ast.ReturnStmt ret))
+                throw bad("flat while profile");
+            List<Value> initial=carried.stream().map(scope::get).toList();
+            Block entry=current,header=block(),turn=block(),exit=block();
+            budget.add(0,initial.size(),0);
+            terminate(entry,"{\"op\":\"jump\",\"edge\":"+edge(header,initial)+"}");
+            Map<String,Value> headerScope=new LinkedHashMap<>();
+            for(String key:carried) {
+                Value v=fresh("int",0);
+                header.params.add("{\"id\":"+v.id()+",\"type\":\"int\"}");
+                headerScope.put(key,v);
+            }
+            scope.clear();scope.putAll(headerScope);current=header;
+            Value condition=loopValue(loop.condition());
+            if(!condition.type().equals("bool")) throw bad("loop condition type");
+            budget.add(0,1,0);
+            terminate(header,"{\"op\":\"branch\",\"condition\":"+condition.id()+",\"yes\":"+edge(turn,List.of())+",\"no\":"+edge(exit,List.of())+"}");
+            current=turn;
+            for(Ast.Stmt st:loop.body()) {
+                if(st instanceof Ast.BindingStmt d) {
+                    if((d.kind()!=Ast.BindingKind.CONST && d.kind()!=Ast.BindingKind.VAL) ||
+                        !name(d.name()) || scope.containsKey(d.name()) || !type(d.declaredType()).equals("int"))
+                        throw bad("loop temporary binding");
+                    Value init=loopInt(d.initializer());
+                    scope.put(d.name(),init);
+                } else if(st instanceof Ast.ExprStmt s && s.expression() instanceof Ast.AssignExpr a &&
+                    a.target() instanceof Ast.NameExpr n && headerScope.containsKey(n.name())) {
+                    Value value=loopInt(a.value());scope.put(n.name(),value);
+                } else throw bad("unsupported loop statement");
+            }
+            List<Value> outgoing=carried.stream().map(scope::get).toList();
+            budget.add(0,outgoing.size(),0);
+            terminate(turn,"{\"op\":\"jump\",\"edge\":"+edge(header,outgoing)+"}");
+            // The false edge uses header values, never body-local definitions.
+            current=exit;scope.clear();scope.putAll(headerScope);
+            return loopInt(ret.value());
+        }
         Value lower(Ast.Expr e,int depth) {
             if(depth>128) throw bad("expression depth");
             if(e instanceof Ast.LiteralExpr l) {
@@ -123,13 +198,19 @@ public final class AttoIndexCfgV1 {
                     case "-" -> "CheckedSubtract";
                     case "*" -> "CheckedMultiply";
                     case "/" -> "CheckedDivide";
+                    case "eq" -> "EqualI64";
+                    case "neq" -> "NotEqualI64";
+                    case "<" -> "LessThanI64";
+                    case "<=" -> "LessThanOrEqualI64";
+                    case ">" -> "GreaterThanI64";
+                    case ">=" -> "GreaterThanOrEqualI64";
                     default -> throw bad("unsupported binary operator");
                 };
                 Value left=lower(b.left(),depth+1);
                 Value right=lower(b.right(),depth+1);
                 if(!left.type().equals("int") || !right.type().equals("int"))
                     throw bad("unsupported arithmetic type");
-                return op("int",opcode,",\"left\":"+left.id()+",\"right\":"+right.id(),2);
+                return op(opcode.startsWith("Checked")?"int":"bool",opcode,",\"left\":"+left.id()+",\"right\":"+right.id(),2);
             }
             if(e instanceof Ast.UnaryExpr u && u.operator().equals("-")) {
                 Value zero=op("int","ConstantI64",",\"integer\":\"0\"",0);
@@ -162,7 +243,9 @@ public final class AttoIndexCfgV1 {
                 f.structural() || f.nonLexical() || f.trapped() || !f.genericParameters().isEmpty() ||
                 !f.genericSpecs().isEmpty() || !f.effects().isEmpty() || !f.annotations().isEmpty() ||
                 !name(f.name()) || f.parameters().size()>16 || sig.putIfAbsent(f.name(),f)!=null ||
-                f.body().size()!=1 || !(f.body().getFirst() instanceof Ast.ReturnStmt))
+                f.body().isEmpty() || (!(f.body().size()==1 && f.body().getFirst() instanceof Ast.ReturnStmt) &&
+                    !(m.declarations().size()==1 && f.name().equals("main") && f.body().size()>=3 &&
+                      f.body().get(f.body().size()-2) instanceof Ast.ForStmt)))
                 throw bad("callable profile");
             type(f.returnType());
             Set<String> names=new HashSet<>();
@@ -185,7 +268,7 @@ public final class AttoIndexCfgV1 {
                 String t=type(a.type()); params.add(q(t));
                 b.scope.put(a.name(),b.op(t,"Argument",",\"integer\":"+q(Integer.toString(i)),0));
             }
-            Value v=b.lower(((Ast.ReturnStmt)f.body().getFirst()).value(),0);
+            Value v=f.body().size()==1 ? b.lower(((Ast.ReturnStmt)f.body().getFirst()).value(),0) : b.flatLoop(f);
             if(!v.type().equals(type(f.returnType()))) throw bad("return type");
             budget.add(0,1,0);
             b.terminate(b.current,"{\"op\":\"return\",\"value\":"+v.id()+"}");
