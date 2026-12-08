@@ -61,11 +61,24 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
         @Override public void close() { gate.releasePhysicalIo(this); }
     }
 
+    /** Host effect loan. Hold until physical completion, not mere enqueue,
+     * logical cancellation or ambiguous transport timeout. No guest exposure.
+     */
+    public static final class PendingEffect implements AutoCloseable {
+        private final SupervisorStorageEpochAuthority gate;
+        private boolean released;
+        private PendingEffect(SupervisorStorageEpochAuthority gate) { this.gate = gate; }
+        @Override public void close() { gate.releaseEffect(this); }
+    }
+
     /** Takeover revokes the old ticket but cannot activate until I/O drains. */
     public static final class QuiescencePendingException extends IllegalStateException {
         public QuiescencePendingException(int physicalIo, int executingCommits) {
+            this(physicalIo, executingCommits, 0);
+        }
+        public QuiescencePendingException(int physicalIo, int executingCommits, int effects) {
             super("supervisor takeover waiting for physical I/O=" + physicalIo
-                    + ", executing commits=" + executingCommits);
+                    + ", executing commits=" + executingCommits + ", physical effects=" + effects);
         }
     }
 
@@ -82,6 +95,8 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
     // Guarded by lock; these are physical operation receipts, NOT guest state.
     private int physicalIoInFlight;
     private int executingCommits;
+    private int physicalEffects;
+    private static final int MAX_PHYSICAL_EFFECTS = 1024;
 
     SupervisorStorageEpochAuthority(ActorRuntime runtime,
             ActorRuntime.ActorSupervisor supervisor, String partition,
@@ -118,8 +133,8 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
             // Revocation linearizes before quiescence check. A retry after
             // all physical loans drain may safely reserve the next epoch.
             active = null;
-            if (physicalIoInFlight != 0 || executingCommits != 0)
-                throw new QuiescencePendingException(physicalIoInFlight, executingCommits);
+            if (physicalIoInFlight != 0 || executingCommits != 0 || physicalEffects != 0)
+                throw new QuiescencePendingException(physicalIoInFlight, executingCommits, physicalEffects);
             long expected = generation;
             if (expected == Long.MAX_VALUE - 1) {
                 poisoned = true;
@@ -158,6 +173,31 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
                 throw new IllegalStateException("supervisor physical I/O receipt limit");
             ++physicalIoInFlight;
             return new PendingIo(this, ticket);
+        }
+    }
+
+    /** Acquire before dispatching a host effect. Admission is atomic with
+     * revocation. Null means capacity exhausted; stale authority is denied.
+     * This local loan is not a remote destination fence or an ACK.
+     */
+    public PendingEffect tryBeginEffect(Activation ticket) {
+        requireHost();
+        synchronized (lock) {
+            if (!currentLocked(ticket))
+                throw new SecurityException("stale or foreign supervisor activation");
+            if (physicalEffects >= MAX_PHYSICAL_EFFECTS) return null;
+            PendingEffect effect = new PendingEffect(this);
+            ++physicalEffects;
+            return effect;
+        }
+    }
+
+    private void releaseEffect(PendingEffect effect) {
+        synchronized (lock) {
+            if (effect.gate != this || effect.released) return;
+            effect.released = true;
+            --physicalEffects;
+            lock.notifyAll();
         }
     }
 
@@ -245,7 +285,7 @@ public final class SupervisorStorageEpochAuthority implements AutoCloseable {
     /** Only covers operations and callbacks registered at THIS gate. */
     public boolean physicallyQuiescent() {
         synchronized (lock) {
-            return physicalIoInFlight == 0 && executingCommits == 0;
+            return physicalIoInFlight == 0 && executingCommits == 0 && physicalEffects == 0;
         }
     }
 
