@@ -55,6 +55,7 @@ public final class OresScheduler implements AutoCloseable {
         /** The carrier still belongs to this scheduler during terminal callbacks. */
         OresScheduler carrierScheduler;
         ExecutionContext executionContext;
+        ActorSourceTaskFrame actorFrame;
         Boolean schedulerCarrier;
         Boolean cancellationCleanup;
         ActorTurnWatchdog.Lease watchdogLease;
@@ -300,6 +301,7 @@ public final class OresScheduler implements AutoCloseable {
 
     private final String name;
     private final long schedulerDomain;
+    private final ActorFrameArena sourceActorFrameArena;
     private final AtomicLong nextExecution = new AtomicLong();
     private final int parallelism;
     private final Executor executor;
@@ -393,6 +395,7 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         this.schedulerDomain = ExecutionContext.allocateRuntimeDomain();
+        this.sourceActorFrameArena = null;
         this.name = "ores-user-scheduler-" + schedulerDomain;
         this.parallelism = parallelism;
         this.turnExecutor = Objects.requireNonNull(turnExecutor, "turnExecutor");
@@ -424,7 +427,11 @@ public final class OresScheduler implements AutoCloseable {
             int parallelism,
             Executor executor,
             ExecutorService ownedExecutor,
-            TurnExecutor turnExecutor) {
+            TurnExecutor turnExecutor,
+            ActorFrameArena actorFrameArena) {
+        if (actorFrameArena != null && parallelism != 1)
+            throw new IllegalArgumentException("actor frame scheduler requires one logical carrier");
+        this.sourceActorFrameArena = actorFrameArena;
         this.name = Objects.requireNonNull(name, "name");
         this.schedulerDomain = ExecutionContext.allocateRuntimeDomain();
         if (parallelism <= 0) {
@@ -463,12 +470,12 @@ public final class OresScheduler implements AutoCloseable {
             int parallelism,
             Executor executor,
             TurnExecutor turnExecutor) {
-        return new OresScheduler(
-                name,
-                parallelism,
-                executor,
-                null,
-                turnExecutor);
+        return runtimeOwned(name, parallelism, executor, turnExecutor, null);
+    }
+
+    static OresScheduler runtimeOwned(String name, int parallelism, Executor executor,
+            TurnExecutor turnExecutor, ActorFrameArena actorFrameArena) {
+        return new OresScheduler(name, parallelism, executor, null, turnExecutor, actorFrameArena);
     }
 
     /**
@@ -552,6 +559,16 @@ public final class OresScheduler implements AutoCloseable {
      */
     public static ExecutionContext currentExecutionContext() {
         return peek().executionContext;
+    }
+
+    static ActorSourceTaskFrame currentActorSourceTaskFrame() {
+        ThreadState s = peek();
+        ActorSourceTaskFrame frame = s.actorFrame;
+        if (frame != null && (s.current == null || s.current.sourceActorFrameArena != frame.arena()
+                || s.executionContext != frame.executionContext()
+                || ActorRuntime.currentActorFrameArena() != frame.arena()))
+            throw new SecurityException("foreign actor SourceTask frame");
+        return frame;
     }
 
     /**
@@ -764,22 +781,28 @@ public final class OresScheduler implements AutoCloseable {
         // Shutdown must still cancel this task if enqueue blocks or rejects.
         TaskRunner<T> runner = new TaskRunner<>(task, onQuiescent,
                 deadlineFailure != null, onNotificationDrained);
-        synchronized (taskAdmissionLock) {
-            ensureTaskAdmissionOpen();
-            if (deadlineFailure != null) {
-                if (!WALL_DEADLINE_ADMISSIONS.tryAcquire()) {
-                    throw new RejectedExecutionException(
-                            "global source wall-deadline admission is full");
+        try {
+            synchronized (taskAdmissionLock) {
+                ensureTaskAdmissionOpen();
+                if (deadlineFailure != null) {
+                    if (!WALL_DEADLINE_ADMISSIONS.tryAcquire()) {
+                        throw new RejectedExecutionException(
+                                "global source wall-deadline admission is full");
+                    }
+                    runner.reserveDeadlineSlot();
                 }
-                runner.reserveDeadlineSlot();
+                try {
+                    tasks.add(runner);
+                    pendingTerminalNotifications.incrementAndGet();
+                } catch (RuntimeException | Error failure) {
+                    tasks.remove(runner);
+                    runner.releaseUnusedDeadlineSlot();
+                    throw failure;
+                }
             }
-            try {
-                tasks.add(runner);
-                pendingTerminalNotifications.incrementAndGet();
-            } catch (RuntimeException | Error failure) {
-                runner.releaseUnusedDeadlineSlot();
-                throw failure;
-            }
+        } catch (RuntimeException | Error failure) {
+            runner.retireUnregisteredFrame();
+            throw failure;
         }
         try {
             if (deadlineFailure != null) {
@@ -821,12 +844,15 @@ public final class OresScheduler implements AutoCloseable {
         ThreadState state = state();
         OresScheduler prior = state.current;
         long priorDispatch = state.dispatchId;
+        ActorSourceTaskFrame priorFrame = state.actorFrame;
         long id = nextDispatchId(state);
+        state.actorFrame = null;
         state.current = this;
         state.dispatchId = id;
         try {
             turn.run();
         } finally {
+            state.actorFrame = priorFrame;
             state.dispatchId = priorDispatch;
             state.current = prior;
         }
@@ -957,6 +983,7 @@ public final class OresScheduler implements AutoCloseable {
 
         private final Task<T> task;
         private final ExecutionContext executionContext;
+        private final ActorSourceTaskFrame actorFrame;
         /** Carrier slot that ran the previous turn; a soft placement hint only. */
         private volatile int preferredCarrier = LocalityCarrierPool.NO_PREFERENCE;
         /** A cooperate yield requeues behind runnable work, so it forfeits locality. */
@@ -1023,7 +1050,6 @@ public final class OresScheduler implements AutoCloseable {
         private TaskRunner(Task<T> task, Runnable onQuiescent,
                 boolean timedAdmission, Runnable onNotificationDrained) {
             this.task = task;
-            long execution = allocatePositiveId(nextExecution, "execution");
             // Capture ancestry ONLY from this scheduler's active guest turn.
             // A foreign Future completion, timer, or raw host thread may
             // enqueue work, but cannot impersonate an admitted Task parent.
@@ -1034,8 +1060,6 @@ public final class OresScheduler implements AutoCloseable {
             long parentExecution = active != null
                     && active.id().runtimeDomain() == schedulerDomain
                     ? active.id().execution() : 0L;
-            this.executionContext =
-                    ExecutionContext.task(schedulerDomain, execution, parentExecution);
             // Capture from the creating logical task, not its transient carrier identity.
             this.traceContext = TraceContext.current();
             this.onQuiescent = onQuiescent;
@@ -1044,6 +1068,26 @@ public final class OresScheduler implements AutoCloseable {
             this.completion = new OresFuture<>(
                     () -> true, this::cancelFromFuture, this::notificationDrained,
                     task instanceof CleanupAwareTask<?>);
+            if (sourceActorFrameArena == null) {
+                long execution = allocatePositiveId(nextExecution, "execution");
+                this.executionContext = ExecutionContext.task(schedulerDomain, execution, parentExecution);
+                this.actorFrame = null;
+            } else {
+                if (ActorRuntime.currentActorFrameArena() != sourceActorFrameArena)
+                    throw new SecurityException("source task admission requires owning actor carrier");
+                ExecutionContext issued = sourceActorFrameArena.newActorTaskExecution(schedulerDomain, parentExecution);
+                try {
+                    this.actorFrame = new ActorSourceTaskFrame(sourceActorFrameArena, issued);
+                } catch (RuntimeException | Error failure) {
+                    sourceActorFrameArena.cancel(issued);
+                    throw failure;
+                }
+                this.executionContext = issued;
+            }
+        }
+
+        private void retireUnregisteredFrame() {
+            if (actorFrame != null) actorFrame.retireAfterQuiescence();
         }
 
         private void reserveDeadlineSlot() {
@@ -1217,7 +1261,9 @@ public final class OresScheduler implements AutoCloseable {
             ActorTurnWatchdog.Lease previousWatchdog = state.watchdogLease;
             state.watchdogLease = lease;
             ExecutionContext priorExecutionContext = state.executionContext;
+            ActorSourceTaskFrame priorFrame = state.actorFrame;
             state.executionContext = executionContext;
+            state.actorFrame = actorFrame;
             // Only this physical turn may observe the task's active span. The
             // suspended owner retains the updated context after this turn exits.
             TraceContext previousTraceContext = TraceContext.install(traceContext);
@@ -1257,6 +1303,14 @@ public final class OresScheduler implements AutoCloseable {
                     return;
                 }
 
+                if (actorFrame != null) {
+                    try { actorFrame.beforeResume(); }
+                    catch (RuntimeException failedAdmission) {
+                        if (!resume.initial()) cleanupIncomplete.set(true);
+                        failTerminal(failedAdmission);
+                        return;
+                    }
+                }
                 final Step<T> step;
                 Boolean priorCleanup = state.cancellationCleanup;
                 // A source defer may itself suspend repeatedly. Every one of
@@ -1302,6 +1356,17 @@ public final class OresScheduler implements AutoCloseable {
                     return;
                 }
 
+                // Every nonterminal scheduler step resumes on a fresh dispatch,
+                // including ready futures and shielded cancellation cleanup.
+                if (actorFrame != null && (step instanceof Await<?> || step instanceof Sleep<?>
+                        || step instanceof StdioAdmission<?> || step instanceof Cooperate<?>)) {
+                    try { actorFrame.suspend(); }
+                    catch (RuntimeException failedSuspension) {
+                        cleanupIncomplete.set(true);
+                        failTerminal(failedSuspension);
+                        return;
+                    }
+                }
                 if (step instanceof Await<?> await) {
                     armAwait(await.future(), SuspensionReason.FUTURE_WAIT);
                     return;
@@ -1331,6 +1396,7 @@ public final class OresScheduler implements AutoCloseable {
                 traceContext = TraceContext.current();
                 TraceContext.install(previousTraceContext);
                 state.watchdogLease = previousWatchdog;
+                state.actorFrame = priorFrame;
                 state.executionContext = priorExecutionContext;
             }
         }
@@ -1810,7 +1876,10 @@ public final class OresScheduler implements AutoCloseable {
                 // finished: it may revoke actor-owned loans and can fail.
                 if (cleanupIncomplete.get()) return;
                 onQuiescent.run();
-                if (!cleanupIncomplete.get()) tasks.remove(this);
+                if (!cleanupIncomplete.get()) {
+                    if (actorFrame != null) actorFrame.retireAfterQuiescence();
+                    tasks.remove(this);
+                }
             } catch (Throwable retirementFailure) {
                 // Do not publish a preceding successful guest result when
                 // physical owner/FFI loan retirement failed. The callback is
