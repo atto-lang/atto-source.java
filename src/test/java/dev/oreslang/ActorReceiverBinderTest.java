@@ -141,19 +141,33 @@ final class ActorReceiverBinderTest {
     void publicReceiveMustNotBePromotedToMailboxApi() {
         rejects(module(actor()
                 + "  define pub mtd receive(Worker w)(ActorMail<int> mail): void { return; }\n"),
-                "external receive must be private");
+                "requires explicit private 'external mtd' runtime ingress");
     }
 
     @Test
     void validPrivateReceiveHookShapeIsBoundButNotExecutable() {
         assertEquals(1, bind(module(actor()
-                + "  define mtd receive(Worker w)(ActorMail<int> mail): void { return; }\n")).size());
+                + "  external mtd (Worker w) receive(ActorMail<int> mail): void { return; }\n")).size());
+    }
+
+    @Test
+    void privateReceiveWithoutExplicitIngressMarkerIsRejected() {
+        rejects(module(actor()
+                + "  define mtd (Worker w) receive(ActorMail<int> mail): void { return; }\n"),
+                "requires explicit private 'external mtd' runtime ingress");
+    }
+
+    @Test
+    void explicitPublicIngressIsRejectedByParser() {
+        rejects(module(actor()
+                + "  pub external mtd (Worker w) receive(ActorMail<int> mail): void { return; }\n"),
+                "external mtd is a private runtime ingress");
     }
 
     @Test
     void wrongMailboxPayloadIsRejectedBeforeRuntimeLowering() {
         rejects(module(actor()
-                + "  define mtd receive(Worker w)(int value): void { return; }\n"),
+                + "  external mtd (Worker w) receive(int value): void { return; }\n"),
                 "external receive must be private");
     }
 
@@ -204,7 +218,7 @@ final class ActorReceiverBinderTest {
                 "reject_missing_actor.atto", "has no nominal actor",
                 "reject_cross_module_receiver.atto", "declared in the same module",
                 "reject_duplicate_external_slot.atto", "duplicate external actor method slot",
-                "reject_public_receive.atto", "external receive must be private",
+                "reject_public_receive.atto", "requires explicit private 'external mtd' runtime ingress",
                 "reject_in_class_collision.atto", "conflicts with an in-class actor method");
         for (Map.Entry<String, String> entry : invalid.entrySet()) {
             String source = Files.readString(root.resolve(entry.getKey()));
