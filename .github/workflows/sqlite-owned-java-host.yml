@@ -1,0 +1,29 @@
+name: SQLite owned Java host gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/SqliteOwnedGateV1.java'
+      - 'verification/SqliteOwnedGateV1Check.java'
+      - '.github/workflows/sqlite-owned-java-host.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact checkout and host gate
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          javac -version
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          javac -Xlint:all -Werror -d "$d" src/main/java/dev/oreslang/runtime/SqliteOwnedGateV1.java verification/SqliteOwnedGateV1Check.java
+          java -cp "$d" dev.oreslang.runtime.SqliteOwnedGateV1Check
