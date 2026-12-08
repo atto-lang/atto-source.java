@@ -6,6 +6,13 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.util.IdentityHashMap;
 import java.util.Objects;
+import java.util.HashMap;
+import java.util.Map;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.GeneralSecurityException;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Trusted blocking host adapter; exclusive connected socket ownership.
  * Payload must remain immutable until send returns. ACK authentication and
@@ -19,6 +26,57 @@ final class ProxyFramedSessionV1 {
     private final ProxyStreamCreditLedgerV1 ledger;
     private final IdentityHashMap<ProxyStreamCreditLedgerV1.Handle, Long> completed = new IdentityHashMap<>();
     private boolean busy, reading, closeAttempted, closeConfirmed;
+    private record Route(int direction, long id, long incarnation) {}
+    private final Map<Route, ProxyStreamCreditLedgerV1.Handle> routes = new HashMap<>();
+    private byte[] ackSession, ackSecret;
+    private long highestIncarnation;
+    private static final byte[] ACK_DOMAIN = {65,84,84,79,65,67,75,49};
+    private static boolean nonzero(byte[] b) { for(byte v:b) if(v!=0) return true; return false; }
+    enum AckRole { INITIATOR, RESPONDER }
+    // Trusted authenticated channel selects local role; only peer key verifies ACKs.
+    boolean enableRoleAckAuth(byte[] exporter, byte[] context, AckRole local) {
+        if (local == null) return false;
+        try {
+            var keys = ProxySessionKeysV1.derive(exporter, context);
+            return enableAckAuth(keys.session(), local == AckRole.INITIATOR ? keys.responderAck() : keys.initiatorAck());
+        } catch (GeneralSecurityException | IllegalArgumentException e) { return false; }
+    }
+    boolean enableAckAuth(byte[] session, byte[] secret) {
+        if(session==null || session.length!=16 || secret==null || secret.length!=32) return false;
+        byte[] sid=session.clone(), key=secret.clone();
+        if(!nonzero(sid)||!nonzero(key)) return false;
+        synchronized(state) {
+            if(ackSession!=null || !completed.isEmpty() || ledger.isPoisoned()) return false;
+            ackSession=sid; ackSecret=key; return true;
+        }
+    }
+    ProxyStreamCreditLedgerV1.Handle openAuthenticated(ProxyStreamCreditLedgerV1.Direction d,long id,long window,long incarnation) {
+        synchronized(state) {
+            if(ackSession==null || Long.compareUnsigned(incarnation,highestIncarnation)<=0) return null;
+            var h=ledger.open(d,id,window);
+            if(h!=null){highestIncarnation=incarnation;routes.put(new Route(d.ordinal(),id,incarnation),h);completed.put(h,0L);}
+            return h;
+        }
+    }
+    // Caller owns the fixed-size frame through return. No wire data creates authority.
+    boolean ackEnvelope(byte[] frame) {
+        if(frame==null || frame.length!=81) return false;
+        synchronized(state) {
+            if(ackSession==null || ledger.isPoisoned()) return false;
+            var b=ByteBuffer.wrap(frame);
+            byte[] domain=new byte[8], session=new byte[16], tag=new byte[32];
+            b.get(domain); b.get(session); int direction=b.get()&255;
+            long id=b.getLong(), inc=b.getLong(), offset=b.getLong(); b.get(tag);
+            if(direction>1 || !MessageDigest.isEqual(ACK_DOMAIN,domain) || !MessageDigest.isEqual(ackSession,session)) return false;
+            try {
+                Mac mac=Mac.getInstance("HmacSHA256"); mac.init(new SecretKeySpec(ackSecret,"HmacSHA256"));
+                mac.update(frame,0,49);
+                if(!MessageDigest.isEqual(mac.doFinal(),tag)) return false;
+            } catch(GeneralSecurityException e) { return false; }
+            var h=routes.get(new Route(direction,id,inc)); Long upper=completed.get(h);
+            return upper!=null && Long.compareUnsigned(offset,upper)<=0 && ledger.ack(h,offset);
+        }
+    }
     private IOException closeFailure;
     ProxyFramedSessionV1(Socket socket, int maxStreams, long maxBytes) throws IOException {
         this.socket = Objects.requireNonNull(socket);
@@ -27,6 +85,7 @@ final class ProxyFramedSessionV1 {
     }
     ProxyStreamCreditLedgerV1.Handle open(ProxyStreamCreditLedgerV1.Direction d, long id, long window) {
         synchronized (state) {
+            if (ackSession != null) return null;
             var h = ledger.open(d,id,window);
             if (h != null) completed.put(h,0L);
             return h;
@@ -36,6 +95,7 @@ final class ProxyFramedSessionV1 {
     // An early legitimate ACK must be retried by the trusted protocol adapter.
     boolean ack(ProxyStreamCreditLedgerV1.Handle h, long offset) {
         synchronized (state) {
+            if (ackSession != null) return false;
             Long upper = completed.get(h);
             return upper != null && Long.compareUnsigned(offset,upper) <= 0 && ledger.ack(h,offset);
         }
@@ -124,6 +184,7 @@ final class ProxyFramedSessionV1 {
         synchronized (state) {
             if (!closeConfirmed || reading || !ledger.retireAfterDisposal(h)) return false;
             completed.remove(h);
+            routes.values().removeIf(v -> v == h);
             return true;
         }
     }
