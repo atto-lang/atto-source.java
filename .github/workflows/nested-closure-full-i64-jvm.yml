@@ -35,10 +35,10 @@ jobs:
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root=ET.parse('target/surefire-reports/TEST-dev.oreslang.NestedClosureFullI64GuestTest.xml').getroot()
-          assert root.attrib['tests']=='2904'
-          assert len(root.findall('testcase'))==2904
+          assert root.attrib['tests']=='2910'
+          assert len(root.findall('testcase'))==2910
           assert all(root.attrib[k]=='0' for k in ('errors','failures','skipped'))
           assert not any(t.find(k) is not None for t in root.findall('testcase') for k in ('error','failure','skipped'))
-          print('JVM_NESTED_FULL_I64_PASS cases=2904 values=1622 traps=1282 invocations=5808')
+          print('JVM_NESTED_FULL_I64_PASS cases=2910 values=1627 traps=1283 invocations=5820')
           PY
           git diff --exit-code HEAD --

@@ -168,6 +168,8 @@ public final class Parser {
     // This budget also covers other recursive unary and parenthesized forms.
     private static final int MAX_UNARY_NESTING = 128;
     private int unaryNesting;
+    // Contextual nullary underscore spelling only in a defer registration.
+    private boolean deferRegistrationExpression;
     private boolean suppressRefinementOperators;
     /** Lexical names recognized as local aggregate constructors; never runtime type factories. */
     private final java.util.ArrayDeque<java.util.Set<String>> localTypeScopes =
@@ -6085,7 +6087,21 @@ public final class Parser {
             return new Ast.YieldStmt(value, delegated);
         }
         if (match(DEFER)) {
-            Ast.Expr expression = parseExpression();
+            Ast.Expr expression;
+            boolean savedRegistration = deferRegistrationExpression;
+            deferRegistrationExpression = true;
+            try {
+                if (check(LBRACE) && !checkNext(ARROW)) {
+                    expression = parseDeferNullaryBlock();
+                } else if (startsDeferUnderscoreBlock()) {
+                    advance(); advance();
+                    expression = parseDeferNullaryBlock();
+                } else {
+                    expression = parseExpression();
+                }
+            } finally {
+                deferRegistrationExpression = savedRegistration;
+            }
             consumeExpressionStatementTerminator(expression, "defer statement should end with ';'");
             // A pipeline ending in a literal callback factory is registration,
             // not the ordinary delayed-expression form of defer. Normalize
@@ -12299,6 +12315,21 @@ public final class Parser {
         return parseLambdaBody(params, nonLexical, inlinePipelineStage, leadingResult);
     }
 
+    private boolean startsDeferUnderscoreBlock() {
+        return check(IDENT) && peek().lexeme().equals("_") && checkNext(ARROW)
+                && current + 2 < tokens.size() && tokens.get(current + 2).type() == LBRACE;
+    }
+
+    private Ast.LambdaExpr parseDeferNullaryBlock() {
+        boolean saved = deferRegistrationExpression;
+        deferRegistrationExpression = false;
+        try {
+            return new Ast.LambdaExpr(List.of(), null, parseBlock(), false);
+        } finally {
+            deferRegistrationExpression = saved;
+        }
+    }
+
     private Ast.LambdaExpr parseLambdaBody(List<Ast.Param> params, boolean nonLexical) {
         return parseLambdaBody(params, nonLexical, false);
     }
@@ -12311,6 +12342,14 @@ public final class Parser {
     private Ast.LambdaExpr parseLambdaBody(
             List<Ast.Param> params, boolean nonLexical, boolean inlinePipelineStage,
             Ast.TypeRef leadingResult) {
+        // In a defer factory the nested underscore callback is a nullary
+        // lambda, never an ignored formal parameter. Reuse the ordinary AST
+        // and let the existing checked factory admission enforce captures.
+        if (deferRegistrationExpression && startsDeferUnderscoreBlock()) {
+            advance(); advance();
+            Ast.LambdaExpr callback = parseDeferNullaryBlock();
+            return new Ast.LambdaExpr(params, callback, null, nonLexical, leadingResult);
+        }
         // A complete leading lambda head in the body starts a distinct scope,
         // not a second annotation on the enclosing callable.
         if (startsLeadingResultLambda()) {
