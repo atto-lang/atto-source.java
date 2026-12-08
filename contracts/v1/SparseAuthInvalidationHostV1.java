@@ -113,6 +113,33 @@ public final class SparseAuthInvalidationHostV1 {
         var fresh=new Certificate(2,0,10,20,true);
         require(c.check(tuple(7),tuple(2),true,false,fresh,12)==Decision.CHECK_AUTHORITY);
         require(c.check(tuple(7),tuple(3),true,false,fresh,12)==Decision.CLAIMS_ELIGIBLE);
+        // Match Rust/Cranelift recovery vectors at the unsigned sign boundary.
+        for (int mask=0;mask<16;mask++) {
+            var fs=new java.util.ArrayList<Floor>();
+            long[] v=new long[4];
+            Kind[] kinds=Kind.values();
+            for (int i=0;i<4;i++) {
+                v[i]=(mask&(1<<i))!=0 ? -1L : Long.MIN_VALUE;
+                fs.add(new Floor(new Key(kinds[i],7),v[i]));
+            }
+            for(int omitted=0;omitted<4;omitted++) {
+                c=new SparseAuthInvalidationHostV1(1,0,4,fs,true);
+                require(!c.apply(1,2,fs.get(omitted).key(),-1L,true));
+                var partial=new java.util.ArrayList<>(fs);
+                partial.remove(omitted);
+                require(!c.recover(2,0,partial,true,true,10));
+                var rollback=new java.util.ArrayList<>(fs);
+                rollback.set(omitted,new Floor(fs.get(omitted).key(),v[omitted]-1));
+                require(!c.recover(2,0,rollback,true,true,10));
+                require(c.recover(2,0,fs,true,true,10));
+                var certificate=new Certificate(2,0,10,20,true);
+                long[] stale=v.clone();
+                stale[omitted]--;
+                require(c.check(tuple(7),new Tuple(stale[0],stale[1],stale[2],stale[3]),true,false,certificate,10)==Decision.CHECK_AUTHORITY);
+                require(c.check(tuple(7),new Tuple(v[0],v[1],v[2],v[3]),true,false,certificate,10)==Decision.CLAIMS_ELIGIBLE);
+                checks+=6;
+            }
+        }
         System.out.println("SPARSE_AUTH_HOST_V1_PASS checks="+(checks+24));
     }
 }
