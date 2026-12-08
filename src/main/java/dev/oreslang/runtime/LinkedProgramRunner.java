@@ -411,7 +411,14 @@ public final class LinkedProgramRunner {
                 // map, never inherit the JVM's ambient process environment.
                 builder.environment(admittedGuestEnvironment(policy, permissions, environment));
                 if (out != null) builder.out(forwardingStream(out));
-                if (err != null) builder.err(forwardingStream(err));
+                if (err != null) {
+                    builder.err(forwardingStream(err));
+                    // Engine diagnostics are host messages, not guest stderr.
+                    // Preserve them on the host's non-closing diagnostic stream
+                    // for the developer profile. Do not broaden adversarial
+                    // output authority or suppress interpreter-fallback warnings.
+                    if (!policy.adversarial()) builder.logHandler(forwardingStream(System.err));
+                }
                 if (input != null) builder.in(new FilterInputStream(input) {
                     @Override public void close() { /* host retains ownership */ }
                 });
