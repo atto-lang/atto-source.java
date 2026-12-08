@@ -269,4 +269,66 @@ final class ActorReceiverBinderTest {
     }
 
 
+    private static void bindConstructedReceive(Ast.Param mailbox) {
+        var parsed = Parser.parse(module(actor()
+                + "  external mtd (Worker w) receive(ActorMail<int> mail): void { return; }"));
+        var root = parsed.modules().getFirst();
+        var original = (Ast.ExternalActorMethodDecl) root.declarations().get(1);
+        var changed = new Ast.ExternalActorMethodDecl(original.actorName(),
+                original.receiverName(), original.name(), original.visibility(),
+                java.util.List.of(mailbox), original.returnType(), original.body(),
+                original.runtimeIngress());
+        var modified = new Ast.ModuleDecl(root.name(), root.annotations(), root.contracts(),
+                java.util.List.of(root.declarations().getFirst(), changed));
+        ActorReceiverBinder.bind(new Ast.Program(parsed.namespace(), parsed.imports(),
+                java.util.List.of(modified)));
+    }
+
+    private static Ast.Param mailbox(Ast.TypeRef payload) {
+        return new Ast.Param(new Ast.TypeRef("ActorMail", java.util.List.of(payload), false), "mail");
+    }
+
+    @Test
+    void constructedMailboxCannotBypassParameterOrNestedShapeValidation() {
+        var scalar = Ast.TypeRef.simple("int");
+        var valid = mailbox(scalar);
+        for (var invalid : java.util.List.of(
+                new Ast.Param(valid.type(), "mail", false, true),
+                new Ast.Param(valid.type(), "w"),
+                new Ast.Param(valid.type(), "mail", true, false),
+                new Ast.Param(null, "mail"),
+                new Ast.Param(valid.type(), null),
+                mailbox(Ast.TypeRef.inferred()),
+                mailbox(Ast.TypeRef.simple("void")),
+                mailbox(new Ast.TypeRef("Option", java.util.List.of(
+                        Ast.TypeRef.borrowed(scalar, false)), false)),
+                mailbox(Ast.TypeRef.functionType(java.util.List.of(scalar),
+                        Ast.TypeRef.simple("void"))))) {
+            assertThrows(IllegalArgumentException.class, () -> bindConstructedReceive(invalid));
+        }
+        bindConstructedReceive(valid);
+    }
+
+    @Test
+    void constructedMailboxTraversalBoundsDepthWidthAndSharedSubtreeOccurrences() {
+        var scalar = Ast.TypeRef.simple("int");
+        var deep = scalar;
+        for (int i = 1; i < 256; i++) {
+            deep = new Ast.TypeRef("Box", java.util.List.of(deep), false);
+        }
+        bindConstructedReceive(mailbox(deep));
+        var tooDeep = new Ast.TypeRef("Box", java.util.List.of(deep), false);
+        assertThrows(IllegalArgumentException.class, () -> bindConstructedReceive(mailbox(tooDeep)));
+        var wide = new Ast.TypeRef("Tuple", java.util.Collections.nCopies(255, scalar), false);
+        bindConstructedReceive(mailbox(wide));
+        var tooWide = new Ast.TypeRef("Tuple", java.util.Collections.nCopies(256, scalar), false);
+        assertThrows(IllegalArgumentException.class, () -> bindConstructedReceive(mailbox(tooWide)));
+        var shared = scalar;
+        for (int i = 0; i < 7; i++) {
+            shared = new Ast.TypeRef("Pair", java.util.List.of(shared, shared), false);
+        }
+        bindConstructedReceive(mailbox(shared));
+        var tooShared = new Ast.TypeRef("Pair", java.util.List.of(shared, shared), false);
+        assertThrows(IllegalArgumentException.class, () -> bindConstructedReceive(mailbox(tooShared)));
+    }
 }
