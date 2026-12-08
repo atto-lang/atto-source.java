@@ -1,6 +1,6 @@
 # Fast compilation: language and compiler contract (2026-10-14)
 
-Status: **staged design**, not a declaration of cross-backend support.
+Status: **historical staged design**, retained for regression recovery; not a declaration of cross-backend support. Current main already has a newer transactional incremental compiler with strict/legacy profile isolation and pinned namespace identities. The October implementation description below is historical, not a replacement for the current compiler contract or a fresh release claim.
 Java has a file-granular incremental compiler, arity-based live overload dispatch,
 and a separate typed-overload model. LLVM remains a much smaller source subset.
 This document defines the milestones and acceptance tests; every language-facing
@@ -23,7 +23,7 @@ change requires its own compatibility and backend admission gate.
    native libraries, compile-time evaluation inputs, and build flags are cache-key
    dimensions where they influence emitted artifacts.
 
-## Implemented Java increment in this PR
+## Historical Java increment and regression intent
 
 Within the process-local `IncrementalCompiler` instance, cache immutable
 **raw and annotation-expanded** parsed units by normalized source ID and

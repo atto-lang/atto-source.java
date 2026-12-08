@@ -1,0 +1,43 @@
+name: Historical 507 namespace boundary exact-head JVM
+on:
+  pull_request:
+    paths:
+      - 'docs/grammar.ebnf'
+      - 'src/test/java/dev/oreslang/NamespaceSeparation507Test.java'
+      - '.github/workflows/namespace-separation-507.yml'
+permissions:
+  contents: read
+jobs:
+  boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Run namespace and module boundary regressions
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=NamespaceSeparation507Test,AttoUseNamespaceFileHeaderTest,NamespaceModuleBoundaryTest,OreslangGrammarDriftTest test
+          for cls in NamespaceSeparation507Test AttoUseNamespaceFileHeaderTest NamespaceModuleBoundaryTest OreslangGrammarDriftTest; do
+            report="target/surefire-reports/TEST-dev.oreslang.$cls.xml"
+            test -s "$report"
+            grep -F 'skipped="0"' "$report"
+            grep -F 'failures="0"' "$report"
+            grep -F 'errors="0"' "$report"
+          done
+          git diff --exit-code HEAD --

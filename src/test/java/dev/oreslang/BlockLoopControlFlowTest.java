@@ -94,7 +94,7 @@ final class BlockLoopControlFlowTest {
     }
 
     @Test
-    void loopSupportsBreakContinueAndMandatorySafepoints() throws Exception {
+    void shortTrustedLoopPreservesBreakContinueWithoutColdPoll() throws Exception {
         String output = run("""
                 pub routine main(): void {
                   let i = 0;
@@ -112,7 +112,30 @@ final class BlockLoopControlFlowTest {
                 }
                 """);
 
-        assertEquals("134", output);
+        // Trusted source tasks poll at batched committed backedges, not body entries.
+        assertEquals("130", output);
+    }
+
+    @Test
+    void trustedLoopPollsAtCommitted128BackedgeBoundaries() throws Exception {
+        // Final iteration breaks before its backedge. Each run starts a fresh context.
+        for (int committed : new int[]{127, 128, 256}) {
+            int iterations = committed + 1;
+            String output = run("""
+                    pub routine main(): void {
+                      let i = 0;
+                      loop {
+                        i = i + 1;
+                        if i == %d { break; } fi
+                      }
+                      stdio.stdout.write(i);
+                      stdio.stdout.write("|");
+                      stdio.stdout.write(process.descriptor.scheduler_safepoints);
+                    }
+                    """.formatted(iterations));
+            assertEquals(iterations + "|" + (committed / 128), output,
+                    "trusted committed-backedge poll cadence");
+        }
     }
 
     @Test
@@ -326,6 +349,116 @@ final class BlockLoopControlFlowTest {
                 }
                 """);
         assertEquals("ok", output);
+    }
+
+    @Test
+    void whileSupportsKeywordBracedAndPostTestForms() throws Exception {
+        String output = run("""
+                pub routine main(): void {
+                  let a = 0;
+                  while a < 2 do
+                    a = a + 1;
+                    stdio.stdout.write(a);
+                  done
+
+                  let b = 0;
+                  while b < 2 {
+                    b = b + 1;
+                    stdio.stdout.write(b + 2);
+                  }
+
+                  let c = 0;
+                  do {
+                    c = c + 1;
+                    if c == 1 {
+                      continue;
+                    } fi
+                    stdio.stdout.write(c + 4);
+                  } while (c < 2);
+                }
+                """);
+
+        assertEquals("12346", output);
+    }
+
+    @Test
+    void bareForIsACompilerAliasForTheForeverLoop() throws Exception {
+        String output = run("""
+                pub routine main(): void {
+                  let n = 0;
+                  for {
+                    n = n + 1;
+                    if n == 1 {
+                      continue;
+                    } fi
+                    stdio.stdout.write(n);
+                    if n == 3 {
+                      break;
+                    } fi
+                  }
+
+                  let m = 0;
+                  for do
+                    m = m + 1;
+                    if m == 2 {
+                      break;
+                    } fi
+                  done
+                  stdio.stdout.write(m);
+                }
+                """);
+
+        assertEquals("232", output);
+    }
+
+    @Test
+    void loopConditionsMustBeBoolean() {
+        IllegalArgumentException preTest = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        pub routine main(): void {
+                          while 1 {
+                            break;
+                          }
+                        }
+                        """)));
+        assertTrue(preTest.getMessage().contains("condition"), preTest.getMessage());
+
+        IllegalArgumentException postTest = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        pub routine main(): void {
+                          do {
+                            break;
+                          } while (1);
+                        }
+                        """)));
+        assertTrue(postTest.getMessage().contains("do-while condition"), postTest.getMessage());
+    }
+
+    @Test
+    void doWhileRequiresAConditionAndTerminatingSemicolon() {
+        IllegalArgumentException empty = assertThrows(
+                IllegalArgumentException.class,
+                () -> Parser.parse("""
+                        pub routine main(): void {
+                          do {
+                            return;
+                          } while ();
+                        }
+                        """));
+        assertTrue(empty.getMessage().contains("use 'loop { ... }'"), empty.getMessage());
+
+        IllegalArgumentException noTerminator = assertThrows(
+                IllegalArgumentException.class,
+                () -> Parser.parse("""
+                        pub routine main(): void {
+                          do {
+                            return;
+                          } while (false)
+                        }
+                        """));
+        assertTrue(noTerminator.getMessage().contains("must end with ';'"), noTerminator.getMessage());
     }
 
     private static String run(String program) throws Exception {

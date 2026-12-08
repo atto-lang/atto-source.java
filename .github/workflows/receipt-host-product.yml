@@ -1,0 +1,26 @@
+name: Receipt host product differential
+on:
+  pull_request:
+    paths: ['verification/receipt-host-product/**', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/receipt-host-product.yml']
+  push:
+    branches: [main]
+    paths: ['verification/receipt-host-product/**', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/receipt-host-product.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual ledger differential
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/receipt-java" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java verification/receipt-host-product/ReceiptProductAdapter.java
+          python3 verification/receipt-host-product/oracle.py java -cp "$RUNNER_TEMP/receipt-java" ReceiptProductAdapter
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

@@ -1,0 +1,28 @@
+name: Java continuation two-pool host composition
+on:
+  pull_request:
+    paths: ['verification/ActorContinuationPoolComposition.java', '.github/workflows/java-continuation-pool-composition.yml', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java']
+  push:
+    branches: [main]
+    paths: ['verification/ActorContinuationPoolComposition.java', '.github/workflows/java-continuation-pool-composition.yml', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile actual ledgers and trusted host composition adapter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java verification/ActorContinuationPoolComposition.java
+          java -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.ActorContinuationPoolComposition | tee "$RUNNER_TEMP/receipt"
+          grep -Fx 'JAVA_CONTINUATION_POOL_PASS histories=16384 operations=65536 capacity_probes=131072 release_races=2' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --
