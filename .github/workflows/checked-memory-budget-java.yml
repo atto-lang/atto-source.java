@@ -19,7 +19,7 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -eu
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           javac -Xlint:all -Werror -d /tmp/budget-java verification/CheckedMemoryBudgetV1.java
           java -Xint -cp /tmp/budget-java CheckedMemoryBudgetV1 | grep -Fx 'PASS cases=269434 churn=1000000'
