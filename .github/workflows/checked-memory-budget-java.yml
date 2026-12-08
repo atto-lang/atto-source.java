@@ -5,6 +5,7 @@ on:
       - 'verification/CheckedMemoryBudgetV1.java'
       - 'verification/CachedPayloadLedgerV1.java'
       - 'verification/EscrowAuthorityV2.java'
+      - 'verification/SuspensionCensusV1.java'
       - 'verification/MailboxReceiptV2.java'
       - '.github/workflows/checked-memory-budget-java.yml'
 permissions:
@@ -36,3 +37,6 @@ jobs:
           javac -Xlint:all -Werror -d /tmp/budget-java verification/EscrowAuthorityV2.java
           java -Xint -cp /tmp/budget-java EscrowAuthorityV2 | grep -Fx 'PASS receipt cases=384'
           java -cp /tmp/budget-java EscrowAuthorityV2 | grep -Fx 'PASS receipt cases=384'
+          javac -Xlint:all -Werror -d /tmp/budget-java verification/SuspensionCensusV1.java
+          java -Xint -cp /tmp/budget-java SuspensionCensusV1 | grep -Fx 'PASS cases=16384 accepted=2112'
+          java -cp /tmp/budget-java SuspensionCensusV1 | grep -Fx 'PASS cases=16384 accepted=2112'
