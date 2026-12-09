@@ -1,6 +1,7 @@
 package dev.oreslang.runtime;
 
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -55,6 +56,9 @@ public final class OresScheduler implements AutoCloseable {
             new ThreadLocal<>();
     private static final ThreadLocal<Long> CURRENT_DISPATCH_ID = new ThreadLocal<>();
     private static final ThreadLocal<ExecutionContext> CURRENT_EXECUTION_CONTEXT = new ThreadLocal<>();
+    /** Only physically admitted scheduler turns may borrow this frame. */
+    private static final ThreadLocal<ActorSourceTaskFrame> CURRENT_ACTOR_TASK_FRAME =
+            new ThreadLocal<>();
     private static final ThreadLocal<Boolean> SCHEDULER_CARRIER = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> CURRENT_CANCELLATION_CLEANUP =
             new ThreadLocal<>();
@@ -414,6 +418,78 @@ public final class OresScheduler implements AutoCloseable {
     public static ExecutionContext currentExecutionContext() {
         return CURRENT_EXECUTION_CONTEXT.get();
     }
+
+    /**
+     * Internal compiler/runtime bridge. A scheduler reference by itself does
+     * not grant frame authority; physical actor and task identities must both
+     * match the active carrier. Never export this capability to guest source.
+     */
+    static ActorSourceTaskFrame currentActorSourceTaskFrame() {
+        ActorSourceTaskFrame frame = CURRENT_ACTOR_TASK_FRAME.get();
+        if (frame != null && (CURRENT_EXECUTION_CONTEXT.get() == null
+                || ActorRuntime.currentActorFrameArena() != frame.arena())) {
+            throw new SecurityException("foreign actor SourceTask frame binding");
+        }
+        return frame;
+    }
+
+    /**
+     * Compiler-only bridge for source function/method parameter admission.
+     *
+     * <p>The supported scalar subset is first serialized into its owning
+     * actor's already-charged 64-byte SourceTask frame, then decoded for the
+     * actual source Env parameter bindings. Unsupported reference or wider
+     * argument lists explicitly use the existing JVM interpreter values.
+     * This does not lower recursive interpreter frames or object roots.
+     */
+    public static List<?> bindCompilerSourceArguments(List<?> arguments) {
+        Objects.requireNonNull(arguments, "arguments");
+        ActorSourceTaskFrame frame = currentActorSourceTaskFrame();
+        if (frame == null) return arguments;
+        List<Object> decoded = frame.bindSourceParameters(arguments);
+        return decoded == null ? arguments : decoded;
+    }
+
+    /**
+     * Authenticate a scalar-only source parameter image on each resumed task
+     * turn, before executing its saved continuation. No callback can use this
+     * helper to mint a task frame or resurrect a stale actor generation.
+     */
+    public static void verifyCompilerSourceArguments(List<?> arguments) {
+        Objects.requireNonNull(arguments, "arguments");
+        ActorSourceTaskFrame frame = currentActorSourceTaskFrame();
+        if (frame != null) frame.verifySourceParameters(arguments);
+    }
+
+    /**
+     * Compiler Env bridge. Attempt to store an exactly typed scalar source
+     * local in the active actor-owned SourceTask frame. Unsupported values,
+     * non-actor execution and slot capacity exhaustion preserve the legacy
+     * interpreter path without allocating a partial managed slot.
+     */
+    public static boolean bindCompilerScalarLocal(
+            long scopeEpoch, String name, Object value) {
+        ActorSourceTaskFrame frame = currentActorSourceTaskFrame();
+        return frame != null && frame.bindLexicalScalar(scopeEpoch, name, value);
+    }
+
+    /** A managed Env binding must never fall back to a JVM shadow after await. */
+    public static Object readCompilerScalarLocal(long scopeEpoch, String name) {
+        ActorSourceTaskFrame frame = currentActorSourceTaskFrame();
+        if (frame == null) throw new SecurityException(
+                "actor lexical frame read outside its owning SourceTask turn");
+        return frame.readLexicalScalar(scopeEpoch, name);
+    }
+
+    /** Update the existing managed slot, retaining its primitive kind. */
+    public static void writeCompilerScalarLocal(
+            long scopeEpoch, String name, Object value) {
+        ActorSourceTaskFrame frame = currentActorSourceTaskFrame();
+        if (frame == null) throw new SecurityException(
+                "actor lexical frame write outside its owning SourceTask turn");
+        frame.writeLexicalScalar(scopeEpoch, name, value);
+    }
+
 
     /**
      * Identifier for the current scheduler dispatch turn, or {@code 0} outside
@@ -966,7 +1042,10 @@ public final class OresScheduler implements AutoCloseable {
             ActorTurnWatchdog.Lease previousWatchdog = CURRENT_WATCHDOG_LEASE.get();
             CURRENT_WATCHDOG_LEASE.set(lease);
             ExecutionContext priorExecutionContext = CURRENT_EXECUTION_CONTEXT.get();
+            ActorSourceTaskFrame priorActorTaskFrame = CURRENT_ACTOR_TASK_FRAME.get();
             CURRENT_EXECUTION_CONTEXT.set(executionContext);
+            if (actorFrame == null) CURRENT_ACTOR_TASK_FRAME.remove();
+            else CURRENT_ACTOR_TASK_FRAME.set(actorFrame);
             try {
                 if (actorFrame != null) {
                     try {
@@ -1091,6 +1170,11 @@ public final class OresScheduler implements AutoCloseable {
                     CURRENT_EXECUTION_CONTEXT.remove();
                 } else {
                     CURRENT_EXECUTION_CONTEXT.set(priorExecutionContext);
+                }
+                if (priorActorTaskFrame == null) {
+                    CURRENT_ACTOR_TASK_FRAME.remove();
+                } else {
+                    CURRENT_ACTOR_TASK_FRAME.set(priorActorTaskFrame);
                 }
             }
         }
