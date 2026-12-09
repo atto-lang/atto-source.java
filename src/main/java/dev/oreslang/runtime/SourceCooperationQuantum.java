@@ -143,6 +143,12 @@ public final class SourceCooperationQuantum {
                     && backedgesThisDispatch >= maxBackedgesPerDispatch);
     }
 
+    /** A latched request, not merely an expired counter. Safe to inspect on a
+     * post-commit boundary without reading the clock or consuming a poll ticket. */
+    public boolean hasPendingHandoff() {
+        return pendingHandoff;
+    }
+
     private static long elapsedNanosOrOverdue(long now, long started) {
         // A regressing clock or signed subtraction overflow must fail toward
         // fairness, never make an overdue task appear to have a fresh quantum.

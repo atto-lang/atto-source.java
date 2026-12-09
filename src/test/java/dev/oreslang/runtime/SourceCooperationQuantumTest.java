@@ -409,6 +409,27 @@ final class SourceCooperationQuantumTest {
     }
 
     @Test
+    void latchedDebtIsClockFreeBetweenPollsAndClearsOnlyOnCooperation() {
+        Clock clock = new Clock();
+        SourceCooperationQuantum q = new SourceCooperationQuantum(clock::read, 128, 1000);
+        q.beginDispatch();
+        for (int i = 1; i <= 128; i++) {
+            assertEquals(i == 128, q.completedBackedgeNeedsCheck());
+        }
+        assertFalse(q.hasPendingHandoff(), "an unconsumed ticket is not a latched request");
+        assertTrue(q.shouldCooperateAtCheck());
+        assertTrue(q.hasPendingHandoff());
+        assertFalse(q.completedBackedgeNeedsCheck(), "first safe backedge can be off-cycle");
+        int reads = clock.reads.get();
+        assertTrue(q.hasPendingHandoff());
+        assertEquals(reads, clock.reads.get());
+        q.beginDispatch();
+        assertTrue(q.hasPendingHandoff());
+        q.recordedCooperate();
+        assertFalse(q.hasPendingHandoff());
+    }
+
+    @Test
     void configuredClockAndInvalidBounds() {
         Clock clock = new Clock();
         assertThrows(IllegalArgumentException.class,
