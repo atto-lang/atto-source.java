@@ -205,3 +205,25 @@ fences their staged ledgers before publishing the closed flag. Staging
 shares this lock. Already committed cohorts are not retroactively aborted.
 This orders the shutdown flag against staged publication; it is not atomic
 physical registry publication or a physical reclamation guarantee.
+
+## Unpublished spawn quarantine
+
+A rollback ticket is allocated before charging an actor slot. Successful
+post-construction rollback may return the slot only when registry rollback
+and all acquired resource cleanup operations succeed. Cleanup exceptions
+(including self-suppression) and ambiguous constructor failure preserve the
+charge. Known acquired resources are attempted in reverse order, with
+failed cleanup references retained in a bounded-per-admission ticket.
+Quarantine records are linked under runtimeLifecycleLock without allocating
+another record on the failure path. The exposed quarantine count is a subset
+of actorCount, not extra capacity. The normal runtime close path must not
+zero actorCount or discard shared resource accounting when these records
+remain. Close fails closed after stopping actors, before aggregate cleanup.
+No automatic retry, refund, or physical-release authority is introduced:
+a close operation may have partially released resources before throwing.
+An ambiguous constructor failure conservatively consumes a slot even if
+known cleanup succeeded. Recovery needs independently verified reclamation
+and a separately specified release protocol. The ticket tests inject cleanup
+failures directly; actual ActorCell construction/cleanup fault injection,
+active-actor teardown, byte-level physical release, and cohort rollback
+qualification remain separate work.

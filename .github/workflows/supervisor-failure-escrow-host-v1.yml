@@ -33,6 +33,7 @@ on:
       - 'src/test/java/dev/oreslang/runtime/RestartBoundMemberSmoke.java'
       - 'src/test/java/dev/oreslang/runtime/RestartTerminationFenceSmoke.java'
       - 'src/test/java/dev/oreslang/runtime/RestartDeferredCommitSmoke.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorUnpublishedQuarantineSmoke.java'
   workflow_dispatch:
 
 permissions:

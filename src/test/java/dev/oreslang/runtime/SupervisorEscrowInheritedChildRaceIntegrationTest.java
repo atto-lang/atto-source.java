@@ -213,6 +213,8 @@ final class SupervisorEscrowInheritedChildRaceIntegrationTest {
                     "inherited managed-worker limit must fail admission");
             assertEquals(1, runtime.actorCount(),
                     "failed nested spawn leaked an actor slot");
+            assertEquals(0, runtime.quarantinedUnpublishedActorCount(),
+                    "successful rollback must not quarantine a clean slot");
             assertEquals(2, bridge.snapshot().size(),
                     "failed child left a CONTROL node after rollback");
             assertTrue(bridge.snapshot().get(parentNode).alive(),
