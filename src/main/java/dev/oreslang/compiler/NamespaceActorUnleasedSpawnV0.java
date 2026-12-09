@@ -373,16 +373,17 @@ public final class NamespaceActorUnleasedSpawnV0 {
                 }
                 GuestSession session =
                         new GuestSession(context, code, descriptor.actorName());
-                try {
+                return ActorSessionRetirement.withCleanup(() -> {
                     // Actions were statically lowered into actual Truffle
                     // child nodes at parse/admission time. Each invocation
                     // uses a fresh owner-bound session and CodeImage.
                     for (GuestActionNode node : loweredActions) node.execute(session);
                     verifyDrainedActors(session);
                     return plan.result();
-                } finally {
+                }, () -> {
                     retireActors(session);
-                }
+                    return null;
+                });
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("source actor main interrupted", interrupted);
@@ -414,28 +415,13 @@ public final class NamespaceActorUnleasedSpawnV0 {
 
         @TruffleBoundary
         private static void retireActors(GuestSession session) throws Exception {
-            Exception firstFailure = null;
-            // A failing stop must not prevent siblings from being stopped.
-            for (var ref : session.refs.values()) {
-                try {
-                    ref.stop();
-                } catch (Exception failure) {
-                    if (firstFailure == null) firstFailure = failure;
-                    else firstFailure.addSuppressed(failure);
-                }
-            }
-            for (var ref : session.refs.values()) {
-                try {
-                    if (!ref.awaitTermination(5, TimeUnit.SECONDS)) {
-                        throw new IllegalStateException(
-                                "actor failed to quiesce before code-image retirement");
-                    }
-                } catch (Exception failure) {
-                    if (firstFailure == null) firstFailure = failure;
-                    else firstFailure.addSuppressed(failure);
-                }
-            }
-            if (firstFailure != null) throw firstFailure;
+            ActorSessionRetirement.retire(List.copyOf(session.refs.values()),
+                    ref -> ref.stop(), ref -> {
+                        if (!ref.awaitTermination(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException(
+                                    "actor failed to quiesce before code-image retirement");
+                        }
+                    });
         }
     }
 }
