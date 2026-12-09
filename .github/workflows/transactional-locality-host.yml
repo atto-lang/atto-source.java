@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'experiments/locality/LocalityBudgetHost.java'
+      - 'experiments/locality/locality_transaction.smt2'
       - '.github/workflows/transactional-locality-host.yml'
 permissions:
   contents: read
@@ -27,6 +28,12 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters experiments/locality/LocalityBudgetHost.java)" = eecd7b067c09c426ec55a1d0501a00ac8dcdf04c
+          test "$(git hash-object --no-filters experiments/locality/locality_transaction.smt2)" = 355ef750bfcc90bfc9c67784062d08df35536124
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          actual="$(z3 -T:30 experiments/locality/locality_transaction.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat')"
           jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
           "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/locality" experiments/locality/LocalityBudgetHost.java
           for mode in default interpreted; do
