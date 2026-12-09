@@ -5,6 +5,8 @@ on:
       - 'src/main/java/dev/oreslang/compiler/CheckedI32*.java'
       - 'verification/CheckedI32LiteralBoundsReplay.java'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
+      - 'formal/CheckedI32SharedGuardProfile.smt2'
+      - 'formal/CheckedI32IntervalReachability.smt2'
       - '.github/workflows/checked-i32-negative-literal-bounds.yml'
 permissions:
   contents: read
@@ -43,4 +45,10 @@ jobs:
           z3 -version
           timeout 60s z3 formal/CheckedI32NegativeLiteralBounds.smt2 > "$RUNNER_TEMP/proof.log"
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.log"
+          test "$(git hash-object formal/CheckedI32SharedGuardProfile.smt2)" = 5ecf7dd96863a282861f4ec10595b60fd33553f7
+          timeout 60s z3 formal/CheckedI32SharedGuardProfile.smt2 > "$RUNNER_TEMP/shared-guard.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/shared-guard.log"
+          test "$(git hash-object formal/CheckedI32IntervalReachability.smt2)" = 2a576f4d41c7b5bbd5e98103f29951e8e8f89851
+          timeout 60s z3 formal/CheckedI32IntervalReachability.smt2 > "$RUNNER_TEMP/reachability.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/reachability.log"
           git diff --exit-code HEAD --
