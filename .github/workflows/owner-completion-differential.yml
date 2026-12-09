@@ -1,0 +1,34 @@
+name: Managed owner completion differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java'
+      - 'verification/java/dev/oreslang/runtime/OwnerCompletionDifferentialTest.java'
+      - '.github/workflows/owner-completion-differential.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head differential suite
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/pump" src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java verification/java/dev/oreslang/runtime/OwnerCompletion{PumpHost,FreeIndex,Differential}Test.java
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            for suite in PumpHost FreeIndex Differential; do
+              timeout 90 java "${flags[@]}" -cp "$RUNNER_TEMP/pump" "dev.oreslang.runtime.OwnerCompletion${suite}Test" | tee "$RUNNER_TEMP/result"
+              if test "$suite" = Differential; then grep -Fx 'JAVA_OWNER_DIFFERENTIAL_PASS decisions=65536 scenarios=128' "$RUNNER_TEMP/result"; fi
+            done
+          done
+          git diff --exit-code HEAD --
