@@ -93,18 +93,18 @@ final class DirectTupleNativeAotV1Test {
     }
 
     @Test void boundedStatementsAndShortCircuitNative() throws Exception {
-        nativeCase("pub fnc main(): int { let n: int = 40; if n < 0 then return 1; fi return n + 2; }",42,0);
-        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if false && div(0) == 1 then return 1; fi if true || div(0) == 1 then return 42; fi return 2; }",42,0);
-        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if true && div(0) == 1 then return 1; fi return 42; }",0,2);
-        nativeCase("fnc f(int x): int { if x > 0 then let n: int = x+2; return n; fi return 1; } pub fnc main(): int { return f(40); }",42,0);
-        nativeCase("pub fnc main(): int { let n: int = 9223372036854775807; if n > 0 then return n+1; fi return 0; }",0,1);
+        nativeCase("pub fnc main(): int { let n: int = 40; if n < 0 { return 1; } return n + 2; }",42,0);
+        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if false && div(0) == 1 { return 1; } if true || div(0) == 1 { return 42; } return 2; }",42,0);
+        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if true && div(0) == 1 { return 1; } return 42; }",0,2);
+        nativeCase("fnc f(int x): int { if x > 0 { let n: int = x+2; return n; } return 1; } pub fnc main(): int { return f(40); }",42,0);
+        nativeCase("pub fnc main(): int { let n: int = 9223372036854775807; if n > 0 { return n+1; } return 0; }",0,1);
     }
 
     @Test void boundedStatementsRejectUnsupportedMutation() {
         for (String source : List.of(
                 "pub fnc main():int { let mut int n = 0; n = 1; return n; }",
                 "pub fnc main():int { let n: int = 0; n = 1; return n; }",
-                "pub fnc main():int { if true then return 1; fi }"))
+                "pub fnc main():int { if true { return 1; } }"))
             assertThrows(IllegalArgumentException.class, () -> DirectTupleNativeAotV1.emitC(source), source);
     }
 
