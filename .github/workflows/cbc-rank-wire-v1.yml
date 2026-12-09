@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/compiler/Cbc*.java'
       - 'src/test/java/dev/oreslang/compiler/CbcRankCandidate*Probe.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcRankWireTraceV1Probe.java'
       - 'formal/CbcRankWireBindingV1.smt2'
       - '.github/workflows/cbc-rank-wire-v1.yml'
 permissions:
@@ -24,9 +25,12 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           javac -version
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-wire" src/main/java/dev/oreslang/compiler/Cbc*MirV1.java src/main/java/dev/oreslang/compiler/CbcRankCandidateWireV1.java src/test/java/dev/oreslang/compiler/CbcRankCandidate*Probe.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-wire" src/main/java/dev/oreslang/compiler/Cbc*MirV1.java src/main/java/dev/oreslang/compiler/CbcRankCandidateWireV1.java src/test/java/dev/oreslang/compiler/CbcRankCandidate*Probe.java src/test/java/dev/oreslang/compiler/CbcRankWireTraceV1Probe.java
           java -Xmx256m -cp "$RUNNER_TEMP/cbc-wire" dev.oreslang.compiler.CbcRankCandidateWireV1Probe | grep -Fx 'CBC_RANK_WIRE_PASS roundtrips=8477 negative=1279 max_nodes=4097 bytes=16528'
           java -Xmx256m -cp "$RUNNER_TEMP/cbc-wire" dev.oreslang.compiler.CbcRankCandidateMirV1Probe | grep -Fx 'CBC_RANK_MIR_WIRE_PASS positive=2 negative=9 immutable=1'
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-wire" dev.oreslang.compiler.CbcRankWireTraceV1Probe > "$RUNNER_TEMP/wire.bin"
+          test "$(wc -c < "$RUNNER_TEMP/wire.bin")" -eq 1369676
+          printf '%s  %s\n' 34115186a855e49e5ae656585ca257304f07e2e520e2856f486d17d96ce4601b "$RUNNER_TEMP/wire.bin" | sha256sum -c -
           git diff --exit-code HEAD --
       - name: Replay abstract wire binding and size obligations
         run: |
