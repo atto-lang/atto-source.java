@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/SourceCooperationQuantum.java'
       - 'tests/SourceQuantumTransitionProbe.java'
+      - 'formal/QuantumCadence.smt2'
       - '.github/workflows/source-quantum-java-differential.yml'
 permissions:
   contents: read
@@ -42,6 +43,23 @@ jobs:
             test "$actual" = 'SOURCE_QUANTUM_DIFFERENTIAL_PASS cases=619200 caps=3 phases=128 clock_cases=5'
             printf '%s %s\n' "$mode" "$actual"
           done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+      - name: Prove committed-edge cadence independent of dispatch partition
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/QuantumCadence.smt2)" = 897b2a997e3543c79eeac391114662190594c7a2
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(timeout 30s z3 -smt2 formal/QuantumCadence.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
+          printf '%s\n' "$actual"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
