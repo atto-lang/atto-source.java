@@ -32,6 +32,20 @@ public final class OwnerCompletionPumpHostTest {
         for(int i=0;i<producers;i++){final int id=i;jobs.add(start(()->{for(int n=1;n<=each;n++){for(;;){var t=inbox.reserve();if(t!=null){check(inbox.complete(t,((long)id<<32)|n));break;}Thread.yield();}}}));}
         int[] seen=new int[producers];for(int i=0;i<producers*each;i++)check(inbox.runOne(2000,v->{int id=(int)(v>>>32);check(id>=0&&id<producers&&(v&0xffffffffL)==++seen[id]);})==OwnerCompletionPump.Result.RAN);
         for(var job:jobs)job.get();for(int n:seen)check(n==each);inbox.seal();check(inbox.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);
-        System.out.println("JAVA_OWNER_PUMP_PASS 20000 completions; 256 cancel/complete races; interruption and lifecycle checks");
+        var exhausted=new OwnerCompletionPump(8,2);var first=new ArrayList<OwnerCompletionPump.Ticket>();var second=new ArrayList<OwnerCompletionPump.Ticket>();
+        for(int i=0;i<8;i++){var t=exhausted.reserve();check(t!=null);first.add(t);}check(exhausted.reserve()==null);
+        for(var t:first)check(exhausted.cancel(t));
+        for(int i=0;i<8;i++){var t=exhausted.reserve();check(t!=null);second.add(t);}check(exhausted.reserve()==null);
+        for(var t:first)check(!exhausted.cancel(t)&&!exhausted.complete(t,99));
+        for(int i=0;i<8;i++){if(i%2==0)check(exhausted.cancel(second.get(i)));else check(exhausted.complete(second.get(i),i));}
+        check(exhausted.reserve()==null);
+        for(int i=1;i<8;i+=2){final int n=i;
+            if(i==3){try{exhausted.runOne(0,v->{check(v==n);throw new IllegalStateException("exhaust");});throw new AssertionError();}catch(IllegalStateException expected){check(expected.getMessage().equals("exhaust"));}}
+            else check(exhausted.runOne(0,v->check(v==n))==OwnerCompletionPump.Result.RAN);
+            check(exhausted.reserve()==null);
+        }
+        for(var t:second)check(!exhausted.cancel(t)&&!exhausted.complete(t,99));
+        exhausted.seal();check(exhausted.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);
+        System.out.println("JAVA_OWNER_PUMP_PASS 20000 completions; 256 cancel/complete races; interruption, lifecycle and 16 exhausted reservations checked");
     }
 }
