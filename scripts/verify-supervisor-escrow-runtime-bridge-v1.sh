@@ -25,10 +25,10 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRestartCohortFenceStand
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java 60bf5607d8d17f472fe257a0e2a3bd2836d954b4
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
-verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java b8ae572328743ecedc1be7206f0a5b5608782e19
+verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java 810f10ba3d27067a1c5c621ca1d4dec30ca28f95
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java 31c0357647893d7a8f89d35d4308db7a1dfa89db
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
-verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java ffa39475d96d55a284be3772168d896261cc64e3
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java bda74265ea4f829cd342585bbbffd3830a6a1700
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowDataAdmissionRaceStandalone.java 0d8e5a4eba9eff407b4c610ce09f1e2a1cd827d0
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowAdmissionLinearizationIntegrationTest.java 6a4255c3c21ae5427867273ae754a105a4004cdf
 
@@ -55,7 +55,7 @@ java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 # Remove only the required report files so stale results cannot satisfy this run.
 suites=(
   'SupervisorFailureEscrowRuntimeIntegrationTest:5'
-  'SupervisorEscrowSubtreeRecoveryIntegrationTest:18'
+  'SupervisorEscrowSubtreeRecoveryIntegrationTest:21'
   'SupervisorEscrowAdmissionLinearizationIntegrationTest:7'
   'SupervisorEscrowInheritedChildRaceIntegrationTest:7'
   'ActorSupervisorRestartCircuitTest:26'
@@ -83,7 +83,7 @@ for spec in "${suites[@]}"; do
     }
   done
 done
-echo 'PASS exact-source supervisor gate: 37 real ActorRuntime + 32 restart-circuit JUnit tests (69 total), 0 failed/errored/skipped'
+echo 'PASS exact-source supervisor gate: 40 real ActorRuntime + 32 restart-circuit JUnit tests (72 total), 0 failed/errored/skipped'
 test "$(git rev-parse HEAD)" = "$actual_head" || {
   echo 'GIT_HEAD_CHANGED_DURING_TEST' >&2; exit 6;
 }
