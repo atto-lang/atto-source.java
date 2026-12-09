@@ -138,6 +138,90 @@ final class ActorScalarCallMachineTest {
         assertEquals(100_000L, result.value().longValue());
         assertTrue(result.peakBytes() < 2048, "tail recursion must remain constant space");
     }
+    private record ScalingState(ActorRuntime.ActorId ownerActorId)
+            implements ActorRuntime.ActorOwnedGuestState { }
+
+    // The ordinary factory rejects captured host state. Exercise the existing
+    // compiler source-executor seam instead, as in SourceActorReceiveInvocationTest.
+    private static Outcome runSourceReceiveForScaling(ActorScalarCallMachine.Program program,
+                                                      List<Long> args) throws Exception {
+        var parsed = dev.oreslang.parser.Parser.parse("pub routine main(): void { return; }");
+        var captured = new AtomicReference<Outcome>();
+        var arenaRef = new AtomicReference<ActorFrameArena>();
+        try (SharedCodeImageStore code = new SharedCodeImageStore();
+             ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(),
+                     new ActorRuntime.DispatcherConfig(1, 1, 8))) {
+            var image = code.publish("tests/scalar-frame-scaling.ores", parsed);
+            ActorRuntime.ActorCodeExecutor executor = new ActorRuntime.ActorCodeExecutor() {
+                @Override public SharedCodeImageStore.CodeImage codeImage() { return image; }
+                @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
+                        String type, ActorRuntime.ActorContext<Object> ctx) {
+                    return new ScalingState(ctx.self().id());
+                }
+                @Override public void receiveActor(String type,
+                        ActorRuntime.ActorOwnedGuestState state,
+                        ActorRuntime.ActorInboxMail<Object> mail,
+                        ActorRuntime.ActorContext<Object> ctx) {
+                    assertEquals(ctx.self().id(), state.ownerActorId());
+                    assertNotNull(ActorRuntime.currentReceiveInvocation());
+                    ActorFrameArena arena = ActorRuntime.currentActorFrameArena();
+                    arenaRef.set(arena);
+                    assertEquals(ActorReceiveInvocation.ROOT_BYTES, arena.usedBytes());
+                    long value = ActorScalarCallMachine.execute(program, 0, args, () -> {});
+                    assertEquals(ActorReceiveInvocation.ROOT_BYTES, arena.usedBytes());
+                    captured.set(new Outcome(value, null, arena.peakBytes(),
+                            arena.usedBytes(), arena.isPoisoned()));
+                    ctx.self().stop();
+                }
+            };
+            var actor = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, executor, "Worker");
+            actor.ready().join();
+            actor.send("run");
+            assertTrue(actor.awaitTermination(90, TimeUnit.SECONDS));
+            assertTrue(actor.failure().isEmpty(), () -> "source actor failure: " + actor.failure());
+            var result = captured.get();
+            assertNotNull(result, "missing source receive receipt");
+            assertEquals(0, arenaRef.get().usedBytes(), "receive root reclaimed on retirement");
+            return new Outcome(result.value(), result.failure(), result.peakBytes(),
+                    arenaRef.get().usedBytes(), result.poisoned());
+        }
+    }
+
+    @Test void measuredTailFrameHighWaterIsIndependentOfRecursionDepth() throws Exception {
+        var program = tailCounter();
+        int expectedPeak = -1;
+        for (long depth : new long[]{0, 1, 10, 1000, 100000}) {
+            Outcome result = runSourceReceiveForScaling(program, List.of(depth, 0L));
+            assertNull(result.failure(), "depth " + depth);
+            assertEquals(depth, result.value().longValue());
+            assertFalse(result.poisoned());
+            assertTrue(result.peakBytes() > 0);
+            if (expectedPeak < 0) expectedPeak = result.peakBytes();
+            assertEquals(expectedPeak, result.peakBytes(), "tail frame high water at depth " + depth);
+            assertEquals(0, result.remainingBytes());
+        }
+        System.out.println("TAIL_FRAME_SCALING_PASS depths=5 maxDepth=100000 peakBytes=" + expectedPeak);
+    }
+
+    @Test void measuredNonTailFrameHighWaterGrowsWithLiveActivations() throws Exception {
+        var program = nonTailSum();
+        Outcome baseline = runSourceReceiveForScaling(program, List.of(0L));
+        assertNull(baseline.failure());
+        assertEquals(0L, baseline.value().longValue());
+        int frameBytes = baseline.peakBytes() - ActorReceiveInvocation.ROOT_BYTES;
+        assertTrue(frameBytes > 0);
+        for (long depth : new long[]{1, 2, 4, 8, 16}) {
+            Outcome result = runSourceReceiveForScaling(program, List.of(depth));
+            assertNull(result.failure(), "depth " + depth);
+            assertEquals(depth, result.value().longValue());
+            assertFalse(result.poisoned());
+            assertEquals(ActorReceiveInvocation.ROOT_BYTES + Math.multiplyExact(depth + 1, (long) frameBytes),
+                    (long) result.peakBytes(), "one charged frame per live activation");
+            assertEquals(0, result.remainingBytes());
+        }
+        System.out.println("NONTAIL_FRAME_SCALING_PASS depths=6 maxDepth=16 frameBytes=" + frameBytes);
+    }
+
     @Test void nonTailRecursionReturnsThroughSavedActorFramePCs() throws Exception {
         assertEquals(18, success(nonTailSum(), 18L));
     }
