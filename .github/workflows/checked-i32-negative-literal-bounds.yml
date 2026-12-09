@@ -12,6 +12,8 @@ on:
       - 'verification/CheckedI32MultiplyRewriteValidatorReplay.java'
       - 'verification/CheckedI32RewriteLedgerReplay.java'
       - 'verification/CheckedI32ScalarRewriteReplay.java'
+      - 'verification/CheckedI32ShiftOpcodeReplay.java'
+      - 'formal/checked-i32-shift-audit-contract.smt2'
       - 'formal/checked-i32-scalar-strength-reduction.smt2'
       - 'formal/checked-i32-rewrite-context-ledger.smt2'
       - 'formal/checked-i32-multiply-rewrite-validator.smt2'
@@ -127,6 +129,14 @@ jobs:
           javac -d "$RUNNER_TEMP/scalar-rewrite" src/main/java/dev/oreslang/compiler/CheckedI32ScalarRewrite.java verification/CheckedI32ScalarRewriteReplay.java
           java -cp "$RUNNER_TEMP/scalar-rewrite" dev.oreslang.compiler.CheckedI32ScalarRewriteReplay | tee "$RUNNER_TEMP/scalar-rewrite.log"
           grep -Fx 'CHECKED_I32_SCALAR_REWRITE_PASS folds=347283 intervals=71111 accepted=19009 witnesses=193789 controls=11' "$RUNNER_TEMP/scalar-rewrite.log"
+      - name: Execute checked shift opcode shape replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java)" = 1d49ce8e9486e8999d394a36974e67750bebbd53
+          test "$(git hash-object verification/CheckedI32ShiftOpcodeReplay.java)" = bed595cec0f7248962c3ae6293c1ddccab54c0e5
+          javac -d "$RUNNER_TEMP/shift-audit" src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java verification/CheckedI32ShiftOpcodeReplay.java
+          java -cp "$RUNNER_TEMP/shift-audit" dev.oreslang.compiler.CheckedI32ShiftOpcodeReplay | tee "$RUNNER_TEMP/shift-audit.log"
+          grep -Fx 'CHECKED_I32_SHIFT_OPCODE_PASS shapes=131584 accepted=30 witnesses=150 controls=6' "$RUNNER_TEMP/shift-audit.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -178,4 +188,7 @@ jobs:
           test "$(git hash-object formal/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
           timeout 60s z3 formal/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/scalar-shift-proof.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scalar-shift-proof.log"
+          test "$(git hash-object formal/checked-i32-shift-audit-contract.smt2)" = ac7f509cd0539a3a271ca7ca5c0c430fc0f0e27e
+          timeout 60s z3 formal/checked-i32-shift-audit-contract.smt2 > "$RUNNER_TEMP/shift-audit-proof.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/shift-audit-proof.log"
           git diff --exit-code HEAD --
