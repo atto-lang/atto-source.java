@@ -685,8 +685,13 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
         try (ActorRuntime runtime = new ActorRuntime();
              var control = Executors.newSingleThreadExecutor()) {
             var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var release = new java.util.concurrent.atomic.AtomicBoolean(false);
+            var verifierCalls = new java.util.concurrent.atomic.AtomicInteger();
             var recovery = new SupervisorEscrowSubtreeRecoveryV1(
-                    runtime, bridge, control, ref -> true);
+                    runtime, bridge, control, ref -> {
+                        verifierCalls.incrementAndGet();
+                        return release.get();
+                    });
             ActorRuntime.ActorRef<String> earlier = runtime.spawnPrivate(
                     ignored -> (message, turn) -> { });
             ActorRuntime.ActorRef<String> anchor = runtime.spawnPrivate(
@@ -718,6 +723,9 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                 assertFalse(bridge.mayAdmitFromRuntime(nodes.get(2), later.generation()));
                 assertFalse(bridge.mayAdmitFromRuntime(child, descendant.generation()));
                 assertEquals(1, bridge.dataInFlightInSubtree(nodes.get(2)));
+                assertFalse(recovery.acknowledgeRetiredCohortMember(
+                        nodes.get(1), nodes.get(2), later.generation()));
+                assertEquals(0, verifierCalls.get(), "logical obligations precede physical oracle");
                 assertNull(bridge.beginDataAdmissionFromRuntime(child, descendant.generation()));
             } finally {
                 bridge.finishDataAdmissionFromRuntime(held, false);
@@ -732,8 +740,39 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                 assertTrue(earlier.isAlive());
                 assertTrue(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
             }
+            int selectedCount = strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL ? 3 : 2;
+            assertEquals(selectedCount, recovery.cohortQuiescenceRemaining(nodes.get(1)));
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(1), nodes.get(1), anchor.generation()), "wrong receipt order");
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(1), nodes.get(2), later.generation() + 1), "stale generation");
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(0), nodes.get(2), later.generation()), "wrong anchor");
+            assertEquals(0, verifierCalls.get());
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(1), nodes.get(2), later.generation()), "physical release not certified");
+            assertEquals(selectedCount, recovery.cohortQuiescenceRemaining(nodes.get(1)));
+            release.set(true);
+            assertTrue(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(1), nodes.get(2), later.generation()));
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(1), nodes.get(2), later.generation()), "duplicate receipt");
+            int callsBeforePending = verifierCalls.get();
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(1), nodes.get(1), anchor.generation()), "failure not acknowledged");
+            assertEquals(callsBeforePending, verifierCalls.get());
             assertEquals(1, bridge.pendingCount(), "clean retirement must not forge failures");
             assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(1)), () -> { }));
+            assertTrue(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(1), nodes.get(1), anchor.generation()));
+            if (selectedCount == 3) {
+                assertTrue(recovery.acknowledgeRetiredCohortMember(
+                        nodes.get(1), nodes.get(0), earlier.generation()));
+            } else {
+                assertFalse(recovery.acknowledgeRetiredCohortMember(
+                        nodes.get(1), nodes.get(0), earlier.generation()));
+            }
+            assertEquals(0, recovery.cohortQuiescenceRemaining(nodes.get(1)));
             for (long node : nodes) {
                 assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.COHORT_RETIREMENT_ONLY,
                         recovery.restartBlocker(node));
@@ -770,6 +809,71 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertTrue(bridge.mayAdmitFromRuntime(nodes.get(1), sibling.generation()));
             assertEquals(0L, recovery.restartDelayRemainingNanos(permit));
             assertNull(recovery.controlFault());
+        }
+    }
+
+    @Test
+    void cohortQuiescenceVerificationIsSingleFlightAndRetryableAfterOracleFault()
+            throws Exception {
+        var entered = new CountDownLatch(1);
+        var allowReturn = new CountDownLatch(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor();
+             var observers = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> {
+                        int attempt = calls.incrementAndGet();
+                        if (attempt == 1) throw new IllegalStateException("oracle unavailable");
+                        entered.countDown();
+                        try {
+                            if (!allowReturn.await(5, TimeUnit.SECONDS))
+                                throw new IllegalStateException("oracle test timed out");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                        return true;
+                    });
+            ActorRuntime.ActorRef<String> failed = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("anchor");
+                    });
+            ActorRuntime.ActorRef<String> sibling = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var nodes = recovery.attachRestartManagedRoots(java.util.List.of(failed, sibling),
+                    new ActorSupervisorRestartCircuit.Config(2, 4, 1000, 0, 0, 0));
+            sibling.getReady().get(5, TimeUnit.SECONDS);
+            failed.send("fail");
+            assertThrows(ExecutionException.class, () -> failed.done().get(5, TimeUnit.SECONDS));
+            recovery.retireRestartManagedCohort(nodes.get(0),
+                    ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL);
+            assertTrue(sibling.awaitTermination(5, TimeUnit.SECONDS));
+            assertThrows(IllegalStateException.class, () -> recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(0), nodes.get(1), sibling.generation()));
+            assertEquals(2, recovery.cohortQuiescenceRemaining(nodes.get(0)));
+            var receipt = observers.submit(() -> recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(0), nodes.get(1), sibling.generation()));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertFalse(recovery.acknowledgeRetiredCohortMember(
+                        nodes.get(0), nodes.get(1), sibling.generation()));
+                assertEquals(2, recovery.cohortQuiescenceRemaining(nodes.get(0)));
+                assertEquals(2, calls.get());
+            } finally {
+                allowReturn.countDown();
+            }
+            assertTrue(receipt.get(5, TimeUnit.SECONDS));
+            assertEquals(1, recovery.cohortQuiescenceRemaining(nodes.get(0)));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(0)), () -> { }));
+            assertTrue(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(0), nodes.get(0), failed.generation()));
+            assertEquals(0, recovery.cohortQuiescenceRemaining(nodes.get(0)));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(0)));
+            assertNull(recovery.controlFault());
+        } finally {
+            allowReturn.countDown();
         }
     }
 }
