@@ -267,4 +267,129 @@ class AsyncNativeIoTest {
         assertEquals(2, closes.get());
     }
 
+    @Test
+    void uncheckedHostCleanupFailureCannotStrandOtherResourcesOrDisableRetry() throws Exception {
+        AsyncNativeIo io = new AsyncNativeIo(1);
+        AtomicInteger flakyAttempts = new AtomicInteger();
+        AtomicInteger healthyAttempts = new AtomicInteger();
+        AutoCloseable flaky = () -> {
+            if (flakyAttempts.incrementAndGet() == 1) {
+                throw new AssertionError("injected host callback failure");
+            }
+        };
+        AutoCloseable healthy = healthyAttempts::incrementAndGet;
+        io.register(flaky);
+        io.register(healthy);
+
+        IllegalStateException first = assertThrows(IllegalStateException.class, io::close);
+        assertTrue(first.getMessage().contains("native I/O resources did not release"));
+        assertEquals(1, healthyAttempts.get(),
+                "unchecked Error must not skip independent accepted resource cleanup");
+        assertEquals(1, flakyAttempts.get());
+        assertTrue(java.util.Arrays.stream(first.getSuppressed())
+                        .anyMatch(ex -> ex instanceof AssertionError),
+                "host Error must remain visible in physical-shutdown failure receipt");
+        assertDoesNotThrow(io::close, "failed resource must remain retryable");
+        assertEquals(2, flakyAttempts.get());
+        assertEquals(1, healthyAttempts.get(),
+                "successfully closed resource must not close a second time");
+    }
+
+    @Test
+    void fatalHostCleanupStillAttemptsIndependentResourcesAndRemainsRetryable() throws Exception {
+        AsyncNativeIo io = new AsyncNativeIo(1);
+        AtomicInteger fatalAttempts = new AtomicInteger();
+        AtomicInteger healthyAttempts = new AtomicInteger();
+        OutOfMemoryError injected = new OutOfMemoryError("synthetic fatal cleanup");
+        io.register(() -> {
+            if (fatalAttempts.incrementAndGet() == 1) throw injected;
+        });
+        io.register(healthyAttempts::incrementAndGet);
+
+        assertSame(injected, assertThrows(OutOfMemoryError.class, io::close),
+                "VM-fatal cleanup errors must retain their identity");
+        assertEquals(1, healthyAttempts.get(),
+                "independent resources must still be attempted");
+        assertEquals(1, fatalAttempts.get());
+        assertDoesNotThrow(io::close,
+                "failed fatal resource must remain registered for retry");
+        assertEquals(2, fatalAttempts.get());
+        assertEquals(1, healthyAttempts.get());
+    }
+
+
+    @Test
+    void physicalClosePublishesTerminalFutureBeforeDroppingTracking() throws Exception {
+        AsyncNativeIo io = new AsyncNativeIo(1);
+        var pendingField = AsyncNativeIo.class.getDeclaredField("pending");
+        pendingField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        java.util.Set<OresFuture<?>> tracked =
+                (java.util.Set<OresFuture<?>>) pendingField.get(io);
+        OresFuture<Integer> future = new OresFuture<>();
+        synchronized (io) { tracked.add(future); }
+
+        io.close();
+        assertTrue(future.isDone(), "shutdown must settle the accepted future");
+        assertTrue(tracked.isEmpty(), "only terminal futures may leave tracking");
+        assertInstanceOf(IllegalStateException.class,
+                assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> future.get(1, TimeUnit.SECONDS)).getCause());
+    }
+
+
+    @Test
+    void completedWorkerKeepsAdmissionUntilTerminalCallbacksReturn() throws Exception {
+        AsyncNativeIo io = new AsyncNativeIo(1);
+        var startWork = new CountDownLatch(1);
+        var releaseWork = new CountDownLatch(1);
+        var callbackEntered = new CountDownLatch(1);
+        var releaseCallback = new CountDownLatch(1);
+        try {
+            OresFuture<Integer> first = io.submit("first", () -> {
+                startWork.countDown();
+                if (!releaseWork.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("work timed out");
+                return 7;
+            });
+            assertTrue(startWork.await(3, TimeUnit.SECONDS));
+            first.whenCompleteRuntime((value, error) -> {
+                callbackEntered.countDown();
+                try {
+                    if (!releaseCallback.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("completion callback timed out");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+            });
+            releaseWork.countDown();
+            assertTrue(callbackEntered.await(3, TimeUnit.SECONDS));
+            var overflow = io.submit("must-reject", () -> 8);
+            assertInstanceOf(RejectedExecutionException.class,
+                    assertThrows(ExecutionException.class,
+                            () -> overflow.get(3, TimeUnit.SECONDS)).getCause());
+            releaseCallback.countDown();
+            assertEquals(7, first.get(3, TimeUnit.SECONDS));
+            // Wait until the worker has completed its terminal callback and
+            // released the physical admission token; bounded diagnostic retry.
+            OresFuture<Integer> next = null;
+            for (int n = 0; n < 100 && next == null; n++) {
+                var candidate = io.submit("next", () -> 9);
+                try {
+                    assertEquals(9, candidate.get(1, TimeUnit.SECONDS));
+                    next = candidate;
+                } catch (ExecutionException rejected) {
+                    assertInstanceOf(RejectedExecutionException.class, rejected.getCause());
+                    Thread.sleep(2);
+                }
+            }
+            assertNotNull(next, "terminal callback did not relinquish admission");
+        } finally {
+            releaseWork.countDown();
+            releaseCallback.countDown();
+            io.close();
+        }
+    }
+
 }

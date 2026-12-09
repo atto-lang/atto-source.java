@@ -65,30 +65,45 @@ public final class AsyncNativeIo implements AutoCloseable {
         long queued = CorePerf.start();
         try {
             workers.execute(() -> {
-                CorePerf.end(CorePerf.ASYNC_IO_QUEUE, queued);
-                long workPerf = CorePerf.start();
-                T value;
                 try {
-                    value = work.call();
-                } catch (Throwable failure) {
-                    CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_FAILED, 1L);
-                    synchronized (this) { admitted.remove(result); }
-                    SourceBoundaryTrace.record(failure, "native:io", operation, "I/O");
-                    result.failFromRuntime(failure);
-                    if (failure instanceof VirtualMachineError fatal) throw fatal;
-                    if (failure instanceof ThreadDeath fatal) throw fatal;
-                    if (failure instanceof LinkageError fatal) throw fatal;
-                    return;
+                    CorePerf.end(CorePerf.ASYNC_IO_QUEUE, queued);
+                    long workPerf = CorePerf.start();
+                    T value;
+                    try {
+                        value = work.call();
+                    } catch (Throwable failure) {
+                        CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_FAILED, 1L);
+                        // A tracing hook is diagnostic only: its failure must
+                        // never prevent publication of the original I/O error.
+                        try {
+                            SourceBoundaryTrace.record(failure, "native:io", operation, "I/O");
+                        } catch (Throwable traceFailure) {
+                            if (traceFailure != failure) failure.addSuppressed(traceFailure);
+                        }
+                        result.failFromRuntime(failure);
+                        if (failure instanceof VirtualMachineError fatal) throw fatal;
+                        if (failure instanceof ThreadDeath fatal) throw fatal;
+                        if (failure instanceof LinkageError fatal) throw fatal;
+                        return;
+                    } finally {
+                        CorePerf.end(CorePerf.ASYNC_IO_WORK, workPerf);
+                    }
+                    result.completeFromRuntime(value);
                 } finally {
-                    CorePerf.end(CorePerf.ASYNC_IO_WORK, workPerf);
+                    // Publish the terminal Future BEFORE releasing admission.
+                    // If an unexpected host Error interrupts terminal
+                    // publication, shutdown must still own this Future.
+                    synchronized (AsyncNativeIo.this) {
+                        if (result.isDone()) admitted.remove(result);
+                    }
                 }
-                synchronized (this) { admitted.remove(result); }
-                result.completeFromRuntime(value);
             });
         } catch (RuntimeException failure) {
             CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_REJECTED, 1L);
-            admitted.remove(result);
-            result.failFromRuntime(failure);
+            try { result.failFromRuntime(failure); }
+            finally {
+                if (result.isDone()) admitted.remove(result);
+            }
         }
         return result;
     }
@@ -135,24 +150,66 @@ public final class AsyncNativeIo implements AutoCloseable {
                     closing = new HashSet<>(resources);
                     failing = new HashSet<>(pending);
                     failing.addAll(controls);
-                    controls.clear();
-                    pending.clear();
+                    // Keep unsettled futures tracked until their terminal state
+                    // is observed; a publication failure must remain retryable.
                 }
                 IllegalStateException releaseFailure = null;
+                Error fatalFailure = null;
                 for (AutoCloseable resource : closing) {
                     try {
                         resource.close();
                         synchronized (this) { resources.remove(resource); }
-                    } catch (Exception failure) {
+                    } catch (Throwable failure) {
+                        // Failure, including a host Error, must not strand
+                        // unrelated closeable resources. The failed resource
+                        // remains registered for the next physical-close retry.
                         if (releaseFailure == null) {
                             releaseFailure = new IllegalStateException(
                                     "native I/O resources did not release after worker exit");
                         }
                         releaseFailure.addSuppressed(failure);
+                        if (failure instanceof VirtualMachineError
+                                || failure instanceof ThreadDeath
+                                || failure instanceof LinkageError) {
+                            if (fatalFailure == null) fatalFailure = (Error) failure;
+                            else if (fatalFailure != failure) fatalFailure.addSuppressed(failure);
+                        }
                     }
                 }
                 for (OresFuture<?> future : failing) {
-                    future.failFromRuntime(new IllegalStateException("I/O context closed"));
+                    try {
+                        future.failFromRuntime(new IllegalStateException("I/O context closed"));
+                    } catch (Throwable failure) {
+                        // Subscriber publication is outside the admission
+                        // monitor. Attempt every pending settlement even if a
+                        // user/host callback fails while observing another.
+                        if (releaseFailure == null) {
+                            releaseFailure = new IllegalStateException(
+                                    "native I/O completion publication failed during physical shutdown");
+                        }
+                        releaseFailure.addSuppressed(failure);
+                        if (failure instanceof VirtualMachineError
+                                || failure instanceof ThreadDeath
+                                || failure instanceof LinkageError) {
+                            if (fatalFailure == null) fatalFailure = (Error) failure;
+                            else if (fatalFailure != failure) fatalFailure.addSuppressed(failure);
+                        }
+                    } finally {
+                        // OresFuture publishes its terminal state by CAS before
+                        // draining callbacks. Even if callback publication
+                        // throws, an already terminal future must not be retried.
+                        // A still-pending future stays registered for retry.
+                        if (future.isDone()) {
+                            synchronized (this) {
+                                pending.remove(future);
+                                controls.remove(future);
+                            }
+                        }
+                    }
+                }
+                if (fatalFailure != null) {
+                    if (releaseFailure != null) fatalFailure.addSuppressed(releaseFailure);
+                    throw fatalFailure;
                 }
                 if (releaseFailure != null) throw releaseFailure;
                 retired = true;
