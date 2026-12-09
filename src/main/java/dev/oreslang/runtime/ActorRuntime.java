@@ -4949,7 +4949,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // actor slot. Keep the original admission error authoritative.
                 if (cell != null) {
                     try {
-                        cell.abortUnpublished();
+                        cell.abortUnpublished(failure);
                     } catch (RuntimeException | Error cleanupFailure) {
                         failure.addSuppressed(cleanupFailure);
                     }
@@ -7514,11 +7514,10 @@ public final class ActorRuntime implements AutoCloseable {
             } catch (RuntimeException | Error constructionFailure) {
                 // ActorCell never reached the caller: do not strand the output
                 // stream registry if the final owned-memory construction fails.
-                try {
-                    outputStream.closeAndDrainFromRuntime();
-                } catch (RuntimeException | Error cleanupFailure) {
-                    constructionFailure.addSuppressed(cleanupFailure);
-                }
+                ActorUnpublishedCleanupV1.release(constructionFailure,
+                        outputStream::closeAndDrainFromRuntime);
+                ActorUnpublishedCleanupV1.release(constructionFailure, mailbox::close);
+                ActorUnpublishedCleanupV1.release(constructionFailure, continuationMailbox::close);
                 throw constructionFailure;
             }
             this.memorySlice = preparedSlice;
@@ -7527,25 +7526,21 @@ public final class ActorRuntime implements AutoCloseable {
         /** A failed spawn must release resources constructed before actors.put.
          * No actor turn, mailbox message or output observer may have started:
          * successful publication and the returned ActorRef are both absent. */
-        private void abortUnpublished() {
+        private void abortUnpublished(Throwable primary) {
             if (activationRequested || scheduled.get() || carrierActive
                     || activeTurns != 0 || nextUserMessageSequence != 0) {
                 throw new IllegalStateException(
                         "cannot rollback an already activated actor " + ref.id());
             }
-            try {
-                mailbox.close();
-            } finally {
-                try {
-                    continuationMailbox.close();
-                } finally {
-                    try {
-                        outputStream.closeAndDrainFromRuntime();
-                    } finally {
-                        if (memorySlice != null) memorySlice.close();
-                    }
-                }
-            }
+            // Reverse acquisition order: private arena, output stream,
+            // user mailbox, then the continuation mailbox (field initializer).
+            // Do not let a later cleanup failure hide the admission failure
+            // or an earlier cleanup failure.
+            if (memorySlice != null)
+                ActorUnpublishedCleanupV1.release(primary, memorySlice::close);
+            ActorUnpublishedCleanupV1.release(primary, outputStream::closeAndDrainFromRuntime);
+            ActorUnpublishedCleanupV1.release(primary, mailbox::close);
+            ActorUnpublishedCleanupV1.release(primary, continuationMailbox::close);
         }
 
         private long nextStaticSelectTicket(Object selectSite) {
