@@ -605,6 +605,35 @@ public final class ChannelRuntime {
             return mapSelection(selected, ignored -> null);
         }
 
+        /** Single-write registration with notifications drained by the caller after unlocking. */
+        OresFuture<Void> writeAsyncDeferred(T value, DeferredCommit publication) {
+            requireValue(value);
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred write requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(write(this, value)), SelectPolicy.PRIORITY);
+            // A single write has no Future arms to attach. Do not set deferredCommit:
+            // that immediate-only receipt belongs to the synchronous probe path.
+            registration.commitStart(false, publication.completions);
+            return mapSelection(registration.future, ignored -> null);
+        }
+
+        /** Close and commit drainage before caller-owned notification publication. */
+        void closeDeferred(DeferredCommit publication) {
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred close requires select channel");
+            publication.begin();
+            COORDINATOR.lock();
+            try {
+                if (closed) return;
+                closed = true;
+                pumpLocked(publication.completions);
+            } finally {
+                COORDINATOR.unlock();
+            }
+        }
+
         private void requireValue(T value) {
             Objects.requireNonNull(
                     value,
