@@ -1,0 +1,61 @@
+name: CBC ownership transfer conservation (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Cbc*.java'
+      - 'src/main/java/dev/oreslang/compiler/AffineDropPlan*.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcTransferLedgerV1Probe.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcAffinePlanBridgeV1Test.java'
+      - 'formal/CbcTransferConservationV1.smt2'
+      - '.github/workflows/cbc-transfer-conservation-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head transfer ledger and canonical trace
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-transfer" src/main/java/dev/oreslang/compiler/CbcTransferLedgerV1.java src/test/java/dev/oreslang/compiler/CbcTransferLedgerV1Probe.java
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-transfer" dev.oreslang.compiler.CbcTransferLedgerV1Probe | grep -Fx 'CBC_TRANSFER_PASS transitions=17850 accepted=2934 terminals=5884 controls=7'
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-transfer" dev.oreslang.compiler.CbcTransferLedgerV1Probe --trace > "$RUNNER_TEMP/transfer.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/transfer.tsv")" -eq 23734
+          printf '%s  %s\n' 8fceb623dbda1acf050246f40ed3fb532c36b4d5eebef617cf06c92095ddcd84 "$RUNNER_TEMP/transfer.tsv" | sha256sum -c -
+          git diff --exit-code HEAD --
+      - name: Replay abstract two-root conservation obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcTransferConservationV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+  source-facade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Exact-head actual affine bridge and source facade
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mvn -B -Dtest=CbcAffinePlanBridgeV1Test,AffineDropPlanV1Test,AffineDropCfgAuditV1Test -Dsurefire.failIfNoSpecifiedTests=true test
+          git diff --exit-code HEAD --
