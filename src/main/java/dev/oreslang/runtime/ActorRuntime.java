@@ -2247,6 +2247,8 @@ public final class ActorRuntime implements AutoCloseable {
         private final long generation;
         // Host-only immutable-per-incarnation IPC tenant authority.
         private volatile IpcIngressBudgetV1 ipcTenantBudget;
+        // Installed only for an opt-in automatic replacement before activation.
+        private volatile ActorRestartActivation restartActivation;
         private final AtomicReference<Throwable> terminationCause = new AtomicReference<>();
         // Observer Futures are runtime-owned: awaiting is allowed, cancelling
         // either observer cannot cancel the actor or fabricate its lifecycle.
@@ -4192,6 +4194,42 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /** Stage one automatic replacement before CONTROL attachment and activation.
+     * Registry insertion is not cohort publication; ordinary DATA is separately gated.
+     * Lock order: runtime -> cell -> activation ledger. The ledger never calls runtime.
+     */
+    void stageAutomaticRestart(ActorRef<?> ref, ActorRestartActivation activation, long episode) {
+        requireSupervisorShutdownAuthority("stage automatic supervisor replacement");
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(activation, "activation");
+        if (!ref.ownedBy(this)) throw new SecurityException("foreign ActorRef");
+        synchronized (runtimeLifecycleLock) {
+            if (closed.get()) throw new IllegalStateException("actor runtime is closed");
+            ActorCell<?> cell = actors.get(ref.id());
+            if (cell == null || cell.ref != ref)
+                throw new IllegalStateException("replacement is not registered");
+            synchronized (cell.lifecycleLock) {
+                if (cell.stopped.get() || cell.finalized || cell.sealing
+                        || cell.activationRequested || cell.scheduled.get()
+                        || cell.carrierActive || cell.activeTurns != 0
+                        || cell.nextUserMessageSequence != 0 || ref.readyFuture.isDone()
+                        || ref.restartActivation != null
+                        || supervisorEscrowBindings.containsKey(ref.id()))
+                    throw new IllegalStateException("replacement must be fresh and dormant");
+                if (!activation.stage(episode, 0, ref.generation()))
+                    throw new IllegalStateException("replacement activation stage denied");
+                ref.restartActivation = activation;
+            }
+        }
+    }
+
+    /** Only the normal DATA path is gated here, not initialization or CONTROL. */
+    private void requireRestartDataAdmission(ActorRef<?> ref) {
+        ActorRestartActivation activation = ref.restartActivation;
+        if (activation != null && !activation.visible(0, ref.generation()))
+            throw new ActorSealedException(ref.id());
+    }
+
     /** Revalidate at the actual DATA mailbox linearization point. */
     private void requireSupervisorEscrowAdmission(ActorRef<?> ref) {
         SupervisorEscrowBinding binding = supervisorEscrowBindings.get(ref.id());
@@ -5661,6 +5699,7 @@ public final class ActorRuntime implements AutoCloseable {
         if (cell == null || cell.stopped.get()) throw terminated(ref);
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized) throw terminated(ref);
+            requireRestartDataAdmission(ref);
             requireSupervisorEscrowAdmission(ref);
             cell.activationRequested = true;
             if (cell.sealing) throw new ActorSealedException(ref.id());
@@ -5752,6 +5791,7 @@ public final class ActorRuntime implements AutoCloseable {
                     // fail() on the ancestor's CONTROL ledger. A permit issued
                     // before the fence may finish its mailbox write afterward,
                     // but it is never a new post-fence logical admission.
+                    requireRestartDataAdmission(ref);
                     requireSupervisorEscrowAdmission(ref);
                     if (cell.sealing) {
                         throw new ActorSealedException(ref.id());

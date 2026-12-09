@@ -710,9 +710,13 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                 assertFalse(job.initialization().cancel(false));
                 assertFalse(recovery.cancelRestartJob(job));
                 assertFalse(job.initialization().isDone());
+                @SuppressWarnings("unchecked")
+                ActorRuntime.ActorRef<String> target = (ActorRuntime.ActorRef<String>) ref;
+                assertThrows(ActorRuntime.ActorSealedException.class, () -> target.send("before"));
                 gate.countDown();
                 assertSame(ref, job.initialization().get(5, TimeUnit.SECONDS));
                 assertTrue(ref.isAlive());
+                assertDoesNotThrow(() -> target.send("after"));
             } finally {
                 gate.countDown();
                 INIT_GATE.set(null);
