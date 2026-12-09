@@ -27,7 +27,8 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/compiler/NominalSnapshotMatchV1.java" \
   "$root/tools/formal-standalone/VerifyNominalSnapshotMatch.java" \
   "$root/src/main/java/dev/oreslang/compiler/NominalClaimLedgerV1.java" \
-  "$root/tools/formal-standalone/VerifyNominalClaimLedger.java"
+  "$root/tools/formal-standalone/VerifyNominalClaimLedger.java" \
+  "$root/tools/formal-standalone/VerifyTrapClaimLedger.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -57,3 +58,6 @@ grep -Fx 'PASS 315 rooted hierarchies, 23625 nominal decisions, 141750 unknown p
 
 java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalClaimLedger | tee "$tmp/nominal-claim.log"
 grep -Fx 'PASS 70875 claim cases, 37017 admitted, 33858 denied; sibling, stale, partial and explicit discharge checks; STRUCTURAL_ONLY' "$tmp/nominal-claim.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyTrapClaimLedger | tee "$tmp/trap-claim-ledger.log"
+grep -Fx 'PASS 5400 transition cases, 360 admitted, 30 trap conversions; STRUCTURAL_ONLY' "$tmp/trap-claim-ledger.log"
