@@ -669,4 +669,107 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
         }
     }
 
+
+    @Test
+    void hostOneForAllRetiresWholeCohortWithoutGrantingReplacement() throws Exception {
+        exerciseRetirementOnly(ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL);
+    }
+
+    @Test
+    void hostRestForOneRetiresSuffixAndLeavesEarlierSiblingRunning() throws Exception {
+        exerciseRetirementOnly(ActorSupervisorRestartCircuit.Strategy.REST_FOR_ONE);
+    }
+
+    private void exerciseRetirementOnly(ActorSupervisorRestartCircuit.Strategy strategy)
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            ActorRuntime.ActorRef<String> earlier = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> anchor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("cohort anchor");
+                    });
+            ActorRuntime.ActorRef<String> later = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> descendant = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var nodes = recovery.attachRestartManagedRoots(
+                    java.util.List.of(earlier, anchor, later),
+                    new ActorSupervisorRestartCircuit.Config(3, 8, 1000, 0, 0, 0));
+            long child = recovery.attach(descendant, later);
+            for (var ref : java.util.List.of(earlier, anchor, later, descendant))
+                ref.getReady().get(5, TimeUnit.SECONDS);
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.retireRestartManagedCohort(nodes.get(1), strategy));
+            assertTrue(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
+            assertTrue(bridge.mayAdmitFromRuntime(nodes.get(2), later.generation()));
+
+            anchor.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> anchor.done().get(5, TimeUnit.SECONDS));
+            var held = bridge.beginDataAdmissionFromRuntime(child, descendant.generation());
+            assertNotNull(held);
+            try {
+                recovery.retireRestartManagedCohort(nodes.get(1), strategy);
+                assertFalse(bridge.mayAdmitFromRuntime(nodes.get(2), later.generation()));
+                assertFalse(bridge.mayAdmitFromRuntime(child, descendant.generation()));
+                assertEquals(1, bridge.dataInFlightInSubtree(nodes.get(2)));
+                assertNull(bridge.beginDataAdmissionFromRuntime(child, descendant.generation()));
+            } finally {
+                bridge.finishDataAdmissionFromRuntime(held, false);
+            }
+            assertTrue(later.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(descendant.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(0, bridge.dataInFlightInSubtree(nodes.get(2)));
+            if (strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL) {
+                assertFalse(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
+                assertTrue(earlier.awaitTermination(5, TimeUnit.SECONDS));
+            } else {
+                assertTrue(earlier.isAlive());
+                assertTrue(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
+            }
+            assertEquals(1, bridge.pendingCount(), "clean retirement must not forge failures");
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(1)), () -> { }));
+            for (long node : nodes) {
+                assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.COHORT_RETIREMENT_ONLY,
+                        recovery.restartBlocker(node));
+                assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(node));
+            }
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.retireRestartManagedCohort(nodes.get(1), strategy));
+            assertNull(recovery.controlFault());
+        }
+    }
+
+    @Test
+    void hostCohortRetirementCannotOvertakeOutstandingSingleSlotPermit() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            ActorRuntime.ActorRef<String> failed = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("single slot");
+                    });
+            ActorRuntime.ActorRef<String> sibling = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var nodes = recovery.attachRestartManagedRoots(java.util.List.of(failed, sibling),
+                    new ActorSupervisorRestartCircuit.Config(2, 4, 1000, 0, 0, 0));
+            failed.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> failed.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(0)), () -> { }));
+            var permit = recovery.reserveRestart(nodes.get(0));
+            assertThrows(IllegalStateException.class, () -> recovery.retireRestartManagedCohort(
+                    nodes.get(0), ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL));
+            assertTrue(bridge.mayAdmitFromRuntime(nodes.get(1), sibling.generation()));
+            assertEquals(0L, recovery.restartDelayRemainingNanos(permit));
+            assertNull(recovery.controlFault());
+        }
+    }
 }
