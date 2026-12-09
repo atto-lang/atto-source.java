@@ -260,25 +260,34 @@ public final class Ast {
     }
 
     /** Immutable, category-distinct declarations; effects are may-sets, not handlers. */
+    /** Source-level effect bounds; not themselves runtime capabilities. */
+    public record StateEffect(boolean read, boolean write) {
+        public static StateEffect none() { return new StateEffect(false, false); }
+    }
+
     public record EffectSpec(List<TypeRef> throwsTypes, List<TypeRef> raisesTypes,
-                             List<TypeRef> panicsTypes) {
+                             List<TypeRef> panicsTypes, StateEffect stateEffect) {
         public EffectSpec {
             throwsTypes = List.copyOf(throwsTypes);
             raisesTypes = List.copyOf(raisesTypes);
             panicsTypes = List.copyOf(panicsTypes);
+            java.util.Objects.requireNonNull(stateEffect, "state effect");
             if (new HashSet<>(throwsTypes).size() != throwsTypes.size()
                     || new HashSet<>(raisesTypes).size() != raisesTypes.size()
                     || new HashSet<>(panicsTypes).size() != panicsTypes.size()) {
                 throw new IllegalArgumentException("duplicate declared checked effect type");
             }
         }
-
-        public static EffectSpec none() {
-            return new EffectSpec(List.of(), List.of(), List.of());
+        public EffectSpec(List<TypeRef> throwsTypes, List<TypeRef> raisesTypes,
+                          List<TypeRef> panicsTypes) {
+            this(throwsTypes, raisesTypes, panicsTypes, StateEffect.none());
         }
-
+        public static EffectSpec none() {
+            return new EffectSpec(List.of(), List.of(), List.of(), StateEffect.none());
+        }
         public boolean isEmpty() {
-            return throwsTypes.isEmpty() && raisesTypes.isEmpty() && panicsTypes.isEmpty();
+            return throwsTypes.isEmpty() && raisesTypes.isEmpty()
+                    && panicsTypes.isEmpty() && !stateEffect.read() && !stateEffect.write();
         }
     }
 
@@ -419,6 +428,27 @@ public final class Ast {
         }
     }
 
+    /**
+     * Dedicated compiler AST for the single actor-owned state schema.
+     * State members are not ClassDecl.fields and cannot be resolved as
+     * ordinary instance fields. This record carries no executable authority.
+     */
+    public record ActorStateSchema(List<FieldDecl> fields) {
+        public ActorStateSchema {
+            fields = List.copyOf(fields);
+            if (fields.isEmpty()) throw new IllegalArgumentException("actor state schema cannot be empty");
+            java.util.Set<String> names = new java.util.HashSet<>();
+            for (FieldDecl field : fields) {
+                if (field.visibility() != Visibility.PRIVATE
+                        || field.type() == null || field.initializer() == null
+                        || !field.annotations().isEmpty() || !names.add(field.name())) {
+                    throw new IllegalArgumentException(
+                            "actor state schema requires distinct private typed initialized fields");
+                }
+            }
+        }
+    }
+
     public record ClassDecl(
             String name,
             Visibility visibility,
@@ -430,8 +460,15 @@ public final class Ast {
             List<FieldDecl> fields,
             ConstructorDecl constructor,
             List<MethodDecl> methods,
-            ActorConcurrency actorConcurrency) implements Decl {
+            ActorConcurrency actorConcurrency,
+            ActorStateSchema actorStateSchema) implements Decl {
         public ClassDecl {
+            if (actorStateSchema != null) {
+                if (actorKind == ActorKind.NONE)
+                    throw new IllegalArgumentException("ordinary class cannot own actor state schema");
+                if (!fields.isEmpty())
+                    throw new IllegalArgumentException("sealed actor state cannot mix with instance fields");
+            }
             actorConcurrency = java.util.Objects.requireNonNull(actorConcurrency);
             if (actorKind == ActorKind.NONE && actorConcurrency.transport() != ActorTransport.GENERIC)
                 throw new IllegalArgumentException("ordinary classes cannot carry actor transport policy");
@@ -440,6 +477,16 @@ public final class Ast {
             interfaces = List.copyOf(interfaces);
             fields = List.copyOf(fields);
             methods = List.copyOf(methods);
+        }
+
+        /** Original canonical constructor retained for all existing compiler passes. */
+        public ClassDecl(String name, Visibility visibility, boolean isAbstract,
+                         ActorKind actorKind, List<String> genericParameters,
+                         List<TypeRef> parents, List<TypeRef> interfaces,
+                         List<FieldDecl> fields, ConstructorDecl constructor,
+                         List<MethodDecl> methods, ActorConcurrency actorConcurrency) {
+            this(name, visibility, isAbstract, actorKind, genericParameters,
+                    parents, interfaces, fields, constructor, methods, actorConcurrency, null);
         }
 
         /** Compatibility constructor for all existing AST/JIT compiler clients. */
