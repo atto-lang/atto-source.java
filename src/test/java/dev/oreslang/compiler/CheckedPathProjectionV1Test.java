@@ -51,4 +51,77 @@ final class CheckedPathProjectionV1Test {
         assertThrows(IllegalArgumentException.class, () -> ExceptionalPathSidecarV1.encode("parent",0,0,CLOSED,
                 java.util.List.of(new ExceptionalPathSidecarV1.Node(ret,java.util.List.of(0)))));
     }
+
+    // The checked frontend supplies real source bodies. Graph assertions
+    // distinguish normal entry from a path that has seen one or more throws.
+    private static java.util.Set<String> outcomes(String wire) {
+        var rows = wire.lines().filter(l -> l.startsWith("N\t"))
+                .map(l -> l.split("\t")).toList();
+        var outcomes = new java.util.HashSet<String>();
+        walk(rows,0,0,outcomes,new java.util.HashSet<>());
+        return outcomes;
+    }
+
+    private static void walk(java.util.List<String[]> rows,int id,int failures,
+            java.util.Set<String> outcomes,java.util.Set<Integer> active) {
+        assertTrue(active.add(id),"unexpected cycle in structured subset");
+        var row=rows.get(id);
+        assertEquals(id,Integer.parseInt(row[1]));
+        if (row[2].equals("THROW") || row[2].equals("RAISE") || row[2].equals("ERR")) failures++;
+        if (row.length==3) outcomes.add(row[2]+":"+failures);
+        else for(int i=3;i<row.length;i++) walk(rows,Integer.parseInt(row[i]),failures,outcomes,active);
+        active.remove(id);
+    }
+
+    private static String compatibilityPath(String source) {
+        return ExceptionalSiteInventoryV1.emitPathBundle(source,"src/f.atto",COMPATIBILITY,0,0,CLOSED).path();
+    }
+
+    @Test
+    void lexicalCatchReturnPreservesFailureHistoryAndDeclineAlternative() {
+        var result=outcomes(compatibilityPath("""
+                fnc f(): void {
+                    try { throw! new Error("inner"); } catch (err) { return; }
+                }
+                """));
+        assertTrue(result.contains("RETURN:1"),result::toString);
+        assertTrue(result.contains("PROPAGATE:1"),result::toString);
+        assertFalse(result.contains("RETURN:0"),result::toString);
+        assertTrue(result.stream().anyMatch(x->x.startsWith("GAP:")));
+    }
+
+    @Test
+    void handlerFailureRoutesOutwardAndNeverReentersItself() {
+        var result=outcomes(compatibilityPath("""
+                fnc f(): void {
+                    try {
+                        try { throw! new Error("inner"); }
+                        catch (err) { throw! new Error("handler"); }
+                    } catch (outer) { return; }
+                }
+                """));
+        assertTrue(result.contains("RETURN:1"),result::toString);
+        assertTrue(result.contains("RETURN:2"),result::toString);
+        assertTrue(result.contains("PROPAGATE:2"),result::toString);
+        assertFalse(result.contains("RETURN:0"),result::toString);
+        assertFalse(result.stream().anyMatch(x->x.endsWith(":3")),result::toString);
+    }
+
+    @Test
+    void nonOrdinaryFailuresBypassCatchAndFinallyStaysUnknown() {
+        for (String channel : java.util.List.of("raise","panic")) {
+            String source="fnc f(): void { try { "+channel+"! new Error(\"failure\"); } catch (err) { return; } }";
+            var result=outcomes(compatibilityPath(source));
+            assertFalse(result.stream().anyMatch(x->x.startsWith("RETURN:")),result::toString);
+            assertTrue(result.contains(channel.equals("raise")?"PROPAGATE:1":"PANIC:0"),result::toString);
+        }
+        var result=outcomes(compatibilityPath("""
+                fnc f(): void {
+                    try { throw! new Error("failure"); }
+                    catch (err) { return; }
+                    finally { panic! new Error("cleanup"); }
+                }
+                """));
+        assertEquals(java.util.Set.of("GAP:0"),result);
+    }
 }
