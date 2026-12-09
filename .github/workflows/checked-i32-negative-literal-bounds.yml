@@ -13,6 +13,8 @@ on:
       - 'verification/CheckedI32RewriteLedgerReplay.java'
       - 'verification/CheckedI32ScalarRewriteReplay.java'
       - 'verification/CheckedI32ShiftOpcodeReplay.java'
+      - 'verification/CheckedI32ShiftClassfileReplay.java'
+      - 'src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java'
       - 'formal/checked-i32-shift-audit-contract.smt2'
       - 'formal/checked-i32-scalar-strength-reduction.smt2'
       - 'formal/checked-i32-rewrite-context-ledger.smt2'
@@ -137,6 +139,19 @@ jobs:
           javac -d "$RUNNER_TEMP/shift-audit" src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java verification/CheckedI32ShiftOpcodeReplay.java
           java -cp "$RUNNER_TEMP/shift-audit" dev.oreslang.compiler.CheckedI32ShiftOpcodeReplay | tee "$RUNNER_TEMP/shift-audit.log"
           grep -Fx 'CHECKED_I32_SHIFT_OPCODE_PASS shapes=131584 accepted=30 witnesses=150 controls=6' "$RUNNER_TEMP/shift-audit.log"
+      - name: Standalone exact classfile auditor and JVM reference execution
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java)" = 5c1fb509dcc6102da3710641c04427fe0752e5a1
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java)" = 1d49ce8e9486e8999d394a36974e67750bebbd53
+          test "$(git hash-object verification/CheckedI32ShiftClassfileReplay.java)" = fe8e3342c4ad907f68b4017338baa679b41bc597
+          grep -F 'public static final String CLASS_NAME = "RtPrimitiveModule";' src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java
+          mkdir -p "$RUNNER_TEMP/standalone-shift"
+          printf '%s\n' 'package dev.oreslang.compiler;' 'final class RealtimePrimitiveCompiler { static final String CLASS_NAME = "RtPrimitiveModule"; }' > "$RUNNER_TEMP/standalone-shift/RealtimePrimitiveCompiler.java"
+          javac -d "$RUNNER_TEMP/standalone-shift/classes" "$RUNNER_TEMP/standalone-shift/RealtimePrimitiveCompiler.java" src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java verification/CheckedI32ShiftClassfileReplay.java
+          java -cp "$RUNNER_TEMP/standalone-shift/classes" dev.oreslang.compiler.CheckedI32ShiftClassfileReplay | tee "$RUNNER_TEMP/shift-classfile-standalone.log"
+          grep -Fx 'CHECKED_I32_SHIFT_CLASSFILE_PASS methods=30 witnesses=150 candidate_denials=7 default_denials=8 legacy=1' "$RUNNER_TEMP/shift-classfile-standalone.log"
+          echo STANDALONE_AUDITOR_WITH_CLASS_NAME_STUB_NOT_ATTO_COMPILER
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
