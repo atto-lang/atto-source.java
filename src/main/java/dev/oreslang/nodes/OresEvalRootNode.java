@@ -1215,6 +1215,11 @@ public final class OresEvalRootNode extends RootNode {
         private Invocation invokableInvocation(Invokable callable, List<?> args) {
             // Extracted method/static values must enter the same trampoline
             // slots as direct calls, not recursively start nested trampolines.
+            // Keep a source function value's original declaration/owner. An
+            // internal scheduled completion is not necessarily a guest Future.
+            if (callable instanceof DeclaredFunctionValue function) {
+                return function.owner().functionInvocation(function.declaration(), args);
+            }
             if (callable instanceof BoundMethod bound) {
                 return bound.receiver.owner.prepareBoundMethodInvocation(
                         bound.receiver, bound.methodName, objectArguments(args), bound.accessClass);
@@ -3115,6 +3120,16 @@ public final class OresEvalRootNode extends RootNode {
                             new IdentityHashMap<>());
                     for (Ast.ClassDecl klass : classes.values()) {
                         if (!visitedClasses.add(klass)) continue;
+                        // A checked call through a function-valued field may
+                        // execute a loop or other resumable source body. The
+                        // receiver's precise class is not available in this
+                        // context-free scan; conservatively match field names.
+                        // Do not guess suspension from the runtime result after
+                        // executing the call on the inline path.
+                        if (klass.fields().stream().anyMatch(
+                                field -> field.name().equals(member.member()))) {
+                            return true;
+                        }
                         for (Ast.MethodDecl method : klass.methods()) {
                             if (method.name().equals(member.member())
                                     && method.arity() == call.arguments().size()) {
@@ -3141,6 +3156,16 @@ public final class OresEvalRootNode extends RootNode {
                     // A local receiver may shadow a builtin namespace spelling,
                     // so names alone cannot prove a member call non-suspending.
                     return !namedImports.isEmpty() || !namespaceImports.isEmpty();
+                }
+                // The context-free suspension cache cannot prove a callable
+                // formal's target. A checked Fnc parameter can name a source
+                // function with a backedge, even when the caller is synchronous.
+                if (call.callee() instanceof Ast.NameExpr indirect
+                        && declarationModules.keySet().stream().anyMatch(fn ->
+                                fn.parameters().stream().anyMatch(param ->
+                                        param.name().equals(indirect.name())
+                                                && param.type().name().equals("Fnc")))) {
+                    return true;
                 }
                 if (call.callee() instanceof Ast.NameExpr name
                         && !functionNameBoundLocally(name.name())) {
@@ -6965,7 +6990,8 @@ public final class OresEvalRootNode extends RootNode {
                                     completeSourceInvocation(
                                             t2,
                                             invocation,
-                                            false,
+                                            invokable instanceof DeclaredFunctionValue
+                                                    && invocationDeclaresAsync(invocation),
                                             env,
                                             continuation,
                                             tail);
@@ -10167,7 +10193,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    return new DeclaredFunctionValue(this, fn);
                 }
                 if (name.name().equals("to_string")) return (Invokable) args -> {
                     requireOne(args, "to_string");
@@ -13300,7 +13326,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    yield tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    yield new DeclaredFunctionValue(this, fn);
                 }
                 case CLASS -> {
                     Ast.ClassDecl klass = findClass(name);
@@ -13364,7 +13390,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return new DeclaredFunctionValue(this, fn);
             }
             for (Ast.ModuleDecl candidate : program.modules()) {
                 if (!candidate.name().equals(Parser.ROOT_MODULE)
@@ -13555,7 +13581,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return new DeclaredFunctionValue(this, fn);
             }
 
             for (Ast.Decl decl : module.declarations()) {
@@ -14883,6 +14909,23 @@ public final class OresEvalRootNode extends RootNode {
 
     @FunctionalInterface private interface Invokable { Object call(List<Object> arguments); }
     private interface TailInvokable extends Invokable { }
+
+    private static final class DeclaredFunctionValue implements TailInvokable {
+        private final Evaluator owner;
+        private final Ast.FunctionDecl declaration;
+
+        private DeclaredFunctionValue(Evaluator owner, Ast.FunctionDecl declaration) {
+            this.owner = owner;
+            this.declaration = declaration;
+        }
+
+        Evaluator owner() { return owner; }
+        Ast.FunctionDecl declaration() { return declaration; }
+
+        @Override public Object call(List<Object> arguments) {
+            return owner.callFunctionRaw(declaration, arguments);
+        }
+    }
 
     private record TailCallable(Evaluator owner, Invokable delegate) implements TailInvokable {
         @Override public Object call(List<Object> arguments) {
