@@ -5717,6 +5717,38 @@ public final class OresEvalRootNode extends RootNode {
             return constructVariant(caseInfo, value);
         }
 
+        private void collectActorPipeStages(Ast.Expr expr, List<Ast.Expr> stages) {
+            java.util.ArrayDeque<Ast.Expr> pending = new java.util.ArrayDeque<>();
+            pending.push(expr);
+            while (!pending.isEmpty()) {
+                Ast.Expr next = pending.pop();
+                if (next instanceof Ast.BinaryExpr binary
+                        && (binary.operator().equals("pipe") || binary.operator().equals("|"))) {
+                    pending.push(binary.right());
+                    pending.push(binary.left());
+                } else {
+                    // Bitwise integer OR has no actor-stage limit. ActorStream
+                    // enforces 2..16 after we know the first runtime operand.
+                    stages.add(next);
+                }
+            }
+        }
+
+        private ActorRuntime.ActorStream createActorStream(List<Object> values) {
+            if (values.size() < 2 || values.size() > 16) {
+                throw new IllegalArgumentException("ActorStream requires 2..16 actor refs");
+            }
+            List<ActorRuntime.ActorRef<?>> refs = new ArrayList<>(values.size());
+            for (Object value : values) {
+                if (!(value instanceof ActorRuntime.ActorRef<?> ref)) {
+                    throw new IllegalArgumentException(
+                            "ActorUtils.pipe requires actor refs, not guest objects");
+                }
+                refs.add(ref);
+            }
+            return context.actors().bindLinearPipeline(refs);
+        }
+
         private Object eval(Ast.Expr expr, Env env) {
             if (expr instanceof Ast.LiteralExpr literal) {
                 if (literal.value() == null) throw new IllegalArgumentException("standalone null values are forbidden");
@@ -5724,11 +5756,25 @@ public final class OresEvalRootNode extends RootNode {
                 return literal.value();
             }
             if (expr instanceof Ast.NameExpr name) {
+                if (name.name().startsWith("$static$")) {
+                    String namespace = name.name().substring("$static$".length());
+                    if (namespace.equals("ActorUtils")) return ActorUtilsNamespace.INSTANCE;
+                    Ast.ClassDecl klass = findClass(namespace);
+                    if (klass != null) {
+                        requireLexicalClassAccess(env, klass);
+                        return new ClassFacade(this, klass);
+                    }
+                    Ast.ModuleDecl module = modules.get(namespace);
+                    if (module != null) return new ModuleFacade(this, module);
+                    throw new IllegalArgumentException(
+                            "unknown static namespace '" + namespace + "'");
+                }
                 Object local = env.lookup(name.name());
                 if (local != Env.MISSING) return local;
                 if (messageTypes.enums().containsKey(name.name())) {
                     return new EnumNamespace(name.name());
                 }
+                if (name.name().equals("ActorUtils")) return ActorUtilsNamespace.INSTANCE;
                 if (name.name().equals("pipeline")) return (Invokable) args -> {
                     if (args.size() != 3
                             || !(args.get(0) instanceof ActorRuntime.ActorRef<?> source)
@@ -5900,6 +5946,40 @@ public final class OresEvalRootNode extends RootNode {
                 };
             }
             if (expr instanceof Ast.BinaryExpr binary) {
+                if (binary.operator().equals("pipe") || binary.operator().equals("|")) {
+                    List<Ast.Expr> stages = new ArrayList<>();
+                    collectActorPipeStages(binary, stages);
+                    // Evaluate every stage exactly once. In particular, a
+                    // named ActorRef | ActorRef chain must not bind an inner
+                    // two-actor route before the third stage is discovered.
+                    Object first = eval(stages.getFirst(), env);
+                    if (binary.operator().equals("pipe")
+                            || first instanceof ActorRuntime.ActorRef<?>) {
+                        if (stages.size() < 2 || stages.size() > 16) {
+                            throw new IllegalArgumentException(
+                                    "ActorStream pipe requires 2..16 stages");
+                        }
+                        List<Object> values = new ArrayList<>(stages.size());
+                        values.add(first);
+                        for (int i = 1; i < stages.size(); i++) {
+                            values.add(eval(stages.get(i), env));
+                        }
+                        return createActorStream(values);
+                    }
+                    // Integer bitwise | remains ordinary left-to-right
+                    // evaluation; no actor graph, stage cap, or duplicate
+                    // side-effect evaluation on this path.
+                    Object accumulator = first;
+                    for (int i = 1; i < stages.size(); i++) {
+                        Object right = eval(stages.get(i), env);
+                        if (accumulator instanceof Boolean lhs && right instanceof Boolean rhs) {
+                            accumulator = lhs || rhs;
+                        } else {
+                            accumulator = binary("|", accumulator, right);
+                        }
+                    }
+                    return accumulator;
+                }
                 if (binary.operator().equals("&&")) {
                     Object left = eval(binary.left(), env);
                     return truth(left) && truth(eval(binary.right(), env));
@@ -6166,7 +6246,27 @@ public final class OresEvalRootNode extends RootNode {
             throw new IllegalArgumentException("unsupported expression " + expr);
         }
 
+        private enum ActorUtilsNamespace { INSTANCE }
         private Object member(Object receiver, String name, Env env) {
+            if (receiver == ActorUtilsNamespace.INSTANCE) {
+                if (!name.equals("pipe")) {
+                    throw new IllegalArgumentException("unknown ActorUtils static function " + name);
+                }
+                return (Invokable) this::createActorStream;
+            }
+            if (receiver instanceof ActorRuntime.ActorStream stream) {
+                return switch (name) {
+                    case "send" -> (Invokable) args -> {
+                        requireOne(args, "ActorStream.send");
+                        stream.send(args.getFirst()); return null;
+                    };
+                    case "get_done" -> (Invokable) args -> {
+                        requireZero(args, "ActorStream.get_done");
+                        return stream.getDone();
+                    };
+                    default -> throw new IllegalArgumentException("unknown ActorStream member " + name);
+                };
+            }
             if (receiver instanceof EnumNamespace symbol) {
                 var c = messageCase(symbol.name() + "." + name);
                 if (c == null) throw new IllegalArgumentException(

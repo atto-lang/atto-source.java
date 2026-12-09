@@ -2761,10 +2761,27 @@ public final class Parser {
         return expr;
     }
 
+    /**
+     * An inline spawn-rooted chain can use '|' as the actor-graph spelling.
+     * Preserve ordinary integer '|' and pipe-lambda delimiters; never infer
+     * graph authority for arbitrary identifier operands at parse time.
+     */
+    private static boolean isSpawnRootedActorPipe(Ast.Expr expr) {
+        if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            return runtime.operation().equals("spawn");
+        }
+        return expr instanceof Ast.BinaryExpr binary && binary.operator().equals("pipe");
+    }
+
     private Ast.Expr parseBitwiseOr() {
         Ast.Expr expr = parseBitwiseXor();
-        while (!isChannelCallbackDelimiter() && matchSingleOperator(PIPE)) {
-            expr = new Ast.BinaryExpr("|", expr, parseBitwiseXor());
+        while (true) {
+            if (matchContextualIdentifier("pipe")) {
+                expr = new Ast.BinaryExpr("pipe", expr, parseBitwiseXor());
+            } else if (!isChannelCallbackDelimiter() && matchSingleOperator(PIPE)) {
+                Ast.Expr right = parseBitwiseXor();
+                expr = new Ast.BinaryExpr(isSpawnRootedActorPipe(expr) ? "pipe" : "|", expr, right);
+            } else break;
         }
         return expr;
     }
@@ -3019,6 +3036,19 @@ public final class Parser {
             } else if (match(DOT)) {
                 String member = consumeMemberName();
                 expr = new Ast.MemberExpr(expr, member);
+            } else if (check(COLON) && checkNext(COLON)
+                    && adjacent(peek(), tokens.get(current + 1))) {
+                advance();
+                advance();
+                // Never allow :: to silently fall back to an instance. The
+                // internal non-source identifier forces static namespace
+                // lookup even when a local value shadows the class name.
+                if (!(expr instanceof Ast.NameExpr namespace)) {
+                    throw error(previous(), "'::' requires a named static namespace");
+                }
+                String member = consumeMemberName();
+                expr = new Ast.MemberExpr(
+                        new Ast.NameExpr("$static$" + namespace.name()), member);
             } else if (match(LBRACKET)) {
                 Ast.Expr index = parseExpression();
                 consume(RBRACKET, "expected ']' after index");
