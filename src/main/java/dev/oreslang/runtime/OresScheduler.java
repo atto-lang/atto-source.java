@@ -1040,6 +1040,7 @@ public final class OresScheduler implements AutoCloseable {
             // or duplicate dispatch must never clear another running dispatch's
             // executing flag, watchdog identity or quota-retirement barrier.
             AtomicBoolean ownsExecution = new AtomicBoolean();
+            long enqueuedAt = CorePerf.start();
             AtomicBoolean reservationReleased = new AtomicBoolean();
             Runnable release = () -> {
                 if (reservationReleased.compareAndSet(false, true)) {
@@ -1052,7 +1053,7 @@ public final class OresScheduler implements AutoCloseable {
                     // continuation) prefers it. A hint never grants authority.
                     if (localityPool != null) preferredCarrier = localityPool.currentSlot();
                     try (var scope = dev.oreslang.interop.MixedInteropBridge.open(interopScope)) {
-                        runTurn(ownsExecution);
+                        runTurn(ownsExecution, enqueuedAt);
                     }
                 }, () -> {
                     try {
@@ -1088,7 +1089,7 @@ public final class OresScheduler implements AutoCloseable {
             return hint != LocalityCarrierPool.NO_PREFERENCE ? hint : localityPool.currentSlot();
         }
 
-        private void runTurn(AtomicBoolean ownsExecution) {
+        private void runTurn(AtomicBoolean ownsExecution, long enqueuedAt) {
             // Claim the physical guest execution lease BEFORE transitioning to
             // RUNNING. Otherwise cancellation can observe RUNNING with
             // executing=false, announce quiescence and release actor memory
@@ -1102,6 +1103,7 @@ public final class OresScheduler implements AutoCloseable {
             }
             ownsExecution.set(true);
             if (!phase.compareAndSet(QUEUED, RUNNING)) return;
+            CorePerf.end(CorePerf.SCHEDULER_TURN_QUEUE, enqueuedAt);
 
             ActorTurnWatchdog.Lease lease = ActorTurnWatchdog.enter(onWatchdogOverrun);
             watchdogLease = lease;

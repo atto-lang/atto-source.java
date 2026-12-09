@@ -2592,7 +2592,8 @@ public final class ActorRuntime implements AutoCloseable {
             Runnable release,
             Runnable continuation,
             ActorId sender,
-            long sequence) implements AutoCloseable {
+            long sequence,
+            long admittedAtNanos) implements AutoCloseable {
         private static MessageEnvelope message(
                 Object value,
                 Runnable release,
@@ -2601,7 +2602,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (sequence < 0) {
                 throw new IllegalArgumentException("actor mailbox sequence cannot be negative");
             }
-            return new MessageEnvelope(value, release, null, sender, sequence);
+            return new MessageEnvelope(value, release, null, sender, sequence, CorePerf.start());
         }
 
         private static MessageEnvelope continuation(Runnable continuation) {
@@ -2610,7 +2611,8 @@ public final class ActorRuntime implements AutoCloseable {
                     null,
                     Objects.requireNonNull(continuation, "continuation"),
                     null,
-                    -1L);
+                    -1L,
+                    0L);
         }
 
         private boolean isContinuation() {
@@ -11874,6 +11876,8 @@ public final class ActorRuntime implements AutoCloseable {
                         if (activeEnvelope.isContinuation()) {
                             activeEnvelope.continuation().run();
                         } else {
+                            // Numeric-only admission-to-dispatch observation.
+                            CorePerf.end(CorePerf.ACTOR_USER_MAIL_QUEUE, activeEnvelope.admittedAtNanos());
                             ActorInboxMail<M> mail = new ActorInboxMail<>(
                                     ref.id(),
                                     Optional.ofNullable(activeEnvelope.sender()),
@@ -11897,6 +11901,7 @@ public final class ActorRuntime implements AutoCloseable {
                             // (spec ch. 25): its quota does not depend on the carrier, and
                             // its exhaustion fails this actor, not the carrier or process.
                             LogicalStackQuota.Segment receiveStack = LogicalStackQuota.enter(ref.id());
+                            long dispatchStarted = CorePerf.start();
                             try {
                                 if (codeExecutor != null) {
                                     if (codeActorState == null
@@ -11919,6 +11924,7 @@ public final class ActorRuntime implements AutoCloseable {
                                     behavior.onMessage(mail.value(), context);
                                 }
                             } finally {
+                                CorePerf.end(CorePerf.ACTOR_USER_MAIL_DISPATCH, dispatchStarted);
                                 synchronized (lifecycleLock) {
                                     if (!sourceReceiveSuspended) {
                                         // A completed DATA receive still owns its logical

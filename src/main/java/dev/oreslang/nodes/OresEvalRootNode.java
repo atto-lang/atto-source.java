@@ -28,6 +28,7 @@ import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.ChannelRuntime;
 import dev.oreslang.runtime.OresKeyedMap;
+import dev.oreslang.runtime.CorePerf;
 import dev.oreslang.runtime.Awaitable;
 import dev.oreslang.runtime.OresScheduler;
 import dev.oreslang.runtime.TaskScope;
@@ -743,10 +744,19 @@ public final class OresEvalRootNode extends RootNode {
                 }
             }
 
+            // Effective callable slots are immutable for this evaluator image.
+            // Keep missing receive a first-mail failure, not a startup failure.
+            Ast.MethodDecl receiveMethod = findMethod(
+                    klass, CallableSelector.instance("receive", 1));
+            boolean needsSourceTask = receiveMethod != null
+                    && (methodContainsPotentialSuspension(receiveMethod)
+                        || receiveMethod.body().stream().anyMatch(this::containsSourceLoop));
             return new SourceActorState(
                     actorContext.self().id(),
                     actorTypeName,
-                    object);
+                    object,
+                    receiveMethod,
+                    needsSourceTask);
         }
 
         @Override
@@ -767,17 +777,13 @@ public final class OresEvalRootNode extends RootNode {
                         "source actor mailbox dispatch does not match actor-owned state");
             }
 
-            Ast.MethodDecl receive =
-                    findMethod(
-                            state.object().klass,
-                            CallableSelector.instance("receive", 1));
+            Ast.MethodDecl receive = state.receiveMethod();
             if (receive == null) {
                 throw new IllegalStateException(
                         "actor '" + state.object().klass.name()
                                 + "' has no receive(ActorMail<T>) handler");
             }
-            if (methodContainsPotentialSuspension(receive)
-                    || receive.body().stream().anyMatch(this::containsSourceLoop)) {
+            if (state.receiveNeedsSourceTask()) {
                 /*
                  * A synchronous receive method with a CPU-only loop also needs
                  * a heap-owned SourceTask: its loop backedges can then hand
@@ -11082,20 +11088,36 @@ public final class OresEvalRootNode extends RootNode {
                                 (OresKeyedMap<Object, Object>) guestMap;
                         // Exactly the same synchronized, fail-atomic storage
                         // mutation used by Map indexed assignment.
-                        Object previous = typed.put(args.get(0), args.get(1));
+                        long started = name.equals("set") ? CorePerf.start() : 0L;
+                        Object previous;
+                        try {
+                            previous = typed.put(args.get(0), args.get(1));
+                        } finally {
+                            CorePerf.end(CorePerf.MAP_SET, started);
+                        }
                         return name.equals("put")
                                 ? new OptionValue(previous != null, previous)
                                 : null;
                     };
                     case "delete" -> (Invokable) args -> {
                         requireOne(args, "Map.delete");
-                        return guestMap.take(args.getFirst()).present();
+                        long started = CorePerf.start();
+                        try {
+                            return guestMap.take(args.getFirst()).present();
+                        } finally {
+                            CorePerf.end(CorePerf.MAP_DELETE, started);
+                        }
                     };
                     case "get_optional" -> (Invokable) args -> {
                         requireOne(args, "Map.get_optional");
                         // Atomic lookup: no contains/get interleaving on shared maps.
-                        OresKeyedMap.Lookup<?> found = guestMap.lookup(args.getFirst());
-                        return new OptionValue(found.present(), found.value());
+                        long started = CorePerf.start();
+                        try {
+                            OresKeyedMap.Lookup<?> found = guestMap.lookup(args.getFirst());
+                            return new OptionValue(found.present(), found.value());
+                        } finally {
+                            CorePerf.end(CorePerf.MAP_GET_OPTIONAL, started);
+                        }
                     };
                     default -> throw new IllegalArgumentException(
                             "guest Map member '" + name
@@ -13844,7 +13866,9 @@ public final class OresEvalRootNode extends RootNode {
     private record SourceActorState(
             ActorRuntime.ActorId ownerActorId,
             String actorTypeName,
-            OresObject object)
+            OresObject object,
+            Ast.MethodDecl receiveMethod,
+            boolean receiveNeedsSourceTask)
             implements ActorRuntime.ActorOwnedGuestState {
         private SourceActorState {
             Objects.requireNonNull(ownerActorId, "ownerActorId");
@@ -13853,6 +13877,10 @@ public final class OresEvalRootNode extends RootNode {
                         "source actor type name cannot be blank");
             }
             Objects.requireNonNull(object, "object");
+            if (receiveMethod == null && receiveNeedsSourceTask) {
+                throw new IllegalArgumentException(
+                        "missing receive method cannot require source scheduling");
+            }
         }
 
         @Override public boolean serialReceive() {
