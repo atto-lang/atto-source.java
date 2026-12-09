@@ -18,7 +18,9 @@ final class DirectTupleNativeAotV1Test {
         assertEquals(0,p.waitFor(),command+"\n"+output);
     }
     private void nativeCase(String source,long expected,int status) throws Exception {
-        String c=DirectTupleNativeAotV1.emitC(source);
+        nativeC(DirectTupleNativeAotV1.emitC(source),expected,status);
+    }
+    private void nativeC(String c,long expected,int status) throws Exception {
         Files.writeString(dir.resolve("guest.c"),c);
         Files.writeString(dir.resolve("host.c"),"""
             #include <stdint.h>
@@ -109,6 +111,22 @@ final class DirectTupleNativeAotV1Test {
             assertThrows(IllegalArgumentException.class, () -> DirectTupleNativeAotV1.emitC(source), source);
     }
 
+    @Test void registeredSpinModulesExecuteStandalone() throws Exception {
+        for (String name:List.of("alloc-budget-growth-v2","alloc-budget-growth-monotonic-v6",
+                "html-text-width-v1","escape-reserve-composition-v7")) {
+            String source=Files.readString(Path.of("tests","fixtures",name+".atto"));
+            nativeC(DirectTupleNativeAotV1.emitRegisteredSpinC(source),0,0);
+        }
+    }
+    @Test void registeredSpinModulesRejectUnknownOrShadowedTargets() {
+        for (String source:List.of(
+                "import module bogus from \"atto.alloc/bogus\"; pub fnc main():int {return 0;}",
+                "import module growth from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {return 0;}",
+                "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {return budget_growth_v2.missing();}",
+                "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {return budget_growth_v2.plan(0);}",
+                "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {let int budget_growth_v2 = 0; return budget_growth_v2.plan(0,0,0,0,0);}"))
+            assertThrows(IllegalArgumentException.class,()->DirectTupleNativeAotV1.emitRegisteredSpinC(source),source);
+    }
     @Test void failClosedBeforeEmittingSource() {
         for(String source:List.of(
             PREFIX+"pub fnc main():int {return foo(g=.(1,2),v=5);}",
