@@ -331,9 +331,9 @@ public final class CheckedI32PrimitiveCompiler {
                 return b.operator().equals("&&") ? Range.checked(0,0) : Range.checked(1,1);
             Range r = expression(b.right(),rightState.orElse(locals),depth+1);
             return switch (b.operator()) {
-                case "+" -> Range.checked(l.lo+r.lo,l.hi+r.hi);
-                case "-" -> Range.checked(l.lo-r.hi,l.hi-r.lo);
-                case "*" -> product(l,r);
+                case "+" -> checkedBounds(CheckedI32ArithmeticBounds.add(l.lo,l.hi,r.lo,r.hi));
+                case "-" -> checkedBounds(CheckedI32ArithmeticBounds.subtract(l.lo,l.hi,r.lo,r.hi));
+                case "*" -> checkedBounds(CheckedI32ArithmeticBounds.multiply(l.lo,l.hi,r.lo,r.hi));
                 case "eq","neq","==","!=","<","<=",">",">=","&&","||" -> Range.BOOL;
                 case "&","|","^" -> Range.FULL;
                 default -> throw deny("unverified operator: "+b.operator());
@@ -347,7 +347,7 @@ public final class CheckedI32PrimitiveCompiler {
                 return Range.checked(Integer.MIN_VALUE,Integer.MIN_VALUE);
             Range r=expression(u.operand(),locals,depth+1);
             return switch(u.operator()) {
-                case "-" -> Range.checked(-r.hi,-r.lo);
+                case "-" -> checkedBounds(CheckedI32ArithmeticBounds.negate(r.lo,r.hi));
                 case "!" -> Range.BOOL;
                 case "~" -> Range.FULL;
                 default -> throw deny("unverified unary operator");
@@ -405,11 +405,8 @@ public final class CheckedI32PrimitiveCompiler {
         return false;
     }
 
-    private static Range product(Range a,Range b) {
-        // Products of signed i32 endpoints fit signed long; no host overflow.
-        long p=a.lo*b.lo,q=a.lo*b.hi,r=a.hi*b.lo,s=a.hi*b.hi;
-        return Range.checked(Math.min(Math.min(p,q),Math.min(r,s)),
-                Math.max(Math.max(p,q),Math.max(r,s)));
+    private static Range checkedBounds(CheckedI32ArithmeticBounds bounds) {
+        return Range.checked(bounds.lo(),bounds.hi());
     }
 
     private static IllegalArgumentException deny(String reason) {
