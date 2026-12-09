@@ -41,9 +41,13 @@ public final class ActorArena implements AutoCloseable {
             var ephemeral = owner.newExplicitNativeI64Region(scratchSlots);
             return new ActorArena(owner, durable, ephemeral);
         } catch (RuntimeException | Error failure) {
+            Throwable finalFailure = failure;
             try { durable.close(); }
-            catch (RuntimeException closing) { failure.addSuppressed(closing); }
-            throw failure;
+            catch (RuntimeException | Error closing) {
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, closing);
+            }
+            rethrowCleanupFailure(finalFailure);
+            throw new AssertionError("unreachable");
         }
     }
 
@@ -97,13 +101,14 @@ public final class ActorArena implements AutoCloseable {
             }
             try { persistentPin.close(); }
             catch (RuntimeException | Error closing) {
-                if (cleanupFailure == null) cleanupFailure = closing;
-                else if (cleanupFailure != closing) cleanupFailure.addSuppressed(closing);
+                cleanupFailure = CleanupFailurePrecedence.merge(cleanupFailure, closing);
             }
+            Throwable finalFailure = failure;
             if (cleanupFailure != null && cleanupFailure != failure) {
-                failure.addSuppressed(cleanupFailure);
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanupFailure);
             }
-            throw failure;
+            rethrowCleanupFailure(finalFailure);
+            throw new AssertionError("unreachable");
         }
     }
 
@@ -118,25 +123,29 @@ public final class ActorArena implements AutoCloseable {
             this.scratchPin = scratchPin;
         }
 
-        @Override public void close() {
+        @Override public synchronized void close() {
+            // A native-region close may fail after logical pin release. Keep
+            // this token retryable and charged until BOTH physical regions
+            // and the enclosing actor lease counter settle successfully.
             Throwable failure = null;
             try { scratchPin.close(); }
-            catch (RuntimeException | Error error) { failure = error; }
+            catch (RuntimeException | Error error) {
+                failure = CleanupFailurePrecedence.merge(failure, error);
+            }
             try { persistentPin.close(); }
             catch (RuntimeException | Error error) {
-                if (failure == null) failure = error;
-                else if (failure != error) failure.addSuppressed(error);
+                failure = CleanupFailurePrecedence.merge(failure, error);
             }
-            if (accounted.compareAndSet(false, true)) {
-                synchronized (ActorArena.this) {
+            if (failure != null) rethrowCleanupFailure(failure);
+            synchronized (ActorArena.this) {
+                if (!accounted.get()) {
                     if (externalLeases <= 0) {
                         throw new IllegalStateException("actor arena external lease accounting underflow");
                     }
                     externalLeases--;
+                    accounted.set(true);
                 }
             }
-            if (failure instanceof RuntimeException error) throw error;
-            if (failure instanceof Error error) throw error;
         }
     }
 
@@ -171,7 +180,20 @@ public final class ActorArena implements AutoCloseable {
         public synchronized ExplicitNativeI64Region.Slot allocate(long value) {
             requireActive();
             var slot = scratch.allocate(value);
-            slots.push(slot);
+            try {
+                slots.push(slot);
+            } catch (RuntimeException | Error failure) {
+                // If ArrayDeque must grow and its allocation fails, the native
+                // slot must not remain live but absent from the scratch ledger.
+                Throwable finalFailure = failure;
+                try {
+                    scratch.drop(slot);
+                } catch (RuntimeException | Error cleanup) {
+                    finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanup);
+                }
+                rethrowCleanupFailure(finalFailure);
+                throw new AssertionError("unreachable");
+            }
             return slot;
         }
 
@@ -200,6 +222,12 @@ public final class ActorArena implements AutoCloseable {
         public boolean done() { return done; }
     }
 
+    private static void rethrowCleanupFailure(Throwable failure) {
+        if (failure instanceof RuntimeException runtime) throw runtime;
+        if (failure instanceof Error error) throw error;
+        throw new IllegalStateException("unexpected checked actor-arena cleanup failure", failure);
+    }
+
     private void requireOwner() {
         // No temporary MemoryReservation object on the hot read/write path.
         owner.requireOwnerActive();
@@ -224,14 +252,14 @@ public final class ActorArena implements AutoCloseable {
         // completed; do not unregister this arena on incomplete cleanup.
         Throwable failure = null;
         try { scratch.close(); }
-        catch (RuntimeException | Error error) { failure = error; }
+        catch (RuntimeException | Error error) {
+            failure = CleanupFailurePrecedence.merge(failure, error);
+        }
         try { persistent.close(); }
         catch (RuntimeException | Error error) {
-            if (failure == null) failure = error;
-            else if (failure != error) failure.addSuppressed(error);
+            failure = CleanupFailurePrecedence.merge(failure, error);
         }
-        if (failure instanceof RuntimeException error) throw error;
-        if (failure instanceof Error error) throw error;
+        if (failure != null) rethrowCleanupFailure(failure);
         owner.unregisterArena(this);
     }
 }
