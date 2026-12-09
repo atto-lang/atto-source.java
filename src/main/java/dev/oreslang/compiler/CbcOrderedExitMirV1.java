@@ -15,7 +15,11 @@ public final class CbcOrderedExitMirV1 {
     public static Checked validate(List<Symbol> symbols,List<CbcExitMirV1.Node> nodes,String entry){
         // Reuse shape, handler, resource occupancy and work-budget checks.
         var exit=CbcExitMirV1.validate(symbols,nodes,entry);
-        var cfg=exit.projection();
+        validateOrder(exit.projection());
+        return new Checked(exit);
+    }
+    // Only a validated immutable occupancy graph can reach this shared check.
+    static void validateOrder(Verified cfg){
         Map<String,Block> blocks=new HashMap<>();
         for(Block block:cfg.blocks())blocks.put(block.id(),block);
         Map<String,List<String>> incoming=new HashMap<>();
@@ -42,7 +46,6 @@ public final class CbcOrderedExitMirV1 {
                 else if(!old.equals(state))throw bad("inconsistent acquisition order at join");
             }
         }
-        return new Checked(exit);
     }
     private static IllegalArgumentException bad(String message){return new IllegalArgumentException("E_CBC_ORDER: "+message);}
 }
