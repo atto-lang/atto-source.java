@@ -18,7 +18,9 @@ final class DirectTupleNativeAotV1Test {
         assertEquals(0,p.waitFor(),command+"\n"+output);
     }
     private void nativeCase(String source,long expected,int status) throws Exception {
-        String c=DirectTupleNativeAotV1.emitC(source);
+        nativeC(DirectTupleNativeAotV1.emitC(source),expected,status);
+    }
+    private void nativeC(String c,long expected,int status) throws Exception {
         Files.writeString(dir.resolve("guest.c"),c);
         Files.writeString(dir.resolve("host.c"),"""
             #include <stdint.h>
@@ -90,6 +92,40 @@ final class DirectTupleNativeAotV1Test {
         String prefix="pub fnc sink(int a,Tuple[int] b):int {return a+b[0];} pub fnc divide(int x):int {return 1/x;} pub fnc overflow(int x):int {return x+1;} ";
         nativeCase(prefix+"pub fnc main():int {return sink(b=.(divide(0)),a=overflow(9223372036854775807));}",0,2);
         nativeCase(prefix+"pub fnc main():int {return sink(a=overflow(9223372036854775807),b=.(divide(0)));}",0,1);
+    }
+
+    @Test void boundedStatementsAndShortCircuitNative() throws Exception {
+        nativeCase("pub fnc main(): int { if true neq false { return 42; } return 0; }",42,0);
+        nativeCase("pub fnc main(): int { let n: int = 40; if n < 0 { return 1; } return n + 2; }",42,0);
+        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if false && div(0) eq 1 { return 1; } if true || div(0) eq 1 { return 42; } return 2; }",42,0);
+        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if true && div(0) eq 1 { return 1; } return 42; }",0,2);
+        nativeCase("fnc f(int x): int { if x > 0 { let n: int = x+2; return n; } return 1; } pub fnc main(): int { return f(40); }",42,0);
+        nativeCase("pub fnc main(): int { let n: int = 9223372036854775807; if n > 0 { return n+1; } return 0; }",0,1);
+    }
+
+    @Test void boundedStatementsRejectUnsupportedMutation() {
+        for (String source : List.of(
+                "pub fnc main():int { let mut int n = 0; n = 1; return n; }",
+                "pub fnc main():int { let n: int = 0; n = 1; return n; }",
+                "pub fnc main():int { if true { return 1; } }"))
+            assertThrows(IllegalArgumentException.class, () -> DirectTupleNativeAotV1.emitC(source), source);
+    }
+
+    @Test void registeredSpinModulesExecuteStandalone() throws Exception {
+        for (String name:List.of("alloc-budget-growth-v2","alloc-budget-growth-monotonic-v6",
+                "html-text-width-v1","escape-reserve-composition-v7")) {
+            String source=Files.readString(Path.of("tests","fixtures",name+".atto"));
+            nativeC(DirectTupleNativeAotV1.emitRegisteredSpinC(source),0,0);
+        }
+    }
+    @Test void registeredSpinModulesRejectUnknownOrShadowedTargets() {
+        for (String source:List.of(
+                "import module bogus from \"atto.alloc/bogus\"; pub fnc main():int {return 0;}",
+                "import module growth from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {return 0;}",
+                "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {return budget_growth_v2.missing();}",
+                "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {return budget_growth_v2.plan(0);}",
+                "import module budget_growth_v2 from \"atto.alloc/budget_growth_v2\"; pub fnc main():int {let int budget_growth_v2 = 0; return budget_growth_v2.plan(0,0,0,0,0);}"))
+            assertThrows(IllegalArgumentException.class,()->DirectTupleNativeAotV1.emitRegisteredSpinC(source),source);
     }
     @Test void failClosedBeforeEmittingSource() {
         for(String source:List.of(
