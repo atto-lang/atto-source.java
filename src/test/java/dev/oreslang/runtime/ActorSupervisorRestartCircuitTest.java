@@ -384,4 +384,38 @@ final class ActorSupervisorRestartCircuitTest {
                 "expired ring entries must be reclaimed before new admission");
     }
 
+
+    @Test
+    void signedNanoTimeOriginAndNaturalWrapRemainMonotonic() {
+        var negative = new ActorSupervisorRestartCircuit(
+                config(1, 4, 1_000, 0, 0, 0));
+        negative.admitGeneration(0, 1, -100);
+        var fromNegativeOrigin = negative.onExit(
+                0, 1, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.ONE_FOR_ONE, -50);
+        assertEquals(DecisionKind.RESTART, fromNegativeOrigin.kind());
+        assertEquals(0, negative.snapshot(-50).clockRegressions());
+
+        var crossing = new ActorSupervisorRestartCircuit(
+                config(1, 4, 1_000, 0, 0, 0));
+        crossing.admitGeneration(0, 1, Long.MAX_VALUE - 5);
+        var afterWrap = crossing.onExit(
+                0, 1, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.ONE_FOR_ONE, Long.MIN_VALUE + 4);
+        assertEquals(DecisionKind.RESTART, afterWrap.kind());
+        assertEquals(1, afterWrap.chargedRestarts());
+        assertEquals(0, crossing.snapshot(Long.MIN_VALUE + 4).clockRegressions());
+    }
+
+    @Test
+    void cumulativeClockExhaustionDoesNotPublishRejectedRawSample() {
+        var c = new ActorSupervisorRestartCircuit(
+                config(1, 2, 100, 0, 0, 0));
+        c.snapshot(0);
+        c.snapshot(Long.MAX_VALUE);
+        assertThrows(IllegalStateException.class, () -> c.snapshot(Long.MIN_VALUE));
+        assertEquals(0, c.snapshot(Long.MAX_VALUE).clockRegressions());
+        assertThrows(IllegalStateException.class, () -> c.snapshot(Long.MIN_VALUE));
+        assertEquals(0, c.snapshot(Long.MAX_VALUE).restartsInWindow());
+    }
 }

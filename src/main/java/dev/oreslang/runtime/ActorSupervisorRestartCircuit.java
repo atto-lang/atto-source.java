@@ -121,6 +121,7 @@ final class ActorSupervisorRestartCircuit {
     private boolean escalated;
     private boolean hasNowNanos;
     private long lastNowNanos;
+    private long clockElapsedNanos;
     private long nextDecisionSequence = 1L;
     private long acceptedReplacementRestarts;
     private long escalations;
@@ -497,11 +498,22 @@ final class ActorSupervisorRestartCircuit {
     }
 
     private void requireMonotonicTime(long nowNanos) {
-        // nanoTime has an arbitrary signed origin. A separate presence bit
-        // avoids reserving Long.MIN_VALUE as an impossible timestamp.
-        if (hasNowNanos && nowNanos - lastNowNanos < 0) {
-            clockRegressions = saturatingIncrement(clockRegressions);
-            throw new IllegalArgumentException("supervisor monotonic clock regressed");
+        // Preserve the parent's bounded cumulative elapsed-time contract while
+        // keeping raw modulo-long timestamps for the v2 ring and backoff.
+        if (hasNowNanos) {
+            long delta = nowNanos - lastNowNanos;
+            if (delta < 0) {
+                clockRegressions = saturatingIncrement(clockRegressions);
+                throw new IllegalArgumentException("supervisor monotonic clock regressed");
+            }
+            final long nextElapsed;
+            try {
+                nextElapsed = Math.addExact(clockElapsedNanos, delta);
+            } catch (ArithmeticException exhausted) {
+                // Do not publish the rejected raw sample or partial elapsed time.
+                throw new IllegalStateException("supervisor elapsed-time sequence exhausted", exhausted);
+            }
+            clockElapsedNanos = nextElapsed;
         }
         hasNowNanos = true;
         lastNowNanos = nowNanos;
