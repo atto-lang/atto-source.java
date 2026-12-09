@@ -64,6 +64,39 @@ public final class OwnerCompletionPumpHistoryHostTest {
         e.result=switch(e.op){case RESERVE->p.reserve();case COMPLETE->p.complete(x,e.value)?1:0;case CANCEL->p.cancel(x)?1:0;case SEAL->{p.seal();yield 1;}default->throw new AssertionError();};
         e.end=clock.incrementAndGet();
     }
+    // Force producer work inside the physical callback interval. This is a
+    // host test barrier, not a permitted blocking guest callback policy.
+    private static int forcedOverlap()throws Exception{
+        int cases=0;
+        try(var pool=Executors.newSingleThreadExecutor()){
+            for(int capacity:new int[]{1,2})for(boolean fault:new boolean[]{false,true})for(int i=0;i<128;i++){
+                var p=new OwnerCompletionPump(capacity,2);
+                long first=p.reserve();check(first!=0&&p.complete(first,7));
+                var entered=new CountDownLatch(1);
+                var producer=pool.submit(()->{
+                    check(entered.await(5,TimeUnit.SECONDS));
+                    long next=p.reserve();check((next!=0)==(capacity==2));
+                    if(next!=0)check(p.complete(next,8));
+                    check(!p.cancel(first)&&!p.complete(first,9));p.seal();return null;
+                });
+                try{
+                    var result=p.runOne(0,v->{
+                        check(v==7);entered.countDown();
+                        try{
+                            producer.get(5,TimeUnit.SECONDS);
+                            check(p.runOne(0,w->{throw new AssertionError();})==OwnerCompletionPump.Result.BUSY);
+                        }catch(Exception e){throw new AssertionError(e);}
+                        if(fault)throw new IllegalStateException("forced callback fault");
+                    });
+                    check(!fault&&result==OwnerCompletionPump.Result.RAN);
+                }catch(IllegalStateException e){check(fault&&e.getMessage().equals("forced callback fault"));}
+                producer.get(5,TimeUnit.SECONDS);check(p.reserve()==0);
+                if(capacity==2)check(p.runOne(0,v->check(v==8))==OwnerCompletionPump.Result.RAN);
+                check(p.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);cases++;
+            }
+        }
+        return cases;
+    }
     public static void main(String[] args)throws Exception{
         int histories=0,operations=0,overlaps=0,dispatches=0,controls=0;
         try(var pool=Executors.newFixedThreadPool(2)){
@@ -97,6 +130,7 @@ public final class OwnerCompletionPumpHistoryHostTest {
             }
         }
         check(overlaps>0&&dispatches>0);
-        System.out.printf("JAVA_HISTORY_PASS histories=%d events=%d overlaps=%d dispatches=%d negative_controls=%d%n",histories,operations,overlaps,dispatches,controls);
+        int forced=forcedOverlap();check(forced==512);
+        System.out.printf("JAVA_HISTORY_PASS histories=%d events=%d overlaps=%d dispatches=%d negative_controls=%d forced_overlap=%d%n",histories,operations,overlaps,dispatches,controls,forced);
     }
 }
