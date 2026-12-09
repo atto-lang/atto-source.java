@@ -66,13 +66,10 @@ public record ActorGroupPlacementPolicy(
     }
 
     /**
-     * Fail-closed runtime admission for the initial policy slice. In
-     * particular, declaring a limit without enforcing it is unsound: no
-     * restricted parallelism, group-specific locality or GPU device mapping
-     * can be accepted until the scheduler/broker proves enforcement.
-     *
-     * <p>Future revisions must replace these gates with real admission and
-     * keep group creation atomic with quota reservation.
+     * Keep every non-default placement request fail-closed until the integrated
+     * runtime uses a proven nonparking permit/handoff path. The current
+     * ActorGroupTurnGate serializes on a Java monitor and therefore cannot
+     * satisfy the carrier-nonparking contract merely because it is bounded.
      */
     void requireSupported() {
         if (cpuAffinity != CpuAffinity.ANY) {
@@ -81,7 +78,7 @@ public record ActorGroupPlacementPolicy(
         }
         if (maxParallelTurns != Integer.MAX_VALUE) {
             throw new UnsupportedOperationException(
-                    "ActorGroup maxParallelTurns requires nonblocking scheduler permits");
+                    "ActorGroup maxParallelTurns requires nonparking scheduler permit integration");
         }
         if (accelerator != Accelerator.CPU_ONLY) {
             throw new UnsupportedOperationException(

@@ -52,6 +52,7 @@ final class ActorGroupPlacementPolicyTest {
                     new ActorGroupPlacementPolicy(
                             ActorGroupPlacementPolicy.CpuAffinity.ANY, 1,
                             ActorGroupPlacementPolicy.Accelerator.CPU_ONLY, null, 0)));
+            assertEquals(0, runtime.actorGroupCount());
             assertThrows(UnsupportedOperationException.class, () -> runtime.createActorGroup(
                     new ActorGroupPlacementPolicy(
                             ActorGroupPlacementPolicy.CpuAffinity.ANY, Integer.MAX_VALUE,
@@ -122,11 +123,11 @@ final class ActorGroupPlacementPolicyTest {
                             }
                             var policy = new ActorGroupPlacementPolicy(
                                     affinity, parallelism, accelerator, device, inFlight);
-                            boolean unrestricted =
+                            boolean supportedCpuTurns =
                                     affinity == ActorGroupPlacementPolicy.CpuAffinity.ANY
-                                    && accelerator == ActorGroupPlacementPolicy.Accelerator.CPU_ONLY
-                                    && parallelism == Integer.MAX_VALUE;
-                            if (unrestricted) {
+                                    && parallelism == Integer.MAX_VALUE
+                                    && accelerator == ActorGroupPlacementPolicy.Accelerator.CPU_ONLY;
+                            if (supportedCpuTurns) {
                                 assertDoesNotThrow(policy::requireSupported);
                                 accepted++;
                             } else {
@@ -140,8 +141,9 @@ final class ActorGroupPlacementPolicyTest {
             }
         }
         assertEquals(1, accepted,
-                "the sole admitted configuration is the legacy unrestricted policy");
-        assertEquals(242, rejected, "all other combinations must reject");
+                "only the unrestricted CPU policy may be admitted until nonparking permits are integrated");
+        assertEquals(242, rejected,
+                "bounded turns, GPU, locality and malformed policies must reject");
     }
 
     @Test
