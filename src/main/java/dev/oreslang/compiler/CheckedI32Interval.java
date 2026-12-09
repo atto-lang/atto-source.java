@@ -16,6 +16,11 @@ record CheckedI32Interval(long lo, long hi, boolean reachable) {
         if (!other.reachable) return this;
         return of(Math.min(lo, other.lo), Math.max(hi, other.hi));
     }
+    boolean contains(long x) { return reachable && lo <= x && x <= hi; }
+    CheckedI32Interval intersect(CheckedI32Interval other) {
+        if (!reachable || !other.reachable) return bottom();
+        return of(Math.max(lo, other.lo), Math.min(hi, other.hi));
+    }
     CheckedI32Interval refine(String op, long k, boolean truth) {
         if (k < Integer.MIN_VALUE || k > Integer.MAX_VALUE)
             throw new IllegalArgumentException("bound outside i32");

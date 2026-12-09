@@ -5,6 +5,10 @@ on:
       - 'src/main/java/dev/oreslang/compiler/CheckedI32*.java'
       - 'verification/CheckedI32LiteralBoundsReplay.java'
       - 'verification/CheckedI32IntervalReplay.java'
+      - 'verification/CheckedI32IntervalCompositionReplay.java'
+      - 'formal/CheckedI32IntervalDomain.smt2'
+      - 'formal/CheckedI32IntervalMonotonicity.smt2'
+      - 'formal/CheckedI32IntervalLattice.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
       - 'formal/CheckedI32IntervalReachability.smt2'
@@ -40,9 +44,18 @@ jobs:
       - name: Differential interval replay
         run: |
           set -euo pipefail
-          javac -d "$RUNNER_TEMP/interval" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java verification/CheckedI32IntervalReplay.java
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32Interval.java)" = b497fcd490b37588df5d995b97fe3f0fcd96b06e
+          test "$(git hash-object verification/CheckedI32IntervalReplay.java)" = b36b1260dff34798ab3b6ea77b2c957b77c075cc
+          test "$(git hash-object verification/CheckedI32IntervalCompositionReplay.java)" = d18204f52b93a6a8f9bd64784ac711dd81035a31
+          javac -d "$RUNNER_TEMP/interval" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java verification/CheckedI32IntervalReplay.java verification/CheckedI32IntervalCompositionReplay.java
           java -cp "$RUNNER_TEMP/interval" dev.oreslang.compiler.CheckedI32IntervalReplay | tee "$RUNNER_TEMP/interval.log"
           grep -Fx 'CHECKED_I32_INTERVAL_PASS transfers=314160 joins=314721 boundary_transfers=112' "$RUNNER_TEMP/interval.log"
+          for mode in default interpreted; do
+            opts=()
+            if [ "$mode" = interpreted ]; then opts=(-Xint); fi
+            java "${opts[@]}" -cp "$RUNNER_TEMP/interval" dev.oreslang.compiler.CheckedI32IntervalCompositionReplay | tee "$RUNNER_TEMP/composition-$mode.log"
+            grep -Fx 'I32_COMPOSITION_PASS refinements=248768 joins=110032 compositions=497536 exact_hulls=19136' "$RUNNER_TEMP/composition-$mode.log"
+          done
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -58,4 +71,16 @@ jobs:
           test "$(git hash-object formal/CheckedI32IntervalReachability.smt2)" = 2a576f4d41c7b5bbd5e98103f29951e8e8f89851
           timeout 60s z3 formal/CheckedI32IntervalReachability.smt2 > "$RUNNER_TEMP/reachability.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/reachability.log"
+          test "$(git hash-object formal/CheckedI32IntervalDomain.smt2)" = 98e64dae78c5279659c588677d1cd26f30f90058
+          timeout 60s z3 formal/CheckedI32IntervalDomain.smt2 > "$RUNNER_TEMP/domain.log" 2> "$RUNNER_TEMP/domain.err"
+          test ! -s "$RUNNER_TEMP/domain.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/domain.log"
+          test "$(git hash-object formal/CheckedI32IntervalMonotonicity.smt2)" = 83072da3e393e43b5d0805b5c4ba37ce078d7717
+          timeout 60s z3 formal/CheckedI32IntervalMonotonicity.smt2 > "$RUNNER_TEMP/monotonicity.log" 2> "$RUNNER_TEMP/monotonicity.err"
+          test ! -s "$RUNNER_TEMP/monotonicity.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/monotonicity.log"
+          test "$(git hash-object formal/CheckedI32IntervalLattice.smt2)" = ae7ef92782527d98b28d6168362be40a73ac1e70
+          timeout 60s z3 formal/CheckedI32IntervalLattice.smt2 > "$RUNNER_TEMP/lattice.log" 2> "$RUNNER_TEMP/lattice.err"
+          test ! -s "$RUNNER_TEMP/lattice.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/lattice.log"
           git diff --exit-code HEAD --
