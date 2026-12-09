@@ -63,7 +63,11 @@ public final class SqliteCommandPersistenceTestMain {
                 fails("OP_ID_CONFLICT",()->p.append(c("two-events",1,0,bytes("changed"),List.of(bytes("+3")))));
                 p.grantEpoch("bank-1",2);
                 fails("STALE_EPOCH",()->p.verify(id(),"two-events",1,bytes("sum:3,4")));
-                Receipt duplicate=p.append(c("two-events",2,2,bytes("sum:3,4"),List.of(bytes("+3"))));
+                fails("OP_ID_CONFLICT",()->p.append(c("two-events",2,2,bytes("sum:3,4"),List.of(bytes("+3")))));
+                fails("OP_ID_CONFLICT",()->p.append(c("two-events",2,2,bytes("sum:3,4"),List.of(bytes("+4"),bytes("+3")))));
+                fails("OP_ID_CONFLICT",()->p.append(new Command(id(),"two-events",2,2,2,bytes("sum:3,4"),List.of(bytes("+3"),bytes("+4")),new byte[]{100})));
+                fails("OP_ID_CONFLICT",()->p.append(new Command(id(),"two-events",2,2,1,bytes("sum:3,4"),List.of(bytes("+3"),bytes("+4")),new byte[]{99})));
+                Receipt duplicate=p.append(c("two-events",2,2,bytes("sum:3,4"),List.of(bytes("+3"),bytes("+4"))));
                 check(duplicate.duplicate() && duplicate.lastVersion()==2,"epoch-2 idempotency failed");
                 check(p.loadFenced(id(),2).version()==2,"epoch-2 recovery failed");
                 // Trust boundary: SQL mutation of a durable receipt must be refused.
@@ -150,6 +154,14 @@ public final class SqliteCommandPersistenceTestMain {
                 sql(legacy,"DROP TRIGGER command_v2_event_digest_no_delete");
                 sql(legacy,"DELETE FROM command_v2_event_digests");
                 fails("CORRUPT_JOURNAL_PAYLOAD",()->p.loadFenced(id(),1));
+            }
+            Path missingProof=dir.resolve("missing-command-proof.sqlite");
+            try(SqliteCommandPersistence p=new SqliteCommandPersistence(missingProof,"tenant-a")){
+                p.grantEpoch("bank-1",1);p.append(deposit("proof",1,0,5));
+                sql(missingProof,"DROP TRIGGER command_v2_receipt_proof_no_delete");
+                sql(missingProof,"DELETE FROM command_v2_receipt_proofs");
+                fails("UNVERIFIED_COMMAND_RECORD",()->p.verify(id(),"proof",1,bytes("deposit:5")));
+                fails("UNVERIFIED_COMMAND_RECORD",()->p.loadFenced(id(),1));
             }
             // A bounded stream may contain valid, individually sized
             // events whose aggregate replay exceeds the configured budget.

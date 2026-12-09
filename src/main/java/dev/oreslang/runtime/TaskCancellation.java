@@ -1,6 +1,5 @@
 package dev.oreslang.runtime;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -20,9 +19,6 @@ final class TaskCancellation {
     private static final Object GRAPH_LOCK = new Object();
     private static final String DEFAULT_REASON = "cancelled";
     private static final int MAX_REASON_LENGTH = 256;
-    // A linked chain may contain thousands of cancellation edges. Drain events
-    // iteratively rather than recursively calling another cancellation hook.
-    private static final ThreadLocal<ArrayDeque<Runnable>> DISPATCH = new ThreadLocal<>();
 
     private final Set<TaskCancellation> children =
             Collections.newSetFromMap(new IdentityHashMap<>());
@@ -45,8 +41,9 @@ final class TaskCancellation {
     private Runnable childrenDrained;
     // Protected by GRAPH_LOCK: completed tokens must not regain authority.
     private boolean retired;
-    private volatile boolean cancelled;
-    private volatile String cancellationReason;
+    // Null while running; a staged reference is authoritative only under GRAPH_LOCK.
+    // Public observations consult the shared transaction's monotonic commit marker.
+    private volatile TaskCancellationBatch cancellation;
     // Protected by GRAPH_LOCK: observers registered after the cancel decision
     // wait until all revokers admitted before that decision have finished.
     private boolean revocationComplete;
@@ -61,9 +58,8 @@ final class TaskCancellation {
             TaskCancellation child = new TaskCancellation();
             child.lifetimeParent = this;
             lifetimeChildren.add(child);
-            if (cancelled) {
-                child.cancellationReason = cancellationReason;
-                child.cancelled = true;
+            if (cancellation != null) {
+                child.cancellation = cancellation;
                 child.revocationComplete = true;
             } else {
                 child.owner = this;
@@ -74,7 +70,7 @@ final class TaskCancellation {
     }
 
     boolean isCancelled() {
-        return cancelled;
+        return cancellationReason() != null;
     }
 
     /**
@@ -113,7 +109,7 @@ final class TaskCancellation {
             // even if physical task quiescence races ahead of that callback.
             // Never discard them here: the cancellation dispatch drains them
             // after publishing revocationComplete under GRAPH_LOCK.
-            if (!cancelled || revocationComplete) {
+            if (cancellation == null || revocationComplete) {
                 detached.addAll(observers);
                 observers.clear();
             }
@@ -166,9 +162,10 @@ final class TaskCancellation {
         }
     }
 
-    /** Null until cancellation; writing reason precedes volatile cancelled. */
+    /** Null until the entire cancellation transaction commits. */
     String cancellationReason() {
-        return cancellationReason;
+        TaskCancellationBatch snapshot = cancellation;
+        return snapshot == null ? null : snapshot.reasonIfCommitted();
     }
 
     boolean isOwnedBy(TaskCancellation expectedOwner) {
@@ -186,8 +183,8 @@ final class TaskCancellation {
             if (newOwner.retired || newOwner.childAdmissionSealed) {
                 throw new IllegalStateException("cannot adopt into sealed task owner");
             }
-            if (cancelled) throw new IllegalStateException("cannot transfer cancelled task");
-            if (newOwner.cancelled) throw new IllegalStateException("cannot adopt into cancelled owner");
+            if (cancellation != null) throw new IllegalStateException("cannot transfer cancelled task");
+            if (newOwner.cancellation != null) throw new IllegalStateException("cannot adopt into cancelled owner");
             if (owner == null) throw new IllegalStateException("cannot transfer a root authority");
             for (TaskCancellation cursor = newOwner; cursor != null; cursor = cursor.owner) {
                 if (cursor == this) throw new IllegalArgumentException("ownership cycle");
@@ -214,31 +211,13 @@ final class TaskCancellation {
         }
         List<TaskCancellation> marked = new ArrayList<>();
         List<Registration> revoke = new ArrayList<>();
-        synchronized (GRAPH_LOCK) {
-            if (retired || cancelled) return false;
-            ArrayDeque<TaskCancellation> queue = new ArrayDeque<>();
-            queue.addLast(this);
-            while (!queue.isEmpty()) {
-                TaskCancellation node = queue.removeFirst();
-                if (node.cancelled) continue;
-                node.cancellationReason = reason;
-                node.cancelled = true;
-                queue.addAll(node.children);
-                node.children.clear();
-                if (node.owner != null) node.owner.children.remove(node);
-                node.owner = null; // terminal token cannot retain old owner tree
-                revoke.addAll(node.revokers);
-                node.revokers.clear();
-                marked.add(node);
-            }
-        }
-        dispatch(() -> {
+        Runnable delivery = () -> {
             // Marked before any callback; observer delivery is buffered until
             // this entire admission batch has completed revocation callbacks.
             Error firstFatal = null;
-            for (Registration hook : revoke) {
+            for (int i = 0; i < revoke.size(); i++) {
                 try {
-                    hook.deliver();
+                    revoke.get(i).deliver();
                 } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
                     // This subtree is already marked cancelled. A failed
                     // trusted revoker must not abandon sibling revocations.
@@ -263,7 +242,44 @@ final class TaskCancellation {
             // Propagate fatal host errors, but never strand late observers
             // behind an incomplete revocation barrier.
             if (firstFatal != null) throw firstFatal;
-        });
+        };
+        TaskCancellationDispatch.Prepared prepared;
+        synchronized (GRAPH_LOCK) {
+            if (retired || cancellation != null) return false;
+            TaskCancellationBatch batch = new TaskCancellationBatch(reason);
+            // Discover the subtree and collect existing revokers before any
+            // publication. Array/list growth and iterator allocation occur
+            // in preparation, not in the indexed mutation loop.
+            marked.add(this);
+            for (int i = 0; i < marked.size(); i++) {
+                TaskCancellation node = marked.get(i);
+                for (TaskCancellation child : node.children) {
+                    if (child.cancellation == null) marked.add(child);
+                }
+                revoke.addAll(node.revokers);
+            }
+            // Queue node and thread-local storage are prepared before mutation.
+            // No callbacks or further dispatch preparation occur in this interval.
+            prepared = TaskCancellationDispatch.prepare(delivery);
+            boolean committed = false;
+            try {
+                // Graph lock excludes admission and ownership changes. Readers
+                // cannot observe cancellation or reason until the shared commit.
+                for (int i = 0; i < marked.size(); i++) {
+                    TaskCancellation node = marked.get(i);
+                    node.cancellation = batch;
+                    node.children.clear();
+                    if (node.owner != null) node.owner.children.remove(node);
+                    node.owner = null;
+                    node.revokers.clear();
+                }
+                batch.commit();
+                committed = true;
+            } finally {
+                if (!committed) prepared.discard();
+            }
+        }
+        prepared.submit();
         return true;
     }
 
@@ -308,42 +324,15 @@ final class TaskCancellation {
             // captured actor/guest state alive indefinitely.
             // Admit both endpoints together, before even immediate delivery.
             discard = retired || (target != null && target.retired);
-            deliver = !discard && cancelled && (revoke || revocationComplete);
+            deliver = !discard && cancellation != null && (revoke || revocationComplete);
             if (!discard) {
                 if (!deliver) (revoke ? revokers : observers).add(registration);
                 if (target != null) target.upstreamLinks.add(registration);
             }
         }
         if (discard) registration.close();
-        else if (deliver) dispatch(registration::deliver);
+        else if (deliver) TaskCancellationDispatch.dispatch(registration::deliver);
         return registration;
-    }
-
-    private static void dispatch(Runnable action) {
-        ArrayDeque<Runnable> current = DISPATCH.get();
-        if (current != null) {
-            current.addLast(action);
-            return;
-        }
-        ArrayDeque<Runnable> queue = new ArrayDeque<>();
-        DISPATCH.set(queue);
-        try {
-            queue.addLast(action);
-            Error firstFatal = null;
-            while (!queue.isEmpty()) {
-                try {
-                    queue.removeFirst().run();
-                } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
-                    // Nested cancellation is queued on this thread. Do not
-                    // discard already-admitted descendant cancellation batches
-                    // merely because a previous trusted hook failed.
-                    if (firstFatal == null) firstFatal = fatal;
-                }
-            }
-            if (firstFatal != null) throw firstFatal;
-        } finally {
-            DISPATCH.remove();
-        }
     }
 
     interface Subscription extends AutoCloseable {

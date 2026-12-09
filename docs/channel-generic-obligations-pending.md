@@ -1,0 +1,7 @@
+# Generic channel obligations — pending semantic port
+
+Current integration base: 1654d27cfa7d9d4478faafae3ab63dfe09420b10. Historical candidate: 3d5fe12329b8fc45249a87b836e9431e3ab89893. The original 272-line checker implementation is preserved in the first parent, not applied to the newer checker. The current checker permits domain-local non-Send payloads including Future and Rc while rejecting borrowed and callable payloads. Do not revive the historical broad runtime-capability ban.
+
+The adapted regression suite requires callable rejection through generic functions, forward-declared transitive wrappers, discarded returns, generic class fields, nested nominal wrappers, methods and inferred constructors. Positive controls retain scalar/Option/Result, arity isolation, nominal scalar types and local Future/Rc. The prior Object rejection is intentionally not carried forward as a blanket rule. Actual parser/typechecker tests have NOT executed on this integration.
+
+Implementation remains outstanding: infer generic obligations by callable declaration identity, propagate to a fixed point across recursive calls, handle substitutions and class/member generic scopes, preserve overload/module identity, distinguish missing/unknown bindings from deferred generics, use bounded type traversal, and preserve existing actor/async Send checks. Check overlapping PRs before adopting a solver. This branch is Draft for substantive incomplete work, not merge-ready. Do not merge until exact-head tests execute and independent review is satisfied.

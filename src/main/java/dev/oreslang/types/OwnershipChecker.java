@@ -1194,7 +1194,24 @@ public final class OwnershipChecker {
         return false;
     }
 
+    /** Trusted source-task backedges can hand off even without explicit await.
+     * The runtime defers that handoff while a MutexGuard is live; untrusted
+     * actors charge fuel without implicit carrier migration. Check the outer
+     * scope, not iteration-local loans whose lexical scope ends first.
+     */
     private void checkLoopBlock(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
+        boolean sourceTask = currentParkingCallable instanceof Ast.FunctionDecl fn
+                && !fn.generator() && (fn.async() || fn.suspends());
+        if (currentParkingCallable instanceof Ast.MethodDecl method
+                && currentInstanceMethodOwner != null
+                && currentInstanceMethodOwner.actorKind() != Ast.ActorKind.NONE
+                && currentInstanceMethodOwner.actorKind() != Ast.ActorKind.UNTRUSTED
+                && method.name().equals("receive")) {
+            sourceTask = true;
+        }
+        if (sourceTask && mutexCriticalSectionDepth == 0 && !parent.hasLiveMutexGuard()) {
+            checkSuspensionBorrows(parent, "implicitly cooperate at a loop backedge");
+        }
         loopDepth++;
         try {
             checkBlock(body, parent, returnType);
@@ -1733,6 +1750,15 @@ public final class OwnershipChecker {
                 throw error(E_LOAN_SUSPEND, "cannot suspend for async iteration while a borrow or MutexGuard is live");
             }
             ValueInfo iterable = checkExpr(loop.iterable(), scope, false);
+            Ast.TypeRef concreteIterable = iterable.type.isBorrow()
+                    ? iterable.type.borrowedTarget() : iterable.type;
+            // Synchronous generator pulls may resume a suspended producer.
+            // Ordinary array/list iteration is not itself a parking operation.
+            if (!loop.asyncIteration()
+                    && Set.of("Iterator", "Generator").contains(concreteIterable.name())) {
+                checkSuspensionBorrows(scope, "resume synchronous generator iteration");
+                rejectRetainedOperandLoan(iterable, "borrowed generator iterable");
+            }
             Ast.TypeRef elementType = iterableElementType(iterable.type, loop.asyncIteration());
             Map<VarState,Boolean> before = movedSnapshot(scope);
             Scope loopScope = new Scope(scope);
@@ -1758,6 +1784,15 @@ public final class OwnershipChecker {
                 throw error(E_LOAN_SUSPEND, "cannot suspend for async iteration while a borrow or MutexGuard is live");
             }
             ValueInfo iterable = checkExpr(loop.iterable(), scope, false);
+            Ast.TypeRef concreteIterable = iterable.type.isBorrow()
+                    ? iterable.type.borrowedTarget() : iterable.type;
+            // Synchronous generator pulls may resume a suspended producer.
+            // Ordinary array/list iteration is not itself a parking operation.
+            if (!loop.asyncIteration()
+                    && Set.of("Iterator", "Generator").contains(concreteIterable.name())) {
+                checkSuspensionBorrows(scope, "resume synchronous generator iteration");
+                rejectRetainedOperandLoan(iterable, "borrowed generator iterable");
+            }
             Ast.TypeRef elementType = iterableElementType(iterable.type, loop.asyncIteration());
             Map<VarState,Boolean> before = movedSnapshot(scope);
             Scope loopScope = new Scope(scope);
@@ -4165,7 +4200,16 @@ public final class OwnershipChecker {
                     recordRuntimeParkingCall(method, scope, method.name());
                     recordUnresolvedRuntimeParkingCall(scope, "unresolved instance dispatch " + method.name());
                 }
-                if (method.suspends()) checkSuspensionBorrows(scope, "suspends call " + method.name());
+                if (method.suspends()) {
+                    checkSuspensionBorrows(scope, "suspends call " + method.name());
+                    // Ordinary instance calls retain an implicit self loan,
+                    // even if the caller has not declared a separate view.
+                    // Actor-self continuation ownership is a different domain.
+                    if (target.owner().actorKind() == Ast.ActorKind.NONE && !method.isStatic()) {
+                        throw error(E_LOAN_SUSPEND, "method " + method.name()
+                                + " cannot suspend while an ordinary receiver borrow is live");
+                    }
+                }
                 if (method.explicitReceiverType() != null
                         && method.explicitReceiverType().isBorrow()
                         && method.explicitReceiverType().mutableBorrow()
@@ -5069,6 +5113,13 @@ public final class OwnershipChecker {
                     // implicit borrow! (implicit-argument-borrow-v1) with the
                     // same loan proof as the explicit spelling; it is not a move.
                     validateBorrow(state, mutable);
+                    // A writable owner alone is not an explicit exclusive-loan
+                    // request. Keep explicitly declared borrowed formals
+                    // and existing borrowed-value forwarding separate.
+                    if (mutable && isImplicitBorrowParam(param)) {
+                        throw error(E_BORROW, callable + " argument " + position
+                                + " requires an explicit mutable borrow for an inferred exclusive loan");
+                    }
                     return;
                 }
                 if (mutable && state.kind != ValueKind.MUT_BORROW) {
@@ -6784,9 +6835,14 @@ public final class OwnershipChecker {
                 "generic call");
         GenericCallArguments.requireBound(explicitGenericNames, bindings, "generic call");
         List<Ast.Param> specialized = parameters.stream()
-                .map(param -> new Ast.Param(
-                        substituteType(param.type(), bindings),
-                        param.name(), param.structural(), param.mutable()))
+                .map(param -> {
+                    // Preserve declaration identity when specialization changes no type.
+                    // Equal-looking formals in separate functions may have different
+                    // inferred ownership decisions; value fallback cannot distinguish them.
+                    Ast.TypeRef type = substituteType(param.type(), bindings);
+                    if (type.equals(param.type())) return param;
+                    return new Ast.Param(type, param.name(), param.structural(), param.mutable());
+                })
                 .toList();
         return new CallSignature(specialized, substituteType(result, bindings));
     }

@@ -3306,6 +3306,15 @@ public final class TypeChecker {
 
         if (nominalEnums != null
                 && nominalEnums.enums().containsKey(name)) {
+            // An exact, directly declared receives family is an explicit
+            // type-only protocol dependency. It grants no access to sibling
+            // functions, classes, type aliases, state, or unrelated enums.
+            Ast.TypeRef receives = lexicalClassOrigin.actorMessageContract().receives();
+            if (receives != null && name.equals(receives.name())
+                    && receives.arguments().isEmpty() && !receives.inferArguments()
+                    && !receives.isBorrow()
+                    && isLocalScalarEnumFamily(nominalEnums.requireEnum(name))
+                    && lexicalClassOrigin.actorKind() != Ast.ActorKind.UNTRUSTED) return;
             throw new IllegalArgumentException(
                     "actor '" + lexicalClassOrigin.name()
                             + "' cannot use same-file nominal enum '" + name
@@ -4466,7 +4475,7 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "to_string is a direct-call-only primitive conversion: use to_string(value)");
             }
-            throw new IllegalArgumentException("unknown name '" + name.name() + "'");
+            throw new UnresolvedValueDiagnostic(name.name());
         }
         if (expr instanceof Ast.AssignExpr assignment) {
             if (strictAttoEquality) {
@@ -10468,6 +10477,35 @@ public final class TypeChecker {
             validateActorCallableBoundaryType(argument, actorKind, false, where + " type argument");
         }
 
+        // A declared enum is not an opaque runtime capability. Only closed
+        // families with exact immutable scalar payloads are candidates for
+        // trusted local transport; check every case, even inactive cases.
+        if (nominalEnums != null && named.arguments().isEmpty()) {
+            NominalEnumRegistry.EnumType enumeration =
+                    nominalEnums.enums().get(named.name());
+            if (enumeration == null) {
+                NominalEnumRegistry.Case variant = nominalEnums.caseOrNull(named.name());
+                if (variant != null) enumeration = nominalEnums.requireEnum(variant.owner());
+            }
+            if (enumeration != null) {
+                if (!isLocalScalarEnumFamily(enumeration)) {
+                    throw new IllegalArgumentException(
+                            "ACTOR_ADT_PAYLOAD_TRANSPORT_UNSUPPORTED: " + where
+                                    + " cannot use non-scalar enum family '" + enumeration.name()
+                                    + "' across an actor boundary until its transport is verified");
+                }
+                // Untrusted inbound transport rejects even nominal enum
+                // symbols, pending authenticated schema/capability import.
+                if (actorKind == Ast.ActorKind.UNTRUSTED) {
+                    throw new IllegalArgumentException(
+                            "ACTOR_ADT_UNTRUSTED_TRANSPORT_UNSUPPORTED: " + where
+                                    + " cannot use enum '" + enumeration.name()
+                                    + "' across an untrusted actor boundary");
+                }
+                return;
+            }
+        }
+
         // Built-in sum/container values are data-only when their arguments pass.
         if (named.name().equals("Option") || named.name().equals("Result")
                 || named.name().equals("OptionUnwrapError")) {
@@ -10500,6 +10538,20 @@ public final class TypeChecker {
                 where + " cannot transport class instance '" + klass.name()
                         + "' by value; actor boundaries require data-only values "
                         + "or an explicit serialization/copy contract");
+    }
+
+    /** The initial guest transport slice uses exactly the same immutable
+     * payload domain as runtime NominalEnumValue, not a structural guess.
+     * Explicit built-in spellings only; aliases, generics and wrappers wait
+     * for their independently checked transfer profiles.
+     */
+    private static boolean isLocalScalarEnumFamily(NominalEnumRegistry.EnumType enumeration) {
+        return enumeration.cases().stream().allMatch(variant -> {
+            Ast.TypeRef payload = variant.payload();
+            return payload == null || (!payload.isBorrow() && !payload.inferArguments()
+                    && payload.arguments().isEmpty()
+                    && Set.of("int", "bool", "String", "string").contains(payload.name()));
+        });
     }
 
     private boolean isSharedMutexPayloadSafe(

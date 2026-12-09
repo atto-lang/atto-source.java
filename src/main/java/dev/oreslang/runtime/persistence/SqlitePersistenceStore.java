@@ -38,6 +38,7 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
             execute("CREATE TABLE IF NOT EXISTS state(tenant TEXT NOT NULL, actor TEXT NOT NULL, slot TEXT NOT NULL, version INTEGER NOT NULL, snapshot_version INTEGER NOT NULL DEFAULT 0, snapshot_schema INTEGER NOT NULL DEFAULT 0, snapshot BLOB, PRIMARY KEY(tenant,actor,slot))");
             execute("CREATE TABLE IF NOT EXISTS ops(tenant TEXT NOT NULL, actor TEXT NOT NULL, slot TEXT NOT NULL, op TEXT NOT NULL, epoch INTEGER NOT NULL, expected INTEGER NOT NULL, kind INTEGER NOT NULL, schema INTEGER NOT NULL, payload BLOB NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(tenant,actor,slot,op))");
             execute("CREATE TABLE IF NOT EXISTS events(tenant TEXT NOT NULL, actor TEXT NOT NULL, slot TEXT NOT NULL, version INTEGER NOT NULL, schema INTEGER NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(tenant,actor,slot,version))");
+            execute("CREATE INDEX IF NOT EXISTS ops_replay_version ON ops(tenant,actor,slot,version)");
         } catch (SQLException e) { db.close(); throw e; }
     }
     private void execute(String sql) throws SQLException { try (Statement q=db.createStatement()) { q.execute(sql); } }
@@ -63,8 +64,29 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
         }
     }
     private long version(Identity id) throws SQLException {
-        try(PreparedStatement q=db.prepareStatement("SELECT version FROM state WHERE tenant=? AND actor=? AND slot=?")) {
-            bindKey(q,id); try(ResultSet r=q.executeQuery()){return r.next()?r.getLong(1):0;}
+        try(PreparedStatement q=db.prepareStatement("SELECT version,typeof(version) FROM state WHERE tenant=? AND actor=? AND slot=?")) {
+            bindKey(q,id);
+            try(ResultSet r=q.executeQuery()){
+                if(!r.next())return 0;
+                long head=r.getLong(1);
+                if(!"integer".equals(r.getString(2)) || head<0 || r.next())
+                    throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
+                return head;
+            }
+        }
+    }
+    // Caller holds the same explicit SQLite transaction as the protected operation.
+    private void requireJournalWithinHead(Identity id,long version) throws SQLException {
+        // A missing head must not manufacture a fresh actor when durable
+        // operation or event evidence survives. Also reject evidence beyond
+        // the recovered head, including malformed versions hidden by replay filters.
+        try (PreparedStatement q=db.prepareStatement("SELECT EXISTS(SELECT 1 FROM ops WHERE tenant=? AND actor=? AND slot=? AND (typeof(version)<>'integer' OR version<1 OR version>?)), EXISTS(SELECT 1 FROM events WHERE tenant=? AND actor=? AND slot=? AND (typeof(version)<>'integer' OR version<1 OR version>?))")) {
+            bindKey(q,id);q.setLong(4,version);
+            q.setString(5,id.tenant());q.setString(6,id.actor());q.setString(7,id.state());q.setLong(8,version);
+            try(ResultSet r=q.executeQuery()){
+                if(!r.next() || r.getInt(1)!=0 || r.getInt(2)!=0)
+                    throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
+            }
         }
     }
     @Override public synchronized void grantEpoch(String tenant,String actor,long newEpoch) {
@@ -97,20 +119,22 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
                 if(epoch(id)!=w.epoch()) {
                     out.add(new Result(w.operationId(),Status.STALE_EPOCH,-1,false));continue;
                 }
-                try(PreparedStatement q=db.prepareStatement("SELECT epoch,expected,kind,schema,payload,version FROM ops WHERE tenant=? AND actor=? AND slot=? AND op=?")) {
-                    bindKey(q,id);q.setString(4,w.operationId());
-                    try(ResultSet r=q.executeQuery()){
-                        if(r.next()){
-                            int kind=w.kind()==Kind.SNAPSHOT?1:2;
-                            boolean same=r.getLong(1)==w.epoch()&&r.getLong(2)==w.expectedVersion()&&
-                                r.getInt(3)==kind&&r.getInt(4)==w.schemaVersion()&&
-                                Arrays.equals(r.getBytes(5),w.ownedPayload());
-                            out.add(new Result(w.operationId(),same?Status.DUPLICATE:Status.OP_ID_CONFLICT,
-                                same?r.getLong(6):-1,false));continue;
-                        }
-                    }
-                }
                 long before=version(id);
+                requireJournalWithinHead(id,before);
+                boolean seen;
+                try(PreparedStatement q=db.prepareStatement("SELECT 1 FROM ops WHERE tenant=? AND actor=? AND slot=? AND op=?")) {
+                    bindKey(q,id);q.setString(4,w.operationId());
+                    try(ResultSet r=q.executeQuery()){seen=r.next();}
+                }
+                if(seen){
+                    long prior=w.expectedVersion()+1;
+                    boolean same=matchesOperation(w,prior);
+                    if(same && (prior>before || !matchesStoredEffect(w,prior)))
+                        throw new SQLException("UNVERIFIABLE_ACTOR_EFFECT");
+                    out.add(new Result(w.operationId(),same?Status.DUPLICATE:Status.OP_ID_CONFLICT,
+                            same?prior:-1,false));
+                    continue;
+                }
                 if(before!=w.expectedVersion()){
                     out.add(new Result(w.operationId(),Status.VERSION_CONFLICT,before,false));continue;
                 }
@@ -143,6 +167,39 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
             throw new SQLException("unexpected storage failure",error);
         }
     }
+    // Called inside the same transaction as admission or proof.
+    private boolean matchesOperation(Write w,long committedVersion) throws SQLException {
+        try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*), COALESCE(SUM(CASE WHEN typeof(op)='text' AND typeof(epoch)='integer' AND epoch=? AND typeof(expected)='integer' AND expected=? AND typeof(kind)='integer' AND kind=? AND typeof(schema)='integer' AND schema=? AND typeof(payload)='blob' AND payload=? AND typeof(version)='integer' AND version=? THEN 1 ELSE 0 END),0) FROM ops WHERE tenant=? AND actor=? AND slot=? AND op=?")){
+            q.setLong(1,w.epoch());q.setLong(2,w.expectedVersion());
+            q.setInt(3,w.kind()==Kind.SNAPSHOT?1:2);q.setInt(4,w.schemaVersion());
+            q.setBytes(5,w.ownedPayload());q.setLong(6,committedVersion);
+            q.setString(7,w.id().tenant());q.setString(8,w.id().actor());
+            q.setString(9,w.id().state());q.setString(10,w.operationId());
+            try(ResultSet r=q.executeQuery()){
+                if(!r.next() || r.getLong(1)!=1 || r.getLong(2)!=1)return false;
+            }
+        }
+        try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*) FROM ops WHERE tenant=? AND actor=? AND slot=? AND version=?")){
+            bindKey(q,w.id());q.setLong(4,committedVersion);
+            try(ResultSet r=q.executeQuery()){return r.next() && r.getLong(1)==1;}
+        }
+    }
+    private boolean matchesStoredEffect(Write w,long committedVersion) throws SQLException {
+        // A superseded snapshot can receive a historical receipt only if
+        // the active snapshot has independent, canonical ledger evidence.
+        if(w.kind()==Kind.SNAPSHOT){
+            try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*) FROM state s WHERE s.tenant=? AND s.actor=? AND s.slot=? AND typeof(s.version)='integer' AND typeof(s.snapshot_version)='integer' AND s.snapshot_version>=? AND s.snapshot_version<=s.version AND typeof(s.snapshot_schema)='integer' AND s.snapshot_schema BETWEEN 1 AND 2147483647 AND typeof(s.snapshot)='blob' AND length(s.snapshot)<=1048576 AND (SELECT COUNT(*) FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version)=1 AND EXISTS(SELECT 1 FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=s.snapshot_version-1 AND typeof(o.kind)='integer' AND o.kind=1 AND typeof(o.schema)='integer' AND o.schema=s.snapshot_schema AND typeof(o.payload)='blob' AND o.payload=s.snapshot) AND NOT EXISTS(SELECT 1 FROM events e WHERE e.tenant=s.tenant AND e.actor=s.actor AND e.slot=s.slot AND (e.version=s.snapshot_version OR e.version=?))")){
+                bindKey(q,w.id());q.setLong(4,committedVersion);q.setLong(5,committedVersion);
+                try(ResultSet r=q.executeQuery()){return r.next() && r.getLong(1)==1;}
+            }
+        }
+        try(PreparedStatement q=db.prepareStatement("SELECT COUNT(*), COALESCE(SUM(CASE WHEN typeof(version)='integer' AND typeof(schema)='integer' AND schema=? AND typeof(payload)='blob' AND payload=? THEN 1 ELSE 0 END),0) FROM events WHERE tenant=? AND actor=? AND slot=? AND version=?")){
+            q.setInt(1,w.schemaVersion());q.setBytes(2,w.ownedPayload());
+            q.setString(3,w.id().tenant());q.setString(4,w.id().actor());
+            q.setString(5,w.id().state());q.setLong(6,committedVersion);
+            try(ResultSet r=q.executeQuery()){return r.next() && r.getLong(1)==1 && r.getLong(2)==1;}
+        }
+    }
     /**
      * Called only by the trusted batch writer after commit(). The receipt
      * alone never authorizes state publication. A short SQLite IMMEDIATE
@@ -169,23 +226,10 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
         try {
             boolean valid = false;
             if (epoch(id) == write.epoch()) {
-                try (PreparedStatement q=db.prepareStatement(
-                        "SELECT epoch,expected,kind,schema,payload,version FROM ops "
-                        + "WHERE tenant=? AND actor=? AND slot=? AND op=?")) {
-                    bindKey(q,id);
-                    q.setString(4,write.operationId());
-                    try (ResultSet row=q.executeQuery()) {
-                        if (row.next()) {
-                            int kind = write.kind() == Kind.SNAPSHOT ? 1 : 2;
-                            valid = row.getLong(1) == write.epoch()
-                                    && row.getLong(2) == write.expectedVersion()
-                                    && row.getInt(3) == kind
-                                    && row.getInt(4) == write.schemaVersion()
-                                    && Arrays.equals(row.getBytes(5),write.ownedPayload())
-                                    && row.getLong(6) == receipt.version();
-                        }
-                    }
-                }
+                long head=version(id);
+                requireJournalWithinHead(id,head);
+                valid=receipt.version()<=head && matchesOperation(write,receipt.version())
+                        && matchesStoredEffect(write,receipt.version());
             }
             commitTransaction();
             return valid;
@@ -237,41 +281,60 @@ public final class SqlitePersistenceStore implements Store, AutoCloseable {
     /** Called only while the owning Connection is inside an explicit read transaction. */
     private Recovery readRestoreWithinCurrentTransaction(Identity id) throws SQLException {
         long version=0, snapshotVersion=0;int snapshotSchema=0;byte[] snapshot=new byte[0];
-        try(PreparedStatement q=db.prepareStatement("SELECT version,snapshot_version,snapshot_schema,length(snapshot),substr(snapshot,1,1048577) "
-            + "FROM state WHERE tenant=? AND actor=? AND slot=?")) {
+        try(PreparedStatement q=db.prepareStatement("SELECT s.version,s.snapshot_version,s.snapshot_schema,length(s.snapshot),CASE WHEN length(s.snapshot)=0 THEN zeroblob(0) ELSE substr(s.snapshot,1,1048577) END,typeof(s.version),typeof(s.snapshot_version),typeof(s.snapshot_schema),typeof(s.snapshot), (SELECT COUNT(*) FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version), (SELECT COUNT(*) FROM ops o WHERE o.tenant=s.tenant AND o.actor=s.actor AND o.slot=s.slot AND o.version=s.snapshot_version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=s.snapshot_version-1 AND typeof(o.kind)='integer' AND o.kind=1 AND typeof(o.schema)='integer' AND o.schema=s.snapshot_schema AND typeof(o.payload)='blob' AND o.payload=s.snapshot) FROM state s WHERE s.tenant=? AND s.actor=? AND s.slot=?")) {
             bindKey(q,id);
             try(ResultSet r=q.executeQuery()){
                 if(r.next()){
-                    version=r.getLong(1);snapshotVersion=r.getLong(2);snapshotSchema=r.getInt(3);
-                    int bytesLength=r.getInt(4);
-                    if(bytesLength>1048576)throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                    version=r.getLong(1);snapshotVersion=r.getLong(2);
+                    long schemaValue=r.getLong(3);
+                    if (!"integer".equals(r.getString(6)) || !"integer".equals(r.getString(7))
+                            || !"integer".equals(r.getString(8)) || schemaValue<0 || schemaValue>Integer.MAX_VALUE)
+                        throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                    snapshotSchema=(int)schemaValue;
+                    long bytesLength=r.getLong(4);
+                    if(bytesLength>1048576 || bytesLength<0)throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                    if(snapshotVersion>0 && (!"blob".equals(r.getString(9)) || r.getLong(10)!=1 || r.getLong(11)!=1))
+                        throw new SQLException("INVALID_ACTOR_SNAPSHOT_PROOF");
+                    if(snapshotVersion==0 && !"null".equals(r.getString(9)))
+                        throw new SQLException("INVALID_ACTOR_SNAPSHOT");
                     byte[] bytes=r.getBytes(5);
                     if(version<0 || snapshotVersion<0 || snapshotVersion>version || snapshotSchema<0 ||
                        (snapshotVersion>0 && (snapshotSchema==0 || bytes==null)) ||
                        (snapshotVersion==0 && (snapshotSchema!=0 || bytes!=null)) ||
                        (bytes!=null && bytes.length>1048576))
                         throw new SQLException("INVALID_ACTOR_SNAPSHOT");
-                    if(bytes!=null)snapshot=bytes;
+                    if(bytes!=null){
+                        if(bytes.length!=bytesLength)throw new SQLException("INVALID_ACTOR_SNAPSHOT");
+                        snapshot=bytes;
+                    }
+                    if(r.next())throw new SQLException("INVALID_ACTOR_SNAPSHOT_DUPLICATE");
                 }
             }
         }
+        requireJournalWithinHead(id,version);
         List<Event> events=new ArrayList<>();
-        try(PreparedStatement q=db.prepareStatement("SELECT version,schema,length(payload),substr(payload,1,1048577) "
-            + "FROM events WHERE tenant=? AND actor=? AND slot=? AND version>? ORDER BY version ASC")){
+        try(PreparedStatement q=db.prepareStatement("SELECT e.version,e.schema,length(e.payload),CASE WHEN length(e.payload)=0 THEN zeroblob(0) ELSE substr(e.payload,1,1048577) END, (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version), (SELECT COUNT(*) FROM ops o WHERE o.tenant=e.tenant AND o.actor=e.actor AND o.slot=e.slot AND o.version=e.version AND typeof(o.version)='integer' AND typeof(o.epoch)='integer' AND o.epoch>0 AND typeof(o.expected)='integer' AND o.expected=e.version-1 AND typeof(o.kind)='integer' AND o.kind=2 AND typeof(o.schema)='integer' AND o.schema=e.schema AND typeof(o.payload)='blob' AND o.payload=e.payload), typeof(e.version),typeof(e.schema),typeof(e.payload) FROM events e WHERE e.tenant=? AND e.actor=? AND e.slot=? AND e.version>? ORDER BY e.version ASC")){
             bindKey(q,id);q.setLong(4,snapshotVersion);
             try(ResultSet r=q.executeQuery()){
                 long expected=snapshotVersion;
                 long replayBytes=0;
                 while(r.next()){
                     long next=r.getLong(1);
-                    int eventSchema=r.getInt(2);
+                    long schemaValue=r.getLong(2);
+                    long eventLength=r.getLong(3);
+                    if(eventLength<0 || eventLength>1048576 || eventLength>16777216L-replayBytes)
+                        throw new SQLException("ACTOR_EVENT_REPLAY_BYTES_LIMIT");
+                    if(expected==Long.MAX_VALUE || next!=expected+1)
+                        throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
+                    if (r.getLong(5)!=1 || r.getLong(6)!=1 || !"integer".equals(r.getString(7))
+                            || !"integer".equals(r.getString(8)) || !"blob".equals(r.getString(9))
+                            || schemaValue<=0 || schemaValue>Integer.MAX_VALUE)
+                        throw new SQLException("UNVERIFIABLE_ACTOR_EVENT");
+                    int eventSchema=(int)schemaValue;
                     if(expected==Long.MAX_VALUE || next!=expected+1 || eventSchema<=0)
                         throw new SQLException("INCOMPLETE_ACTOR_JOURNAL");
-                    int eventLength=r.getInt(3);
-                    if(eventLength>1048576 || eventLength>16777216L-replayBytes)
-                        throw new SQLException("ACTOR_EVENT_REPLAY_BYTES_LIMIT");
                     byte[] payload=r.getBytes(4);
-                    if(payload==null)throw new SQLException("NULL_ACTOR_EVENT");
+                    if(payload==null || payload.length!=eventLength)throw new SQLException("INVALID_ACTOR_EVENT_LENGTH");
                     if(payload.length>1048576 || payload.length>16777216L-replayBytes)
                         throw new SQLException("ACTOR_EVENT_REPLAY_BYTES_LIMIT");
                     replayBytes+=payload.length;
