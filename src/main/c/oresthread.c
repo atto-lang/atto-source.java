@@ -34,6 +34,7 @@ struct ores_carrier_pool {
     JavaVM *jvm;
     jobject executor;
     jmethodID carrier_loop;
+    jmethodID pool_retired;
     pthread_t *threads;
     ores_carrier_arg *args;
     int max_threads;
@@ -43,6 +44,8 @@ struct ores_carrier_pool {
     int shutdown;
     int attach_ready_count;
     int attach_failures;
+    int mutex_initialized;
+    int condition_initialized;
     pthread_mutex_t mutex;
     pthread_cond_t condition;
 };
@@ -54,7 +57,8 @@ static void throw_illegal_state(JNIEnv *env, const char *message) {
 
 static char *copy_thread_name(const char *prefix, int slot) {
     size_t prefix_len = strlen(prefix);
-    size_t size = prefix_len + 32;
+    if (prefix_len > SIZE_MAX - 32u) return NULL;
+    size_t size = prefix_len + 32u;
     char *name = (char *)calloc(size, 1);
     if (name == NULL) return NULL;
     snprintf(name, size, "%s%d", prefix, slot + 1);
@@ -127,8 +131,8 @@ static void free_pool(JNIEnv *env, ores_carrier_pool *pool) {
     }
     free(pool->args);
     free(pool->threads);
-    pthread_cond_destroy(&pool->condition);
-    pthread_mutex_destroy(&pool->mutex);
+    if (pool->condition_initialized) pthread_cond_destroy(&pool->condition);
+    if (pool->mutex_initialized) pthread_mutex_destroy(&pool->mutex);
     free(pool);
 }
 
@@ -150,8 +154,9 @@ Java_dev_oreslang_runtime_NativeCarrierExecutor_nativeCreate(
         throw_illegal_state(env, "invalid native carrier thread counts");
         return 0;
     }
-    if (stack_bytes < 262144) {
-        throw_illegal_state(env, "native carrier stack size must be at least 262144 bytes");
+    if (stack_bytes < 262144 || stack_bytes > 67108864) {
+        throw_illegal_state(
+                env, "native carrier stack size must be between 262144 and 67108864 bytes");
         return 0;
     }
 
@@ -162,8 +167,22 @@ Java_dev_oreslang_runtime_NativeCarrierExecutor_nativeCreate(
     }
     pool->max_threads = (int)max_threads;
     pool->desired_threads = (int)desired_threads;
-    pthread_mutex_init(&pool->mutex, NULL);
-    pthread_cond_init(&pool->condition, NULL);
+    int mutex_status = pthread_mutex_init(&pool->mutex, NULL);
+    if (mutex_status != 0) {
+        free(pool);
+        throw_illegal_state(env, "pthread_mutex_init failed for native carrier");
+        return 0;
+    }
+    pool->mutex_initialized = 1;
+    int condition_status = pthread_cond_init(&pool->condition, NULL);
+    if (condition_status != 0) {
+        pthread_mutex_destroy(&pool->mutex);
+        pool->mutex_initialized = 0;
+        free(pool);
+        throw_illegal_state(env, "pthread_cond_init failed for native carrier");
+        return 0;
+    }
+    pool->condition_initialized = 1;
 
     if ((*env)->GetJavaVM(env, &pool->jvm) != JNI_OK || pool->jvm == NULL) {
         free_pool(env, pool);
@@ -184,10 +203,15 @@ Java_dev_oreslang_runtime_NativeCarrierExecutor_nativeCreate(
         return 0;
     }
     pool->carrier_loop = (*env)->GetMethodID(env, executor_class, "nativeCarrierLoop", "(I)V");
+    if (pool->carrier_loop != NULL) {
+        pool->pool_retired = (*env)->GetMethodID(env, executor_class, "nativePoolRetired", "()V");
+    }
     (*env)->DeleteLocalRef(env, executor_class);
-    if (pool->carrier_loop == NULL) {
+    if (pool->carrier_loop == NULL || pool->pool_retired == NULL) {
         free_pool(env, pool);
-        throw_illegal_state(env, "nativeCarrierLoop(int) JNI callback is missing");
+        if (!(*env)->ExceptionCheck(env)) {
+            throw_illegal_state(env, "native carrier JNI lifecycle callback is missing");
+        }
         return 0;
     }
 
@@ -324,6 +348,13 @@ static void *carrier_reaper_main(void *raw) {
     jint status = (*jvm)->AttachCurrentThreadAsDaemon(
             jvm, (void **)&env, &attach);
     if (status == JNI_OK && env != NULL) {
+        // The Java executor must not report termination until all native
+        // carrier pthreads have been joined, including JVM detach/exit.
+        (*env)->CallVoidMethod(env, pool->executor, pool->pool_retired);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
         free_pool(env, pool);
         (*jvm)->DetachCurrentThread(jvm);
     }

@@ -35,10 +35,18 @@ final class ActorArenaAccessEvidence {
         offsets = new long[capacity];
         widths = new int[capacity];
         modes = new byte[capacity];
-        scopeId = NEXT_SCOPE.incrementAndGet();
-        if (scopeId <= 0) {
+        scopeId = NEXT_SCOPE.updateAndGet(ActorArenaAccessEvidence::nextScope);
+    }
+
+    static long nextScope(long previous) {
+        if (previous < 0 || previous == Long.MAX_VALUE) {
             throw new IllegalStateException("actor access evidence scope namespace exhausted");
         }
+        return previous + 1;
+    }
+
+    static long saturatingDrop(long previous) {
+        return previous == Long.MAX_VALUE ? previous : previous + 1;
     }
 
     void record(long offset, int width, boolean write) {
@@ -46,7 +54,7 @@ final class ActorArenaAccessEvidence {
             throw new IllegalArgumentException("invalid actor-relative memory access identity");
         }
         if (used == offsets.length) {
-            dropped = Math.addExact(dropped, 1);
+            dropped = saturatingDrop(dropped);
             return;
         }
         offsets[used] = offset;

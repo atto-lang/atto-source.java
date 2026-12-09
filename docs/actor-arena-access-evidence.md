@@ -36,8 +36,9 @@ coverage certification.
 ## Strict limitations
 
 * Region/slot access evidence is **not** full compiler/runtime coverage.
-  Variable-size text paths, native collections, external IO and other
-  paths that bypass these helpers remain outside the recorder.
+  Dense strided kernels, native collection paths bypassing these helpers,
+  external IO and other direct native accesses remain outside the recorder.
+  Nonempty text payloads use one logical span rather than per-character events.
 * The record does not yet identify the actor incarnation, logical task,
   scheduling edge, or physical execution segment. Actor-relative offsets
   must be combined with trusted actor/arena identities by the host, never
@@ -59,3 +60,5 @@ A quiet or completeBuffer() result is not a `oreslang test --race` PASS.
 lease entry points, offset identities, failed-write exclusions, bounded
 snapshots and sticky overflow. Exact branch-head JDK25/GraalVM native tests,
 Maven verify, Native Image, and independent review are still mandatory.
+
+Current-parent reconciliation preserves the newer slab lookup, ownership and lease barriers, capability cleanup, and native offset allocation. Byte lease reads use the same observation contract. Scope exhaustion fails permanently rather than wrapping, and dropped-event counts saturate without throwing after a successful native operation. No integrated runtime qualification is claimed.

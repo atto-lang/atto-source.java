@@ -20,7 +20,9 @@ process-local memory, not the stable MessagePack/wire representation.
   constructors use arena-backed field maps inside actor execution. Ordinary
   construction outside an actor retains the existing managed representation.
 * Native slots contain scalar values, native string/numeric payloads, and
-  arena-local reference IDs. Nested native objects retain reference identity.
+  **actor-relative logical offsets** for nested native values. Offsets belong
+  to exactly one arena, are never raw host pointers, and are not recycled
+  during that actor lifetime. Nested native objects retain reference identity.
   No arbitrary Java object is accepted as a fallback field payload.
 * Each arena charges physical bytes before allocating, checks actor identity on
   access, and explicitly scrubs/frees native memory after physical actor/task
@@ -45,6 +47,13 @@ closing an unused native pool creates no pthread and no reaper. Use the host-onl
 `ActorRuntime.dispatcherWorkerCounts()` snapshot to audit the live shared,
 isolated, and untrusted carrier counts.
 
+`NativeCarrierExecutor.isTerminated()` and `awaitTermination(...)` now require
+a shutdown request **and** confirmation from the JNI retirement reaper after
+all pthread carriers have been joined. An unopened pool with zero workers is
+not terminated; shutdown of an unused pool terminates immediately without
+starting a worker or reaper. A retiring pool cannot be treated as quiescent
+merely because its Java carrier-thread slots are momentarily empty.
+
 Worker pools belong to actor *classes*, not individual actors. An actor's
 `ActorNativeArena` is independently owned and persists across its mailbox
 turns and physical worker migration. A Future completion only enqueues an
@@ -53,12 +62,64 @@ arena. At physical actor finalization, quiescence and native memory reclamation
 must happen after all entered turns and pending actor-scoped operations retire.
 
 The existing `OresScheduler.TaskRunner`, Future waiter registrations, and
-compiler-generated async frames are still JVM objects. **Native async frame
-lowering is not yet complete**: generated continuation program counters, local
-slots, reference IDs, and cleanup maps must eventually live in the owning
-actor's arena, with generation-fenced handles and safe terminal reclamation.
-These pool changes establish scheduling and initialization guarantees, not
-strict zero-managed-allocation execution.
+compiler-generated lexical-environment structure are still JVM objects.
+Actor-owned `SourceTask` instances carry a compact 40-byte
+`ActorNativeArena.TaskFrame` in the same actor-relative address space. That
+native header is the lifecycle authority for NEW/RUNNING/AWAITING/COOPERATING/
+DONE/FAILED transitions, a monotonic resume count, and a monotonic suspension
+ticket bound to the exact AWAIT/COOPERATE reason. A managed continuation cannot
+resume an actor task unless its ticket and suspension kind match the live
+arena-owned frame; stale, duplicate, wrong-kind, and post-terminal resumes fail
+closed.
+
+Supported lexical scalar payloads are opportunistically lowered through
+`ActorNativeArena.ValueCell`: primitive values, strings/numeric text and symbols
+inherit the same actor owner/lifetime checks as `state {}`. Actor-object locals
+keep a managed, non-authoritative facade while their actual object fields remain
+native in the actor arena; this avoids pinning facades in task-local native slots
+until captured-scope/drop lifetime lowering exists. Collections/ADTs/callables
+also remain explicit managed local fallbacks. Privileged `NativeCapability`
+values deliberately stay out of lexical `ValueCell` storage until compiler-
+generated scope-drop lowering can retire their handle references at lexical
+exit. Foreign-arena native objects/capabilities are still rejected rather than
+downgraded to managed aliases. Reads may still materialize boxed/String evaluator
+values.
+
+**Opaque capability issuance is separate from Java interface implementation.**
+The arena's `NativeCapability` interface is a *description*, not an admission
+credential. The package-internal, actor-owner-checked
+`issueNativeCapability` records provenance by object identity before any
+capability can be persisted into a guest-native field. The trusted HTTP core's
+`NativeHttp.Exchange.nativeArena()` validates its owner and generation,
+releases the HTTP `State` monitor, and only then issues the current exchange
+to that actor. This avoids an arena/State monitor lock-order inversion with
+concurrent actor handlers; the generation/owner is revalidated on subsequent
+storage reads and moves. Arbitrary host wrappers that merely
+return the same `ActorNativeArena` are rejected in both preflight and storage.
+Opaque handle reference counts still drop the strong host handle after the last
+slot overwrite; issuance uses weak keys and is cleared at actor teardown.
+Future core/stdlib resources must have their own trusted issuance path.
+This is not an operating-system sandbox for Java host code with privileged
+runtime-package access; untrusted Oreslang guest code still has no general Java
+FFI/host-class capability.
+
+**Verification status:** the new issuance commits and negative JUnit cases must
+run against their exact PR head. Previously reported JDK21/25 test totals below
+do not certify these later changes. The latest inspected source-org Actions
+native-memory job failed before starting any test steps.
+
+Native facade provenance uses weak identity keys rather than structural equality
+or strong actor-lifetime references. A separate reference-counted lookup retains
+a facade only while one or more native slots contain its actor-relative address;
+overwriting the last such slot removes that strong lookup entry. This reduces
+managed-heap retention for long-lived actors without recycling native addresses
+or weakening forged-facade checks.
+
+**Full native async frame lowering is therefore not yet complete**:
+managed environment topology, collection/ADT payloads, callback/cleanup
+metadata, runtime-capability handles, and lowered program counters still need
+typed native representations. These changes establish native continuation and
+local-value authority, not strict zero-managed-allocation execution.
 
 ## Per-actor native linear address space (GraalVM/JNI)
 
@@ -86,15 +147,27 @@ revokes all pages and refunds their native-byte reservations.
   ranges. Both validate the full destination span and every page's borrow
   status **before** modifying any bytes. `copy` also checks the full source
   range. These are baseline scalar kernels, not vectorized bulk copies.
+* Native `Region.ReadOnlyLease` now supports checked `readByte` and
+  `readUnsignedByte`, in addition to eight-byte word/double reads. Every
+  byte is validated against the borrowed slice and owning actor; no mutable
+  array or `ByteBuffer` escapes. The native linear-memory tests include
+  a deterministic 600-operation differential oracle for `fill` and
+  overlapping `copy` around page boundaries.
 * `leaseReadOnlyPage(pageIndex, offset, length)` borrows native page storage
   within the owning actor. It blocks all writes to that page while borrowed;
   a primitive write crossing two pages preflights both before mutating either.
   No cross-actor borrow/export, raw pointer or mutable `ByteBuffer` escapes.
-* Object fields, nested objects and variable-size strings remain in that
-  **same actor-owned arena's separate native slab allocator**, not yet in the
-  `ActorLinearMemory` logical offsets. Native dense shards currently use
-  `ActorNativeArena.Region` allocations. Unifying guest object/collection
-  allocation into a typed linear-memory allocator is the next lowering step.
+* Object fields, nested objects, continuation headers, native regions, and
+  `ActorLinearMemory` pages now draw addresses from **one monotonic
+  actor-relative logical offset authority** in `ActorNativeArena`. Compact
+  object/string/task allocations still use 4-KiB physical slabs and linear
+  guest pages remain independent 64-KiB physical regions, so tiny actors do not
+  pay a 64-KiB page per object. `ActorLinearMemory.actorOffset(...)` maps a
+  guest-page byte offset into this canonical actor address space. This unifies
+  ownership/address identity without pretending the host allocation is
+  contiguous. General object fields are not yet directly readable through the
+  public page-indexed `ActorLinearMemory.read*` API; typed compiler lowering
+  should target canonical actor offsets rather than raw native pointers.
 
 These are native guest payload guarantees on the existing JVM/JNI runtime; Java
 metadata, wrappers, reference tracking, scheduler state and evaluator frames
@@ -140,13 +213,45 @@ handles even after the OS reuses a descriptor. Failed delivery and shutdown must
 close exactly once or explicitly roll back ownership before publication.
 
 `NativeHttp.Exchange` already implements generation-bound `move_to`/claim and
-actor-exit cleanup. Native object fields can retain its checked control-plane
-handle ID; transport state remains runtime-managed. Access revalidates the
-generation and execution owner. Its existing restriction on untrusted transfers
-is preserved. TCP/FD movement still needs a corresponding checked handle path;
-this patch does not assert that those adapters are implemented.
+actor-exit cleanup. It is a `NativeCapability`, deliberately distinct from
+`NativeValue`: native object/local slots store a monotonic arena-local opaque
+handle ID, never an actor-memory offset or OS descriptor. The arena keeps the
+control-plane facade only while at least one native slot references that handle;
+overwriting the last slot retires the registry entry. Access revalidates the
+generation and execution owner, and generic mailbox/shared-data paths reject
+`NativeCapability` just like actor-native memory aliases. Its existing
+restriction on untrusted transfers is preserved. TCP/FD movement still needs a
+corresponding checked handle path; this patch does not assert that those adapters
+are implemented.
 
-## Scoped native read leases and same-size payload reuse
+## Guest code, surrounding code, and FFI authority
+
+Source-file/module proximity does not grant memory authority. Shared helper
+functions and immutable code metadata may be used by every actor, but allocation
+inside an actor resolves through `ActorRuntime.currentNativeArena()`, so a
+helper's `new Foo()` still belongs to the calling actor.
+
+While an actor is executing, access to a public module field is rejected when
+that binding is rebindable (`let`) or exposes a mutable referent. Compile-time
+module constants remain usable. The check is based on the active actor
+execution context, so it applies transitively when an actor calls an ordinary
+helper declared in the same file or another linked unit.
+
+Actor-native values are also forbidden from crossing mailboxes, output streams,
+readonly-sharing wrappers, `SyncCell`, or `SharedMutex` by reference. A
+future source serializer/move operation must produce an explicit detached copy
+or transfer capability; generic transport may never preserve an arena alias.
+
+Guest/user source has no FFI or Java-host escape hatch. `java:` imports,
+mixed `java { ... }` / `do java { ... }` source islands, and the guest
+`ffi.*` namespace are denied even when the host runtime carries legacy
+interop capabilities. `JAVA_INTEROP`, `JAVA_SOURCE_INTEROP`, and `FFI`
+are host/core/stdlib implementation authorities only. Core/stdlib native
+services should be exposed to guest code through typed Ores APIs and
+compiler/runtime intrinsics, never by handing guest code raw JNI/native
+addresses.
+
+## Scoped native read leases and retained text capacity
 
 `ActorNativeArena.Region.leaseReadOnly(offset, length)` provides an owner-checked,
 bounds-checked native slice. While any read lease is live, the backing region
@@ -163,11 +268,131 @@ without refunding its reservation if an immutable lease remains outstanding.
 These host-side handles are still managed facades and do not establish
 cross-actor sharing, raw-pointer validity, or allocation-free guest execution.
 
-Arena-backed object fields now overwrite supported string/numeric-text/symbol
-payloads in place when the new payload has precisely the same UTF-16 length.
-This prevents repeated fixed-width text writes from steadily consuming native
-arena bytes. Payloads that grow or change size still use actor-lifetime slab
-allocation, so general lifetime-based reclaim/reuse remains unfinished.
+Arena-backed object fields and lexical value cells retain the original native
+capacity of supported string/numeric-text/symbol payloads. Replacements may
+shrink and later regrow up to that capacity without another allocation, while
+preserving the same non-recycled actor-relative address. Growth beyond retained
+capacity allocates transactionally and leaves the previous value untouched if
+the actor quota cannot satisfy it. General lifetime-based reclamation of
+variable-size payloads remains unfinished.
+
+## Native async frame spill slots and deterministic collection cleanup
+
+A GraalVM actor `ActorNativeArena.TaskFrame` can now reserve a fixed register
+bank with `configureSpillSlots(count)` **before** its initial resume. It uses
+tagged native slots from the owning actor arena rather than a Java `Object[]`.
+`spill(index, value)` and `restore(index)` require an actively RUNNING
+task frame and enforce the same native object provenance/owner checks as
+actor field storage. Spill contents survive `AWAIT` and `COOPERATE` as
+actor-owned bytes and may be read only after the correct native ticket resumes
+the frame. `done()` and `failed()` clear the register slots, retiring their
+native object reference roots deterministically even when a task fails while
+suspended. The bank has a bounded one-time size (1–1024); no bank is created
+for a task unless requested. This API is a compiler-lowering target, **not**
+evidence that all `SourceTask` callback closures, lexical environments or
+program counters have been lowered yet.
+
+`NativeList.clear()` now traverses the arena's native list chunks once and
+clears each occupied tagged slot exactly once. This prevents repeated
+head-to-index traversal from yielding quadratic cleanup time for long actor
+lists. Native reference roots are released while the list's chunk chain stays
+available for subsequent append reuse; this change does not reclaim the
+actor's slab commitment during its lifetime.
+
+## Reversible native lexical storage and admission atomicity
+
+Actor source lexical `Slot` values now retain an already-allocated native
+`ValueCell` when an unsupported managed-only value temporarily occupies the
+same local. The previous native reference is retired before the managed
+fallback becomes authoritative; the same native cell resumes ownership when a
+supported scalar or arena-issued object is assigned later. This avoids a
+permanently managed local and additional cell allocation during repeated
+managed/native transitions. An initially managed-only local can also acquire
+native storage on its first supported assignment. Native/capability provenance
+is checked before admitting a newly supported value; foreign actor aliases
+cannot slip into a managed-fallback slot just because it began outside the
+arena.
+
+The source evaluator now checks duplicate lexical definitions **before**
+constructing a `Slot`. A rejected duplicate can no longer charge a speculative
+native value cell against the actor's arena quota. The white-box regression
+is JVM-test-only reflection used to exercise the private `Env` implementation
+inside a real actor turn; production source lowering still does not use
+runtime reflection.
+
+This improves hot-path memory placement but does **not** eliminate managed
+values while an unsupported payload is active, allocate-free frame metadata,
+or provide lexical scope-drop/reclamation.
+
+## Explicit native lexical scope-drop primitive
+
+`ActorNativeArena.ValueCell` now has a terminal, owner-checked
+`close()` for future compiler-generated lexical scope drops. It clears the
+tagged slot, releases any native facade/capability registry reference retained
+by that slot, then rejects all later reads, writes or address queries through
+the dropped cell. Repeated `close()` is harmless **while the actor is live**;
+using the cell after arena shutdown remains a stale-access error. A dropped
+cell's actor-relative logical offset and slab bytes are **not** immediately
+recycled: safe deallocation and generational handle reuse remain separate
+tasks. The surrounding actor arena is reclaimed only after physical actor
+quiescence.
+
+This is deliberately only an API foundation. The source evaluator must
+**not** call `close()` on Env scope exit until ownership/borrow analysis has
+proved there are no nested captured aliases, live async continuations, or
+snapshot environments that can still read the cell. Early unconditional
+scope-drop would be a use-after-drop semantic regression.
+
+## Trapped-error completion after native suspension
+
+The Java source evaluator's trapped-function failure boundary calls
+`TaskFrame.completeTrappedFailure()` instead of normal `done()`. A
+trappable guest failure can occur after the task has recorded an AWAIT or
+COOPERATE suspension ticket but before the outer scheduler accepts the
+step. The dedicated transition permits only previously entered
+RUNNING/AWAITING/COOPERATING frames, clears native spill roots, revokes any
+outstanding suspension reason, and publishes DONE. NEW, DONE and FAILED
+frames remain ineligible. Normal `done()` still requires an unsuspended
+RUNNING frame. Untrappable runtime authority errors continue through the
+separate terminal FAILED path, never silently becoming trapped results.
+
+This is exception-state hardening, not a guarantee that all source
+continuations or cancellation paths use native storage.
+
+## Native source continuation sites (first code-lowering increment)
+
+A GraalVM actor's `ActorNativeArena.TaskFrame` now includes two additional
+native words: the latest entered **source statement-site label** and the
+label captured by its active AWAIT/COOPERATE ticket. Labels are positive,
+code-unit-local identities assigned once per AST statement and reused across
+invocations of the same linked evaluator. On the source interpreter's
+suspendable-statement path, `SourceTask` enters the corresponding label
+before evaluating that statement. The native frame refuses to suspend
+without an entered label. On resume it authenticates the captured label
+alongside the existing native kind/ticket/phase checks; a suspended actor
+cannot relabel itself, and terminal transitions clear both labels.
+
+This is the **first input for compiler-generated native program counters**,
+not full continuation dispatch. The site table is currently cached evaluator
+metadata built on first execution of a statement; the Java continuation
+callback still determines the branch of execution on resumption. Repeated
+suspensions within the same statement or loop share a site label and are
+distinguished by monotonic native tickets. Later compiler passes must
+precompute stable PC labels, generate a per-suspension liveness/spill map,
+and dispatch directly from validated native PCs while retiring managed
+callback/environment roots. Synchronous fast-path statements do not need
+a site write.
+
+The `SourceTask.resume()` entry boundary also fails closed on malformed
+initial/resumed native authority: it clears pending managed continuation
+roots and marks the native frame FAILED, releasing spill references. The
+actor's guest-level `trap` does not convert a forged/stale resume into a
+successful absent-value result. Fatal `Error` paths now clear those managed
+callback roots and any original argument/receiver facades as well; this
+prevents a terminal `SourceTask` object from needlessly retaining guest
+payloads while it remains reachable from host scheduler cleanup state.
+Cancellation while suspended still needs a distinct, owner-authorized
+terminal-drop callback; that is **not** implemented by this change.
 
 ## Remaining work before strict no-managed-allocation admission
 
@@ -180,16 +405,46 @@ is an executable lowering foundation, not the final specialized primitive IR.
 Unlowered guest payload kinds (collections, closures, ADTs and other complex
 values) fail when stored into a native actor field rather than silently becoming
 managed field payloads. Actor-local temporaries of those kinds still require
-lowering. Native field/string storage currently has region lifetime: repeated
-variable-sized allocations consume the bounded actor budget until actor exit.
-Compiler-generated drops/reuse are required for long-lived allocating actors.
+lowering. Supported lexical locals use arena-backed `ValueCell` storage. Arena-issued
+`NativeValue` references (including actor objects and native lists) are persisted
+in those lexical cells as actor-relative offsets rather than retained as the
+authoritative Java payload; foreign/forged arena references still fail closed.
+After the first `SourceTask` resume binds arguments/`self` into `Env`, the task
+clears its original Java argument list and receiver root so an async suspension
+does not keep duplicate guest roots outside the arena. Async argument/result
+detachment of an `OresObject` from inside an actor also rebuilds the detached
+object's fields in the same actor arena instead of a Java `LinkedHashMap`.
+Nested unsupported payloads therefore fail the native store rather than silently
+escaping to managed object state. Native field/string
+storage still has actor-region lifetime: growth beyond retained capacity
+consumes the bounded actor budget until actor exit. Compiler-generated
+drops/reuse are required for long-lived allocating actors.
 
 Next admission requirements are primitive/handle evaluator frames, native
-collections and ADTs, native async frames, compiler-generated lifetime/drop
-operations, and ownership-fenced I/O/shared-data handles. Heap-allocation evidence
+collections and ADTs, full lexical-local spill/restore into native continuation
+frames, compiler-generated lifetime/drop operations, and ownership-fenced
+I/O/shared-data handles. Runtime control objects such as Future/channel handles
+must be represented separately from guest frame data rather than blindly copied
+into the arena. Heap-allocation evidence
 must cover both normal and exceptional paths. `strict-no-gc` stays unavailable;
 native guest payloads alone do not eliminate runtime GC or establish hard
 real-time execution.
+
+## Standalone native ABI preflight
+
+Run `bash scripts/check-native-arena-abi.sh` from a POSIX shell with
+a JDK, a C compiler, and Linux JNI headers installed. The script compiles
+`src/main/c/oresarena.c` with warnings treated as errors, generates a
+temporary **source-free** Java JNI ABI probe in a private temporary directory,
+checks invalid sizes, allocation zeroing, independence, little-endian
+native word storage, and 1,000 explicit native-buffer allocations/releases.
+Temporary probe sources, classes, and shared-library objects are removed
+on exit.
+
+This can run without Maven or GraalVM and checks **only** the native
+allocator boundary. It does **not** prove actor ownership, memory lifetime
+under concurrent actor turns, native image compatibility, or zero-GC guest
+allocation. The full GraalVM JUnit suite remains the release gate.
 
 ## Validation for this change
 
@@ -206,3 +461,50 @@ is not optimized-JIT or Native Image evidence. The dedicated workflow runs the
 focused suite with the repository's pinned GraalVM setup. No allocation-free,
 zero-GC, hard-real-time or native-image compatibility claim is admitted by these
 tests.
+
+
+### Dense kernel critical-section amortization
+
+`ActorShardColumns.integrate` now lowers each complete AoS/SoA/AoSoA/SoAoS pass to one owner-authenticated `ActorNativeArena.Region` bulk operation. The region validates writability, finite scalar parameters, and the highest byte touched by every block **before** the first store, then keeps one arena critical section for the complete pass. This removes per-element actor-owner checks and monitor entry/exit from the dense loop while preserving the actor's single-flight execution authority and read-lease freeze semantics.
+
+The physical traversal remains layout-specific: AoS uses a record stride, SoA uses contiguous scalar columns, SoAoS uses the inner-group stride, and AoSoA uses contiguous lanes plus an explicit tail block. No raw `ByteBuffer` or native address escapes. This is a structural hot-path improvement, not a SIMD or cache-miss performance claim; optimized Graal/Native Image code generation and hardware counters still require exact-head execution evidence.
+
+## Compact 32-bit actor-relative managed references (integration hardening)
+
+The actor-native tagged `REFERENCE` payload now uses an **unsigned 32-bit
+actor-relative word**, zero-extended into the existing 8-byte tagged-value
+cell. `0` is null; all nonzero words decode using
+`(unsigned(word) - 1) * 8`. This is the same 8-byte-aligned logical
+scheme as the LLVM compressed32 actor heap. The maximum encoded *starting
+offset* is 32 GiB minus 16 bytes; an 8-byte object at that address ends at
+32 GiB minus 8 bytes. Values outside this range fail closed, not truncate.
+
+This does **not yet reduce the 24-byte generic native tagged-value cell**
+to 20 or fewer bytes: the cell still provides a 64-bit payload to also hold
+arbitrary scalar values. Future typed field-layout/codegen passes must pack
+reference-only columns/fields as 4-byte words to realize the full footprint
+benefit, preserving alignment and mixed-width scalar storage.
+
+`ActorNativeArena` maintains the authoritative actor-local registry keyed
+by canonical 64-bit logical offsets. Stores encode only *after* validating
+arena issuance and owner; loads reject nonzero upper 32 bits and must resolve
+through the current live registry. The compressed word is not a capability.
+Cross-actor aliasing remains forbidden, even when separate arenas happen to
+encode their first allocation to the same 32-bit word. Actor offsets never
+recycle within an arena lifetime, avoiding stale-offset ABA.
+
+`ActorLinearMemory`'s page-local guest offset and the *canonical*
+actor-relative offset are distinct. Its 64-KiB pages can be physically
+noncontiguous and interleaved with small actor object slabs; compress the
+result of `actorOffset`, not the guest page number or the JNI/host pointer.
+The existing 4-GiB WASM-like guest page indexing limit is separate from
+the compressed actor offset encoding's roughly 32-GiB span. No 32-GiB native
+allocation or virtual reservation is needed.
+
+**Remaining integration gates:** packed typed field layouts, object-start
+and type metadata in the compiler, all arena allocations under the selected
+reference-width profile, native64 fallback for workloads exceeding compressed
+span, and Native Image/LLVM compiled-guest differential tests. Normal Java
+managed object references remain VM-owned and must not be confused with
+Oreslang-controlled actor-relative words. Host/core/stdlib may use native
+pointers internally; guest code never receives them.

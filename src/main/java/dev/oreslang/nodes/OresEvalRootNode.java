@@ -137,6 +137,26 @@ public final class OresEvalRootNode extends RootNode {
         // identity map only retains call nodes already owned by this program.
         private final Map<Ast.CallExpr, Integer> optionDepthCache =
                 java.util.Collections.synchronizedMap(new IdentityHashMap<>());
+        /**
+         * Code-unit-local identities for source statement suspension sites.
+         * One AST statement receives one stable label across actor invocations.
+         * This metadata belongs to the evaluator, never to an actor carrier
+         * or a heap-owned per-resume continuation.
+         */
+        private final IdentityHashMap<Ast.Stmt, Long> sourceStatementSites =
+                new IdentityHashMap<>();
+        private long nextSourceStatementSite = 1L;
+
+        private long sourceStatementSite(Ast.Stmt statement) {
+            synchronized (sourceStatementSites) {
+                Long existing = sourceStatementSites.get(statement);
+                if (existing != null) return existing;
+                long label = nextSourceStatementSite;
+                nextSourceStatementSite = Math.addExact(label, 1L);
+                sourceStatementSites.put(statement, label);
+                return label;
+            }
+        }
 
         private int checkedOptionDepth(Ast.CallExpr call) {
             synchronized (optionDepthCache) {
@@ -1112,12 +1132,17 @@ public final class OresEvalRootNode extends RootNode {
             private Env pendingLoopGuardEnv;
             private final Ast.FunctionDecl function;
             private final Ast.MethodDecl method;
-            private final OresObject receiver;
+            // Initial-call facades only. Once rebound into Env on first resume,
+            // clear these Java roots so suspended actor tasks do not pin guest
+            // payloads outside the actor arena.
+            private OresObject receiver;
             private final List<Ast.Stmt> blockBody;
-            private final List<?> arguments;
+            private List<?> arguments;
             private Env initialBlockEnv;
 
             private SourceValueCont awaitingContinuation;
+            private ActorNativeArena.SuspensionKind awaitingKind;
+            private long awaitingTicket;
             private OresScheduler.Step<Object> nextStep;
 
             private SourceTask(
@@ -1158,24 +1183,52 @@ public final class OresEvalRootNode extends RootNode {
                 return arena == null ? null : arena.taskFrame();
             }
 
+            private void enterSourceStatement(Ast.Stmt statement) {
+                if (nativeFrame != null) {
+                    nativeFrame.enterSourceSite(sourceStatementSite(statement));
+                }
+            }
+
             @Override
             public OresScheduler.Step<Object> resume(
                     OresScheduler.Resume resume)
                     throws Exception {
-                if (nativeFrame != null) nativeFrame.beginResume(resume.initial());
+                if (nativeFrame != null) {
+                    try {
+                        if (resume.initial()) {
+                            nativeFrame.beginInitialResume();
+                        } else {
+                            if (awaitingContinuation == null
+                                    || awaitingKind == null || awaitingTicket <= 0L) {
+                                throw new IllegalStateException(
+                                        "managed source continuation lacks native suspension authority");
+                            }
+                            nativeFrame.beginResume(awaitingKind, awaitingTicket);
+                        }
+                    } catch (RuntimeException | Error authorityFailure) {
+                        // A stale, duplicated, or mismatched resume must not
+                        // fall through the source-level `trap` handler. Retire
+                        // this task's native spill roots before propagating the
+                        // runtime authority violation to the scheduler.
+                        nativeFrame.failed();
+                        discardManagedContinuationRoots();
+                        throw authorityFailure;
+                    }
+                }
                 try {
                     return resumeSource(resume);
                 } catch (RuntimeException failure) {
-                    awaitingContinuation = null;
-                    pendingLoopContinuation = null;
-                    pendingLoopGuardEnv = null;
-                    nextStep = null;
-                    initialBlockEnv = null;
+                    discardManagedContinuationRoots();
                     // Preserve control/authority failures even when a future
                     // or resumed continuation wraps the original exception.
                     if (function != null && function.trapped()
                             && isTrappableFailure(failure)) {
-                        if (nativeFrame != null) nativeFrame.done();
+                        // A trappable guest exception can follow a committed
+                        // suspension ticket. Normal done() intentionally
+                        // rejects AWAITING/COOPERATING; this dedicated transition
+                        // drops frame roots and revokes the ticket without
+                        // changing normal completion semantics.
+                        if (nativeFrame != null) nativeFrame.completeTrappedFailure();
                         return OresScheduler.done(new OptionValue(false, null));
                     }
                     if (nativeFrame != null) nativeFrame.failed();
@@ -1183,9 +1236,24 @@ public final class OresEvalRootNode extends RootNode {
                             function != null ? function.name() : method != null ? method.name() : "<block>",
                             resume.initial() ? "source task" : "resumed source task");
                 } catch (Error failure) {
+                    // Fatal errors also must not keep suspended Java callbacks
+                    // and initial guest arguments rooted after native failure.
+                    discardManagedContinuationRoots();
                     if (nativeFrame != null) nativeFrame.failed();
                     throw failure;
                 }
+            }
+
+            private void discardManagedContinuationRoots() {
+                awaitingContinuation = null;
+                awaitingKind = null;
+                awaitingTicket = 0L;
+                pendingLoopContinuation = null;
+                pendingLoopGuardEnv = null;
+                nextStep = null;
+                initialBlockEnv = null;
+                arguments = List.of();
+                receiver = null;
             }
 
             private OresScheduler.Step<Object> resumeSource(OresScheduler.Resume resume) {
@@ -1231,6 +1299,13 @@ public final class OresEvalRootNode extends RootNode {
                                 function != null
                                         ? "function " + function.name()
                                         : "method " + method.name());
+
+                        // Env slots are now the sole guest-value roots. In an
+                        // actor they lower supported scalars/native references
+                        // into ActorNativeArena.ValueCell storage. Do not keep a
+                        // duplicate Java argument list or receiver across await.
+                        arguments = List.of();
+                        receiver = null;
                     }
 
                     List<Ast.Stmt> body =
@@ -1248,6 +1323,8 @@ public final class OresEvalRootNode extends RootNode {
                 } else {
                     SourceValueCont continuation = awaitingContinuation;
                     awaitingContinuation = null;
+                    awaitingKind = null;
+                    awaitingTicket = 0L;
                     if (continuation == null) {
                         throw new IllegalStateException(
                                 "source task resumed without a pending source continuation");
@@ -1328,7 +1405,8 @@ public final class OresEvalRootNode extends RootNode {
                             "source continuation attempted two terminal steps in one turn");
                 }
                 awaitingContinuation = continuation;
-                if (nativeFrame != null) nativeFrame.awaiting();
+                awaitingKind = ActorNativeArena.SuspensionKind.AWAIT;
+                awaitingTicket = nativeFrame == null ? 0L : nativeFrame.awaiting();
                 nextStep = OresScheduler.await(future);
             }
 
@@ -1339,7 +1417,8 @@ public final class OresEvalRootNode extends RootNode {
                             "source continuation attempted two terminal steps in one turn");
                 }
                 awaitingContinuation = continuation;
-                if (nativeFrame != null) nativeFrame.cooperating();
+                awaitingKind = ActorNativeArena.SuspensionKind.COOPERATE;
+                awaitingTicket = nativeFrame == null ? 0L : nativeFrame.cooperating();
                 nextStep = OresScheduler.cooperate();
                 cooperationQuantum.recordedCooperate();
             }
@@ -1987,6 +2066,11 @@ public final class OresEvalRootNode extends RootNode {
                 return;
             }
 
+            // Only the suspendable lowering path needs a resume label.
+            // Fast synchronous statements avoid actor-arena monitor traffic.
+            // Labels remain stable per AST statement and the native ticket
+            // differentiates repeated suspensions within that statement.
+            task.enterSourceStatement(stmt);
             runSuspendableStatement(
                     task,
                     stmt,
@@ -4020,17 +4104,81 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
+        private Map<String, Object> newObjectValueStorage(Ast.ObjectExpr object) {
+            ActorNativeArena arena = ActorRuntime.currentNativeArena();
+            if (arena != null) {
+                List<String> names = object.explicitStruct()
+                        ? object.declaredFields().stream().map(Ast.StructFieldSpec::name).toList()
+                        : object.fields().stream().map(Ast.ObjectField::name).toList();
+                return arena.fields(names, UNINITIALIZED_FIELD);
+            }
+
+            LinkedHashMap<String, Object> result = new LinkedHashMap<>();
+            if (object.explicitStruct()) {
+                for (Ast.StructFieldSpec field : object.declaredFields()) {
+                    if (result.putIfAbsent(field.name(), UNINITIALIZED_FIELD) != null) {
+                        throw new IllegalArgumentException(
+                                "duplicate explicit struct field " + field.name());
+                    }
+                }
+            }
+            return result;
+        }
+
+        private void storeObjectValueField(
+                Ast.ObjectExpr object,
+                Map<String, Object> result,
+                String key,
+                Object value) {
+            boolean fixedLayout =
+                    object.explicitStruct() || result instanceof ActorNativeArena.NativeValue;
+            if (fixedLayout) {
+                if (!result.containsKey(key)) {
+                    throw new IllegalArgumentException(
+                            object.explicitStruct()
+                                    ? "explicit struct initializer contains undeclared field " + key
+                                    : "struct initializer contains undeclared field " + key);
+                }
+                if (result.get(key) != UNINITIALIZED_FIELD) {
+                    throw new IllegalArgumentException(
+                            object.explicitStruct()
+                                    ? "duplicate explicit struct initializer field " + key
+                                    : "duplicate struct field " + key);
+                }
+                result.put(key, value);
+                return;
+            }
+
+            if (result.containsKey(key)) {
+                throw new IllegalArgumentException("duplicate struct field " + key);
+            }
+            result.put(key, value);
+        }
+
+        private Object finishObjectValue(
+                Ast.ObjectExpr object,
+                Map<String, Object> result) {
+            if (result instanceof ActorNativeArena.NativeValue) {
+                return object.structuralRecord()
+                        ? new NativeReadonlyRecordValue(result)
+                        : new NativeMutableStructValue(result);
+            }
+            return object.structuralRecord()
+                    ? new ReadonlyRecordValue(result)
+                    : new MutableStructValue(result);
+        }
+
         private void evalSuspendableObject(
                 SourceTask task,
                 Ast.ObjectExpr object,
                 Env env,
                 SourceValueCont continuation) {
-            ArrayList<Object> values = new ArrayList<>();
+            Map<String, Object> result = newObjectValueStorage(object);
             evalSuspendableObjectField(
                     task,
                     object,
                     env,
-                    values,
+                    result,
                     0,
                     (t, built, failure) ->
                             continuation.accept(
@@ -4043,42 +4191,11 @@ public final class OresEvalRootNode extends RootNode {
                 SourceTask task,
                 Ast.ObjectExpr object,
                 Env env,
-                ArrayList<Object> values,
+                Map<String, Object> result,
                 int index,
                 SourceValueCont continuation) {
             if (index >= object.fields().size()) {
-                LinkedHashMap<String, Object> result = new LinkedHashMap<>();
-                if (object.explicitStruct()) {
-                    for (Ast.StructFieldSpec field : object.declaredFields()) {
-                        if (result.putIfAbsent(field.name(), UNINITIALIZED_FIELD) != null) {
-                            throw new IllegalArgumentException(
-                                    "duplicate explicit struct field " + field.name());
-                        }
-                    }
-                }
-                for (Object value : values) {
-                    @SuppressWarnings("unchecked")
-                    Map.Entry<String, Object> entry =
-                            (Map.Entry<String, Object>) value;
-                    if (object.explicitStruct()) {
-                        if (!result.containsKey(entry.getKey())) {
-                            throw new IllegalArgumentException(
-                                    "explicit struct initializer contains undeclared field " + entry.getKey());
-                        }
-                        if (result.get(entry.getKey()) != UNINITIALIZED_FIELD) {
-                            throw new IllegalArgumentException(
-                                    "duplicate explicit struct initializer field " + entry.getKey());
-                        }
-                        result.put(entry.getKey(), entry.getValue());
-                    } else if (result.putIfAbsent(entry.getKey(), entry.getValue()) != null) {
-                        throw new IllegalArgumentException(
-                                "duplicate struct field " + entry.getKey());
-                    }
-                }
-                Object built = object.structuralRecord()
-                        ? new ReadonlyRecordValue(result)
-                        : new MutableStructValue(result);
-                continuation.accept(task, built, null);
+                continuation.accept(task, finishObjectValue(object, result), null);
                 return;
             }
 
@@ -4092,12 +4209,17 @@ public final class OresEvalRootNode extends RootNode {
                             continuation.accept(t, null, failure);
                             return;
                         }
-                        values.add(Map.entry(field.name(), value));
+                        try {
+                            storeObjectValueField(object, result, field.name(), value);
+                        } catch (RuntimeException storeFailure) {
+                            continuation.accept(t, null, storeFailure);
+                            return;
+                        }
                         evalSuspendableObjectField(
                                 t,
                                 object,
                                 env,
-                                values,
+                                result,
                                 index + 1,
                                 continuation);
                     });
@@ -5299,25 +5421,42 @@ public final class OresEvalRootNode extends RootNode {
             }
             try {
                 if (value instanceof OresObject object) {
-                    LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
+                    ActorNativeArena arena = ActorRuntime.currentNativeArena();
+                    Map<String, Object> fields = arena == null
+                            ? new LinkedHashMap<>()
+                            : arena.fields(new ArrayList<>(object.fields.keySet()), UNINITIALIZED_FIELD);
                     for (Map.Entry<String, Object> entry : object.fields.entrySet()) {
                         fields.put(entry.getKey(), detachAsyncValue(entry.getValue(), visiting));
                     }
                     return new OresObject(object.owner, object.klass, fields);
                 }
                 if (value instanceof ReadonlyRecordValue readonly) {
-                    LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
+                    ActorNativeArena arena = ActorRuntime.currentNativeArena();
+                    Map<String, Object> fields = arena == null
+                            ? new LinkedHashMap<>()
+                            : arena.fields(
+                                    readonly.keySet().stream().toList(),
+                                    UNINITIALIZED_FIELD);
                     for (Map.Entry<String, Object> entry : readonly.entrySet()) {
                         fields.put(entry.getKey(), detachAsyncValue(entry.getValue(), visiting));
                     }
-                    return new ReadonlyRecordValue(fields);
+                    return fields instanceof ActorNativeArena.NativeValue
+                            ? new NativeReadonlyRecordValue(fields)
+                            : new ReadonlyRecordValue(fields);
                 }
                 if (value instanceof MutableStructValue mutableStruct) {
-                    LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
+                    ActorNativeArena arena = ActorRuntime.currentNativeArena();
+                    Map<String, Object> fields = arena == null
+                            ? new LinkedHashMap<>()
+                            : arena.fields(
+                                    mutableStruct.keySet().stream().toList(),
+                                    UNINITIALIZED_FIELD);
                     for (Map.Entry<String, Object> entry : mutableStruct.entrySet()) {
                         fields.put(entry.getKey(), detachAsyncValue(entry.getValue(), visiting));
                     }
-                    return new MutableStructValue(fields);
+                    return fields instanceof ActorNativeArena.NativeValue
+                            ? new NativeMutableStructValue(fields)
+                            : new MutableStructValue(fields);
                 }
                 if (value instanceof OptionValue option) {
                     return option.present()
@@ -6947,6 +7086,13 @@ public final class OresEvalRootNode extends RootNode {
                                 created.type().name()
                                         + "<T> constructor takes no positional arguments");
                     }
+                    ActorNativeArena arena = ActorRuntime.currentNativeArena();
+                    if (arena != null
+                            && created.type().arguments().size() == 1
+                            && actorNativeScalarCollectionElement(
+                                    created.type().arguments().getFirst())) {
+                        return arena.nativeList();
+                    }
                     return new ArrayList<>();
                 }
                 if (created.type().name().equals("DynamicStruct")) {
@@ -7020,41 +7166,32 @@ public final class OresEvalRootNode extends RootNode {
                                 "dynamic select"));
             }
             if (expr instanceof Ast.ListExpr list) {
+                ActorNativeArena arena = ActorRuntime.currentNativeArena();
+                if (arena != null) {
+                    // Actor list literals are persistent guest values, not
+                    // evaluator scratch storage. Keep their authoritative
+                    // elements in the actor arena just like new List<T>().
+                    ActorNativeArena.NativeList result = arena.nativeList();
+                    for (Ast.Expr item : list.elements()) {
+                        result.add(eval(item, env));
+                    }
+                    return result;
+                }
                 ArrayList<Object> result = new ArrayList<>(list.elements().size());
                 for (Ast.Expr item : list.elements()) result.add(eval(item, env));
                 return result;
             }
             if (expr instanceof Ast.TupleExpr tuple) return tuple.elements().stream().map(item -> eval(item, env)).toList();
             if (expr instanceof Ast.ObjectExpr object) {
-                LinkedHashMap<String, Object> result = new LinkedHashMap<>();
-                if (object.explicitStruct()) {
-                    for (Ast.StructFieldSpec field : object.declaredFields()) {
-                        if (result.putIfAbsent(field.name(), UNINITIALIZED_FIELD) != null) {
-                            throw new IllegalArgumentException(
-                                    "duplicate explicit struct field " + field.name());
-                        }
-                    }
-                }
+                Map<String, Object> result = newObjectValueStorage(object);
                 for (Ast.ObjectField field : object.fields()) {
-                    String key = field.name();
-                    Object value = eval(field.value(), env);
-                    if (object.explicitStruct()) {
-                        if (!result.containsKey(key)) {
-                            throw new IllegalArgumentException(
-                                    "explicit struct initializer contains undeclared field " + key);
-                        }
-                        if (result.get(key) != UNINITIALIZED_FIELD) {
-                            throw new IllegalArgumentException(
-                                    "duplicate explicit struct initializer field " + key);
-                        }
-                        result.put(key, value);
-                    } else if (result.putIfAbsent(key, value) != null) {
-                        throw new IllegalArgumentException("duplicate struct field " + key);
-                    }
+                    storeObjectValueField(
+                            object,
+                            result,
+                            field.name(),
+                            eval(field.value(), env));
                 }
-                return object.structuralRecord()
-                        ? new ReadonlyRecordValue(result)
-                        : new MutableStructValue(result);
+                return finishObjectValue(object, result);
             }
             if (expr instanceof Ast.LambdaExpr lambda) {
                 boolean nonLexical = lambda.nonLexical() || env.descendantsNonLexical();
@@ -8335,6 +8472,7 @@ public final class OresEvalRootNode extends RootNode {
                             && field.visibility() == Ast.Visibility.PUBLIC
                             && field.name().equals(name)) {
                         if (field.initializer() == null) throw new IllegalArgumentException("exported binding has no initializer: " + name);
+                        requireActorSafeModuleBinding(candidate, field);
                         return eval(field.initializer(), new Env(null));
                     }
                 }
@@ -8488,6 +8626,19 @@ public final class OresEvalRootNode extends RootNode {
             return object;
         }
 
+        private static boolean actorNativeScalarCollectionElement(Ast.TypeRef type) {
+            if (type == null || !type.arguments().isEmpty()) return false;
+            return switch (type.name()) {
+                case "bool", "boolean",
+                        "byte", "short", "int", "long", "float", "double",
+                        "char", "character",
+                        "string", "String",
+                        "BigInteger", "BigDecimal",
+                        "Symbol", "symbol" -> true;
+                default -> false;
+            };
+        }
+
         private Map<String, Object> objectFields(List<Ast.FieldDecl> fields) {
             ActorNativeArena arena = ActorRuntime.currentNativeArena();
             return arena == null ? new LinkedHashMap<>()
@@ -8533,10 +8684,30 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (decl instanceof Ast.FieldDecl field && field.name().equals(name) && field.visibility() == Ast.Visibility.PUBLIC) {
                     if (field.initializer() == null) throw new IllegalArgumentException("module field has no initializer: " + module.name() + "." + name);
+                    requireActorSafeModuleBinding(module, field);
                     return eval(field.initializer(), new Env(null));
                 }
             }
             throw new IllegalArgumentException("module '" + module.name() + "' does not export '" + name + "'");
+        }
+
+        /**
+         * Lexical/module proximity never grants mutable process state to an actor.
+         * This check is dynamic on purpose: shared helper functions can be called
+         * from ordinary code or from an actor, and only the actor execution path
+         * must reject ambient mutable module bindings.
+         */
+        private void requireActorSafeModuleBinding(
+                Ast.ModuleDecl module,
+                Ast.FieldDecl field) {
+            if (!ActorRuntime.inActorExecution()) return;
+            if (field.bindingKind() == Ast.BindingKind.LET || field.mutableReferent()) {
+                throw new SecurityException(
+                        "actor execution cannot access mutable module binding '"
+                                + module.name() + "." + field.name()
+                                + "'; move mutable state into actor state or use an explicit "
+                                + "synchronized shared-state capability");
+            }
         }
 
         private Invocation prepareModuleInvocation(Ast.ModuleDecl module, String name, List<Object> args) {
@@ -9726,17 +9897,22 @@ public final class OresEvalRootNode extends RootNode {
                 Object value,
                 Ast.BindingKind kind,
                 Ast.ClassDecl staticClassView) {
-            if (slots.putIfAbsent(name, new Slot(value, kind, staticClassView)) != null) {
+            // Check first: constructing Slot may reserve native arena bytes.
+            // putIfAbsent(name, new Slot(...)) eagerly allocated the rejected
+            // slot even when a binding with this name already existed.
+            if (slots.containsKey(name)) {
                 throw new IllegalArgumentException("duplicate binding " + name);
             }
+            slots.put(name, new Slot(value, kind, staticClassView));
         }
         private void reserve(String name, Ast.BindingKind kind) {
-            if (slots.putIfAbsent(name, new Slot(MISSING, kind, null)) != null) throw new IllegalArgumentException("duplicate binding " + name);
+            if (slots.containsKey(name)) throw new IllegalArgumentException("duplicate binding " + name);
+            slots.put(name, new Slot(MISSING, kind, null));
         }
         private void initialize(String name, Object value) {
             Slot slot = slots.get(name);
             if (slot == null) throw new IllegalArgumentException("unknown binding " + name);
-            slot.value = value;
+            slot.setValue(value);
         }
         private Slot lookupSlot(String name) {
             Slot slot = slots.get(name);
@@ -9746,12 +9922,12 @@ public final class OresEvalRootNode extends RootNode {
             Slot slot = lookupSlot(name);
             return slot == null ? null : slot.staticClassView;
         }
-        private Object lookup(String name) { Slot s=slots.get(name); return s!=null?s.value:parent==null?MISSING:parent.lookup(name); }
+        private Object lookup(String name) { Slot s=slots.get(name); return s!=null?s.value():parent==null?MISSING:parent.lookup(name); }
         private void assign(String name, Object value) {
             Slot slot = slots.get(name);
             if (slot != null) {
                 if (slot.kind != Ast.BindingKind.LET) throw new IllegalArgumentException("cannot reassign " + slot.kind.name().toLowerCase() + " binding " + name);
-                slot.value = value;
+                slot.setValue(value);
                 return;
             }
             if (parent != null) { parent.assign(name, value); return; }
@@ -9770,7 +9946,7 @@ public final class OresEvalRootNode extends RootNode {
         private boolean hasLiveMutexGuards() {
             Set<Object> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
             for (Slot slot : slots.values()) {
-                if (containsLiveMutexGuard(slot.value, seen)) return true;
+                if (containsLiveMutexGuard(slot.value(), seen)) return true;
             }
             return parent != null && parent.hasLiveMutexGuards();
         }
@@ -9824,7 +10000,7 @@ public final class OresEvalRootNode extends RootNode {
 
         private void releaseMutexGuards(boolean failed) {
             Set<Object> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-            for (Slot slot : slots.values()) releaseMutexGuardsInValue(slot.value, failed, seen);
+            for (Slot slot : slots.values()) releaseMutexGuardsInValue(slot.value(), failed, seen);
         }
 
         private static void releaseMutexGuardsInValue(Object value, boolean failed, Set<Object> seen) {
@@ -9889,8 +10065,10 @@ public final class OresEvalRootNode extends RootNode {
 
     private static final class Slot {
         private Object value;
+        private ActorNativeArena.ValueCell nativeCell;
         private final Ast.BindingKind kind;
         private final Ast.ClassDecl staticClassView;
+
         private Slot(
                 Object value,
                 Ast.BindingKind kind,
@@ -9898,6 +10076,64 @@ public final class OresEvalRootNode extends RootNode {
             this.value = value;
             this.kind = kind;
             this.staticClassView = staticClassView;
+            lowerInitialValueIfSupported();
+        }
+
+        private void lowerInitialValueIfSupported() {
+            if (value == Env.MISSING) return;
+            ActorNativeArena arena = ActorRuntime.currentNativeArena();
+            if (arena == null) return;
+            try {
+                nativeCell = arena.valueCell(value, Env.MISSING);
+                value = null;
+            } catch (IllegalArgumentException notLoweredYet) {
+                // Collections/ADTs/callables and other managed-only families
+                // remain an explicit transitional fallback. Arena/security
+                // failures are deliberately not swallowed.
+            }
+        }
+
+        private Object value() {
+            // A native cell remains allocated even while a managed-only
+            // transitional value is active. A null managed field marks the
+            // native cell authoritative; null guest values are themselves
+            // representable in the cell and never require managed fallback.
+            return nativeCell != null && value == null ? nativeCell.get() : value;
+        }
+
+        private void setValue(Object next) {
+            if (nativeCell != null) {
+                if (nativeCell.trySet(next)) {
+                    value = null;
+                    return;
+                }
+                // Keep the already-budgeted native cell for future supported
+                // values rather than permanently degrading this binding to
+                // managed storage. Drop the prior native reference before
+                // publishing the managed-only value.
+                if (!nativeCell.trySet(null)) {
+                    throw new IllegalStateException("native lexical cell refused null retirement");
+                }
+                value = next;
+                return;
+            }
+
+            // An initially managed-only binding may later receive a native-
+            // representable value. This matters for long-running async/actor
+            // locals: managed fallback must never be permanently sticky.
+            ActorNativeArena arena = ActorRuntime.currentNativeArena();
+            if (arena != null) {
+                // Validate native/capability provenance even when the actual
+                // payload stays managed (e.g. an issued host capability).
+                boolean supported = arena.canStorePersistentValue(next, Env.MISSING);
+                if (supported && !(next instanceof ActorNativeArena.NativeCapability)) {
+                    ActorNativeArena.ValueCell cell = arena.valueCell(next, Env.MISSING);
+                    nativeCell = cell;
+                    value = null;
+                    return;
+                }
+            }
+            value = next;
         }
     }
 
@@ -9938,28 +10174,82 @@ public final class OresEvalRootNode extends RootNode {
      * static binding/borrow checker decides whether a particular reference may write.
      */
     /** Runtime tag for closed mutable struct values; never conflated with generic maps. */
-    private static final class MutableStructValue
-            extends LinkedHashMap<String, Object> {
-        private MutableStructValue(Map<String, Object> initial) {
-            super(initial);
-        }
-    }
+    private static class MutableStructValue
+            extends java.util.AbstractMap<String, Object> {
+        protected final Map<String, Object> fields;
 
-    private static final class ReadonlyRecordValue
-            extends java.util.AbstractMap<String, Object>
-            implements OresMutex.SharedState {
-        private final Map<String, Object> fields;
-        private ReadonlyRecordValue(Map<String, Object> initial) {
-            // Preserve declaration/inference order deterministically for AOT
-            // layout, diagnostics and structural traversal.
-            this.fields = java.util.Collections.unmodifiableMap(
-                    new LinkedHashMap<>(initial));
+        private MutableStructValue(Map<String, Object> initial) {
+            this.fields = initial instanceof ActorNativeArena.NativeValue
+                    ? initial
+                    : new LinkedHashMap<>(initial);
         }
+
         @Override public Set<Entry<String, Object>> entrySet() { return fields.entrySet(); }
         @Override public Object get(Object key) { return fields.get(key); }
         @Override public boolean containsKey(Object key) { return fields.containsKey(key); }
+        @Override public int size() { return fields.size(); }
+        @Override public Object put(String key, Object value) { return fields.put(key, value); }
+    }
+
+    private static final class NativeMutableStructValue
+            extends MutableStructValue
+            implements ActorNativeArena.NativeValue {
+        private final ActorNativeArena.NativeValue backing;
+
+        private NativeMutableStructValue(Map<String, Object> initial) {
+            super(initial);
+            if (!(initial instanceof ActorNativeArena.NativeValue nativeBacking)) {
+                throw new IllegalArgumentException("native struct requires actor-native backing");
+            }
+            this.backing = nativeBacking;
+            ActorNativeArena arena = nativeBacking.nativeArena();
+            arena.registerNativeFacade(this, nativeBacking);
+        }
+
+        @Override public ActorNativeArena nativeArena() { return backing.nativeArena(); }
+        @Override public long nativeOffset() { return backing.nativeOffset(); }
+    }
+
+    private static class ReadonlyRecordValue
+            extends java.util.AbstractMap<String, Object>
+            implements OresMutex.SharedState {
+        protected final Map<String, Object> fields;
+
+        private ReadonlyRecordValue(Map<String, Object> initial) {
+            // Preserve declaration/inference order deterministically for AOT
+            // layout, diagnostics and structural traversal. Native fixed-field
+            // maps already preserve the declared layout and are exposed only
+            // through this read-only facade.
+            this.fields = initial instanceof ActorNativeArena.NativeValue
+                    ? initial
+                    : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(initial));
+        }
+
+        @Override public Set<Entry<String, Object>> entrySet() { return fields.entrySet(); }
+        @Override public Object get(Object key) { return fields.get(key); }
+        @Override public boolean containsKey(Object key) { return fields.containsKey(key); }
+        @Override public int size() { return fields.size(); }
         @Override public Iterable<?> sharedStateChildren() { return fields.values(); }
         @Override public String toString() { return CycleSafeDisplay.render(this); }
+    }
+
+    private static final class NativeReadonlyRecordValue
+            extends ReadonlyRecordValue
+            implements ActorNativeArena.NativeValue {
+        private final ActorNativeArena.NativeValue backing;
+
+        private NativeReadonlyRecordValue(Map<String, Object> initial) {
+            super(initial);
+            if (!(initial instanceof ActorNativeArena.NativeValue nativeBacking)) {
+                throw new IllegalArgumentException("native record requires actor-native backing");
+            }
+            this.backing = nativeBacking;
+            ActorNativeArena arena = nativeBacking.nativeArena();
+            arena.registerNativeFacade(this, nativeBacking);
+        }
+
+        @Override public ActorNativeArena nativeArena() { return backing.nativeArena(); }
+        @Override public long nativeOffset() { return backing.nativeOffset(); }
     }
 
     private record SourceActorState(
@@ -9985,6 +10275,15 @@ public final class OresEvalRootNode extends RootNode {
             this.owner = owner;
             this.klass = klass;
             this.fields = fields;
+            // The runtime must issue provenance for this source-object facade;
+            // merely implementing NativeValue and claiming an offset is unsafe.
+            if (fields instanceof ActorNativeArena.NativeValue nativeFields) {
+                ActorNativeArena arena = nativeFields.nativeArena();
+                if (arena == null) {
+                    throw new SecurityException("source object has no native arena authority");
+                }
+                arena.registerNativeFacade(this, nativeFields);
+            }
         }
         @Override public Iterable<?> sharedStateChildren(){return fields.values();}
         @Override public ActorNativeArena nativeArena() {
@@ -10226,7 +10525,8 @@ public final class OresEvalRootNode extends RootNode {
                 return true;
             }
 
-            if (value instanceof OresMutex.Local<?> || value instanceof OresMutex.Guard<?>
+            if ((value instanceof ActorNativeArena.NativeValue || value instanceof ActorNativeArena.NativeCapability)
+                    || value instanceof OresMutex.Local<?> || value instanceof OresMutex.Guard<?>
                     || value instanceof CompletionStage<?> || value instanceof Invokable
                     || value instanceof HostClassFacade || value instanceof HostObjectFacade) {
                 return false;

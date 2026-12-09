@@ -59,6 +59,24 @@ final class ActorArenaAccessEvidenceTest {
     }
 
     @Test
+    void newerLeaseByteReadUsesSameObservedOffsetAndRejectsOutOfBounds() {
+        try (var arena = new ActorNativeArena(4096, () -> { }, bytes -> () -> { })) {
+            arena.enableAccessEvidence(4);
+            var region = arena.region(64);
+            long offset = region.nativeOffset();
+            region.writeByte(9, (byte) 42);
+            try (var lease = region.leaseReadOnly(8, 2)) {
+                assertEquals(42, lease.readUnsignedByte(1));
+                assertThrows(IndexOutOfBoundsException.class, () -> lease.readByte(2));
+            }
+            assertEquals(java.util.List.of(
+                new ActorArenaAccessEvidence.Access(offset + 9, 1, true),
+                new ActorArenaAccessEvidence.Access(offset + 9, 1, false)),
+                arena.accessEvidenceSnapshot().accesses());
+        }
+    }
+
+    @Test
     void nativeTextPayloadsAreRecordedAsByteSpansWithoutGuestContents() {
         ActorNativeArena arena = new ActorNativeArena(4096, () -> { }, bytes -> () -> { });
         try (arena) {
@@ -82,6 +100,16 @@ final class ActorArenaAccessEvidenceTest {
             assertTrue(reads >= 2);
             assertTrue(events.accesses().stream().allMatch(x -> x.offset() >= 0));
         }
+    }
+
+    @Test
+    void scopeExhaustionAndLossSaturationAreNonwrapping() {
+        assertEquals(1L, ActorArenaAccessEvidence.nextScope(0));
+        assertEquals(Long.MAX_VALUE, ActorArenaAccessEvidence.nextScope(Long.MAX_VALUE - 1));
+        assertThrows(IllegalStateException.class, () -> ActorArenaAccessEvidence.nextScope(Long.MAX_VALUE));
+        assertThrows(IllegalStateException.class, () -> ActorArenaAccessEvidence.nextScope(-1));
+        assertEquals(Long.MAX_VALUE, ActorArenaAccessEvidence.saturatingDrop(Long.MAX_VALUE - 1));
+        assertEquals(Long.MAX_VALUE, ActorArenaAccessEvidence.saturatingDrop(Long.MAX_VALUE));
     }
 
     @Test
