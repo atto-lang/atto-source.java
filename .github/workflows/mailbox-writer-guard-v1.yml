@@ -1,0 +1,32 @@
+name: JVM mailbox ownership guard reference
+on:
+  pull_request:
+    paths:
+      - 'experiments/mailbox-spsc-v1/MailboxWriterGuardV1.java'
+      - '.github/workflows/mailbox-writer-guard-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute JVM ownership reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/guard" experiments/mailbox-spsc-v1/MailboxWriterGuardV1.java
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            timeout 60s java "${flags[@]}" -cp "$RUNNER_TEMP/guard" MailboxWriterGuardV1 | tee "$RUNNER_TEMP/$mode.txt"
+            grep -Fx 'ATTO_JAVA_MAILBOX_WRITER_GUARD_PASS schedules=6 tickets=4000 delivered=3428 cancelled=572' "$RUNNER_TEMP/$mode.txt"
+          done
+          git diff --exit-code HEAD --
