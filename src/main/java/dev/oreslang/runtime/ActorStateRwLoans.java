@@ -29,31 +29,75 @@ public final class ActorStateRwLoans implements AutoCloseable {
 
     private final Object monitor = new Object();
     private final int maxPending;
+    private final int maxReaders;
     private final ArrayDeque<Pending> pending = new ArrayDeque<>();
     private final ArrayDeque<Runnable> completions = new ArrayDeque<>();
     private final Map<Authority, StateLoan> readers = new LinkedHashMap<>();
     private final Set<Authority> reserved = new HashSet<>();
+    // A queued Future may be logically removed before its terminal host
+    // notifications physically finish. Neither cancellation nor STOP may
+    // reclaim the actor arena while such a callback is still executing.
+    private int pendingNotificationDrains;
     private StateLoan writer;
-    private ExecutionContext.AllocationDomain boundAllocation;
+    private final ExecutionContext.AllocationDomain boundAllocation;
     private long nextEpoch;
+    private boolean admissionSealed;
     private boolean closed;
     private boolean publishing;
     private final Runnable retirementWakeup;
     private boolean retirementWakeupDelivered;
 
-    public ActorStateRwLoans(int maxPending) {
-        this(maxPending, () -> { });
+    /**
+     * The actor's region owner is selected at allocation time, NEVER by its
+     * first reader/writer. Package-private constructor: callers outside the
+     * runtime package cannot forge an independent state lock from a value
+     * descriptor. Production admission must use ActorRuntime's one-use
+     * StateRegionMint and ActorStateSupervisorLoans; ordinary allocation
+     * records are NOT bearer capabilities.
+     */
+    ActorStateRwLoans(
+            ExecutionContext.AllocationDomain ownerAllocation,
+            int maxPending, int maxReaders) {
+        this(ownerAllocation, maxPending, maxReaders, () -> { });
     }
 
     /**
      * Host/runtime constructor. Wakeup fires only after close() seals new
      * admission and the final physical reader/writer/completion retires.
+     * The active-reader limit is separate from the pending queue limit.
      */
-    public ActorStateRwLoans(int maxPending, Runnable retirementWakeup) {
-        if (maxPending < 0) throw new IllegalArgumentException("negative state RW queue capacity");
+    ActorStateRwLoans(
+            ExecutionContext.AllocationDomain ownerAllocation,
+            int maxPending, int maxReaders, Runnable retirementWakeup) {
+        this.boundAllocation = Objects.requireNonNull(
+                ownerAllocation, "ownerAllocation");
+        if (boundAllocation.kind() != ExecutionContext.AllocationKind.ACTOR ||
+                !boundAllocation.isBound()) {
+            throw new IllegalArgumentException(
+                    "state RW region must be bound to an actor allocation at construction");
+        }
+        if (maxPending < 0 || maxPending > 8192) {
+            throw new IllegalArgumentException(
+                    "state RW pending capacity outside 0..8192");
+        }
+        if (maxReaders < 1 || maxReaders > 65536) {
+            throw new IllegalArgumentException("state RW reader capacity outside 1..65536");
+        }
         this.maxPending = maxPending;
+        this.maxReaders = maxReaders;
         this.retirementWakeup = Objects.requireNonNull(
                 retirementWakeup, "retirementWakeup");
+    }
+
+    /**
+     * Callback-free STOP admission seal. May run under ActorCell.lifecycleLock.
+     * This must never settle pending Futures or invoke foreign callbacks.
+     * Physical shutdown must still call close() OUTSIDE that monitor.
+     */
+    void sealAdmissionsWithoutCallbacks() {
+        synchronized (monitor) {
+            admissionSealed = true;
+        }
     }
 
     /** Nonblocking physical-retirement receipt for ActorRuntime finalization. */
@@ -65,7 +109,9 @@ public final class ActorStateRwLoans implements AutoCloseable {
 
     private boolean physicallyRetiredLocked() {
         return closed && writer == null && readers.isEmpty()
-                && pending.isEmpty() && completions.isEmpty() && !publishing;
+                && reserved.isEmpty() && pending.isEmpty()
+                && pendingNotificationDrains == 0
+                && completions.isEmpty() && !publishing;
     }
 
     private void maybeWakeRetirement() {
@@ -97,15 +143,20 @@ public final class ActorStateRwLoans implements AutoCloseable {
         }
         Authority authority = authority(execution);
         synchronized (monitor) {
-            if (closed) {
+            if (closed || admissionSealed) {
                 return OresFuture.failed(new IllegalStateException(
-                        "actor state RW loans closed"));
+                        "actor state RW loans sealed or closed"));
             }
-            if (boundAllocation == null) {
-                boundAllocation = execution.allocationDomain();
-            } else if (!boundAllocation.equals(execution.allocationDomain())) {
+            if (!boundAllocation.equals(execution.allocationDomain())) {
                 return OresFuture.failed(new IllegalArgumentException(
                         "actor state RW loans belong to a different actor allocation incarnation"));
+            }
+            // Each queued request may need an eventual distinct grant epoch.
+            // Reserve arithmetic capacity before accepting it so rollover
+            // cannot strand a removed FIFO head in promoteLocked().
+            if (nextEpoch >= Long.MAX_VALUE - pending.size()) {
+                return OresFuture.failed(new IllegalStateException(
+                        "actor state RW loan epochs exhausted"));
             }
             if (!reserved.add(authority)) {
                 return OresFuture.failed(new IllegalStateException(
@@ -145,6 +196,25 @@ public final class ActorStateRwLoans implements AutoCloseable {
         synchronized (monitor) { return pending.size(); }
     }
 
+    /**
+     * Observational suspension precondition for this region. This is NOT an
+     * authorization capability: scheduler admission must independently check
+     * the authenticated execution/actor generation and all its region loans.
+     * A stale released handle cannot attest clearance while a new request
+     * from the same logical execution is reserved.
+     */
+    public boolean noOutstandingLoanFor(ExecutionContext execution) {
+        Objects.requireNonNull(execution, "execution");
+        if (!validStateExecution(execution) ||
+                !boundAllocation.equals(execution.allocationDomain())) return false;
+        synchronized (monitor) {
+            // An empty loan ledger on a stopped actor is NOT a suspension
+            // permit. The generation is revoked once close() begins.
+            return !closed && !admissionSealed
+                    && !reserved.contains(authority(execution));
+        }
+    }
+
     private static boolean validStateExecution(ExecutionContext execution) {
         return execution.executionHandle().isBound() &&
                 execution.allocationDomain().kind() ==
@@ -163,7 +233,7 @@ public final class ActorStateRwLoans implements AutoCloseable {
         if (access == Access.WRITE) {
             return writer == null && readers.isEmpty();
         }
-        return writer == null;
+        return writer == null && readers.size() < maxReaders;
     }
 
     private StateLoan createLocked(Authority authority, Access access) {
@@ -190,7 +260,7 @@ public final class ActorStateRwLoans implements AutoCloseable {
      * every later reader until the current readers retire and the writer runs.
      */
     private void promoteLocked() {
-        if (closed || writer != null) return;
+        if (closed || admissionSealed || writer != null) return;
 
         while (!pending.isEmpty()) {
             Pending head = pending.peekFirst();
@@ -210,8 +280,10 @@ public final class ActorStateRwLoans implements AutoCloseable {
                 return;
             }
 
-            // Head reader is eligible whenever no writer is active. Admit the
-            // entire contiguous reader cohort, then stop before the next writer.
+            // Admit only as many FIFO readers as there is physical capacity.
+            // A reader left queued at the head blocks later writers; once its
+            // predecessor retires, its reserved slot is promoted first.
+            if (readers.size() >= maxReaders) return;
             pending.removeFirst();
             StateLoan loan = createLocked(head.authority, Access.READ);
             completions.addLast(() -> {
@@ -245,6 +317,11 @@ public final class ActorStateRwLoans implements AutoCloseable {
                 else firstFailure.addSuppressed(failure);
             }
         }
+        // The final actor loan may have been released by a different thread
+        // while this publisher was still delivering an earlier completion.
+        // In that case StateLoan.close() sees publishing=true and cannot
+        // notify retirement; the publisher must recheck after it drains.
+        maybeWakeRetirement();
         if (firstFailure != null) {
             if (firstFailure instanceof Error fatal) throw fatal;
             if (firstFailure instanceof RuntimeException failure) throw failure;
@@ -272,6 +349,22 @@ public final class ActorStateRwLoans implements AutoCloseable {
                 }
                 if (removed) publish();
             });
+            // All Pending instances are constructed with monitor held.
+            // Track the *physical* drain, not merely the terminal CAS or
+            // removal from pending/reserved. The Future guarantees that this
+            // receipt runs once after host runtime subscribers unwind, for
+            // cancellation, an ordinary grant, and shutdown failure alike.
+            pendingNotificationDrains++;
+            future.whenNotificationsDrainedRuntime(() -> {
+                synchronized (monitor) {
+                    if (pendingNotificationDrains <= 0) {
+                        throw new IllegalStateException(
+                                "state RW notification-drain ledger corrupted");
+                    }
+                    pendingNotificationDrains--;
+                }
+                maybeWakeRetirement();
+            });
         }
     }
 
@@ -295,7 +388,8 @@ public final class ActorStateRwLoans implements AutoCloseable {
             Objects.requireNonNull(execution, "execution");
             Authority candidate = authority(execution);
             synchronized (monitor) {
-                if (closed || released || !authority.equals(candidate)) return false;
+                if (closed || admissionSealed || released
+                        || !authority.equals(candidate)) return false;
                 return access == Access.WRITE
                         ? writer == this
                         : readers.get(authority) == this;
@@ -320,7 +414,8 @@ public final class ActorStateRwLoans implements AutoCloseable {
                 // A previously released handle is not proof that this same
                 // execution has no *new* active or queued loan. Consult the
                 // current ledger as well as the physical release receipt.
-                return released && !reserved.contains(authority);
+                return released && !closed && !admissionSealed
+                        && !reserved.contains(authority);
             }
         }
 
@@ -344,8 +439,13 @@ public final class ActorStateRwLoans implements AutoCloseable {
                 reserved.remove(authority);
                 promoteLocked();
             }
-            publish();
-            maybeWakeRetirement();
+            // Publication can invoke callbacks that fail. Their failures
+            // must not suppress the terminal physical-retirement notification.
+            try {
+                publish();
+            } finally {
+                maybeWakeRetirement();
+            }
         }
     }
 

@@ -87,6 +87,17 @@ public final class ActorRuntime implements AutoCloseable {
             ActorRuntime runtime,
             ActorGroupId groupId) { }
 
+    /**
+     * Authenticated physical CONTROL dispatch, never inferred from a
+     * SupervisorId or an arbitrary Java host call. Only the runtime wrapper
+     * around its configured CONTROL dispatcher can install this identity.
+     */
+    private record StateSupervisorControlExecution(
+            ActorRuntime runtime, ActorSupervisor supervisor, Thread carrier) { }
+
+    private static final ThreadLocal<StateSupervisorControlExecution>
+            CURRENT_STATE_SUPERVISOR_CONTROL = new ThreadLocal<>();
+
     private record ActorExecutionContext(
             ActorRuntime runtime,
             ActorId actorId,
@@ -472,6 +483,8 @@ public final class ActorRuntime implements AutoCloseable {
 
     private final UUID runtimeInstanceId = UUID.randomUUID();
     private final AtomicLong nextActorGeneration = new AtomicLong(1);
+    /** Actor-owned state-region identities are minted here, never by guest values. */
+    private final AtomicLong nextActorStateRegionId = new AtomicLong();
     private final Map<ActorId, ActorCell<?>> actors = new ConcurrentHashMap<>();
     private final Map<ActorGroupId, ActorGroup> actorGroups = new ConcurrentHashMap<>();
     private final ActorSupervisor rootSupervisor = new ActorSupervisor(SupervisorId.create(), null);
@@ -831,6 +844,218 @@ public final class ActorRuntime implements AutoCloseable {
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() && !cell.finalized) cell.finalizeStopLocked();
             cell.lifecycleLock.notifyAll();
+        }
+    }
+
+    /**
+     * Constructor-only proof: caller-created AllocationDomain values are
+     * descriptive identities, NOT bearer credentials. This one-use object
+     * is private to ActorRuntime and cannot be minted through source APIs.
+     */
+    private static final class StateRegionMint {
+        private final ActorRuntime runtime;
+        private final ActorId actorId;
+        private final long generation;
+        private final ExecutionContext.AllocationDomain allocation;
+        private final AtomicBoolean claimed = new AtomicBoolean();
+
+        private StateRegionMint(
+                ActorRuntime runtime, ActorId actorId, long generation,
+                ExecutionContext.AllocationDomain allocation) {
+            this.runtime = runtime;
+            this.actorId = actorId;
+            this.generation = generation;
+            this.allocation = allocation;
+        }
+    }
+
+    void claimStateRegionMint(
+            Object credential, ActorId actorId, long generation,
+            ExecutionContext.AllocationDomain allocation) {
+        if (!(credential instanceof StateRegionMint mint)
+                || mint.runtime != this
+                || !mint.actorId.equals(actorId)
+                || mint.generation != generation
+                || !mint.allocation.equals(allocation)
+                || !mint.claimed.compareAndSet(false, true)) {
+            throw new SecurityException(
+                    "actor state region requires unforgeable one-use runtime allocation proof");
+        }
+    }
+
+    /**
+     * Create a bounded shared-state RW admission scope only during the
+     * live owner's physical actor turn. The owner remains this ActorCell;
+     * supervisors receive no raw state or allocation identity.
+     *
+     * <p>This is a trusted host/compiler bridge, not guest syntax. Grant
+     * redemption is host CONTROL-only until compiler/CONTROL principal
+     * authentication and memory-operation lowering are implemented.</p>
+     */
+    ActorStateSupervisorLoans createCurrentActorStateLoans(
+            int maxPending, int maxReaders) {
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || !currentThreadOwnsActorExecutionLease()) {
+            throw new SecurityException(
+                    "actor state region allocation requires the owning physical actor turn");
+        }
+        // A detached/cooperation-only actor may not mint a grant claiming
+        // supervision. The structured manager must already be installed.
+        ActorGroupId groupId = cell.managedByGroup.get();
+        ActorGroup group = groupId == null ? null : actorGroups.get(groupId);
+        if (group == null || group.closed()
+                || group.managedWorkers.get(cell.ref.id()) != cell.ref) {
+            throw new SecurityException(
+                    "state delegation requires a live structured supervisor-owned worker");
+        }
+        synchronized (cell.lifecycleLock) {
+            if (cell.stopped.get() || cell.sealing || cell.finalized
+                    || cell.carrierOwnerThread != Thread.currentThread()
+                    || cell.activeTurns != 1 || !cell.scheduled.get()) {
+                throw new IllegalStateException(
+                        "actor state region cannot be allocated after STOP or outside its turn");
+            }
+            if (cell.supervisorStateRegions.size() >= 32) {
+                throw new IllegalStateException("per-actor delegated region quota exhausted");
+            }
+            long regionId = nextActorStateRegionId.updateAndGet(value -> {
+                if (value == Long.MAX_VALUE) {
+                    throw new IllegalStateException("actor state region ids exhausted");
+                }
+                return value + 1;
+            });
+            ExecutionContext.AllocationDomain ownerAllocation =
+                    new ExecutionContext.AllocationDomain(
+                            ExecutionContext.AllocationKind.ACTOR,
+                            regionId, regionId, cell.ref.generation());
+            StateRegionMint credential = new StateRegionMint(
+                    this, cell.ref.id(), cell.ref.generation(), ownerAllocation);
+            ActorStateSupervisorLoans region = new ActorStateSupervisorLoans(
+                    this, credential, cell.ref.id(), cell.ref.generation(),
+                    ownerAllocation, maxPending, maxReaders);
+            cell.supervisorStateRegions.add(region);
+            return region;
+        }
+    }
+
+    /** Package-private guest-turn proof; metadata alone cannot mint grants. */
+    void requireStateRegionOwnerTurn(ActorId actorId, long generation) {
+        requireStateRegionOwnerReleaseTurn(actorId, generation);
+        ActorCell<?> cell = currentActor.get();
+        if (cell.stopped.get() || cell.sealing || cell.finalized) {
+            throw new SecurityException("stopped actor cannot issue state loans");
+        }
+    }
+
+    /** Physical unwind remains allowed after logical STOP seals admission. */
+    void requireStateRegionOwnerReleaseTurn(ActorId actorId, long generation) {
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || !cell.ref.id().equals(actorId)
+                || cell.ref.generation() != generation
+                || !currentThreadOwnsActorExecutionLease()) {
+            throw new SecurityException(
+                    "state operation requires its originating physical actor turn");
+        }
+    }
+
+    /**
+     * Package-private trusted CONTROL adapter. It must run on a distinct
+     * actual CONTROL worker, never inline in the submitting host or actor
+     * turn. An arbitrary host thread cannot install a supervisor identity by
+     * passing an ActorSupervisor record or stable ID.
+     *
+     * This does not expose a guest callable CONTROL function. Source-level
+     * lowering and scheduler-internal dispatch must supply the runnable.
+     */
+    OresFuture<Void> dispatchSupervisorStateControl(
+            ActorSupervisor supervisor, Runnable operation) {
+        requireSupervisorContext("submit supervisor state CONTROL work");
+        requireCallerRuntimeAffinity("submit supervisor state CONTROL work");
+        Objects.requireNonNull(supervisor, "supervisor");
+        Objects.requireNonNull(operation, "operation");
+        if (closed.get() || supervisors.get(supervisor.id()) != supervisor) {
+            throw new SecurityException("unknown or retired supervisor identity");
+        }
+        if (CURRENT_STATE_SUPERVISOR_CONTROL.get() != null) {
+            throw new SecurityException("nested supervisor state CONTROL is not admitted");
+        }
+        Thread submittingThread = Thread.currentThread();
+        Runnable authenticated = () -> {
+            if (Thread.currentThread() == submittingThread || inActorExecution()
+                    || inActorGroupMailmanExecution()
+                    || CURRENT_STATE_SUPERVISOR_CONTROL.get() != null) {
+                throw new SecurityException(
+                        "supervisor state CONTROL requires its own authenticated carrier");
+            }
+            if (closed.get() || supervisors.get(supervisor.id()) != supervisor) {
+                throw new SecurityException("supervisor was revoked before CONTROL dispatch");
+            }
+            CURRENT_STATE_SUPERVISOR_CONTROL.set(
+                    new StateSupervisorControlExecution(
+                            this, supervisor, Thread.currentThread()));
+            try {
+                operation.run();
+            } finally {
+                CURRENT_STATE_SUPERVISOR_CONTROL.remove();
+            }
+        };
+        return Objects.requireNonNull(
+                controlDispatcher.execute(authenticated),
+                "supervisor CONTROL dispatcher returned null Future");
+    }
+
+    /**
+     * Opaque physical CONTROL turn identity. Caller-visible references to an
+     * ActorSupervisor cannot mint or replay this private object. The same
+     * worker thread executing a later CONTROL callback receives a new token.
+     */
+    Object captureSupervisorStateControlTurn(ActorSupervisor supervisor) {
+        requireSupervisorStateHostContext(supervisor);
+        return CURRENT_STATE_SUPERVISOR_CONTROL.get();
+    }
+
+    void requireSupervisorStateControlTurn(
+            ActorSupervisor supervisor, Object capturedTurn) {
+        requireSupervisorStateHostContext(supervisor);
+        if (capturedTurn == null
+                || CURRENT_STATE_SUPERVISOR_CONTROL.get() != capturedTurn) {
+            throw new SecurityException(
+                    "actor state scope escaped its original physical CONTROL turn");
+        }
+    }
+
+    /** Strict principal and carrier verification at every borrow/use/release. */
+    void requireSupervisorStateHostContext(ActorSupervisor supervisor) {
+        requireSupervisorContext("redeem, use, or release a state RW delegation");
+        requireCallerRuntimeAffinity("redeem, use, or release a state RW delegation");
+        StateSupervisorControlExecution current = CURRENT_STATE_SUPERVISOR_CONTROL.get();
+        if (current == null || current.runtime() != this
+                || current.supervisor() != supervisor
+                || current.carrier() != Thread.currentThread()) {
+            throw new SecurityException(
+                    "state RW delegation requires live authenticated supervisor CONTROL");
+        }
+    }
+
+    /** Exact direct structured manager; group membership alone never suffices. */
+    void requireDirectStateRegionSupervisor(
+            ActorId actorId, long generation, ActorSupervisor supervisor) {
+        Objects.requireNonNull(supervisor, "supervisor");
+        if (supervisors.get(supervisor.id()) != supervisor) {
+            throw new SecurityException("foreign or stale supervisor capability");
+        }
+        ActorCell<?> cell = actors.get(actorId);
+        if (cell == null || cell.ref.generation() != generation
+                || cell.stopped.get() || cell.finalized) {
+            throw new SecurityException("actor incarnation is stopped or stale");
+        }
+        ActorGroupId groupId = cell.managedByGroup.get();
+        ActorGroup group = groupId == null ? null : actorGroups.get(groupId);
+        if (group == null || group.closed()
+                || group.supervisor != supervisor
+                || group.managedWorkers.get(actorId) != cell.ref) {
+            throw new SecurityException(
+                    "delegation requires the actor's exact live structured supervisor");
         }
     }
 
@@ -7575,6 +7800,9 @@ public final class ActorRuntime implements AutoCloseable {
         private final ChannelRuntime.Channel<ActorOutputEnvelope> outputChannel;
         private final ActorOutputStream<Object> outputStream;
         private final ActorMemorySlice memorySlice;
+        /** Actor-owned scoped RW admissions, retained until STOP fully drains. */
+        private final Set<ActorStateSupervisorLoans> supervisorStateRegions =
+                ConcurrentHashMap.newKeySet();
         private final Set<ActorShardLease> shardLeases = ConcurrentHashMap.newKeySet();
         private final Set<ActorShardSnapshotLease> shardSnapshotLeases = ConcurrentHashMap.newKeySet();
         /** Guarded by lifecycleLock; private and shared shard bytes both counted. */
@@ -8041,6 +8269,11 @@ public final class ActorRuntime implements AutoCloseable {
                         "actor native I/O physical loan gate failed", gateFailure));
                 lifecycleLock.notifyAll();
                 return;
+            }
+            // These runtime-owned scopes cannot be bypassed by a host's
+            // separately configured external state-loan predicate.
+            for (ActorStateSupervisorLoans region : supervisorStateRegions) {
+                if (!region.physicallyRetired()) return;
             }
             try {
                 if (!stateLoanRetired.test(ref.id())) return;
@@ -8802,8 +9035,16 @@ public final class ActorRuntime implements AutoCloseable {
                         && codeActorState != null && !sourceReceiveSuspended) {
                     gracefulTeardownPending = true;
                 }
-                // STOP is single-shot. Reentrant supervisor/host requests must
-                // not re-close a channel or reset the cleanup admission fence.
+                // STOP is single-shot. Seal owner state/CONTROL grants
+                // *before* stopped=true is observable. The seal takes only
+                // each region monitor (no host Future callbacks), so a
+                // protected scalar write cannot linearize after STOP begins.
+                // createCurrentActorStateLoans uses this lifecycle monitor
+                // and cannot publish a new region during the seal.
+                if (stopped.get()) return;
+                for (ActorStateSupervisorLoans region : supervisorStateRegions) {
+                    region.sealFromRuntimeStop();
+                }
                 if (!stopped.compareAndSet(false, true)) return;
                 sealing = true;
                 cleanupScheduler = sourceScheduler;
@@ -8848,6 +9089,20 @@ public final class ActorRuntime implements AutoCloseable {
             // not merely immediate children, must reject new work BEFORE
             // those asynchronous dispatches are submitted.
             presealDescendantAdmissions(descendants);
+
+            // Seal descendants BEFORE any host Future revocation subscriber
+            // can block STOP's caller. Revoke actor RW admissions outside
+            // lifecycleLock, and wait for every physical loan/notification
+            // in finalizeStopLocked rather than trusting a logical seal.
+            for (ActorStateSupervisorLoans region : List.copyOf(supervisorStateRegions)) {
+                try {
+                    region.revokeFromRuntimeStop();
+                } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
+                    throw fatal;
+                } catch (Throwable revocationFailure) {
+                    quarantineChildStopFailure(revocationFailure);
+                }
+            }
 
             // Propagate every sibling STOP without coupling it to another
             // sibling's blocking revoker when a VM-owned physical STOP
