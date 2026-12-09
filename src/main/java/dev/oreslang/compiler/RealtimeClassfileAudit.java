@@ -56,6 +56,15 @@ public final class RealtimeClassfileAudit {
 
     /** Audit an owned snapshot before returning or executing cached bytes. */
     public static Report audit(byte[] candidate) throws IOException {
+        return audit(candidate,false);
+    }
+
+    // Candidate profile only. Not used by the emitter, cache or public audit.
+    static Report auditCheckedStrengthReduction(byte[] candidate) throws IOException {
+        return audit(candidate,true);
+    }
+
+    private static Report audit(byte[] candidate,boolean checkedShifts) throws IOException {
         if (candidate == null || candidate.length < 24 || candidate.length > MAX_CLASS_BYTES)
             deny("invalid or oversized classfile");
         byte[] bytes = candidate.clone();
@@ -135,7 +144,7 @@ public final class RealtimeClassfileAudit {
                 String methodId = methodId(name, descriptor);
                 if (callGraph.containsKey(methodId)) deny("duplicate critical method: " + methodId);
                 List<String> calls = auditCode(
-                        codeAttribute.code(), cp, className, methodId);
+                        codeAttribute.code(), cp, className, methodId, checkedShifts);
                 callGraph.put(methodId, calls);
                 verified++;
                 bytecodeBytes = Math.addExact(bytecodeBytes, codeAttribute.code().length);
@@ -208,13 +217,15 @@ public final class RealtimeClassfileAudit {
     }
 
     private static List<String> auditCode(
-            byte[] code, Cp[] cp, String ownClass, String methodId) {
+            byte[] code, Cp[] cp, String ownClass, String methodId, boolean checkedShifts) {
         boolean[] instructionStart = new boolean[code.length];
         int[] instructionWidths = new int[code.length];
         int[] branches = new int[code.length];
         java.util.Arrays.fill(branches, -1);
         ArrayList<Integer> branchTargets = new ArrayList<>();
         ArrayList<String> calls = new ArrayList<>();
+        Set<Integer> shiftSites=new HashSet<>();
+        int previous=-1;
         int pc = 0;
         while (pc < code.length) {
             instructionStart[pc] = true;
@@ -228,6 +239,12 @@ public final class RealtimeClassfileAudit {
                      0x74,                                 // ineg
                      0x7e,0x80,0x82,                       // iand,ior,ixor
                      0xac -> width = 1;                    // ireturn
+                case 0x78 -> {                            // ishl: candidate profile only
+                    if (!checkedShifts || !CheckedI32ShiftOpcode.admitted(code,previous,pc,false))
+                        deny("unqualified checked shift in " + methodId);
+                    shiftSites.add(pc);
+                    width=1;
+                }
                 case 0x59 -> {                            // dup for primitive assignment expression
                     // The admitted static methods have only primitive descriptors,
                     // integer constants and integer operations. Permit duplication
@@ -273,10 +290,12 @@ public final class RealtimeClassfileAudit {
             }
             if (pc > code.length - width) deny("truncated instruction in " + methodId);
             instructionWidths[pc] = width;
+            previous=pc;
             pc += width;
         }
         if (pc != code.length) deny("misaligned bytecode in " + methodId);
         for (int target : branchTargets) {
+            if (shiftSites.contains(target)) deny("branch bypasses shift literal in " + methodId);
             if (target < 0 || target >= code.length || !instructionStart[target]) {
                 deny("branch target is outside an instruction boundary in " + methodId);
             }
