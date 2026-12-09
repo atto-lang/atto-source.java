@@ -1,0 +1,65 @@
+; Structural occurrence identity: finite sequence budget, local owner, slot and generation.
+; No compiler, concurrency, object identity refinement or handler authentication claim.
+(set-logic QF_LIA)
+(declare-const issued Int)
+(declare-const limit Int)
+(declare-const token Int)
+(declare-const local Bool)
+(declare-const occupied Bool)
+(declare-const active Int)
+(declare-const state Int) ; 0 pending, 1 converted, 2 claimed, 3 discharged
+(assert (and (<= 0 issued) (<= issued limit) (<= 1 limit) (<= limit 9223372036854775807)))
+(assert (and (<= 0 state) (<= state 3)))
+(assert (=> occupied (and (<= 1 active) (<= active issued))))
+(define-fun canIssue () Bool (and local (not occupied) (< issued limit)))
+(define-fun nextIssued () Int (ite canIssue (+ issued 1) issued))
+(define-fun resolves () Bool (and local occupied (= token active)))
+(define-fun canRetire () Bool (and resolves (= state 3)))
+(define-fun canTrap () Bool (and resolves (= state 0)))
+(define-fun nextState () Int (ite canTrap 1 state))
+(define-fun live ((s Int)) Int (ite (< s 3) 1 0))
+; A new generation exceeds every already issued token.
+(push)
+(assert (and canIssue (<= token issued) (= token nextIssued)))
+(check-sat)
+(pop)
+; Exhaustion never advances the counter; next generation fits signed long.
+(push)
+(assert (or (> nextIssued limit) (and (= issued limit) (not (= nextIssued issued)))))
+(check-sat)
+(pop)
+; Foreign owner cannot resolve even with matching generation.
+(push)
+(assert (and (not local) resolves))
+(check-sat)
+(pop)
+; Retiring an outstanding occurrence is impossible.
+(push)
+(assert (and canRetire (< state 3)))
+(check-sat)
+(pop)
+; Conversion preserves outstanding responsibility.
+(push)
+(assert (and canTrap (not (= (live state) (live nextState)))))
+(check-sat)
+(pop)
+; Failed admission is counter-atomic.
+(push)
+(assert (and (not canIssue) (not (= issued nextIssued))))
+(check-sat)
+(pop)
+; Negative controls: slot-only lookup accepts a stale generation.
+(push)
+(assert (and local occupied (< token active) (<= 1 token)))
+(check-sat)
+(pop)
+; Removing owner check accepts a foreign token with matching generation.
+(push)
+(assert (and (not local) occupied (= token active)))
+(check-sat)
+(pop)
+; Removing discharge guard admits retirement of pending error.
+(push)
+(assert (and resolves (= state 0)))
+(check-sat)
+(pop)
