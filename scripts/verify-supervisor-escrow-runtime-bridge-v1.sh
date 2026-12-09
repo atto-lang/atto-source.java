@@ -38,9 +38,9 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRac
 
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 3f057fab01179f7f733ad403b213f5e77258681b
 
-verify_blob contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md d8803ba32613e11dab743177ae5784f51e36625b
-verify_blob src/main/java/dev/oreslang/runtime/ActorRestartActivation.java 334c923cfb0702c158cfa844df64282c76fe4f46
-verify_blob src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java 9ebd1ad1d0b78c189ac75db81f67cd39887fa76b
+verify_blob contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md 820d7bd966a108b64d3d544b79dde657e7fbb448
+verify_blob src/main/java/dev/oreslang/runtime/ActorRestartActivation.java 82d0246246b01ff1bc43125f2238f76c17e36534
+verify_blob src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java f865f56318a5a9389778f0c60021ecd53aa4a8a6
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java 927ce0b417a9249ac5740dd74c72759d4a4c3d1f
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java f964986439a57bbcf11ebc1ee5d030c452910155
 
@@ -60,7 +60,8 @@ javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/Superviso
 java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorRestartActivation.java src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java
-java -cp "$work" dev.oreslang.runtime.ActorRestartActivationSmoke
+java -cp "$work" dev.oreslang.runtime.ActorRestartActivationSmoke | tee "$work/cohort-activation.txt"
+grep -Fxq 'PASS COHORT_ACTIVATION cases=1012 checks=181504 quarantines=6132 commit_abort_races=256' "$work/cohort-activation.txt"
 
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1.java src/test/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.ActorUnpublishedCleanupV1Standalone | tee "$work/unpublished-cleanup.txt"
