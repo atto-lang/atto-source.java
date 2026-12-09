@@ -24,6 +24,7 @@ import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.ChannelRuntime;
 import dev.oreslang.runtime.Awaitable;
 import dev.oreslang.runtime.OresScheduler;
+import dev.oreslang.runtime.ExecutionContext;
 import dev.oreslang.runtime.TaskScope;
 import dev.oreslang.runtime.SourceCooperationQuantum;
 import dev.oreslang.runtime.OresFutures;
@@ -1361,13 +1362,21 @@ public final class OresEvalRootNode extends RootNode {
                         // authenticated actor-owned frame before binding Env.
                         // Object roots / wide arguments explicitly fall back
                         // to the existing JVM source interpreter path.
-                        bindCallableArguments(
-                                params,
-                                parameters,
-                                OresScheduler.bindCompilerSourceArguments(arguments),
-                                function != null
-                                        ? "function " + function.name()
-                                        : "method " + method.name());
+                        // Formal parameters already occupy typed slots
+                        // when scalar lowering succeeds. Preserve room in the
+                        // same frame for actual lexical local declarations.
+                        params.suspendActorLocalBinding = true;
+                        try {
+                            bindCallableArguments(
+                                    params,
+                                    parameters,
+                                    OresScheduler.bindCompilerSourceArguments(arguments),
+                                    function != null
+                                            ? "function " + function.name()
+                                            : "method " + method.name());
+                        } finally {
+                            params.suspendActorLocalBinding = false;
+                        }
                     }
 
                     List<Ast.Stmt> body =
@@ -6060,6 +6069,39 @@ public final class OresEvalRootNode extends RootNode {
                 return returnSourceTaskResult(future, fn.async());
             }
 
+            // M3.3a narrowly lower *entire* pure scalar fnc call graphs
+            // before guest execution. Both nested non-tail returns and
+            // proper tail transfers stay inside actor-owned activation
+            // frame bytes; there is no recursive evaluator call per guest
+            // scalar function. Unsupported syntax/effects/values preserve
+            // the original evaluator path, with no partial admission.
+            if (ActorRuntime.inActorExecution()) {
+                boolean allLong = true;
+                ArrayList<Long> scalarArgs = new ArrayList<>(args.size());
+                for (Object value : args) {
+                    if (!(value instanceof Long scalar)) {
+                        allLong = false;
+                        break;
+                    }
+                    scalarArgs.add(scalar);
+                }
+                if (allLong) {
+                    var scalarProgram = ActorScalarSourceLowering.tryCompile(
+                            fn, this::findFunction);
+                    if (scalarProgram != null) {
+                        try {
+                            long value = dev.oreslang.runtime.ActorScalarCallMachine.execute(
+                                    scalarProgram, 0, scalarArgs, context::schedulerSafepoint);
+                            return shapeReturnedValue(
+                                    fn.returnType(), value, "function " + fn.name());
+                        } catch (RuntimeException failure) {
+                            throw dev.oreslang.runtime.SourceBoundaryTrace.record(
+                                    failure, codeUnitId, fn.name(), "function");
+                        }
+                    }
+                }
+            }
+
             Env env = new Env(null, fn.nonLexical(), null, null, declarationModules.get(fn));
             bindCallableArguments(env, fn.parameters(), args, "function " + fn.name());
             try {
@@ -10435,6 +10477,8 @@ public final class OresEvalRootNode extends RootNode {
         private final String lexicalModule;
         private final OresObject constructingObject;
         private final Map<String, Slot> slots = new HashMap<>();
+        /** Only suppress while formal parameter values are bound separately. */
+        private boolean suspendActorLocalBinding;
         // Logical structured scope follows the source continuation and captured
         // child Env across carrier migration; it is never a ThreadLocal token.
         private TaskScope structuredTaskScope;
@@ -10528,9 +10572,19 @@ public final class OresEvalRootNode extends RootNode {
                 Object value,
                 Ast.BindingKind kind,
                 Ast.ClassDecl staticClassView) {
-            if (slots.putIfAbsent(name, new Slot(value, kind, staticClassView)) != null) {
+            if (slots.containsKey(name)) {
                 throw new IllegalArgumentException("duplicate binding " + name);
             }
+            Slot slot = new Slot(value, kind, staticClassView);
+            if (!suspendActorLocalBinding
+                    && OresScheduler.bindCompilerScalarLocal(scopeEpoch, name, value)) {
+                slot.actorScalarBound = true;
+                slot.scalarScopeEpoch = scopeEpoch;
+                slot.scalarOwnerExecution = Objects.requireNonNull(
+                        OresScheduler.currentExecutionContext(),
+                        "actor scalar binding has no scheduler execution");
+            }
+            slots.put(name, slot);
         }
         private void reserve(String name, Ast.BindingKind kind) {
             if (slots.putIfAbsent(name, new Slot(MISSING, kind, null)) != null) throw new IllegalArgumentException("duplicate binding " + name);
@@ -10538,6 +10592,16 @@ public final class OresEvalRootNode extends RootNode {
         private void initialize(String name, Object value) {
             Slot slot = slots.get(name);
             if (slot == null) throw new IllegalArgumentException("unknown binding " + name);
+            if (slot.actorScalarBound) {
+                slot.requireScalarOwner();
+                OresScheduler.writeCompilerScalarLocal(slot.scalarScopeEpoch, name, value);
+            } else if (OresScheduler.bindCompilerScalarLocal(scopeEpoch, name, value)) {
+                slot.actorScalarBound = true;
+                slot.scalarScopeEpoch = scopeEpoch;
+                slot.scalarOwnerExecution = Objects.requireNonNull(
+                        OresScheduler.currentExecutionContext(),
+                        "actor scalar binding has no scheduler execution");
+            }
             slot.value = value;
         }
         private Slot lookupSlot(String name) {
@@ -10555,6 +10619,10 @@ public final class OresEvalRootNode extends RootNode {
                     throw new IllegalStateException(
                             "binding '" + name + "' was moved into an eager Task");
                 }
+                if (slot.actorScalarBound) {
+                    slot.requireScalarOwner();
+                    return OresScheduler.readCompilerScalarLocal(slot.scalarScopeEpoch, name);
+                }
                 return slot.value;
             }
             return parent == null ? MISSING : parent.lookup(name);
@@ -10563,6 +10631,16 @@ public final class OresEvalRootNode extends RootNode {
             Slot slot = slots.get(name);
             if (slot != null) {
                 if (slot.kind != Ast.BindingKind.LET) throw new IllegalArgumentException("cannot reassign " + slot.kind.name().toLowerCase() + " binding " + name);
+                if (slot.actorScalarBound) {
+                    slot.requireScalarOwner();
+                    OresScheduler.writeCompilerScalarLocal(slot.scalarScopeEpoch, name, value);
+                } else if (OresScheduler.bindCompilerScalarLocal(scopeEpoch, name, value)) {
+                    slot.actorScalarBound = true;
+                    slot.scalarScopeEpoch = scopeEpoch;
+                    slot.scalarOwnerExecution = Objects.requireNonNull(
+                            OresScheduler.currentExecutionContext(),
+                            "actor scalar binding has no scheduler execution");
+                }
                 slot.value = value;
                 return;
             }
@@ -10570,6 +10648,13 @@ public final class OresEvalRootNode extends RootNode {
             throw new IllegalArgumentException("unknown binding " + name);
         }
         private Env snapshot() {
+            // A snapshot may be retained by a lambda or async completion.
+            // Validate every managed scalar before copying any Slot aliases:
+            // another SourceTask in this same actor must not clone the
+            // compatibility JVM shadow and later use its own actor frame.
+            for (Slot captured : slots.values()) {
+                captured.requireScalarOwner();
+            }
             Env cp = new Env(
                     parent == null ? null : parent.snapshot(),
                     descendantsNonLexical,
@@ -10664,6 +10749,16 @@ public final class OresEvalRootNode extends RootNode {
                                     + entry.getKey() + "'");
                 }
                 Slot source = lookupSlot(entry.getKey());
+                if (source != null && source.actorScalarBound) {
+                    // The Java Slot.value is only a compatibility shadow:
+                    // a live scalar source slot is authoritative in the
+                    // owning actor SourceTask arena. Copying/moving this
+                    // shadow into a detached task would evade generation
+                    // fencing and potentially use an obsolete value.
+                    throw new SecurityException(
+                            "cannot detach actor-owned lexical scalar '" +
+                                    entry.getKey() + "' into a Task");
+                }
                 if (source == null || source.value == MISSING) {
                     throw new IllegalStateException(
                             "ownership-checked Task capture '"
@@ -10704,6 +10799,13 @@ public final class OresEvalRootNode extends RootNode {
                         admissions.get(entry.getKey());
                 if (transfer == null) continue;
                 Slot source = entry.getValue();
+                if (source.actorScalarBound) {
+                    // Defense in depth: no detached Task can capture the
+                    // JVM shadow even if an upstream admission check is
+                    // mistakenly omitted or an Env changes after preflight.
+                    throw new SecurityException(
+                            "actor-owned lexical scalar cannot cross Task capture boundary");
+                }
                 Object captured = source.value;
 
                 // COPY types are statically proven immutable/synchronized
@@ -10907,6 +11009,22 @@ public final class OresEvalRootNode extends RootNode {
         private Object value;
         private final Ast.BindingKind kind;
         private final Ast.ClassDecl staticClassView;
+        private boolean actorScalarBound;
+        private long scalarScopeEpoch;
+        private ExecutionContext scalarOwnerExecution;
+
+        private void requireScalarOwner() {
+            if (actorScalarBound
+                    && (scalarOwnerExecution == null
+                        || OresScheduler.currentExecutionContext() != scalarOwnerExecution)) {
+                // Rejected before reading/writing the CURRENT task frame,
+                // so a foreign task cannot poison a healthy sibling sharing
+                // this actor incarnation.
+                throw new SecurityException(
+                        "actor lexical scalar belongs to a different SourceTask");
+            }
+        }
+
         private Slot(
                 Object value,
                 Ast.BindingKind kind,
