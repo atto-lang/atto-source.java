@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/compiler/Cbc*MirV1.java'
       - 'src/test/java/dev/oreslang/compiler/CbcRankedExitMirV1Probe.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcRankTraceV1Probe.java'
       - 'src/test/java/dev/oreslang/compiler/CbcUnifiedTraceV1Probe.java'
       - 'formal/CbcRankMinimalityV1.smt2'
       - '.github/workflows/cbc-ranked-exit-mir-v1.yml'
@@ -25,11 +26,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           javac -version
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-ranked" src/main/java/dev/oreslang/compiler/Cbc*MirV1.java src/test/java/dev/oreslang/compiler/CbcRankedExitMirV1Probe.java src/test/java/dev/oreslang/compiler/CbcUnifiedTraceV1Probe.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-ranked" src/main/java/dev/oreslang/compiler/Cbc*MirV1.java src/test/java/dev/oreslang/compiler/CbcRankedExitMirV1Probe.java src/test/java/dev/oreslang/compiler/CbcUnifiedTraceV1Probe.java src/test/java/dev/oreslang/compiler/CbcRankTraceV1Probe.java
           java -Xmx256m -cp "$RUNNER_TEMP/cbc-ranked" dev.oreslang.compiler.CbcRankedExitMirV1Probe | grep -Fx 'CBC_RANKED_EXIT_PASS graphs=65536 dags=543 cycles=64993 certificates=139008 valid=7108 controls=6'
           java -Xmx256m -cp "$RUNNER_TEMP/cbc-ranked" dev.oreslang.compiler.CbcUnifiedTraceV1Probe > "$RUNNER_TEMP/cbc.tsv"
           test "$(wc -l < "$RUNNER_TEMP/cbc.tsv")" -eq 5112
           printf '%s  %s\n' 5455f815286f1fb33ef4daf1281502160423df8bcd3f2418b6db3a0e36d32520 "$RUNNER_TEMP/cbc.tsv" | sha256sum -c -
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-ranked" dev.oreslang.compiler.CbcRankTraceV1Probe > "$RUNNER_TEMP/rank.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/rank.tsv")" -eq 65536
+          printf '%s  %s\n' 94442d4b8dc6cd185104162818c1b0bb13e0fb438fdd421234656bfc2268ba7c "$RUNNER_TEMP/rank.tsv" | sha256sum -c -
           git diff --exit-code HEAD --
       - name: Replay local inductive rank-minimality obligations
         run: |
