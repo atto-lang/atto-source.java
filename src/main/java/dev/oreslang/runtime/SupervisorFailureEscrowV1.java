@@ -182,6 +182,63 @@ final class SupervisorFailureEscrowV1 {
         return cell.terminal;
     }
 
+    /** Exact physical generation in a trusted, declaration-ordered restart plan. */
+    record RestartMember(long id, long generation) {}
+
+    /**
+     * Fence a selected sibling cohort and every descendant in one ledger
+     * transaction against final DATA admission and child registration.
+     *
+     * Called on the trusted CONTROL slow path after an already-terminal
+     * member triggers a restart decision. This is not a terminal notice,
+     * cancellation, quiescence receipt, budget charge or replacement permit.
+     * The caller owns strategy/roster validation and must supply the exact
+     * selected generations, including the terminal anchor. Any stale,
+     * duplicate, foreign-parent or already-fenced live member rejects the
+     * entire selection before changing a fence. Existing DATA permits remain
+     * outstanding and must settle normally.
+     */
+    synchronized void fenceRestartCohort(long failedId, long failedGeneration,
+            RestartMember[] members) {
+        Objects.requireNonNull(members, "members");
+        if (members.length == 0 || members.length >= MAX_NODES) {
+            throw new IllegalArgumentException("invalid restart cohort size");
+        }
+        RestartMember[] plan = members.clone();
+        Cell failed = requireNode(failedId);
+        if (failed.id == rootId || failed.generation != failedGeneration
+                || failed.alive || !failed.fenced
+                || failed.parent == null || !failed.parent.alive || failed.parent.fenced) {
+            throw new IllegalStateException("invalid terminal restart anchor");
+        }
+        Set<Cell> selected = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (RestartMember member : plan) {
+            Objects.requireNonNull(member, "restart member");
+            Cell cell = requireNode(member.id());
+            if (cell.parent != failed.parent || cell.generation != member.generation()
+                    || (cell != failed && (!cell.alive || cell.fenced))) {
+                throw new IllegalStateException("stale or unrelated restart member");
+            }
+            if (!selected.add(cell)) {
+                throw new IllegalArgumentException("duplicate restart member");
+            }
+        }
+        if (!selected.contains(failed)) {
+            throw new IllegalArgumentException("terminal anchor missing from restart cohort");
+        }
+        // All validation and potentially allocating work is complete.
+        // The scan changes only fences; no terminal event or permit is erased.
+        for (int i = 0; i < terminalIndexSize; i++) {
+            Cell cell = terminalIndex[i];
+            for (Cell ancestor = cell; ancestor != null; ancestor = ancestor.parent) {
+                if (selected.contains(ancestor)) {
+                    cell.fenced = true;
+                    break;
+                }
+            }
+        }
+    }
+
     /** Normal/cancelled finalization never manufactures a failure notice.
      * A supervisor exiting normally still fences descendants; the caller
      * must arrange structured child cleanup outside this pure ledger. */
