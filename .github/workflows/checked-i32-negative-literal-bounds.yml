@@ -7,6 +7,9 @@ on:
       - 'verification/CheckedI32IntervalReplay.java'
       - 'verification/CheckedI32PredicateFlowReplay.java'
       - 'verification/CheckedI32ArithmeticBoundsReplay.java'
+      - 'verification/CheckedI32DivisionBoundsReplay.java'
+      - 'formal/checked-i32-division-monotonicity.smt2'
+      - 'formal/checked-i32-reassociation-validation.smt2'
       - 'verification/CheckedI32ArithmeticBoundaryReplay.java'
       - 'formal/CheckedI32ArithmeticTransfer.smt2'
       - 'formal/checked-i32-widened-interval-arithmetic.smt2'
@@ -76,6 +79,14 @@ jobs:
           javac -d "$RUNNER_TEMP/arithmetic-boundary" src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java verification/CheckedI32ArithmeticBoundaryReplay.java
           java -cp "$RUNNER_TEMP/arithmetic-boundary" dev.oreslang.compiler.CheckedI32ArithmeticBoundaryReplay | tee "$RUNNER_TEMP/arithmetic-boundary.log"
           grep -Fx 'CHECKED_I32_ARITHMETIC_BOUNDARY_PASS interval_pairs=4356 transfers=13134 witnesses=245388 negatives=4' "$RUNNER_TEMP/arithmetic-boundary.log"
+      - name: Differential division bound replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32DivisionBounds.java)" = f31a1358f7695c6e1b37d63cd433c134f90d88e6
+          test "$(git hash-object verification/CheckedI32DivisionBoundsReplay.java)" = 82356378d4cf7caca85e9412568678945bfb72d6
+          javac -d "$RUNNER_TEMP/division" src/main/java/dev/oreslang/compiler/CheckedI32DivisionBounds.java verification/CheckedI32DivisionBoundsReplay.java
+          java -cp "$RUNNER_TEMP/division" dev.oreslang.compiler.CheckedI32DivisionBoundsReplay | tee "$RUNNER_TEMP/division.log"
+          grep -Fx 'CHECKED_I32_DIVISION_BOUNDS_PASS admitted=50700 denied=54925 edge_admitted=1925 edge_denied=2431 witnesses=2148430' "$RUNNER_TEMP/division.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -109,4 +120,10 @@ jobs:
           test "$(git hash-object formal/checked-i32-multiply-machine.smt2)" = 0156444a55b1d1bd217a3ab495db135126fcad59
           timeout 60s z3 formal/checked-i32-multiply-machine.smt2 > "$RUNNER_TEMP/checked-i32-multiply-machine.smt2.log"
           printf '%s\n' unsat unsat unsat sat | diff - "$RUNNER_TEMP/checked-i32-multiply-machine.smt2.log"
+          test "$(git hash-object formal/checked-i32-division-monotonicity.smt2)" = 8d7e5969dd9db3acd180f95a9ea33c70ab6e8079
+          timeout 60s z3 formal/checked-i32-division-monotonicity.smt2 > "$RUNNER_TEMP/division-monotonicity.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/division-monotonicity.log"
+          test "$(git hash-object formal/checked-i32-reassociation-validation.smt2)" = c345cf4f939ea0291393682094c748ffbb59765a
+          timeout 60s z3 formal/checked-i32-reassociation-validation.smt2 > "$RUNNER_TEMP/reassociation.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/reassociation.log"
           git diff --exit-code HEAD --
