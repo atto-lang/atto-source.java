@@ -30,6 +30,9 @@ public final class ActorStateSupervisorLoans {
     /** The same actor physical turn must not impersonate multiple borrowers. */
     private Object activeOwnerSegment;
     private boolean revoked;
+    private boolean arbiterClosed;
+    /** Owned primitive proof slot: never return a mutable actor-state alias. */
+    private long protectedScalar;
 
     // Package-private: ActorRuntime is the sole production issuer.
     ActorStateSupervisorLoans(
@@ -78,17 +81,163 @@ public final class ActorStateSupervisorLoans {
      */
     public final class Loan implements AutoCloseable {
         private final ActorStateRwLoans.StateLoan delegate;
-        private Loan(ActorStateRwLoans.StateLoan delegate) {
-            this.delegate = delegate;
+        private final ActorRuntime.ActorSupervisor target;
+        private final ExecutionContext execution;
+        private boolean released;
+
+        private Loan(
+                ActorStateRwLoans.StateLoan delegate,
+                ActorRuntime.ActorSupervisor target, ExecutionContext execution) {
+            this.delegate = Objects.requireNonNull(delegate, "delegate");
+            this.target = Objects.requireNonNull(target, "target");
+            this.execution = Objects.requireNonNull(execution, "execution");
         }
 
         public ActorStateRwLoans.Access access() { return delegate.access(); }
         public long epoch() { return delegate.epoch(); }
 
+        /** No raw reference escapes; read validates live authority atomically. */
+        public long readScalar() {
+            runtime.requireSupervisorStateHostContext(target);
+            synchronized (gate) {
+                requireLiveLocked();
+                return protectedScalar;
+            }
+        }
+
+        /** A read loan never writes even when it has the correct supervisor. */
+        public void writeScalar(long value) {
+            runtime.requireSupervisorStateHostContext(target);
+            synchronized (gate) {
+                requireLiveLocked();
+                if (delegate.access() != ActorStateRwLoans.Access.WRITE) {
+                    throw new SecurityException("protected state mutation requires exclusive writer");
+                }
+                protectedScalar = value;
+            }
+        }
+
+        private void requireLiveLocked() {
+            if (revoked || released || !delegate.heldBy(execution)) {
+                throw new SecurityException("state loan was revoked or physically released");
+            }
+        }
+
         @Override
         public void close() {
-            runtime.requireSupervisorStateHostContext();
+            runtime.requireSupervisorStateHostContext(target);
+            synchronized (gate) {
+                if (released) return;
+                released = true;
+            }
+            // Never publish synchronous Future callbacks while holding gate.
             delegate.close();
+        }
+    }
+
+
+    /**
+     * Scoped primitive access. Constructed only by withSupervisorRead/Write,
+     * never by callers. A captured reference expires before the CONTROL turn
+     * returns and cannot be replayed even on a recycled CONTROL carrier.
+     *
+     * No actor state object, field reference, direct buffer or address escapes.
+     */
+    public final class ScopedScalar {
+        private final Loan loan;
+        private final Object physicalTurn;
+        private boolean active = true;
+
+        private ScopedScalar(Loan loan, Object physicalTurn) {
+            this.loan = Objects.requireNonNull(loan, "loan");
+            this.physicalTurn = Objects.requireNonNull(physicalTurn, "physicalTurn");
+        }
+
+        private void requireActive() {
+            runtime.requireSupervisorStateControlTurn(loan.target, physicalTurn);
+            synchronized (gate) {
+                if (!active) {
+                    throw new SecurityException(
+                            "actor state view escaped its lexical supervisor CONTROL scope");
+                }
+                loan.requireLiveLocked();
+            }
+        }
+
+        public long read() {
+            requireActive();
+            return loan.readScalar();
+        }
+
+        public void write(long value) {
+            requireActive();
+            loan.writeScalar(value);
+        }
+
+        private void invalidate() {
+            synchronized (gate) {
+                active = false;
+            }
+        }
+    }
+
+    /**
+     * Compiler-facing, non-suspending CONTROL read. The grant must be a READ
+     * capability, never an implicit coercion from WRITE. A queued acquisition
+     * aborts instead of parking the CONTROL carrier.
+     */
+    void withSupervisorRead(
+            Grant grant, ActorRuntime.ActorSupervisor supervisor,
+            java.util.function.Consumer<ScopedScalar> operation) {
+        withSupervisorScope(grant, supervisor, ActorStateRwLoans.Access.READ, operation);
+    }
+
+    /**
+     * Compiler-facing, non-suspending exclusive CONTROL write. Physical
+     * release occurs only in our finally after the user callback returns or
+     * throws; the callback cannot close its own loan early.
+     */
+    void withSupervisorWrite(
+            Grant grant, ActorRuntime.ActorSupervisor supervisor,
+            java.util.function.Consumer<ScopedScalar> operation) {
+        withSupervisorScope(grant, supervisor, ActorStateRwLoans.Access.WRITE, operation);
+    }
+
+    private void withSupervisorScope(
+            Grant grant, ActorRuntime.ActorSupervisor supervisor,
+            ActorStateRwLoans.Access required,
+            java.util.function.Consumer<ScopedScalar> operation) {
+        Objects.requireNonNull(operation, "operation");
+        Objects.requireNonNull(grant, "grant");
+        Objects.requireNonNull(supervisor, "supervisor");
+        Object physicalTurn = runtime.captureSupervisorStateControlTurn(supervisor);
+        if (grant.access != required) {
+            throw new SecurityException("supervisor CONTROL loan mode does not match grant");
+        }
+        OresFuture<Loan> pending = redeem(grant, supervisor);
+        if (!pending.isDone()) {
+            // The caller must never park a CONTROL carrier. A cancellation
+            // racing a grant completion may lose the terminal CAS. Recover
+            // the resulting physical loan through its internal close path,
+            // without exposing it to a guest continuation.
+            if (!pending.cancel(false)) {
+                pending.whenCompleteRuntime((loan, failure) -> {
+                    if (loan != null) loan.delegate.close();
+                });
+            }
+            throw new IllegalStateException(
+                    "supervisor CONTROL scope would suspend awaiting state RW admission");
+        }
+        Loan loan = pending.join();
+        ScopedScalar scope = new ScopedScalar(loan, physicalTurn);
+        try {
+            operation.accept(scope);
+        } finally {
+            // Invalidate BEFORE physical release/promotion, including when
+            // the callback throws. A retained handle can never touch the
+            // following owner's state after this point.
+            scope.invalidate();
+            loan.close();
         }
     }
 
@@ -126,11 +275,14 @@ public final class ActorStateSupervisorLoans {
      * identity. Do not expose this adapter to an AttoLang guest or FFI
      * import; compiler and CONTROL-identity lowering remain mandatory.</p>
      */
-    public OresFuture<Loan> redeem(
+    // Trusted legacy host adapter for existing runtime-only tests. Never
+    // lower guest borrows through a free-standing Loan/Future: use one of
+    // the scoped CONTROL methods above to prove physical lexical unwind.
+    OresFuture<Loan> redeem(
             Grant grant, ActorRuntime.ActorSupervisor supervisor) {
-        runtime.requireSupervisorStateHostContext();
         Objects.requireNonNull(grant, "grant");
         Objects.requireNonNull(supervisor, "supervisor");
+        runtime.requireSupervisorStateHostContext(supervisor);
         if (grant.getClass() != Grant.class || grant.target != supervisor) {
             throw new SecurityException("delegation was not issued to this supervisor");
         }
@@ -148,7 +300,7 @@ public final class ActorStateSupervisorLoans {
                 grant.access == ActorStateRwLoans.Access.READ
                         ? arbiter.acquireReadAsync(execution)
                         : arbiter.acquireWriteAsync(execution);
-        return wrap(pending);
+        return wrap(pending, supervisor, execution);
     }
 
     /**
@@ -163,6 +315,45 @@ public final class ActorStateSupervisorLoans {
 
     public void withOwnerWrite(Runnable operation) {
         withOwnerLoan(ActorStateRwLoans.Access.WRITE, operation);
+    }
+
+    /**
+     * Actor-owned lexical read of the same primitive proof slot used by
+     * delegated supervisor loans. Only the immutable scalar snapshot escapes,
+     * never an actor-state pointer or a borrowable mutable field.
+     */
+    public void withOwnerScalarRead(java.util.function.LongConsumer reader) {
+        Objects.requireNonNull(reader, "reader");
+        withOwnerRead(() -> {
+            long snapshot;
+            synchronized (gate) {
+                requireOpenLocked();
+                snapshot = protectedScalar;
+            }
+            reader.accept(snapshot);
+        });
+    }
+
+    /**
+     * Actor-owned lexical exclusive mutation. User computation occurs outside
+     * the lock; the physical RW loan keeps other readers/writers excluded.
+     * STOP between computation and commit aborts rather than writing revoked
+     * memory.
+     */
+    public void withOwnerScalarUpdate(java.util.function.LongUnaryOperator updater) {
+        Objects.requireNonNull(updater, "updater");
+        withOwnerWrite(() -> {
+            long before;
+            synchronized (gate) {
+                requireOpenLocked();
+                before = protectedScalar;
+            }
+            long after = updater.applyAsLong(before);
+            synchronized (gate) {
+                requireOpenLocked();
+                protectedScalar = after;
+            }
+        });
     }
 
     private void withOwnerLoan(
@@ -234,12 +425,13 @@ public final class ActorStateSupervisorLoans {
     }
 
     private OresFuture<Loan> wrap(
-            OresFuture<ActorStateRwLoans.StateLoan> pending) {
+            OresFuture<ActorStateRwLoans.StateLoan> pending,
+            ActorRuntime.ActorSupervisor supervisor, ExecutionContext execution) {
         OresFuture<Loan> exposed = new OresFuture<>(() -> pending.cancel(false));
         pending.whenCompleteRuntime((physical, failure) -> {
             if (failure != null) {
                 exposed.failFromRuntime(OresFuture.unwrap(failure));
-            } else if (!exposed.completeFromRuntime(new Loan(physical))) {
+            } else if (!exposed.completeFromRuntime(new Loan(physical, supervisor, execution))) {
                 // Consumer cancelled before delivery. Never leave an
                 // undeliverable successful physical loan pinning STOP.
                 physical.close();
@@ -269,12 +461,34 @@ public final class ActorStateSupervisorLoans {
         return arbiter.physicallyRetired();
     }
 
-    /** Runtime STOP only. Not a guest-visible capability or raw state close. */
-    void revokeFromRuntimeStop() {
+    /**
+     * STOP admission linearization. Called under ActorCell.lifecycleLock
+     * BEFORE publishing stopped=true: this operation takes only the region
+     * monitor and never enters an OresFuture callback. A scalar writer
+     * and this seal serialize on the same monitor.
+     */
+    void sealFromRuntimeStop() {
         synchronized (gate) {
-            if (revoked) return;
             revoked = true;
             issued.clear();
+            // Stop queued promotions without publishing their Futures while
+            // the actor lifecycle monitor is held. close() below performs
+            // terminal host notifications after that monitor is released.
+            arbiter.sealAdmissionsWithoutCallbacks();
+        }
+    }
+
+    /**
+     * After the actor has sealed descendant admission, physically close the
+     * queued arbiter OUTSIDE lifecycleLock. A prior logical seal must not
+     * suppress terminal Future notification/drain publication.
+     */
+    void revokeFromRuntimeStop() {
+        synchronized (gate) {
+            if (arbiterClosed) return;
+            revoked = true;
+            issued.clear();
+            arbiterClosed = true;
         }
         arbiter.close();
     }
