@@ -1409,6 +1409,7 @@ public final class ActorRuntime implements AutoCloseable {
      */
     public static final class RootControlEffectAttempt {
         private final RootControlEffectKind kind;
+        final ManagedRestartAdmission<ActorRef<?>> managedRestart = new ManagedRestartAdmission<>();
 
         RootControlEffectAttempt(RootControlEffectKind kind) {
             this.kind = Objects.requireNonNull(kind, "kind");
@@ -1533,6 +1534,169 @@ public final class ActorRuntime implements AutoCloseable {
             // Lane validates the active observation AND original invocation
             // identities atomically; stale settlement cannot consume another.
             settleReconciliation(attempt, true);
+        }
+
+        /**
+         * Confirm achieved local retirement for an entire structured spawn
+         * subtree. This is not proof of external resources or STOP causation.
+         * Every admitted descendant must cross its own qualified retirement
+         * barrier, even if removed from the parent's children registry earlier.
+         */
+        public void confirmRetiredSubtreeStop(RootControlEffectAttempt attempt, ActorRef<?> target) {
+            requireSupervisorContext("confirm retired subtree STOP");
+            requireCallerRuntimeAffinity("confirm retired subtree STOP");
+            requireBlockingHostContext("confirm retired subtree STOP");
+            Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(target, "target");
+            if (attempt.kind() != RootControlEffectKind.STOP
+                    || !target.ownedBy(ActorRuntime.this)
+                    || target.terminalFailureNotice.get() != notice
+                    || target.generation() != notice.generation()
+                    || !target.id().equals(notice.actor())) {
+                throw new IllegalArgumentException("STOP proof does not match failure incarnation");
+            }
+            if (target.retirementBarrier.getCount() != 0
+                    || !target.subtreeRetirement.qualified()
+                    || target.cleanupFailureRecorded.get()) {
+                throw new IllegalStateException("no qualified physical subtree retirement");
+            }
+            settleReconciliation(attempt, true);
+        }
+
+        /**
+         * Start exactly one fresh ordinary shared root incarnation for this
+         * managed RESTART. The original root's effective policy is reused.
+         * The trusted host supplies the replacement factory; this does not
+         * establish logical identity, code equivalence, or virtual/group
+         * membership restoration. Failure after admission remains uncertain.
+         */
+        public <M> ActorRef<M> startManagedRootRestart(
+                RootControlEffectAttempt attempt, ActorRef<M> original,
+                BehaviorFactory<M> replacementFactory) {
+            requireSupervisorContext("start managed root restart");
+            requireCallerRuntimeAffinity("start managed root restart");
+            requireBlockingHostContext("start managed root restart");
+            Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(original, "original");
+            Objects.requireNonNull(replacementFactory, "replacementFactory");
+            if (attempt.kind() != RootControlEffectKind.RESTART
+                    || !original.ownedBy(ActorRuntime.this)
+                    || original.terminalFailureNotice.get() != notice
+                    || original.generation() != notice.generation()
+                    || !original.id().equals(notice.actor())
+                    || notice.parent().isPresent() || original.kind() != ActorKind.SHARED
+                    || original.spawnPolicy.adversarial()) {
+                throw new IllegalArgumentException("not a matching shared root restart");
+            }
+            if (original.retirementBarrier.getCount() != 0
+                    || !original.subtreeRetirement.qualified()
+                    || original.cleanupFailureRecorded.get()) {
+                throw new IllegalStateException("original subtree has not qualified for restart");
+            }
+            // Serialize the capacity preflight with normal spawn admission.
+            // The lane monitor is released before any lifecycle construction.
+            // After the claim, an exception is still uncertain.
+            ActorRef<M> replacement;
+            synchronized (runtimeLifecycleLock) {
+                rootSupervisionControl.admitManagedRestart(delivery, attempt);
+                replacement = spawn(ActorKind.SHARED, original.spawnPolicy, replacementFactory);
+            }
+            if (replacement.id().equals(original.id())
+                    || replacement.generation() <= original.generation()) {
+                throw new IllegalStateException("replacement incarnation is not fresh");
+            }
+            attempt.managedRestart.record(replacement);
+            replacement.ready();
+            return replacement;
+        }
+
+        /** Recover the exact recorded replacement on a reoffered observation. */
+        public Optional<ActorRef<?>> managedRestartReplacement(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("inspect managed root restart");
+            requireCallerRuntimeAffinity("inspect managed root restart");
+            requireBlockingHostContext("inspect managed root restart");
+            return rootSupervisionControl.managedReplacement(delivery, attempt);
+        }
+
+        /**
+         * Settle after the exact recorded replacement successfully initialized.
+         * Readiness is a historical milestone, not a promise of continued life;
+         * later replacement failure has its own CONTROL reservation.
+         */
+        public void confirmManagedRootRestart(RootControlEffectAttempt attempt, ActorRef<?> replacement) {
+            requireSupervisorContext("confirm managed root restart");
+            requireCallerRuntimeAffinity("confirm managed root restart");
+            requireBlockingHostContext("confirm managed root restart");
+            Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(replacement, "replacement");
+            if (!replacement.ownedBy(ActorRuntime.this)
+                    || attempt.kind() != RootControlEffectKind.RESTART
+                    || !replacement.readyFuture.isDone()
+                    || replacement.readyFuture.isCompletedExceptionally()) {
+                throw new IllegalStateException("no successful replacement readiness");
+            }
+            if (!settled.compareAndSet(false, true))
+                throw new IllegalStateException("root CONTROL lease already settled");
+            try {
+                rootSupervisionControl.confirmManagedRestart(delivery, attempt, replacement);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
+        /**
+         * Retire a proven pre-execution capacity deferral without discarding
+         * the original notice. A fresh policy decision requires a fresh lease.
+         */
+        public void abandonDeferredManagedRootRestart(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("abandon deferred managed root restart");
+            requireCallerRuntimeAffinity("abandon deferred managed root restart");
+            requireBlockingHostContext("abandon deferred managed root restart");
+            if (!settled.compareAndSet(false, true))
+                throw new IllegalStateException("root CONTROL lease already settled");
+            try {
+                rootSupervisionControl.abandonDeferredManagedRestart(delivery, attempt);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
+        /**
+         * Complete a failed managed restart only after its exact replacement
+         * failed initialization, qualified its subtree retirement and published
+         * a still-pending independent failure notice. This is not a rollback
+         * of startup side effects; a subsequent decision targets the new notice.
+         */
+        public void confirmManagedRootRestartFailed(
+                RootControlEffectAttempt attempt, ActorRef<?> replacement) {
+            requireSupervisorContext("confirm failed managed root restart");
+            requireCallerRuntimeAffinity("confirm failed managed root restart");
+            requireBlockingHostContext("confirm failed managed root restart");
+            Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(replacement, "replacement");
+            if (!replacement.ownedBy(ActorRuntime.this)
+                    || attempt.kind() != RootControlEffectKind.RESTART
+                    || !replacement.readyFuture.isDone()
+                    || !replacement.readyFuture.isCompletedExceptionally()
+                    || replacement.retirementBarrier.getCount() != 0
+                    || !replacement.subtreeRetirement.qualified()
+                    || replacement.cleanupFailureRecorded.get()) {
+                throw new IllegalStateException("no qualified failed replacement retirement");
+            }
+            ActorFailureNotice replacementFailure = replacement.terminalFailureNotice.get();
+            if (replacementFailure == null)
+                throw new IllegalStateException("replacement failure notice missing");
+            if (!settled.compareAndSet(false, true))
+                throw new IllegalStateException("root CONTROL lease already settled");
+            try {
+                rootSupervisionControl.confirmManagedRestartFailure(
+                        delivery, attempt, replacement, replacementFailure);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
         }
 
         private void settleReconciliation(RootControlEffectAttempt attempt, boolean applied) {
@@ -4201,6 +4365,7 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorId id;
         private final ActorKind kind;
         private final long generation;
+        private final IsolatePolicy spawnPolicy;
         private final AtomicReference<Throwable> terminationCause = new AtomicReference<>();
         /** Cause-free immutable cross-actor failure metadata retained after finalization. */
         private final AtomicReference<ActorFailureNotice> terminalFailureNotice =
@@ -4224,12 +4389,14 @@ public final class ActorRuntime implements AutoCloseable {
         // Failed turns can retire physically; failed cleanup must not mint proof.
         private final AtomicBoolean cleanupFailureRecorded = new AtomicBoolean();
         private volatile boolean physicalLeafRetirementComplete;
+        private final ActorSubtreeRetirement subtreeRetirement = new ActorSubtreeRetirement();
         private volatile ActorOutputStream<Object> outputStream;
 
-        private ActorRef(ActorId id, ActorKind kind, long generation) {
+        private ActorRef(ActorId id, ActorKind kind, long generation, IsolatePolicy spawnPolicy) {
             this.id = id;
             this.kind = kind;
             this.generation = generation;
+            this.spawnPolicy = Objects.requireNonNull(spawnPolicy);
             readyFuture.whenCompleteRuntime((ignored, failure) -> {
                 if (failure != null) {
                     readyRefFuture.failFromRuntime(OresFuture.unwrap(failure));
@@ -4342,6 +4509,22 @@ public final class ActorRuntime implements AutoCloseable {
             return address().equals(expected)
                     && retirementBarrier.getCount() == 0
                     && cleanRetirementAvailable.compareAndSet(true, false);
+        }
+
+        /**
+         * Host-only wait for successful local retirement of the entire
+         * structured subtree. False means timeout or unqualified retirement.
+         * No claim of external resource fencing or durable effect completion.
+         */
+        public boolean awaitQualifiedSubtreeRetirement(long timeout, TimeUnit unit)
+                throws InterruptedException {
+            requireSupervisorContext("await qualified subtree retirement");
+            requireCallerRuntimeAffinity("await qualified subtree retirement");
+            requireBlockingHostContext("await qualified subtree retirement");
+            Objects.requireNonNull(unit);
+            if (timeout < 0) throw new IllegalArgumentException("timeout must be non-negative");
+            return subtreeRetirement.awaitQualified(timeout, unit)
+                    && !cleanupFailureRecorded.get();
         }
 
         public void send(M message) {
@@ -7630,7 +7813,7 @@ public final class ActorRuntime implements AutoCloseable {
                 if (generation <= 0) {
                     throw new IllegalStateException("actor generation sequence exhausted");
                 }
-                ActorRef<M> ref = new ActorRef<>(id, kind, generation);
+                ActorRef<M> ref = new ActorRef<>(id, kind, generation, effectivePolicy);
                 rootSupervisionControl.reserve(id, generation);
                 rootControlReserved = true;
                 cell = new ActorCell<>(
@@ -7687,12 +7870,14 @@ public final class ActorRuntime implements AutoCloseable {
                                 cell.managedByGroup.set(inheritedId);
                                 inherited.managedWorkers.put(id, ref);
                                 parent.everAdmittedChild = true;
+                                ref.subtreeRetirement.attachTo(parent.ref.subtreeRetirement);
                                 parent.children.add(cell);
                                 linkedToParent = true;
                                 actors.put(id, cell);
                             }
                         } else {
                             parent.everAdmittedChild = true;
+                            ref.subtreeRetirement.attachTo(parent.ref.subtreeRetirement);
                             parent.children.add(cell);
                             linkedToParent = true;
                             actors.put(id, cell);
@@ -12045,6 +12230,11 @@ public final class ActorRuntime implements AutoCloseable {
                 ref.cleanRetirementAvailable.set(true);
             }
             ref.retirementBarrier.countDown();
+            // The parent may already be locally retired. Propagation is
+            // independent of lifecycle monitors and retains no retired child.
+            ref.subtreeRetirement.completeLocal(cleanupSucceeded
+                    && (failureNotice == null
+                        || failureNotice.failureKind() != ActorFailureKind.HOST_FATAL));
             lifecycleLock.notifyAll();
         }
 
