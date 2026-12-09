@@ -1,8 +1,8 @@
 // Native AttoLang guest conformance: use actual Array and Result semantics.
 // This is NOT a simulated host-language test. A CI run must compile and
 // execute this file on each backend before recording a backend as passing.
-import class ReplayWindow from '../stdlib/replay_stream';
-import fnc window from '../stdlib/replay_stream';
+import class ReplayWindow from '../stdlib/replay_stream.atto';
+import fnc window from '../stdlib/replay_stream.atto';
 
 fnc check(bool condition, String name): void {
   if !condition; do
@@ -51,12 +51,12 @@ pub routine main(): void {
   check(w.mark_sent(7, 3), "duplicate-send");
   check(w.acknowledge(8, 2) == false, "stale-ack");
   check(w.acknowledge(7, 4) == false, "future-ack");
+  check(w.append(7, two(4, 5)).is_err(), "backpressure");
+  check(w.produced_until() == 3, "backpressure-atomic");
   check(w.acknowledge(7, 2), "partial-ack");
   check(w.acknowledge(7, 2), "duplicate-ack");
   check(w.acked_until() == 2, "partial-ack-watermark");
   check(w.acknowledge(7, 1) == false, "regressive-ack");
-  check(w.append(7, two(4, 5)).is_err(), "backpressure");
-  check(w.produced_until() == 3, "backpressure-atomic");
 
   let Array<int> first = w.replay_from(7, 0, 4).expect("replay original");
   check(first.size == 3, "read-truncates");
