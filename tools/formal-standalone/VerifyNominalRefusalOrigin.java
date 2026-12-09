@@ -70,6 +70,22 @@ public final class VerifyNominalRefusalOrigin {
             check(l.issued()==capacity+1L && l.outstanding()==1);
             finish(l,next,sc,handler);
             check(l.retire(PATH,next) && l.outstanding()==0);
+            // A real cleanup retry must keep the original parent live and linked.
+            var retry = new NominalOccurrenceLedgerV1(s,PATH,2,3);
+            var rp = accepted(retry.tryIssue(PATH,original));
+            var sibling = accepted(retry.tryIssue(PATH,original));
+            var overflow = retry.tryIssueCleanup(PATH,rp,secondary);
+            refused(overflow,Refusal.CAPACITY,secondary);
+            finish(retry,sibling,pc,handler);
+            check(retry.retire(PATH,sibling));
+            var rc = accepted(retry.tryIssueCleanup(PATH,rp,((Unadmitted)overflow).origin()));
+            check(retry.primary(PATH,rc)==rp && retry.origin(PATH,rc)==secondary);
+            check(retry.outstanding()==2 && retry.issued()==3);
+            finish(retry,rp,pc,handler);
+            check(!retry.retire(PATH,rp));
+            finish(retry,rc,sc,handler);
+            check(retry.retire(PATH,rc) && retry.retire(PATH,rp));
+            check(retry.outstanding()==0);
             cases++;
         }
         check(cases==3600);
