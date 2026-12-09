@@ -79,13 +79,16 @@ public final class AsyncNativeIo implements AutoCloseable {
         final long generation;
         final AutoCloseable resource;
         final ActorRuntime.ActorId registeredBy;
+        final ActorPermissionScope.PhysicalLease physicalLease;
         int active;
         boolean unregistered;
         ResourceLeaseState(long generation, AutoCloseable resource,
-                ActorRuntime.ActorId registeredBy) {
+                ActorRuntime.ActorId registeredBy,
+                ActorPermissionScope.PhysicalLease physicalLease) {
             this.generation = generation;
             this.resource = resource;
             this.registeredBy = registeredBy;
+            this.physicalLease = physicalLease;
         }
     }
 
@@ -96,11 +99,14 @@ public final class AsyncNativeIo implements AutoCloseable {
     final class IoLoan implements AutoCloseable {
         private final ResourceLeaseState lease;
         private final IoLoanIdentity identity;
+        private final ActorPermissionScope.PhysicalLease physicalLease;
         private final AtomicBoolean released = new AtomicBoolean();
 
-        private IoLoan(ResourceLeaseState lease, IoLoanIdentity identity) {
+        private IoLoan(ResourceLeaseState lease, IoLoanIdentity identity,
+                ActorPermissionScope.PhysicalLease physicalLease) {
             this.lease = lease;
             this.identity = identity;
+            this.physicalLease = physicalLease;
         }
 
         IoLoanIdentity identity() { return identity; }
@@ -110,6 +116,8 @@ public final class AsyncNativeIo implements AutoCloseable {
                 throw new IllegalStateException("duplicate physical I/O loan receipt");
             }
             ActorRuntime.ActorId retireActor;
+            ActorRuntime.ActorId retiredRegistrationActor = null;
+            ActorPermissionScope.PhysicalLease registrationLease = null;
             synchronized (AsyncNativeIo.this) {
                 if (resourceLoans.get(lease.resource) != lease
                         || lease.generation != identity.resourceGeneration()
@@ -123,11 +131,20 @@ public final class AsyncNativeIo implements AutoCloseable {
                 if (lease.active == 0 && lease.unregistered) {
                     resourceLoans.remove(lease.resource);
                     deferredUnregister.remove(lease.resource);
+                    registrationLease = lease.physicalLease;
+                    retiredRegistrationActor = decrementActorOperationLocked(lease.registeredBy);
                 }
                 retireActor = decrementActorOperationLocked(identity.actorId());
                 AsyncNativeIo.this.notifyAll();
             }
             notifyActorRetirement(retireActor);
+            notifyActorRetirement(retiredRegistrationActor);
+            // Callback retirement is part of physical ownership. A corrupt
+            // receipt quarantines the scope rather than forging a drain.
+            if (incompleteReceipt == null) {
+                retireScopedPhysicalLease(physicalLease);
+                retireScopedPhysicalLease(registrationLease);
+            }
         }
     }
 
@@ -145,11 +162,14 @@ public final class AsyncNativeIo implements AutoCloseable {
         // Enforce revocation at the actual physical-loan boundary, including
         // calls from a worker whose earlier admission captured this actor.
         ActorRuntime.requireCurrentActorAuthorityActive("borrow native I/O resource");
+        ActorPermissionScope.PhysicalLease physicalLease =
+                ActorRuntime.capturePhysicalIoLease("borrow native I/O resource");
         ActorRuntime.ActorId actorId = currentOwnerActor();
         state.active++;
         incrementActorOperationLocked(actorId);
         return new IoLoan(state, new IoLoanIdentity(
-                state.generation, nextLoanGeneration.incrementAndGet(), actorId));
+                state.generation, nextLoanGeneration.incrementAndGet(), actorId),
+                physicalLease);
     }
 
     int outstandingActorOperations(ActorRuntime.ActorId id) {
@@ -263,11 +283,13 @@ public final class AsyncNativeIo implements AutoCloseable {
         // Nested native-I/O admissions inherit the same immutable chain.
         ActorRuntime.NativeIoAuthority ioAuthority =
                 ActorRuntime.captureNativeIoAuthority();
+        ActorPermissionScope.PhysicalLease physicalLease =
+                ActorRuntime.capturePhysicalIoLease("admit native I/O " + operation);
         ActorRuntime.ActorId admittedActor = ioAuthority == null
                 ? ActorRuntime.currentActorId().orElse(null)
                 : ioAuthority.actorId();
         Operation<T> op = new Operation<>(
-                operation, work, result, admitted, admittedActor, ioAuthority);
+                operation, work, result, admitted, admittedActor, ioAuthority, physicalLease);
         admitted.add(op); // Reserve before publishing work to any executor.
         incrementActorOperationLocked(op.admittedActor);
         long queuedAt = CorePerf.start();
@@ -279,7 +301,17 @@ public final class AsyncNativeIo implements AutoCloseable {
             admitted.remove(op);
             decrementActorOperationLocked(op.admittedActor);
             CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_REJECTED, 1L);
-            result.failFromRuntime(failure);
+            try {
+                result.failFromRuntime(failure);
+            } catch (RuntimeException | Error notificationFailure) {
+                // A failed terminal callback has not supplied a trustworthy
+                // physical retirement receipt. Quarantine instead of
+                // publishing a misleading delegated-scope drain.
+                recordIncomplete(notificationFailure);
+                throw notificationFailure;
+            } finally {
+                retireScopedPhysicalLease(physicalLease);
+            }
         }
         return result;
     }
@@ -291,13 +323,16 @@ public final class AsyncNativeIo implements AutoCloseable {
         private final Set<Operation<?>> owner;
         private final ActorRuntime.ActorId admittedActor;
         private final ActorRuntime.NativeIoAuthority ioAuthority;
+        private final ActorPermissionScope.PhysicalLease physicalLease;
         private final AtomicReference<OperationState> state =
                 new AtomicReference<>(OperationState.ADMITTED);
         private long queuedAt;
 
         private Operation(String operation, Callable<T> work, OresFuture<T> completion,
                 Set<Operation<?>> owner, ActorRuntime.ActorId admittedActor,
-                ActorRuntime.NativeIoAuthority ioAuthority) {
+                ActorRuntime.NativeIoAuthority ioAuthority,
+                ActorPermissionScope.PhysicalLease physicalLease) {
+            this.physicalLease = physicalLease;
             this.operation = operation;
             this.work = work;
             this.completion = completion;
@@ -363,7 +398,11 @@ public final class AsyncNativeIo implements AutoCloseable {
                         executingWorker.remove();
                     }
                 }
-                notifyActorRetirement(retireActor);
+                try {
+                    notifyActorRetirement(retireActor);
+                } finally {
+                    retireScopedPhysicalLease(physicalLease);
+                }
             }
             if (failure instanceof VirtualMachineError fatal) throw fatal;
             if (failure instanceof ThreadDeath fatal) throw fatal;
@@ -402,7 +441,11 @@ public final class AsyncNativeIo implements AutoCloseable {
                         }
                         // Runtime lifecycle notifications are host control work,
                         // never executed while carrying an actor's I/O-only scope.
-                        notifyActorRetirement(retireActor);
+                        try {
+                            notifyActorRetirement(retireActor);
+                        } finally {
+                            retireScopedPhysicalLease(physicalLease);
+                        }
                     }
                 });
             } catch (RuntimeException | Error startFailure) {
@@ -410,6 +453,17 @@ public final class AsyncNativeIo implements AutoCloseable {
                 // and quarantine the context rather than forging retirement.
                 recordIncomplete(startFailure);
             }
+        }
+    }
+
+    /** Corrupt/replayed physical receipts invalidate all future actor-DONE proofs. */
+    private void retireScopedPhysicalLease(ActorPermissionScope.PhysicalLease lease) {
+        if (lease == null || incompleteReceipt != null) return;
+        try {
+            lease.close();
+        } catch (RuntimeException | Error failure) {
+            recordIncomplete(failure);
+            throw failure;
         }
     }
 
@@ -454,10 +508,20 @@ public final class AsyncNativeIo implements AutoCloseable {
             // admission. Closing it on this worker/monitor would release a
             // native handle before all context loans have exited. Retain it
             // for the post-join resource sweep and reject publication.
+            ActorRuntime.ActorId owner = currentOwnerActor();
             resources.add(resource);
             resourceLoans.put(resource, new ResourceLeaseState(
                     nextResourceGeneration.incrementAndGet(), resource,
-                    currentOwnerActor()));
+                    owner, null));
+            // Retain the actor incarnation even if a shutdown-racing handle
+            // was created after admissions sealed; no actor arena may retire
+            // while this late physical handle remains tracked.
+            incrementActorOperationLocked(owner);
+            // This late handle never obtained a new (already-sealed)
+            // delegated physical lease. Its eventual close is not a valid
+            // per-scope retirement witness: quarantine the delegated scope
+            // instead of publishing a false completed drain.
+            ActorRuntime.quarantineCurrentPhysicalDrain();
             throw new IllegalStateException("I/O context closed");
         }
         // Check AFTER the closed-path quarantine branch: a resource created
@@ -466,22 +530,47 @@ public final class AsyncNativeIo implements AutoCloseable {
         // In the normal open path, reject revoked actor/worker authority
         // before publishing a new native resource to the context.
         ActorRuntime.requireCurrentActorAuthorityActive("register native I/O resource");
+        ActorPermissionScope.PhysicalLease physicalLease =
+                ActorRuntime.capturePhysicalIoLease("register native I/O resource");
+        ActorRuntime.ActorId owner = currentOwnerActor();
         resources.add(resource);
         resourceLoans.put(resource, new ResourceLeaseState(
                 nextResourceGeneration.incrementAndGet(), resource,
-                currentOwnerActor()));
+                owner, physicalLease));
+        // A registered actor-owned handle owns actor memory even when no
+        // read/write loan is currently active. Otherwise actor DONE could
+        // precede socket.close() and reclamation could race a later syscall.
+        incrementActorOperationLocked(owner);
     }
 
-    synchronized void unregister(AutoCloseable resource) {
-        ResourceLeaseState state = resourceLoans.get(resource);
-        if (state == null || state.unregistered) return;
-        state.unregistered = true;
-        resources.remove(resource);
-        if (state.active != 0) {
-            deferredUnregister.add(resource);
-        } else {
-            resourceLoans.remove(resource);
+    void unregister(AutoCloseable resource) {
+        ActorRuntime.ActorId retireActor = null;
+        synchronized (this) {
+            ResourceLeaseState state = resourceLoans.get(resource);
+            if (state == null || state.unregistered) return;
+            // A detached handle is NOT evidence of physical closure. The
+            // only actor-owned handle family supported by this fast path is
+            // Socket, for which the JDK exposes a verifiable closed state.
+            // Other actor-owned AutoCloseables must stay registered through
+            // context-owned physical close; host registrations may transfer
+            // ownership as before. Fail before mutating any counters.
+            if (state.registeredBy != null
+                    && (!(resource instanceof java.net.Socket socket) || !socket.isClosed())) {
+                throw new SecurityException(
+                        "actor-owned native handle must be physically closed before unregister");
+            }
+            state.unregistered = true;
+            resources.remove(resource);
+            if (state.active != 0) {
+                deferredUnregister.add(resource);
+            } else {
+                resourceLoans.remove(resource);
+                retireActor = decrementActorOperationLocked(state.registeredBy);
+                retireScopedPhysicalLease(state.physicalLease);
+            }
         }
+        // The final registration must notify lifecycle outside our monitor.
+        notifyActorRetirement(retireActor);
     }
 
     private void reportDiscarded(List<Runnable> discarded) {
@@ -605,12 +694,28 @@ public final class AsyncNativeIo implements AutoCloseable {
                 closing = new ArrayList<>(resources);
             }
             Throwable closeFailure = null;
+            List<ActorRuntime.ActorId> registrationRetirements = new ArrayList<>();
             resourceCloseActive = true;
             try {
                 for (AutoCloseable resource : closing) {
                     try {
                         resource.close();
-                        synchronized (this) { resources.remove(resource); }
+                        synchronized (this) {
+                            resources.remove(resource);
+                            // Shutdown joins all workers and active loans
+                            // before closing handles; release the registration
+                            // receipt only after physical close succeeded.
+                            ResourceLeaseState owner = resourceLoans.remove(resource);
+                            if (owner != null) {
+                                // Registration is a physical actor-owned loan,
+                                // independent of currently active read/write
+                                // loans, and is retired only after close.
+                                ActorRuntime.ActorId finalOwner =
+                                        decrementActorOperationLocked(owner.registeredBy);
+                                if (finalOwner != null) registrationRetirements.add(finalOwner);
+                                retireScopedPhysicalLease(owner.physicalLease);
+                            }
+                        }
                     } catch (Exception failure) {
                         if (closeFailure == null) closeFailure = failure;
                         else if (closeFailure != failure) closeFailure.addSuppressed(failure);
@@ -621,6 +726,13 @@ public final class AsyncNativeIo implements AutoCloseable {
                 // the reentrancy fence permanently armed. Failed resources
                 // remain owned and may be closed on a later explicit retry.
                 resourceCloseActive = false;
+            }
+            // Keep callbacks outside the AsyncNativeIo monitor. The physical
+            // resource close has already returned and its owner count was
+            // decremented; now the actor may retry finalization if this was
+            // its last registration.
+            for (ActorRuntime.ActorId actorId : registrationRetirements) {
+                notifyActorRetirement(actorId);
             }
             synchronized (this) {
                 if (!resources.isEmpty()) {
