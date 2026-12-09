@@ -161,6 +161,172 @@ final class OresAsyncTraceTest {
         assertTrue(trace.render().contains("Worker.receive_message"));
     }
     @Test
+    void unenteredActorBoundaryIsNeverCountedAsAVisitedActor() {
+        OresAsyncTrace.Trace waiting = OresAsyncTrace.root(
+                new OresAsyncTrace.Frame("ActorPending", site(2)));
+        waiting.boundary(OresAsyncTrace.BoundaryKind.ACTOR_MESSAGE, site(3));
+        assertTrue(waiting.actorVisits().isEmpty(),
+                "a queued or rejected message is not an actor visit");
+
+        OresAsyncTrace.Trace sibling = waiting.fork();
+        try (OresAsyncTrace.Scope entered = OresAsyncTrace.install(sibling)) {
+            assertTrue(sibling.actorVisits().isEmpty(),
+                    "forking an unentered actor must not inherit pending admission");
+        }
+        OresAsyncTrace.Trace descendant = waiting.child(
+                new OresAsyncTrace.Frame("ChildNotAdmitted", site(4)), site(4));
+        assertTrue(descendant.actorVisits().isEmpty(),
+                "a pending child does not become a completed parent visit");
+
+        try (OresAsyncTrace.Scope entered = OresAsyncTrace.install(waiting)) {
+            assertEquals(1, waiting.actorVisits().size());
+        }
+        try (OresAsyncTrace.Scope resumed = OresAsyncTrace.install(waiting)) {
+            assertEquals(1, waiting.actorVisits().size(),
+                    "resume must not add a duplicate visit");
+        }
+    }
+
+    @Test
+    void tenHopActorChainSurvivesUnrelatedAwaitEventElision() {
+        OresAsyncTrace.Trace trace = OresAsyncTrace.root(
+                new OresAsyncTrace.Frame("entry", site(1)));
+        for (int actor = 1; actor <= 10; actor++) {
+            OresAsyncTrace.SourceSite handoff = site(20 + actor);
+            trace = trace.child(new OresAsyncTrace.Frame("Actor" + actor, handoff), handoff);
+            trace.boundary(OresAsyncTrace.BoundaryKind.ACTOR_MESSAGE, handoff);
+            try (OresAsyncTrace.Scope entered = OresAsyncTrace.install(trace)) {
+                for (int await = 0; await < 150; await++) {
+                    trace.awaitAt(site(1000 + actor * 150 + await));
+                }
+            }
+        }
+        assertEquals(10, trace.actorVisits().size());
+        assertEquals(0, trace.elidedActorVisits());
+        assertTrue(trace.elidedEvents() > 0);
+        assertEquals("Actor1", trace.actorVisits().getFirst().actor().symbol());
+        assertEquals("Actor10", trace.actorVisits().getLast().actor().symbol());
+
+        IllegalStateException failure = new IllegalStateException("last actor failed");
+        OresAsyncTrace.attach(failure, trace);
+        String text = OresDiagnosticRenderer.renderText(failure);
+        String json = OresDiagnosticRenderer.renderJson(failure);
+        assertTrue(text.contains("Actor causality (newest first):"), text);
+        assertTrue(text.indexOf("actor 1: Actor10") < text.indexOf("actor 5: Actor6"), text);
+        assertTrue(json.contains("\"actor_history_order\":\"oldest_to_newest\""), json);
+        String history = json.substring(json.indexOf("\"actor_history\":["),
+                json.indexOf(",\"elided_actor_visits\""));
+        for (int actor = 1; actor <= 10; actor++) {
+            assertTrue(history.contains("\"symbol\":\"Actor" + actor + "\""), history);
+        }
+        assertTrue(history.indexOf("\"symbol\":\"Actor6\"")
+                < history.indexOf("\"symbol\":\"Actor10\""), history);
+    }
+
+    @Test
+    void forkOfMessageTraceCopiesBoundedHistoryWithoutInventingAnAdditionalCall() {
+        OresAsyncTrace.Trace parent = OresAsyncTrace.root(
+                new OresAsyncTrace.Frame("actor-A", site(1)));
+        parent.boundary(OresAsyncTrace.BoundaryKind.ACTOR_MESSAGE, site(1));
+        try (OresAsyncTrace.Scope entered = OresAsyncTrace.install(parent)) {
+            parent.awaitAt(site(2));
+        }
+
+        OresAsyncTrace.Trace sibling = parent.fork();
+        assertEquals(parent.events(), sibling.events());
+        assertEquals(parent.actorVisits(), sibling.actorVisits());
+        assertEquals(parent.elidedActorVisits(), sibling.elidedActorVisits());
+
+        parent.awaitAt(site(3));
+        sibling.boundary(OresAsyncTrace.BoundaryKind.ACTOR_MESSAGE, site(4));
+        // The newly created sibling actor visit is not confirmed until entry.
+        assertEquals(1, sibling.actorVisits().size());
+        try (OresAsyncTrace.Scope entered = OresAsyncTrace.install(sibling)) { }
+
+        assertEquals(1, parent.actorVisits().size());
+        assertEquals(2, sibling.actorVisits().size());
+        assertEquals(3, parent.events().size());
+        assertEquals(3, sibling.events().size());
+        assertNotEquals(parent.events(), sibling.events());
+    }
+
+    @Test
+    void twoHundredActorVisitsKeepLastSixteenAndMarkEarlierElision() {
+        OresAsyncTrace.Trace trace = OresAsyncTrace.root(
+                new OresAsyncTrace.Frame("entry", site(1)));
+        for (int actor = 1; actor <= 200; actor++) {
+            OresAsyncTrace.SourceSite handoff = site(10 + actor);
+            trace = trace.child(new OresAsyncTrace.Frame("Actor" + actor, handoff), handoff);
+            trace.boundary(OresAsyncTrace.BoundaryKind.ACTOR_MESSAGE, handoff);
+            try (OresAsyncTrace.Scope entered = OresAsyncTrace.install(trace)) { }
+        }
+        assertEquals(16, trace.actorVisits().size());
+        assertEquals(184, trace.elidedActorVisits());
+        assertEquals("Actor185", trace.actorVisits().getFirst().actor().symbol());
+        assertEquals("Actor200", trace.actorVisits().getLast().actor().symbol());
+
+        IllegalStateException failure = new IllegalStateException("last actor failed");
+        OresAsyncTrace.attach(failure, trace);
+        String json = OresDiagnosticRenderer.renderJson(failure);
+        String history = json.substring(json.indexOf("\"actor_history\":["),
+                json.indexOf(",\"elided_actor_visits\""));
+        for (int actor = 196; actor <= 200; actor++) {
+            assertTrue(history.contains("\"symbol\":\"Actor" + actor + "\""), history);
+        }
+        assertFalse(history.contains("\"symbol\":\"Actor184\""), history);
+        assertTrue(json.contains("\"elided_actor_visits\":184"), json);
+        assertTrue(OresDiagnosticRenderer.renderText(failure)
+                .contains("184 older actor visits elided"));
+    }
+
+    @Test
+    void polyglotInteropKeepsLastSixteenActorsAfterEventElision() throws Exception {
+        OresAsyncTrace.Trace trace = OresAsyncTrace.root(
+                new OresAsyncTrace.Frame("entry", site(1)));
+        for (int actor = 1; actor <= 20; actor++) {
+            OresAsyncTrace.SourceSite handoff = site(100 + actor);
+            trace = trace.child(new OresAsyncTrace.Frame("Actor" + actor, handoff),
+                    handoff);
+            trace.boundary(OresAsyncTrace.BoundaryKind.ACTOR_MESSAGE, handoff);
+            try (OresAsyncTrace.Scope entered = OresAsyncTrace.install(trace)) {
+                for (int await = 0; await < 30; await++) {
+                    trace.awaitAt(site(1000 + actor * 30 + await));
+                }
+            }
+        }
+
+        IllegalStateException failure = new IllegalStateException("actor failure");
+        OresAsyncTrace.attach(failure, trace);
+        OresGuestException guest = OresGuestException.from(failure);
+        com.oracle.truffle.api.interop.InteropLibrary interop =
+                com.oracle.truffle.api.interop.InteropLibrary.getUncached();
+        Object traces = interop.readMember(guest, "async_traces");
+        assertEquals(1, interop.getArraySize(traces));
+
+        Object logical = interop.readArrayElement(traces, 0);
+        assertEquals("oldest_to_newest",
+                interop.readMember(logical, "actor_history_order"));
+        assertEquals(4L,
+                ((Number) interop.readMember(logical, "elided_actor_visits")).longValue());
+        Object actors = interop.readMember(logical, "actor_history");
+        assertEquals(16, interop.getArraySize(actors));
+        assertEquals("Actor5", interop.readMember(
+                interop.readArrayElement(actors, 0), "symbol"));
+        assertEquals("Actor20", interop.readMember(
+                interop.readArrayElement(actors, 15), "symbol"));
+
+        Object frames = interop.readMember(logical, "frames");
+        Object last = interop.readArrayElement(frames, 1);
+        assertEquals("actor", interop.readMember(last, "kind"));
+        assertEquals("Actor20", interop.readMember(last, "symbol"));
+        // Unrelated awaits may elide, but every retained actor hop survives.
+        for (int actor = 16; actor <= 20; actor++) {
+            Object visit = interop.readArrayElement(actors, actor - 5);
+            assertEquals("Actor" + actor, interop.readMember(visit, "symbol"));
+        }
+    }
+
+    @Test
     void deepestSynchronousGuestStackIsAttachedExactlyOnce() {
         OresAsyncTrace.Trace caller = OresAsyncTrace.root(
                 new OresAsyncTrace.Frame("caller", site(75)));
@@ -214,7 +380,7 @@ final class OresAsyncTraceTest {
                 12,
                 7,
                 "g1");
-        assertEquals("https://example.test/pkg/main.ores", hostile.sourceId());
+        assertEquals("main.ores", hostile.sourceId());
 
         OresAsyncTrace.Trace trace = OresAsyncTrace.root(
                 new OresAsyncTrace.Frame("worker", hostile));
@@ -225,19 +391,56 @@ final class OresAsyncTraceTest {
                         OresAsyncTrace.LogicalAsyncStackTrace.class,
                         failure.getSuppressed()[0]);
 
-        assertTrue(logical.logicalTrace().contains("https://example.test/pkg/main.ores"));
+        assertTrue(logical.logicalTrace().contains("main.ores"));
         assertFalse(logical.logicalTrace().contains("alice"));
         assertFalse(logical.logicalTrace().contains("super-secret"));
         assertFalse(logical.logicalTrace().contains("abc123"));
         assertFalse(logical.logicalTrace().contains("private"));
         assertEquals(
-                "https://example.test/pkg/main.ores",
+                "main.ores",
                 logical.getStackTrace()[0].getFileName());
 
         String json = OresDiagnosticRenderer.renderJson(failure);
-        assertTrue(json.contains("https://example.test/pkg/main.ores"), json);
+        assertTrue(json.contains("main.ores"), json);
         assertFalse(json.contains("super-secret"), json);
         assertFalse(json.contains("abc123"), json);
+    }
+
+    @Test
+    void sourceSiteRejectsOversizedIdsAndRedactsPrivateFilesystemLocations() {
+        String secretUrl = "https://name:password@internal.example/"
+                + "very-private/".repeat(100_000) + "confidential.ores";
+        OresAsyncTrace.SourceSite tooLong =
+                OresAsyncTrace.SourceSite.unknown(secretUrl, "generation");
+        assertEquals("<source-id-too-long>", tooLong.sourceId());
+        assertEquals("<source-id-too-long>",
+                OresAsyncTrace.SourceSite.unknown("/private/".repeat(100_000), null)
+                        .sourceId());
+        assertEquals("worker.ores", OresAsyncTrace.SourceSite.unknown(
+                "/home/user/private/worker.ores", null).sourceId());
+        assertEquals("worker.ores", OresAsyncTrace.SourceSite.unknown(
+                "C:\\Users\\hidden\\worker.ores", null).sourceId());
+        assertEquals("worker.ores", OresAsyncTrace.SourceSite.unknown(
+                "file:///private/worker.ores?token=secret", null).sourceId());
+        assertEquals("src/workers/worker.ores", OresAsyncTrace.SourceSite.unknown(
+                "src/workers/worker.ores", null).sourceId());
+        assertEquals("<remote-source>", OresAsyncTrace.SourceSite.unknown(
+                "https://name:password@internal.example", null).sourceId());
+        assertEquals("a".repeat(4096), OresAsyncTrace.SourceSite.unknown(
+                "a".repeat(4096), null).sourceId());
+        assertEquals("<source-id-too-long>", OresAsyncTrace.SourceSite.unknown(
+                "a".repeat(4097), null).sourceId());
+
+        OresAsyncTrace.Trace trace = OresAsyncTrace.root(
+                new OresAsyncTrace.Frame("actor", tooLong));
+        IllegalStateException failure = new IllegalStateException("actor failed");
+        OresAsyncTrace.attach(failure, trace);
+        String text = OresDiagnosticRenderer.renderText(failure);
+        String json = OresDiagnosticRenderer.renderJson(failure);
+        assertTrue(text.contains("<source-id-too-long>"), text);
+        assertTrue(json.contains("<source-id-too-long>"), json);
+        assertFalse(text.contains("password") || text.contains("confidential"));
+        assertFalse(json.contains("password") || json.contains("confidential"));
     }
 
     @Test
