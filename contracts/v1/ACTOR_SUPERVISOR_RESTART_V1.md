@@ -135,3 +135,19 @@ callers. The runtime must retain actual resource ownership when cleanup
 fails; the ledger's retained count alone cannot prove that quota is conserved.
 A failed initializer that allocates resources before staging must be cleaned
 up by the caller before acknowledging abort.
+
+## Automatic single-slot DATA publication
+
+The opt-in automatic guardian replacement path now installs a one-member
+activation ledger on the exact dormant ActorRef before CONTROL attachment
+and activation. Its runtime readiness waiter records initialization and
+commits the ledger before completing the stronger RestartJob initialization
+observer. Ordinary send checks visibility both before reserving the mailbox
+slot and again at the final mailbox publication boundary. Manual attachment,
+unmanaged spawn, initialization and CONTROL do not use this new DATA gate.
+A send to a staged replacement, including a self-send during initialization,
+is rejected rather than buffered. The attachment receipt and actor registry
+entry may exist before readiness, so this is not atomic registry visibility
+or full cohort publication. No physical retirement receipt is inferred from
+DONE or cancellation. A failed initialization leaves the gate closed;
+physical cleanup and quota quarantine still require a runtime-owned receipt.

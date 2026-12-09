@@ -68,7 +68,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
      * One host-owned automatic replacement attempt. Success means attached
      * and activation requested, not completion of guest initialization.
      * initialization() is the separate non-cancellable runtime-owned observer.
-     * It settles from the actual ActorRef readiness barrier, not CONTROL admission.
+     * It settles after the actual ActorRef readiness barrier and single-slot
+     * DATA publication commit, not CONTROL admission.
      */
     static final class RestartJob {
         private final RestartPermit permit;
@@ -614,6 +615,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
 
     private void runRestartJob(RestartJob job) {
         ActorRuntime.ActorRef<?> replacement = null;
+        ActorRestartActivation activation = null;
         try {
             synchronized (lock) {
                 if (restartJobs.get(job.permit) != job
@@ -623,7 +625,12 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             // Recheck physical release BEFORE allocating the dormant actor.
             if (restartBlocker(job.permit.oldNodeId) != RestartBlocker.READY)
                 throw new IllegalStateException("automatic restart subtree not reclaimed");
+            final long episode = job.permit.oldNodeId;
+            final ActorRestartActivation publication = new ActorRestartActivation(
+                    episode, new long[]{job.permit.oldGeneration});
+            activation = publication;
             replacement = Objects.requireNonNull(job.spawn.get(), "replacement");
+            runtime.stageAutomaticRestart(replacement, publication, episode);
             // The internal claim is required all the way through admission.
             // Any competing manual attach or duplicate job loses.
             attachReplacement(job.permit, replacement, null, job);
@@ -633,16 +640,32 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             // called under the actor lifecycle monitor; never acquire the
             // coordinator lock or block here.
             attached.getReady().whenCompleteRuntime((ignored, failure) -> {
-                if (failure == null) job.initialized.completeFromRuntime(attached);
-                else job.initialized.failFromRuntime(OresFuture.unwrap(failure));
+                if (failure == null) {
+                    if (publication.initialized(episode, 0, attached.generation())
+                            && publication.commit(episode)) {
+                        job.initialized.completeFromRuntime(attached);
+                    } else {
+                        var denied = new IllegalStateException("replacement publication denied");
+                        publication.abort(episode);
+                        controlFault.compareAndSet(null, denied);
+                        job.initialized.failFromRuntime(denied);
+                    }
+                } else {
+                    publication.abort(episode);
+                    // DONE does not certify physical release; do not retire here.
+                    job.initialized.failFromRuntime(OresFuture.unwrap(failure));
+                }
             });
             finishRestartJob(job, replacement, null);
         } catch (RuntimeException | Error failure) {
+            if (activation != null) activation.abort(job.permit.oldNodeId);
             if (replacement != null) {
                 try {
                     runtime.cancel(replacement);
                 } catch (RuntimeException | Error cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
+                    if (failure != cleanupFailure) failure.addSuppressed(cleanupFailure);
+                    if (activation != null)
+                        activation.retirementFailed(job.permit.oldNodeId, 0, replacement.generation());
                     controlFault.compareAndSet(null, cleanupFailure);
                 }
             }

@@ -24,10 +24,10 @@ verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java de
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java fb9b2a44a5616e63454dddf860a425ae4c4c2af1
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
-verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java f9080d3e8e89784c3927d03b49f6f34cbe648765
-verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java c3def6cf232eb3c9a46125bbd756c4f1b8502c8f
+verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java 78b23234cd08822ce329a354433bc7ff2cf07eab
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java 9a5638a20f93421804ed5c29d5bba757fe2e7790
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
-verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java dbc90696d9bee4a3b4613756927c32c4318716cf
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java 7eef8a240d53a2b5c02615e13dfc4c45e1029e64
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowDataAdmissionRaceStandalone.java 0d8e5a4eba9eff407b4c610ce09f1e2a1cd827d0
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowAdmissionLinearizationIntegrationTest.java 6a4255c3c21ae5427867273ae754a105a4004cdf
 
@@ -38,7 +38,7 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRac
 
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 3f057fab01179f7f733ad403b213f5e77258681b
 
-verify_blob contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md 820d7bd966a108b64d3d544b79dde657e7fbb448
+verify_blob contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md ea31e4964fcf91b0161dd5ef875b74d4ac9cbc50
 verify_blob src/main/java/dev/oreslang/runtime/ActorRestartActivation.java 82d0246246b01ff1bc43125f2238f76c17e36534
 verify_blob src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java f865f56318a5a9389778f0c60021ecd53aa4a8a6
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java 927ce0b417a9249ac5740dd74c72759d4a4c3d1f
@@ -48,6 +48,8 @@ verify_blob src/main/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1.java 8d
 verify_blob src/test/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1Standalone.java 746ae3f1cc6e668b6ce16d347f61388f6e3e7702
 
 verify_blob src/test/java/dev/oreslang/runtime/RestartInitializationModelV1Standalone.java e2e4258e8c0c236257c67956f20d009dd7e5027f
+
+verify_blob src/test/java/dev/oreslang/runtime/SingleSlotPublicationSmoke.java ce56d14a31dd96a8bca84b348cb8e2bef28ffdc2
 
 # The existing dependency-free saturated-allocation host lane remains mandatory.
 bash scripts/verify-supervisor-failure-escrow-v1.sh
@@ -70,6 +72,10 @@ grep -Fxq 'PASS UNPUBLISHED_CLEANUP cases=31 attempts=98 self_suppression=1' "$w
 javac -Xlint:all -Werror -d "$work" src/test/java/dev/oreslang/runtime/RestartInitializationModelV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.RestartInitializationModelV1Standalone | tee "$work/restart-init-model.txt"
 grep -Fxq 'PASS RESTART_INIT_MODEL states=10 transitions=31 violations=0 mutants=5' "$work/restart-init-model.txt"
+
+javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorRestartActivation.java src/test/java/dev/oreslang/runtime/SingleSlotPublicationSmoke.java
+java -cp "$work" dev.oreslang.runtime.SingleSlotPublicationSmoke | tee "$work/single-slot.txt"
+grep -Fxq 'PASS SINGLE_SLOT_PUBLICATION cases=8192 checks=98304' "$work/single-slot.txt"
 
 # Compile the actual full ActorRuntime source tree and run real JUnit tests.
 mvn -B -q -Dtest=SupervisorFailureEscrowRuntimeIntegrationTest,SupervisorEscrowSubtreeRecoveryIntegrationTest,SupervisorEscrowAdmissionLinearizationIntegrationTest,SupervisorEscrowInheritedChildRaceIntegrationTest,ActorSupervisorRestartCircuitTest,ActorSupervisorRestartSignedWrapTest -DfailIfNoTests=true test
