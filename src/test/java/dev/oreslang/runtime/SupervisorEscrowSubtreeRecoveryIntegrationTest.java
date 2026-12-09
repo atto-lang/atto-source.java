@@ -156,8 +156,19 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertNotEquals(oldSId, newSId);
             ActorRuntime.ActorRef<String> newT = runtime.spawnPrivate(
                     ignored -> (message, turn) -> { });
-            long newTId = recovery.attachReplacement(
-                    recovery.reserveRestart(oldTId), newT, newS);
+            var childPermit = recovery.reserveRestart(oldTId);
+            // A wrong-parent attempt must neither create a successor nor
+            // consume the exact permit owned by the legitimate parent.
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.attachReplacement(childPermit, newT, null));
+            assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.READY,
+                    recovery.restartBlocker(oldTId));
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.reserveRestart(oldTId),
+                    "denied misparented attempt must leave the existing reservation intact");
+            long newTId = recovery.attachReplacement(childPermit, newT, newS);
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.attachReplacement(childPermit, newT, newS));
             assertNotEquals(oldTId, newTId);
             ActorRuntime.ActorRef<String> newA = runtime.spawnPrivate(
                     ignored -> (message, turn) -> { });
@@ -205,4 +216,397 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(1, bridge.pendingCount());
         }
     }
+
+    @Test
+    void rootRecoveryUsesOneBudgetAcrossSuccessorsAndEnforcesBackoffAtAttach()
+            throws Exception {
+        // Synthetic physical verifier, not native/FFI release certification.
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            var clock = new java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE - 50);
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("first failed");
+                    });
+            long firstNode = recovery.attachRestartManagedRoot(first,
+                    new ActorSupervisorRestartCircuit.Config(1, 1, 1_000, 100, 100, 0),
+                    clock::get);
+            first.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> first.done().get(5, TimeUnit.SECONDS));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(firstNode));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(firstNode), () -> { }));
+            var permit = recovery.reserveRestart(firstNode);
+            assertEquals(100L, recovery.restartDelayRemainingNanos(permit));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(firstNode));
+
+            ActorRuntime.ActorRef<String> next = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("replacement failed");
+                    });
+            clock.addAndGet(99);
+            assertEquals(1L, recovery.restartDelayRemainingNanos(permit));
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.attachReplacement(permit, next, null));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(firstNode));
+            clock.incrementAndGet();
+            assertEquals(0L, recovery.restartDelayRemainingNanos(permit));
+            long nextNode = recovery.attachReplacement(permit, next, null);
+            assertNotEquals(firstNode, nextNode);
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.restartDelayRemainingNanos(permit));
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.attachReplacement(permit, next, null));
+            next.send("fail again");
+            assertThrows(ExecutionException.class,
+                    () -> next.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nextNode), () -> { }));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nextNode));
+            assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.RESTART_ESCALATED,
+                    recovery.restartBlocker(nextNode));
+            clock.addAndGet(2_000);
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nextNode));
+            assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.RESTART_ESCALATED,
+                    recovery.restartBlocker(nextNode));
+        }
+    }
+
+
+    @Test
+    void cohortSharesBudgetAndEscalationInvalidatesOtherPendingPermit()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            var clock = new java.util.concurrent.atomic.AtomicLong(1);
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("first");
+                    });
+            ActorRuntime.ActorRef<String> second = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("second");
+                    });
+            var config = new ActorSupervisorRestartCircuit.Config(2, 1, 1_000, 100, 100, 0);
+            assertThrows(IllegalArgumentException.class,
+                    () -> recovery.attachRestartManagedRoots(java.util.List.of(first, first),
+                            config, clock::get));
+            var nodes = recovery.attachRestartManagedRoots(java.util.List.of(first, second),
+                    config, clock::get);
+            first.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> first.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(0)), () -> { }));
+            var permit = recovery.reserveRestart(nodes.get(0));
+            assertEquals(100L, recovery.restartDelayRemainingNanos(permit));
+            assertTrue(second.isAlive(), "one-for-one must leave its sibling running");
+
+            second.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> second.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(1)), () -> { }));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(1)));
+            for (long node : nodes) {
+                assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.RESTART_ESCALATED,
+                        recovery.restartBlocker(node));
+            }
+            clock.addAndGet(2_000);
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.restartDelayRemainingNanos(permit));
+            ActorRuntime.ActorRef<String> replacement = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            assertThrows(IllegalStateException.class,
+                    () -> recovery.attachReplacement(permit, replacement, null));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(1)));
+            assertNull(recovery.controlFault(), "policy escalation is not an executor fault");
+        }
+    }
+
+    @Test
+    void cohortBudgetPersistsAfterSuccessfulReplacementAcrossDifferentSlots()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            var clock = new java.util.concurrent.atomic.AtomicLong(10);
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("first");
+                    });
+            ActorRuntime.ActorRef<String> second = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("second");
+                    });
+            var nodes = recovery.attachRestartManagedRoots(java.util.List.of(first, second),
+                    new ActorSupervisorRestartCircuit.Config(2, 1, 1_000, 0, 0, 0), clock::get);
+            first.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> first.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(0)), () -> { }));
+            var permit = recovery.reserveRestart(nodes.get(0));
+            ActorRuntime.ActorRef<String> replacement = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            long successor = recovery.attachReplacement(permit, replacement, null);
+            replacement.getReady().get(5, TimeUnit.SECONDS);
+            assertTrue(replacement.isAlive());
+
+            second.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> second.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(1)), () -> { }));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(1)));
+            assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.RESTART_ESCALATED,
+                    recovery.restartBlocker(successor));
+            assertTrue(replacement.isAlive(),
+                    "escalation closes admission; parent-driven retirement is separate");
+        }
+    }
+
+
+    @Test
+    void restartWakeupIsSingleFlightCancellableAndDoesNotConsumePermit()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor(
+                     r -> new Thread(r, "restart-test-control"));
+             var timer = Executors.newSingleThreadScheduledExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            var clock = new java.util.concurrent.atomic.AtomicLong(1);
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("failure");
+                    });
+            long node = recovery.attachRestartManagedRoot(first,
+                    new ActorSupervisorRestartCircuit.Config(1, 1, 1_000, 100, 100, 0),
+                    clock::get);
+            first.send("fail");
+            assertThrows(ExecutionException.class,
+                    () -> first.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(node), () -> { }));
+            var permit = recovery.reserveRestart(node);
+            var gate = new CountDownLatch(1);
+            var entered = new CountDownLatch(1);
+            timer.execute(() -> {
+                entered.countDown();
+                try {
+                    if (!gate.await(5, TimeUnit.SECONDS))
+                        throw new AssertionError("timer gate timed out");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+            });
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var cancelled = recovery.scheduleRestartWakeup(permit, timer);
+                assertThrows(IllegalStateException.class,
+                        () -> recovery.scheduleRestartWakeup(permit, timer));
+                assertTrue(recovery.cancelRestartWakeup(cancelled));
+                assertFalse(recovery.cancelRestartWakeup(cancelled));
+                assertTrue(cancelled.completion().toCompletableFuture().isCompletedExceptionally());
+
+                // Inject a scheduler which rejects submissions. Rejection must
+                // remove its wakeup reservation and leave the permit reusable.
+                try (var rejected = Executors.newSingleThreadScheduledExecutor()) {
+                    rejected.shutdown();
+                    assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                            () -> recovery.scheduleRestartWakeup(permit, rejected));
+                }
+                clock.addAndGet(100);
+                var valid = recovery.scheduleRestartWakeup(permit, timer);
+                var observedThread = new AtomicReference<String>();
+                var observed = valid.completion().thenRun(() ->
+                        observedThread.set(Thread.currentThread().getName()));
+                ActorRuntime.ActorRef<String> replacement = runtime.spawnPrivate(
+                        ignored -> (message, turn) -> { });
+                assertThrows(IllegalStateException.class,
+                        () -> recovery.attachReplacement(permit, replacement, null));
+                gate.countDown();
+                observed.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertEquals("restart-test-control", observedThread.get());
+                assertFalse(recovery.cancelRestartWakeup(valid));
+                long successor = recovery.attachReplacement(permit, replacement, null);
+                assertNotEquals(node, successor);
+                assertThrows(IllegalStateException.class,
+                        () -> recovery.scheduleRestartWakeup(permit, timer));
+            } finally {
+                gate.countDown();
+            }
+        }
+    }
+
+    @Test
+    void queuedRestartWakeupRevalidatesCohortEscalationBeforeNotification()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor();
+             var timer = Executors.newSingleThreadScheduledExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            var clock = new java.util.concurrent.atomic.AtomicLong(1);
+            ActorRuntime.ActorRef<String> a = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { throw new IllegalStateException("a"); });
+            ActorRuntime.ActorRef<String> b = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { throw new IllegalStateException("b"); });
+            var nodes = recovery.attachRestartManagedRoots(java.util.List.of(a, b),
+                    new ActorSupervisorRestartCircuit.Config(2, 1, 1_000, 0, 0, 0), clock::get);
+            a.send("fail");
+            assertThrows(ExecutionException.class, () -> a.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(0)), () -> { }));
+            var permit = recovery.reserveRestart(nodes.get(0));
+            var gate = new CountDownLatch(1);
+            var entered = new CountDownLatch(1);
+            timer.execute(() -> {
+                entered.countDown();
+                try {
+                    if (!gate.await(5, TimeUnit.SECONDS))
+                        throw new AssertionError("timer gate timed out");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+            });
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var wakeup = recovery.scheduleRestartWakeup(permit, timer);
+                b.send("fail");
+                assertThrows(ExecutionException.class, () -> b.done().get(5, TimeUnit.SECONDS));
+                assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(1)), () -> { }));
+                assertThrows(IllegalStateException.class,
+                        () -> recovery.reserveRestart(nodes.get(1)));
+                gate.countDown();
+                var denied = assertThrows(ExecutionException.class,
+                        () -> wakeup.completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertInstanceOf(IllegalStateException.class, denied.getCause());
+                assertFalse(recovery.cancelRestartWakeup(wakeup));
+                assertThrows(IllegalStateException.class,
+                        () -> recovery.scheduleRestartWakeup(permit, timer));
+            } finally {
+                gate.countDown();
+            }
+        }
+    }
+
+
+    @Test
+    void automaticReplacementClaimsPermitAndActivatesExactlyOneNewGeneration()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor();
+             var timer = Executors.newSingleThreadScheduledExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> true);
+            var clock = new java.util.concurrent.atomic.AtomicLong(1);
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { throw new IllegalStateException("fail"); });
+            long node = recovery.attachRestartManagedRoot(first,
+                    new ActorSupervisorRestartCircuit.Config(1, 1, 1_000, 100, 100, 0),
+                    clock::get);
+            first.send("fail");
+            assertThrows(ExecutionException.class, () -> first.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(node), () -> { }));
+            var permit = recovery.reserveRestart(node);
+            var entered = new CountDownLatch(1);
+            var gate = new CountDownLatch(1);
+            timer.execute(() -> {
+                entered.countDown();
+                try {
+                    if (!gate.await(5, TimeUnit.SECONDS)) throw new AssertionError("timer gate");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+            });
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var cancelled = recovery.<String>scheduleRestartReplacement(
+                        permit, timer, context -> (message, turn) -> { });
+                assertThrows(IllegalStateException.class, () ->
+                        recovery.<String>scheduleRestartReplacement(
+                                permit, timer, context -> (message, turn) -> { }));
+                assertTrue(recovery.cancelRestartJob(cancelled));
+                assertFalse(recovery.cancelRestartJob(cancelled));
+                assertTrue(cancelled.completion().toCompletableFuture().isCompletedExceptionally());
+                assertEquals(2, bridge.snapshot().size(), "cancel must not allocate a successor");
+                clock.addAndGet(100);
+                var job = recovery.<String>scheduleRestartReplacement(
+                        permit, timer, context -> (message, turn) -> { });
+                assertThrows(IllegalStateException.class,
+                        () -> recovery.scheduleRestartWakeup(permit, timer));
+                ActorRuntime.ActorRef<String> competing = runtime.spawnPrivate(
+                        ignored -> (message, turn) -> { });
+                try {
+                    assertThrows(IllegalStateException.class,
+                            () -> recovery.attachReplacement(permit, competing, null));
+                } finally {
+                    runtime.cancel(competing);
+                }
+                gate.countDown();
+                var replacement = job.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                replacement.getReady().get(5, TimeUnit.SECONDS);
+                assertTrue(replacement.isAlive());
+                assertTrue(replacement.generation() > first.generation());
+                assertEquals(3, bridge.snapshot().size());
+                assertNotEquals(node, bridge.nodeId(replacement));
+                assertFalse(recovery.cancelRestartJob(job));
+                assertThrows(IllegalStateException.class, () ->
+                        recovery.<String>scheduleRestartReplacement(
+                                permit, timer, context -> (message, turn) -> { }));
+                assertNull(recovery.controlFault());
+            } finally {
+                gate.countDown();
+            }
+        }
+    }
+
+    @Test
+    void automaticReplacementRechecksPhysicalReleaseBeforeCreatingActor()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor();
+             var timer = Executors.newSingleThreadScheduledExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var physical = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> physical.get());
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { throw new IllegalStateException("fail"); });
+            long node = recovery.attachRestartManagedRoot(first,
+                    new ActorSupervisorRestartCircuit.Config(1, 1, 1_000, 0, 0, 0), () -> 1L);
+            first.send("fail");
+            assertThrows(ExecutionException.class, () -> first.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(node), () -> { }));
+            var permit = recovery.reserveRestart(node);
+            physical.set(false);
+            var denied = recovery.<String>scheduleRestartReplacement(
+                    permit, timer, context -> (message, turn) -> { });
+            var failure = assertThrows(ExecutionException.class,
+                    () -> denied.completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertEquals(2, bridge.snapshot().size());
+            assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.PHYSICAL_RELEASE_UNVERIFIED,
+                    recovery.restartBlocker(node));
+            assertFalse(recovery.cancelRestartJob(denied));
+            physical.set(true);
+            var retry = recovery.<String>scheduleRestartReplacement(
+                    permit, timer, context -> (message, turn) -> { });
+            var replacement = retry.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            replacement.getReady().get(5, TimeUnit.SECONDS);
+            assertEquals(3, bridge.snapshot().size());
+            assertTrue(replacement.isAlive());
+            assertNull(recovery.controlFault());
+        }
+    }
+
 }
