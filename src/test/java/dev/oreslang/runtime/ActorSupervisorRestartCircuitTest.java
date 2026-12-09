@@ -508,4 +508,44 @@ final class ActorSupervisorRestartCircuitTest {
             assertThrows(IllegalStateException.class, () -> c.admitGeneration(1, 2, 2));
         }
     }
+
+    @Test
+    void earlyTerminalAnchorRequiresExplicitReverseOrderQuiescence() {
+        for (Strategy strategy : new Strategy[] { Strategy.ONE_FOR_ALL, Strategy.REST_FOR_ONE }) {
+            var c = new ActorSupervisorRestartCircuit(config(3, 3, 100, 0, 0, 0));
+            for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+            var plan = c.onExitAwaitingQuiescence(1, 1, RestartPolicy.PERMANENT,
+                    ExitClass.ABNORMAL, strategy, 1);
+            int first = strategy == Strategy.ONE_FOR_ALL ? 0 : 1;
+            int width = 3 - first;
+            assertEquals(DecisionKind.RESTART, plan.kind());
+            assertEquals(width, plan.chargedRestarts());
+            assertEquals(0, c.snapshot(1).quiescedPendingReplacements());
+            assertThrows(IllegalStateException.class, () -> c.acknowledgeQuiesced(1, 1, 2));
+            assertThrows(IllegalStateException.class, () -> c.admitGeneration(first, 2, 2));
+            assertTrue(c.acknowledgeQuiesced(2, 1, 2));
+            assertFalse(c.acknowledgeQuiesced(2, 1, 2));
+            assertFalse(c.acknowledgeQuiesced(1, 2, 2));
+            assertTrue(c.acknowledgeQuiesced(1, 1, 2));
+            if (first == 0) assertTrue(c.acknowledgeQuiesced(0, 1, 2));
+            assertEquals(width, c.snapshot(2).quiescedPendingReplacements());
+            assertEquals(width, c.snapshot(2).acceptedReplacementRestarts());
+            for (int i = first; i < 3; ++i) c.admitGeneration(i, 2, 3);
+            assertEquals(0, c.snapshot(3).pendingReplacements());
+        }
+    }
+
+    @Test
+    void earlyTerminalBudgetExhaustionDoesNotInventPendingReplacementOrReceipt() {
+        var c = new ActorSupervisorRestartCircuit(config(3, 2, 100, 0, 0, 0));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+        var plan = c.onExitAwaitingQuiescence(1, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1);
+        assertEquals(DecisionKind.ESCALATE, plan.kind());
+        assertEquals(0, plan.chargedRestarts());
+        assertEquals(0, c.snapshot(1).acceptedReplacementRestarts());
+        assertEquals(0, c.snapshot(1).pendingReplacements());
+        assertFalse(c.acknowledgeQuiesced(1, 1, 2));
+        assertThrows(IllegalStateException.class, () -> c.admitGeneration(1, 2, 2));
+    }
 }
