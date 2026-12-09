@@ -230,6 +230,27 @@ public final class ActorRuntime implements AutoCloseable {
         return actor != null ? actor : OresScheduler.currentExecutionContext();
     }
 
+    /** Trusted host/compiler bridge; does not mint authority outside a physical actor turn. */
+    static ActorFrameArena currentActorFrameArena() {
+        ActorExecutionContext current = CURRENT_ACTOR_EXECUTION.get();
+        if (current == null || current.kind() == ActorKind.UNTRUSTED) return null;
+        ActorCell<?> cell = current.runtime().currentActor.get();
+        if (cell == null || !cell.ref.id().equals(current.actorId())
+                || cell.ref.generation() != current.actorGeneration()
+                || cell.executionDomain != current.executionDomain()) return null;
+        synchronized (cell.lifecycleLock) {
+            if (cell.finalized || cell.forceKillFenced || cell.activeTurns != 1
+                    || !cell.carrierActive || cell.carrierOwnerThread != Thread.currentThread()
+                    || !cell.scheduled.get()) return null;
+            // Cleanup may access an existing arena after STOP; never create a new one.
+            if (cell.frameArena == null && !cell.stopped.get() && !current.runtime().closed.get()) {
+                cell.frameArena = new ActorFrameArena(current.logical().allocationDomain(),
+                        ActorFrameArena.DEFAULT_MAX_FRAMES, ActorFrameArena.DEFAULT_MAX_BYTES);
+            }
+            return cell.frameArena;
+        }
+    }
+
     public static Object currentExecutionDomain() {
         ActorExecutionContext current = CURRENT_ACTOR_EXECUTION.get();
         return current == null ? Thread.currentThread() : current.executionDomain();
@@ -10828,6 +10849,8 @@ public final class ActorRuntime implements AutoCloseable {
                 new ActorPhysicalHotRouteIngressFence();
         /** Minted by this runtime, not supplied by a WAL frame or guest DATA. */
         private final long storageActorOrdinal;
+        /** Lazily allocated trusted frame storage; guarded by lifecycleLock. */
+        private ActorFrameArena frameArena;
         private final ActorKind kind;
         /** Home lane; under demand growth it follows the lane a busy turn moved to. */
         private volatile int dispatchLane;
@@ -11853,6 +11876,12 @@ public final class ActorRuntime implements AutoCloseable {
             // Cleanup failures quarantine the logical identity, not guest data.
             boolean virtualPhysicalCleanupComplete = true;
             sourceScheduler = null;
+            // All physical turns, scheduler retirement, native loans and continuation
+            // receipts have quiesced above. STOP alone is never a reclamation receipt.
+            if (frameArena != null) {
+                frameArena.retireQuiesced();
+                frameArena = null;
+            }
             staticSelectCursors.clear();
             // STOP has already joined physical SourceTask cleanup at this
             // finalization point. Only now retire the outstanding receive
