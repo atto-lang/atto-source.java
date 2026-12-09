@@ -29,6 +29,7 @@ final class CbcOwnershipMirV1Test {
     }
     @Test void boundedWorkProbe() { CbcOwnershipMirBudgetProbe.main(new String[0]); }
     @Test void checkedExitProbe() { CbcCheckedExitMirProbe.main(new String[0]); }
+    @Test void checkedExitParityProbe() throws Exception { CbcCheckedExitParityProbe.main(new String[0]); }
     @Test void immutableVerifiedInput() {
         var symbols=new ArrayList<>(SYMS);
         var ops=new ArrayList<>(List.of(i(Op.ACQUIRE),i(Op.CONSUME)));
