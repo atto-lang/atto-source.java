@@ -1,0 +1,91 @@
+package dev.oreslang.runtime;
+
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongConsumer;
+
+/** Standalone host reference; not connected to ActorRuntime or guest dispatch. */
+final class OwnerCompletionPump {
+    enum Result { RAN, TIMEOUT, DRAINED, FOREIGN, BUSY }
+    static final class Ticket {
+        private final Object identity;
+        private final int slot;
+        private final long generation;
+        private Ticket(Object identity, int slot, long generation) {
+            this.identity=identity; this.slot=slot; this.generation=generation;
+        }
+    }
+    private static final byte FREE=0, RESERVED=1, READY=2, RUNNING=3;
+    private final Thread owner=Thread.currentThread();
+    private final Object identity=new Object();
+    private final ReentrantLock lock=new ReentrantLock();
+    private final Condition changed=lock.newCondition();
+    private final byte[] phases;
+    private final long[] generations, values;
+    private final int[] ready;
+    private int head, tail, count, live;
+    private boolean sealed, active;
+    OwnerCompletionPump(int capacity) {
+        if(capacity<1 || capacity>65536)throw new IllegalArgumentException("capacity");
+        phases=new byte[capacity]; generations=new long[capacity];
+        values=new long[capacity]; ready=new int[capacity];
+    }
+    private int advance(int i){return i+1==phases.length?0:i+1;}
+    private boolean valid(Ticket t){
+        return t!=null && t.identity==identity && t.slot>=0 && t.slot<phases.length
+            && generations[t.slot]==t.generation;
+    }
+    private void release(int i){phases[i]=FREE; values[i]=0; --live;}
+    // Null is backpressure or sealed/exhausted. Signed generation never wraps.
+    // The ticket object allocates; this is not a zero-GC implementation.
+    Ticket reserve(){
+        lock.lock();
+        try {
+            if(sealed)return null;
+            for(int i=0;i<phases.length;i++)if(phases[i]==FREE && generations[i]!=Long.MAX_VALUE){
+                // Allocate before mutating the ledger, including on OOME.
+                Ticket t=new Ticket(identity,i,generations[i]+1);
+                generations[i]=t.generation; phases[i]=RESERVED; ++live; return t;
+            }
+            return null;
+        } finally {lock.unlock();}
+    }
+    boolean complete(Ticket t,long value){
+        lock.lock();
+        try {
+            if(!valid(t)||phases[t.slot]!=RESERVED)return false;
+            values[t.slot]=value; phases[t.slot]=READY;
+            ready[tail]=t.slot; tail=advance(tail); ++count; changed.signal(); return true;
+        } finally {lock.unlock();}
+    }
+    boolean cancel(Ticket t){
+        lock.lock();
+        try {
+            if(!valid(t)||phases[t.slot]!=RESERVED)return false;
+            release(t.slot); changed.signal(); return true;
+        } finally {lock.unlock();}
+    }
+    void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
+    Result runOne(long timeoutMillis,LongConsumer consumer)throws InterruptedException{
+        if(Thread.currentThread()!=owner)return Result.FOREIGN;
+        if(timeoutMillis<0)throw new IllegalArgumentException("timeout");
+        Objects.requireNonNull(consumer,"consumer");
+        long left=TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        final int i; final long value;
+        lock.lockInterruptibly();
+        try {
+            if(active)return Result.BUSY;
+            while(count==0 && !(sealed&&live==0)){
+                if(left<=0)return Result.TIMEOUT;
+                left=changed.awaitNanos(left);
+            }
+            if(count==0)return Result.DRAINED;
+            i=ready[head]; head=advance(head); --count;
+            value=values[i]; phases[i]=RUNNING; active=true;
+        } finally {lock.unlock();}
+        try {consumer.accept(value); return Result.RAN;}
+        finally {lock.lock();try{release(i);active=false;changed.signal();}finally{lock.unlock();}}
+    }
+}
