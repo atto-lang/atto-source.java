@@ -31,6 +31,22 @@ public final class LinkedScalarGuestC {
 
     /** Returns complete C only after every source unit and function is admitted. */
     public static String emit(Map<String,String> sources, String entry) {
+        return emit(sources, entry, "main", 0, false);
+    }
+
+    /**
+     * Export a public closed int function as atto_guest(int64_t ...).
+     * The caller owns input decoding and output. No C main, Java runtime,
+     * parser, or interpreter is needed at guest execution time.
+     */
+    public static String emitFunction(Map<String,String> sources, String entry,
+                                      String function, int arity) {
+        if (function == null || arity < 0 || arity > 8) throw deny("entry ABI");
+        return emit(sources, entry, function, arity, true);
+    }
+
+    private static String emit(Map<String,String> sources, String entry,
+                               String function, int arity, boolean library) {
         if (sources == null || sources.isEmpty() || sources.size() > 32 || entry == null)
             throw deny("bounded source inventory required");
         var input = new TreeMap<String,String>();
@@ -100,9 +116,9 @@ public final class LinkedScalarGuestC {
             if (!targets.equals(checked.units().get(e.getKey()).dependencies()))
                 throw deny("resolved dependency mismatch");
         }
-        Function start=units.get(entry).functions.get("main");
-        if (start==null || start.decl.visibility()!=Ast.Visibility.PUBLIC || !start.decl.parameters().isEmpty())
-            throw deny("public zero-argument int main required");
+        Function start=units.get(entry).functions.get(function);
+        if (start==null || start.decl.visibility()!=Ast.Visibility.PUBLIC || start.decl.parameters().size()!=arity)
+            throw deny("public int entry with exact arity required");
         var bodies = new TreeMap<Integer,String>();
         var edges = new HashMap<Integer,Set<Integer>>();
         for (Unit unit : units.values()) {
@@ -132,8 +148,18 @@ public final class LinkedScalarGuestC {
         for (Unit unit:units.values()) for (Function f:unit.functions.values())
             out.append(signature(f)).append(";\n");
         bodies.values().forEach(out::append);
-        out.append("int main(void) {\n  int64_t result = atto_f").append(start.id)
-                .append("();\n  printf(\"%\" PRId64 \"\\n\", result);\n  return 0;\n}\n");
+        if (library) {
+            var args=new ArrayList<String>();
+            var values=new ArrayList<String>();
+            for(int i=0;i<arity;i++) { args.add("int64_t a"+i); values.add("a"+i); }
+            out.append("int64_t atto_guest(")
+                    .append(args.isEmpty()?"void":String.join(", ",args))
+                    .append(") { return atto_f").append(start.id).append("(")
+                    .append(String.join(", ",values)).append("); }\n");
+        } else {
+            out.append("int main(void) {\n  int64_t result = atto_f").append(start.id)
+                    .append("();\n  printf(\"%\" PRId64 \"\\n\", result);\n  return 0;\n}\n");
+        }
         return out.toString();
     }
 
