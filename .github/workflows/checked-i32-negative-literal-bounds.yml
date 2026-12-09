@@ -6,6 +6,8 @@ on:
       - 'verification/CheckedI32LiteralBoundsReplay.java'
       - 'verification/CheckedI32IntervalReplay.java'
       - 'verification/CheckedI32PredicateFlowReplay.java'
+      - 'verification/CheckedI32ArithmeticBoundsReplay.java'
+      - 'formal/CheckedI32ArithmeticTransfer.smt2'
       - 'formal/CheckedI32PredicateWitnessComposition.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
@@ -53,6 +55,14 @@ jobs:
           javac -d "$RUNNER_TEMP/predicate" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java src/main/java/dev/oreslang/compiler/CheckedI32PredicateFlow.java verification/CheckedI32PredicateFlowReplay.java
           java -cp "$RUNNER_TEMP/predicate" dev.oreslang.compiler.CheckedI32PredicateFlowReplay | tee "$RUNNER_TEMP/predicate.log"
           grep -Fx 'CHECKED_I32_PREDICATE_FLOW_PASS cases=784080 witnesses=1437480 bottom=300440' "$RUNNER_TEMP/predicate.log"
+      - name: Widened arithmetic bounds differential replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java)" = 13fd6b0f0e1fab30bdb6098b2306daac63ac1455
+          test "$(git hash-object verification/CheckedI32ArithmeticBoundsReplay.java)" = f071b75e711fcaf3803982a98c78440907c6d4ed
+          javac -d "$RUNNER_TEMP/arithmetic" src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java verification/CheckedI32ArithmeticBoundsReplay.java
+          java -cp "$RUNNER_TEMP/arithmetic" dev.oreslang.compiler.CheckedI32ArithmeticBoundsReplay | tee "$RUNNER_TEMP/arithmetic.log"
+          grep -Fx 'CHECKED_I32_ARITHMETIC_PASS small=70227 wide=150000 negations=50153' "$RUNNER_TEMP/arithmetic.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -71,4 +81,7 @@ jobs:
           test "$(git hash-object formal/CheckedI32PredicateWitnessComposition.smt2)" = b32ecf0dd18167a526f4df49d056a45b842db69b
           timeout 60s z3 formal/CheckedI32PredicateWitnessComposition.smt2 > "$RUNNER_TEMP/predicate-proof.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/predicate-proof.log"
+          test "$(git hash-object formal/CheckedI32ArithmeticTransfer.smt2)" = 13941bc7e62c09186f2efe9a906d00be3a4fa49a
+          timeout 60s z3 formal/CheckedI32ArithmeticTransfer.smt2 > "$RUNNER_TEMP/arithmetic-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/arithmetic-proof.log"
           git diff --exit-code HEAD --
