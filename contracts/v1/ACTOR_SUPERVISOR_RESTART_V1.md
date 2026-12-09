@@ -109,3 +109,17 @@ code, or own a timer thread. A supervisor implementation must:
 Java, LLVM and later hardware/runtime targets must produce the same decision
 trace from the same child table, generations, exit classes and monotonic time
 trace. Scheduler implementation details are not part of this contract.
+
+## Candidate staged activation (not yet wired)
+
+`ActorRestartActivation` is a single-episode host ledger for a fixed selected
+span. The caller must authenticate all receipts, reserve restart capacity and
+prove old-generation quiescence before construction. Replacement generations
+stage in ascending relative roster order. No staged generation is visible
+until one synchronized full-span commit. Aborting before commit requires exact
+episode, index and generation retirement acknowledgments in reverse order;
+escalation follows only after the retained prefix is empty. Commit and abort
+are mutually exclusive. This ledger is not yet the runtime registry, does not
+perform physical cleanup or DATA admission, and does not replace existing
+restart-circuit callers. A failed initializer that allocates resources before
+staging must be cleaned up by the caller before acknowledging abort.
