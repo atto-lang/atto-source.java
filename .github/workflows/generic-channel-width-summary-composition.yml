@@ -1,0 +1,31 @@
+name: Generic Channel width summary composition
+on:
+  pull_request:
+    paths:
+      - 'formal/GenericChannelWidthSummaryComposition.mjs'
+      - '.github/workflows/generic-channel-width-summary-composition.yml'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact blob and composition receipt
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/GenericChannelWidthSummaryComposition.mjs)" = 993ae58901c6bdd9e4ba60880206de9934cfdb61
+          actual="$(timeout 60s node formal/GenericChannelWidthSummaryComposition.mjs)"
+          test "$actual" = '{"pairChecks":25,"tripleChecks":125,"productChecks":15625,"cases":117025,"partitionChecks":66969,"mutants":{"resetUnknown":13044,"forgetConflict":10440,"mergeSlots":23580,"ignoreExplicit":34428,"lastWins":21912}}'
+          printf '%s\n' "$actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
