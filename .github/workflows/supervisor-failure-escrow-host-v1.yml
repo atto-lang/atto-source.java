@@ -21,6 +21,11 @@ on:
       - 'scripts/verify-supervisor-escrow-runtime-bridge-v1.sh'
       - 'scripts/verify-supervisor-failure-escrow-v1.sh'
       - '.github/workflows/supervisor-failure-escrow-host-v1.yml'
+      - 'contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md'
+      - 'src/main/java/dev/oreslang/runtime/ActorRestartActivation.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java'
   workflow_dispatch:
 
 permissions:
