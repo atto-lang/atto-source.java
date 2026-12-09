@@ -6,6 +6,7 @@ on:
       - 'verification/CheckedI32LiteralBoundsReplay.java'
       - 'verification/CheckedI32IntervalDomainReplay.java'
       - 'formal/CheckedI32IntervalDomain.smt2'
+      - 'formal/CheckedI32IntervalMonotonicity.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
       - 'formal/CheckedI32IntervalReachability.smt2'
@@ -56,13 +57,18 @@ jobs:
           test "$(git hash-object formal/CheckedI32IntervalDomain.smt2)" = 98e64dae78c5279659c588677d1cd26f30f90058
           timeout 60s z3 formal/CheckedI32IntervalDomain.smt2 > "$RUNNER_TEMP/interval-domain.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/interval-domain.log"
+          test "$(git hash-object formal/CheckedI32IntervalMonotonicity.smt2)" = 83072da3e393e43b5d0805b5c4ba37ce078d7717
+          timeout 60s z3 formal/CheckedI32IntervalMonotonicity.smt2 > "$RUNNER_TEMP/monotonicity.log" 2> "$RUNNER_TEMP/monotonicity.err"
+          test ! -s "$RUNNER_TEMP/monotonicity.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/monotonicity.log"
           git diff --exit-code HEAD --
       - name: Execute bottom-aware interval domain differential replay
         run: |
           set -euo pipefail
           test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32IntervalDomain.java)" = d4bef540946716e67d7703f170f6a4fb56d16e52
-          test "$(git hash-object verification/CheckedI32IntervalDomainReplay.java)" = 978273efe6446074aa6fef61287b0e27e5bb9c2d
+          test "$(git hash-object verification/CheckedI32IntervalDomainReplay.java)" = 9c8c78ea89b79036ee076a13a27061da7a9b606f
           javac -d "$RUNNER_TEMP/interval-domain" src/main/java/dev/oreslang/compiler/CheckedI32IntervalDomain.java verification/CheckedI32IntervalDomainReplay.java
           java -cp "$RUNNER_TEMP/interval-domain" dev.oreslang.compiler.CheckedI32IntervalDomainReplay | tee "$RUNNER_TEMP/interval-domain-replay.log"
-          grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152' "$RUNNER_TEMP/interval-domain-replay.log"
+          grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152 exact_hulls=14352' "$RUNNER_TEMP/interval-domain-replay.log"
+          java -Xint -cp "$RUNNER_TEMP/interval-domain" dev.oreslang.compiler.CheckedI32IntervalDomainReplay | grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152 exact_hulls=14352'
           git diff --exit-code HEAD --

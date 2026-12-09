@@ -13,7 +13,7 @@ public final class CheckedI32IntervalDomainReplay {
         var domains = new java.util.ArrayList<CheckedI32IntervalDomain>();
         domains.add(EMPTY);
         for (int a : v) for (int b : v) if (a<=b) domains.add(new CheckedI32IntervalDomain(a,b));
-        long refine=0, joins=0, compose=0;
+        long refine=0, joins=0, compose=0, exactHulls=0;
         for (var d : domains) {
             require(d.hull(EMPTY).equals(d) && EMPTY.hull(d).equals(d));
             for (var e : domains) for (int x : v) {
@@ -23,6 +23,15 @@ public final class CheckedI32IntervalDomainReplay {
             }
             for (Compare op : Compare.values()) for (int k:v) for (boolean truth:new boolean[]{false,true}) {
                 var r=d.refine(op,k,truth);
+                // Independent endpoint oracle: comparison changes only at k.
+                long first=Long.MAX_VALUE, last=Long.MIN_VALUE;
+                for(long x:new long[]{d.lo(),d.hi(),(long)k-1,k,(long)k+1}) {
+                    if(d.contains(x) && holds(op,Math.toIntExact(x),k)==truth) {
+                        first=Math.min(first,x); last=Math.max(last,x);
+                    }
+                }
+                require(first>last ? r.empty() : r.lo()==first && r.hi()==last);
+                exactHulls++;
                 for(int x:v) {
                     require(!r.contains(x)||d.contains(x));
                     require(!(d.contains(x)&&holds(op,x,k)==truth)||r.contains(x));
@@ -43,6 +52,6 @@ public final class CheckedI32IntervalDomainReplay {
         require(FULL.refine(Compare.GT,Integer.MAX_VALUE,true).empty());
         require(FULL.refine(Compare.LT,0,true).refine(Compare.GE,0,true).empty());
         require(new CheckedI32IntervalDomain(0,0).refine(Compare.NE,0,true).empty());
-        System.out.printf("I32_INTERVAL_DOMAIN_PASS refinements=%d joins=%d compositions=%d%n",refine,joins,compose);
+        System.out.printf("I32_INTERVAL_DOMAIN_PASS refinements=%d joins=%d compositions=%d exact_hulls=%d%n",refine,joins,compose,exactHulls);
     }
 }
