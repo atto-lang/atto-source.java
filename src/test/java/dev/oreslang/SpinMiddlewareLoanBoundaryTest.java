@@ -6,93 +6,84 @@ import dev.oreslang.types.OwnershipChecker;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
-
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Draft regression suite for the Spin middleware blocker.
- * Prepared against Java candidate 0450e92d2a6c6f86fb574e83b72f9eef9d4b1d50.
- * NOT_EXECUTED: must compile and run in the upstream repository before adoption.
- * No production lifetime rule is changed by this test.
- */
+/** Immutable shared candidate corpus. No production ownership rule is changed. */
 final class SpinMiddlewareLoanBoundaryTest {
-    private static final String BOX = """
-            define class Box as
-              pub let int value = 0;
-            end
-            """;
+    private static final Path ROOT = Path.of("src/test/resources/atto/spin-callback-loan-v1");
+    private static final Map<String, String> BLOBS = Map.of(
+            "local-callback-suspension", "644e32a3703767b70f7a6bf631336da4925ac42c",
+            "direct-callback-execution", "9e02442be38263591079e25caefde6c38dba0374",
+            "stored-signature-characterization", "c00d34ea91adb4fa5dc9d2f6b2d65c77fcb16873",
+            "nested-loan-storage", "f8c3e1ea968c29516b12f123a11ff2a4fdae943c",
+            "captured-loan", "a72972eaa3622a2e91dc199963428d0d995fc88a"
+    );
 
-    @Test void directCaptureFreeCallbackFutureFormalIsNotAnActiveLoan() {
-        // Known local-callback admission pattern from CanonicalBorrowFormalForwardingTest.
-        String source = BOX + """
-                suspends fnc slow(): void { return; }
-                suspends fnc outer(): void {
-                  val Fnc<borrow mut Box, void> callback =
-                    |borrow mut s| -> void { s.value = 42; return; };
-                  slow();
-                  return;
-                }
-                """;
-        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+    private static String fixture(String id) throws Exception {
+        Path path = ROOT.resolve(id + ".atto");
+        assertFalse(Files.isSymbolicLink(path));
+        byte[] bytes = Files.readAllBytes(path);
+        MessageDigest digest = MessageDigest.getInstance("SHA-1");
+        digest.update(("blob " + bytes.length + "\0").getBytes(StandardCharsets.US_ASCII));
+        String blob = HexFormat.of().formatHex(digest.digest(bytes));
+        assertEquals(BLOBS.get(id), blob, "immutable shared fixture");
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    @Test void directCaptureFreeCallbackFutureFormalIsNotAnActiveLoan() throws Exception {
+        String id = "local-callback-suspension";
+        String source = fixture(id);
+        assertNotNull(Parser.parse(source));
+        assertNotNull(OresCompiler.parseAndTypeCheck(source));
+        System.out.println("JAVA_SPIN_CALLBACK_CHECK_ACCEPT|" + id + "|" + BLOBS.get(id));
     }
 
     @Test void directOwnedCallbackMutatesOnlyItsInvocationLoan() throws Exception {
-        // Intended positive guest, not yet established at this compiler revision.
-        String source = BOX + """
-                pub routine main(): int {
-                  let mut Box box = new Box();
-                  val Fnc<borrow mut Box, void> callback =
-                    |borrow mut s| -> void { s.value = 42; return; };
-                  callback(borrow! mut box);
-                  return box.value;
-                }
-                """;
+        String id = "direct-callback-execution";
+        String source = fixture(id);
+        assertNotNull(Parser.parse(source));
         assertNotNull(OresCompiler.parseAndTypeCheck(source));
         try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
             assertEquals(42L, context.eval(Source.newBuilder(OresLanguage.ID,
-                    source, "spin_middleware_direct_callback.atto").build()).asLong());
+                    source, id + ".atto").build()).asLong());
         }
+        System.out.println("JAVA_SPIN_CALLBACK_GUEST_RESULT|" + id + "|" + BLOBS.get(id) + "|42");
     }
 
-    @Test void storedCallbackSignatureCurrentRejectionCharacterization() {
-        // This is a current-behavior characterization, not the desired permanent
-        // rule. Replace with positive stored-callable tests only when storage
-        // provenance and escape/call rules are implemented and qualified.
-        String source = BOX + """
-                define class Registry as
-                  val Array<Fnc<bool(borrow Box)>> middleware;
-                end
-                """;
+    @Test void storedCallbackSignatureCurrentRejectionCharacterization() throws Exception {
+        String id = "stored-signature-characterization";
+        String source = fixture(id);
         assertNotNull(Parser.parse(source));
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OwnershipChecker.check(Parser.parse(source)));
         assertTrue(failure.getMessage().contains("Registry.middleware"), failure::getMessage);
         assertTrue(failure.getMessage().contains("nested borrow"), failure::getMessage);
+        System.out.println("JAVA_SPIN_CALLBACK_CHARACTERIZATION_ONLY|" + id + "|" + BLOBS.get(id));
     }
 
-    @Test void realBorrowStorageMustRemainRejected() {
-        String source = """
-                define class Unsafe as
-                  pub let List<Option<borrow int>> hidden;
-                end
-                """;
+    @Test void realBorrowStorageMustRemainRejected() throws Exception {
+        String id = "nested-loan-storage";
+        String source = fixture(id);
         assertNotNull(Parser.parse(source));
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OwnershipChecker.check(Parser.parse(source)));
         assertTrue(failure.getMessage().contains("nested borrow"), failure::getMessage);
+        System.out.println("JAVA_SPIN_CALLBACK_OWNERSHIP_REJECT_ONLY|" + id + "|" + BLOBS.get(id));
     }
 
-    @Test void capturedLoanMustRemainRejected() {
-        String source = BOX + """
-                fnc bad(): void {
-                  val Box box = new Box();
-                  val borrow Box loan = borrow! box;
-                  val callback = || -> loan.value;
-                  return;
-                }
-                """;
+    @Test void capturedLoanMustRemainRejected() throws Exception {
+        String id = "captured-loan";
+        String source = fixture(id);
         assertNotNull(Parser.parse(source));
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OwnershipChecker.check(Parser.parse(source)));
         assertTrue(failure.getMessage().contains("closure cannot capture borrowed value"), failure::getMessage);
+        System.out.println("JAVA_SPIN_CALLBACK_OWNERSHIP_REJECT_ONLY|" + id + "|" + BLOBS.get(id));
     }
 }
