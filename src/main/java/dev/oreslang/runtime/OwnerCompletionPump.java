@@ -9,17 +9,24 @@ import java.util.function.LongConsumer;
 /** Standalone host reference; not connected to ActorRuntime or guest dispatch. */
 final class OwnerCompletionPump {
     enum Result { RAN, TIMEOUT, DRAINED, FOREIGN, BUSY }
-    static final class Ticket {
-        private final Object identity;
-        private final int slot;
-        private final long generation;
-        private Ticket(Object identity, int slot, long generation) {
-            this.identity=identity; this.slot=slot; this.generation=generation;
+    // Trusted host scalar ticket: 20-bit pump domain, 28-bit generation,
+    // 16-bit slot. Zero is denial; signed negative values remain valid.
+    // No cryptographic/untrusted-guest authority. All namespaces saturate.
+    private static final int MAX_DOMAIN=(1<<20)-1;
+    private static final long MAX_GENERATION=(1L<<28)-1;
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_DOMAIN=
+            new java.util.concurrent.atomic.AtomicInteger(1);
+    static int allocateDomain(java.util.concurrent.atomic.AtomicInteger issuer){
+        int candidate=issuer.get();
+        while(candidate>0&&candidate<=MAX_DOMAIN){
+            if(issuer.compareAndSet(candidate,candidate+1))return candidate;
+            candidate=issuer.get();
         }
+        throw new IllegalStateException("pump domain exhausted");
     }
     private static final byte FREE=0, RESERVED=1, READY=2, RUNNING=3;
     private final Thread owner=Thread.currentThread();
-    private final Object identity=new Object();
+    private final int domain;
     private final ReentrantLock lock=new ReentrantLock();
     private final Condition changed=lock.newCondition();
     private final byte[] phases;
@@ -29,50 +36,52 @@ final class OwnerCompletionPump {
     private int freeCount;
     private int head, tail, count, live;
     private boolean sealed, active;
-    OwnerCompletionPump(int capacity) {this(capacity,Long.MAX_VALUE);}
+    OwnerCompletionPump(int capacity) {this(capacity,MAX_GENERATION);}
     OwnerCompletionPump(int capacity,long generationLimit) {
         if(capacity<1 || capacity>65536)throw new IllegalArgumentException("capacity");
-        if(generationLimit<1)throw new IllegalArgumentException("generation limit");
+        if(generationLimit<1||generationLimit>MAX_GENERATION)throw new IllegalArgumentException("generation limit");
         this.generationLimit=generationLimit;
+        domain=allocateDomain(NEXT_DOMAIN);
         phases=new byte[capacity]; generations=new long[capacity];
         values=new long[capacity]; ready=new int[capacity];
         free=new int[capacity];freeCount=capacity;
         for(int i=0;i<capacity;i++)free[i]=capacity-1-i;
     }
     private int advance(int i){return i+1==phases.length?0:i+1;}
-    private boolean valid(Ticket t){
-        return t!=null && t.identity==identity && t.slot>=0 && t.slot<phases.length
-            && generations[t.slot]==t.generation;
+    private static int slot(long ticket){return (int)(ticket&0xffffL);}
+    private boolean valid(long ticket){
+        int i=slot(ticket);
+        long generation=(ticket>>>16)&MAX_GENERATION;
+        return (ticket>>>44)==domain && i<phases.length && generation!=0
+            && generations[i]==generation;
     }
     private void release(int i){
         phases[i]=FREE; values[i]=0; --live;
         if(generations[i]<generationLimit)free[freeCount++]=i;
     }
-    // Null is backpressure or sealed/exhausted. Signed generation never wraps.
-    // The ticket object allocates; this is not a zero-GC implementation.
-    Ticket reserve(){
+    // Zero is backpressure or sealed/exhausted; no allocation in slot bookkeeping.
+    long reserve(){
         lock.lock();
         try {
-            if(sealed||freeCount==0)return null;
-            int i=free[freeCount-1];
-            // Allocate before popping or mutating the ledger, including on OOME.
-            Ticket t=new Ticket(identity,i,generations[i]+1);
-            --freeCount;generations[i]=t.generation;phases[i]=RESERVED;++live;return t;
+            if(sealed||freeCount==0)return 0;
+            int i=free[--freeCount];
+            long generation=++generations[i];phases[i]=RESERVED;++live;
+            return ((long)domain<<44)|(generation<<16)|i;
         } finally {lock.unlock();}
     }
-    boolean complete(Ticket t,long value){
+    boolean complete(long t,long value){
         lock.lock();
         try {
-            if(!valid(t)||phases[t.slot]!=RESERVED)return false;
-            values[t.slot]=value; phases[t.slot]=READY;
-            ready[tail]=t.slot; tail=advance(tail); ++count; changed.signal(); return true;
+            if(!valid(t)||phases[slot(t)]!=RESERVED)return false;
+            values[slot(t)]=value; phases[slot(t)]=READY;
+            ready[tail]=slot(t); tail=advance(tail); ++count; changed.signal(); return true;
         } finally {lock.unlock();}
     }
-    boolean cancel(Ticket t){
+    boolean cancel(long t){
         lock.lock();
         try {
-            if(!valid(t)||phases[t.slot]!=RESERVED)return false;
-            release(t.slot); changed.signal(); return true;
+            if(!valid(t)||phases[slot(t)]!=RESERVED)return false;
+            release(slot(t)); changed.signal(); return true;
         } finally {lock.unlock();}
     }
     void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
