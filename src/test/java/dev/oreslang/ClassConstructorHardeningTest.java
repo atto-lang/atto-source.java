@@ -84,6 +84,40 @@ final class ClassConstructorHardeningTest {
     }
 
     @Test
+    void mutableBlankFieldIsDefinitelyInitializedAndMayBeReassigned() throws Exception {
+        String output = run("""
+                define class MutableCounter as
+                  let int count;
+                  constructor(int n) {
+                    self.count = 1;
+                    self.count = n;
+                  }
+                  pub get(): int { return self.count; }
+                end
+                pub routine main(): void {
+                  val counter = new MutableCounter(42);
+                  stdio.stdout.write(counter.get());
+                  return;
+                }
+                """);
+        assertEquals("42", output);
+    }
+
+    @Test
+    void missingMutableBlankFieldFailsAtTypeCheckRatherThanRuntime() {
+        var model = Parser.parse("""
+                define class Broken as
+                  let int count;
+                  constructor() { return; }
+                end
+                """);
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class, () -> TypeChecker.checkTypes(model));
+        assertTrue(failure.getMessage().contains("did not initialize field 'count'"),
+                failure.getMessage());
+    }
+
+    @Test
     void overloadsResolveByArityNotParameterTypes() throws Exception {
         String source = """
                 define class Sample as
@@ -114,6 +148,33 @@ final class ClassConstructorHardeningTest {
         assertEquals(2, klass.constructorForArity(2).arity());
         assertNull(klass.constructorForArity(3));
         assertEquals("1|20|42", run(source));
+    }
+
+    @Test
+    void constructorValBranchInitializationExecutesWithBothOutcomes() throws Exception {
+        String output = run("""
+                define class Counter as
+                    val int count;
+                    constructor(int n) {
+                        if n > 0 then
+                            self.count = n;
+                        else
+                            self.count = 0;
+                        fi
+                        return;
+                    }
+                    pub get(): int { return self.count; }
+                end
+                pub routine main(): void {
+                    val first = new Counter(-1);
+                    val second = new Counter(42);
+                    stdio.stdout.write(first.get());
+                    stdio.stdout.write("|");
+                    stdio.stdout.write(second.get());
+                    return;
+                }
+                """);
+        assertEquals("0|42", output);
     }
 
     @Test
@@ -499,6 +560,103 @@ final class ClassConstructorHardeningTest {
         String message = String.valueOf(failure)
                 + " " + String.valueOf(failure.getCause());
         assertTrue(message.contains("self") || message.contains("borrow"));
+    }
+
+    @Test
+    void constructorMayCaptureSelfInInvocationScopedBorrowedCallback() throws Exception {
+        String output = run("""
+                fnc invoke_now(borrow (() => void) cb): void {
+                  cb();
+                  return;
+                }
+
+                define class Sample as
+                  let int dummy_var: 1;
+
+                  constructor(self, int foo, ((borrow (() => void) cb) => void) runner) {
+                    runner(|| -> {
+                      self.dummy_var = 1 + foo;
+                      return;
+                    });
+                    return;
+                  }
+                end
+
+                pub routine main(): void {
+                  invoke_now(|| -> {
+                    stdio.stdout.write("ok");
+                    return;
+                  });
+                  return;
+                }
+                """);
+        assertEquals("ok", output);
+    }
+
+    @Test
+    void borrowedCallableCannotEscapeAsOwnedCallable() {
+        Exception failure = assertThrows(Exception.class, () -> run("""
+                fnc leak(borrow (() => void) cb): (() => void) {
+                  return cb;
+                }
+
+                pub routine main(): void {
+                  return;
+                }
+                """));
+        String message = String.valueOf(failure)
+                + " " + String.valueOf(failure.getCause());
+        assertTrue(message.contains("borrow")
+                || message.contains("expected Function")
+                || message.contains("return value"));
+    }
+
+    @Test
+    void namedCallableRequiresExplicitBorrowForBorrowedCallableParameter() {
+        Exception failure = assertThrows(Exception.class, () -> run("""
+                fnc invoke_now(borrow (() => void) cb): void {
+                  cb();
+                  return;
+                }
+
+                fnc target(): void {
+                  return;
+                }
+
+                pub routine main(): void {
+                  invoke_now(target);
+                  return;
+                }
+                """));
+        String message = String.valueOf(failure)
+                + " " + String.valueOf(failure.getCause());
+        assertTrue(message.contains("borrow")
+                || message.contains("argument 1"));
+    }
+
+    @Test
+    void borrowedCallbackCannotEstablishBlankValInitialization() {
+        Exception failure = assertThrows(Exception.class, () -> run("""
+                define class Sample as
+                  val int value;
+
+                  constructor(self, ((borrow (() => void) cb) => void) runner) {
+                    runner(|| -> {
+                      self.value = 42;
+                      return;
+                    });
+                    return;
+                  }
+                end
+
+                pub routine main(): void {
+                  return;
+                }
+                """));
+        String message = String.valueOf(failure)
+                + " " + String.valueOf(failure.getCause());
+        assertTrue(message.contains("directly in a constructor statement")
+                || message.contains("initialize field 'value'"));
     }
 
     @Test
