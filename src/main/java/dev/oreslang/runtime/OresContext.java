@@ -688,6 +688,21 @@ public final class OresContext implements AutoCloseable {
         }
     }
 
+    // Only fixed host-owned labels cross the isolate error boundary: never
+    // expose an arbitrary cause message, guest string, or host path.
+    static String auxiliaryShutdownStages(int mask) {
+        if (mask <= 0 || (mask & ~15) != 0) {
+            throw new IllegalArgumentException("invalid auxiliary shutdown stage mask");
+        }
+        StringBuilder stages = new StringBuilder();
+        if ((mask & 1) != 0) stages.append("http,");
+        if ((mask & 2) != 0) stages.append("async,");
+        if ((mask & 4) != 0) stages.append("stdio,");
+        if ((mask & 8) != 0) stages.append("vm,");
+        stages.setLength(stages.length() - 1);
+        return stages.toString();
+    }
+
     @Override
     public void close() {
         // Revoke new WAL shard-grant admission before actors/physical I/O
@@ -733,14 +748,17 @@ public final class OresContext implements AutoCloseable {
                     incomplete);
         }
         RuntimeException failure = null;
+        int failedAuxiliaryStages = 0;
         try {
             http.close();
         } catch (RuntimeException httpFailure) {
+            failedAuxiliaryStages |= 1;
             failure = httpFailure;
         }
         try {
             asyncRuntime.close();
         } catch (RuntimeException asyncFailure) {
+            failedAuxiliaryStages |= 2;
             if (failure == null) failure = asyncFailure;
             else if (failure != asyncFailure) failure.addSuppressed(asyncFailure);
         }
@@ -752,19 +770,22 @@ public final class OresContext implements AutoCloseable {
         try {
             asyncStdio.close();
         } catch (RuntimeException stdioFailure) {
+            failedAuxiliaryStages |= 4;
             if (failure == null) failure = stdioFailure;
             else if (failure != stdioFailure) failure.addSuppressed(stdioFailure);
         }
         try {
             vm.close();
         } catch (RuntimeException vmFailure) {
+            failedAuxiliaryStages |= 8;
             if (failure == null) failure = vmFailure;
             else if (failure != vmFailure) failure.addSuppressed(vmFailure);
         }
         if (failure != null) {
             // Never attempt synchronous reflush after a failed bounded drain.
             throw new IllegalStateException(
-                    "Oreslang context auxiliary shutdown incomplete; context quarantined",
+                    "Oreslang context auxiliary shutdown incomplete; context quarantined; failed_stages="
+                            + auxiliaryShutdownStages(failedAuxiliaryStages),
                     failure);
         }
 
