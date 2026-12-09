@@ -59,9 +59,11 @@ public final class RealtimeClassfileAudit {
         return audit(candidate,false);
     }
 
-    // Candidate profile only. Not used by the emitter, cache or public audit.
+    // Experimental scale emitter only; never used by the legacy cache or public audit.
     static Report auditCheckedStrengthReduction(Path classFile) throws IOException {
-        try (var input=Files.newInputStream(classFile)) {
+        long fileSize=Files.size(classFile);
+        if (fileSize < 24 || fileSize > MAX_CLASS_BYTES) deny("invalid or oversized classfile");
+        try (var input=Files.newInputStream(classFile,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             return auditCheckedStrengthReduction(input.readNBytes(MAX_CLASS_BYTES + 1));
         }
     }
