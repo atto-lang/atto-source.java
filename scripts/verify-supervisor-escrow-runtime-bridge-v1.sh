@@ -24,7 +24,7 @@ verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java de
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java fb9b2a44a5616e63454dddf860a425ae4c4c2af1
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
-verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java b8ae572328743ecedc1be7206f0a5b5608782e19
+verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java f9080d3e8e89784c3927d03b49f6f34cbe648765
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java d379aa473d0fba10ee131205002cb116a4b26c03
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java fe72dc3411e896588dbb189731a2e764f29abf6c
@@ -44,6 +44,9 @@ verify_blob src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java 
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java 927ce0b417a9249ac5740dd74c72759d4a4c3d1f
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java f964986439a57bbcf11ebc1ee5d030c452910155
 
+verify_blob src/main/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1.java 8d62eff29a9a62d674a3f44f0707fb499ea083b7
+verify_blob src/test/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1Standalone.java 746ae3f1cc6e668b6ce16d347f61388f6e3e7702
+
 # The existing dependency-free saturated-allocation host lane remains mandatory.
 bash scripts/verify-supervisor-failure-escrow-v1.sh
 work="$(mktemp -d)"
@@ -56,6 +59,10 @@ java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorRestartActivation.java src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java
 java -cp "$work" dev.oreslang.runtime.ActorRestartActivationSmoke
+
+javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1.java src/test/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1Standalone.java
+java -cp "$work" dev.oreslang.runtime.ActorUnpublishedCleanupV1Standalone | tee "$work/unpublished-cleanup.txt"
+grep -Fxq 'PASS UNPUBLISHED_CLEANUP cases=31 attempts=98 self_suppression=1' "$work/unpublished-cleanup.txt"
 
 # Compile the actual full ActorRuntime source tree and run real JUnit tests.
 mvn -B -q -Dtest=SupervisorFailureEscrowRuntimeIntegrationTest,SupervisorEscrowSubtreeRecoveryIntegrationTest,SupervisorEscrowAdmissionLinearizationIntegrationTest,SupervisorEscrowInheritedChildRaceIntegrationTest,ActorSupervisorRestartCircuitTest,ActorSupervisorRestartSignedWrapTest -DfailIfNoTests=true test

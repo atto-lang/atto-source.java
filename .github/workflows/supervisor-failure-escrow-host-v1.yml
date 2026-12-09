@@ -26,6 +26,8 @@ on:
       - 'src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java'
       - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java'
       - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1Standalone.java'
   workflow_dispatch:
 
 permissions:
