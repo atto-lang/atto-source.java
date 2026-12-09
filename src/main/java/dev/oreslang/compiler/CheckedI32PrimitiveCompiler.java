@@ -35,6 +35,7 @@ public final class CheckedI32PrimitiveCompiler {
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops=new IdentityHashMap<>();
     private final Set<Ast.AssignExpr> writes=Collections.newSetFromMap(new IdentityHashMap<>());
     private final CheckedI32RewriteLedger<Ast.BinaryExpr> rewrites=new CheckedI32RewriteLedger<>();
+    private final CheckedI32ScaleLedger<Ast.BinaryExpr> scales=new CheckedI32ScaleLedger<>();
     private int analyzedStatements;
 
     private record Range(long lo, long hi) {
@@ -53,6 +54,19 @@ public final class CheckedI32PrimitiveCompiler {
     public static RealtimePrimitiveCompiler.Artifact compile(
             String source, String entry, int arity, RealtimePrimitiveCompiler.Budget budget,
             Path output) throws IOException {
+        return compileProfile(source,entry,arity,budget,output,false);
+    }
+
+    /** Experimental uncached checked shift profile; not an AOT certificate. */
+    public static RealtimePrimitiveCompiler.Artifact compileScale(
+            String source,String entry,int arity,RealtimePrimitiveCompiler.Budget budget,
+            Path output) throws IOException {
+        return compileProfile(source,entry,arity,budget,output,true);
+    }
+
+    private static RealtimePrimitiveCompiler.Artifact compileProfile(
+            String source,String entry,int arity,RealtimePrimitiveCompiler.Budget budget,
+            Path output,boolean optimizeScale) throws IOException {
         Ast.Program checked = OresCompiler.parseAndTypeCheckStrictAtto(source);
         CheckedI32PrimitiveCompiler analyzer = new CheckedI32PrimitiveCompiler();
         // One module only: name/arity must denote the same declaration as
@@ -68,6 +82,9 @@ public final class CheckedI32PrimitiveCompiler {
         }
         // All functions, even unreachable ones, checked at full-domain inputs.
         for (Signature sig:analyzer.functions.keySet()) analyzer.summary(sig);
+        if (optimizeScale)
+            return RealtimePrimitiveCompiler.compileScale(checked,entry,arity,budget,output,
+                    analyzer.loops,analyzer.writes,analyzer.rewrites.snapshot(),analyzer.scales.snapshot());
         return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops, analyzer.writes,
                 analyzer.rewrites.snapshot());
     }
@@ -341,6 +358,7 @@ public final class CheckedI32PrimitiveCompiler {
                 default -> throw deny("unverified operator: "+b.operator());
             };
             observeRewrite(b,locals);
+            observeScale(b,locals);
             return result;
         }
         if (e instanceof Ast.UnaryExpr u) {
@@ -396,6 +414,22 @@ public final class CheckedI32PrimitiveCompiler {
                 return new CheckedI32RewriteLedger.Bounds(n,n);
         }
         return null;
+    }
+
+    private void observeScale(Ast.BinaryExpr node,Map<String,Range> locals) {
+        if (!node.operator().equals("*")) return;
+        Ast.Expr leaf=node.left(),factor=node.right();
+        if (factor instanceof Ast.NameExpr && leaf instanceof Ast.LiteralExpr) {
+            leaf=node.right();factor=node.left();
+        }
+        int shift=-1;
+        if (leaf instanceof Ast.NameExpr && factor instanceof Ast.LiteralExpr) {
+            var bounds=rewriteLeaf(leaf,locals);
+            var constant=rewriteLeaf(factor,locals);
+            if (bounds!=null && constant!=null && constant.lo()==constant.hi())
+                shift=CheckedI32ScalarRewrite.shift(bounds.lo(),bounds.hi(),constant.lo());
+        }
+        scales.observe(node,shift);
     }
 
     private void observeRewrite(Ast.BinaryExpr outer,Map<String,Range> locals) {

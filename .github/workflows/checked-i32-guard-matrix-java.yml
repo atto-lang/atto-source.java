@@ -7,6 +7,8 @@ on:
       - 'src/test/java/dev/oreslang/CheckedI32DeadOperandAdmissionTest.java'
       - 'src/test/java/dev/oreslang/CheckedI32RewriteEmissionTest.java'
       - 'src/test/java/dev/oreslang/CheckedI32ScalarRewriteEmissionTest.java'
+      - 'src/test/java/dev/oreslang/compiler/CheckedI32ShiftAuditTest.java'
+      - 'src/test/java/dev/oreslang/CheckedI32ScaleEmissionTest.java'
       - 'src/main/java/dev/oreslang/compiler/**'
       - '.github/workflows/checked-i32-guard-matrix-java.yml'
 permissions:
@@ -49,6 +51,21 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32ScalarRewriteEmissionTest' test | tee "$RUNNER_TEMP/scalar-emission.log"
           grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/scalar-emission.log"
+      - name: Candidate checked shift audit and legacy denial regression
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32ShiftAuditTest' test | tee "$RUNNER_TEMP/shift-classfile.log"
+          grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/shift-classfile.log"
+      - name: Qualify experimental checked shift emission and legacy isolation
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = c9764414ac37b999235de3d41ecfceefe7f3c405
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = 7051b4a5e3cb8c830bfc1b1087b524ed2354fdc1
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/PersistentPrimitiveClassfileSession.java)" = 1c02955f2202320b4245e37ed8767493f3a47f01
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32ScaleEmissionTest' test | tee "$RUNNER_TEMP/scale-emission.log"
+          grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/scale-emission.log"
       - name: Actual shared-source compilation and execution
         run: |
           set -euo pipefail
