@@ -5,6 +5,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/ActorFrameArena.java'
       - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
       - 'experiments/frame-arena/ActorFrameBudgetHostCheck.java'
+      - 'experiments/frame-arena/ActorChargeLedgerRetirementCheck.java'
       - 'experiments/frame-arena/ActorFrameConcurrentBudgetCheck.java'
       - 'experiments/frame-arena/ActorFramePendingBudgetCheck.java'
       - 'src/main/java/dev/oreslang/runtime/ExecutionContext.java'
@@ -45,3 +46,8 @@ jobs:
           test "$(git hash-object experiments/frame-arena/ActorFramePendingBudgetCheck.java)" = 8ba9d14beea12d2263070dbb22f2a0221dd311dc
           timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFramePendingBudgetCheck
           timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFramePendingBudgetCheck
+
+          test "$(git hash-object experiments/frame-arena/ActorChargeLedgerRetirementCheck.java)" = 1adb053d5672ceaefa7f78a9164673732a48f657
+          "$jdk/bin/javac" -Xlint:all -Werror -cp "$RUNNER_TEMP/frame-arena" -d "$RUNNER_TEMP/frame-arena" experiments/frame-arena/ActorChargeLedgerRetirementCheck.java
+          timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorChargeLedgerRetirementCheck
+          timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorChargeLedgerRetirementCheck
