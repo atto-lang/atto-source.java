@@ -41,17 +41,24 @@ public final class TypeChecker {
     private record ResolvedField(Ast.ClassDecl owner, Named ownerType, Ast.FieldDecl field) { }
     private record CallableTarget(Ast.ClassDecl owner, Ast.MethodDecl method) { }
     private final Map<String, LinkedHashMap<Integer, Ast.FunctionDecl>> functions = new HashMap<>();
+    /** Only compile-time-admitted, pairwise-disjoint same-arity enum fnc families. */
+    private final Map<String, Map<Integer, List<Ast.FunctionDecl>>> enumFunctionFamilies =
+            new HashMap<>();
     private final Map<String, String> unqualifiedFunctionOwners = new HashMap<>();
     private final Map<String, Ast.ClassDecl> classes = new HashMap<>();
     private final Map<String, Ast.InterfaceDecl> interfaces = new HashMap<>();
     private final Map<String, Ast.TypeAliasDecl> typeAliases = new HashMap<>();
     private TaggedMessageContracts.Registry taggedMessages;
+    private Map<String, String> eligibleEnumOverloadSymbols = Map.of();
     private final Map<String, Ast.ModuleDecl> modules = new HashMap<>();
 
     private final IdentityHashMap<Ast.ClassDecl, String> classOwners = new IdentityHashMap<>();
     private final IdentityHashMap<Ast.InterfaceDecl, String> interfaceOwners = new IdentityHashMap<>();
     private final IdentityHashMap<Ast.TypeAliasDecl, String> typeAliasOwners = new IdentityHashMap<>();
     private final IdentityHashMap<Ast.ClassDecl, Record> classShapeCache = new IdentityHashMap<>();
+    /** Compiler-selected direct declarations, keyed by AST object identity. */
+    private final IdentityHashMap<Ast.CallExpr, Ast.FunctionDecl> boundDirectCalls =
+            new IdentityHashMap<>();
 
     private final Set<String> ambiguousFunctions = new HashSet<>();
     private final Set<String> ambiguousClasses = new HashSet<>();
@@ -98,10 +105,25 @@ public final class TypeChecker {
         TaggedMessageContracts.Registry tagged = TaggedMessageContracts.forTypes(program);
         TypeChecker checker = new TypeChecker();
         checker.taggedMessages = tagged;
+        checker.eligibleEnumOverloadSymbols = NominalEnumOverloads.eligibleEnumSymbols(program);
         checker.validateImports(program);
         checker.collect(program);
         checker.validate(program);
-        return new TypeCheckResult(program, checker.warnings);
+        // Publication happens only after full static admission succeeds.
+        // An AST identity key prevents equal-looking calls in separate
+        // modules from sharing another call site's resolved declaration.
+        Ast.Program bound = new Ast.Program(
+                program.namespace(), program.imports(), program.modules(),
+                checker.boundDirectCalls);
+        return new TypeCheckResult(bound, checker.warnings);
+    }
+
+    private void bindDirectCall(Ast.CallExpr call, Ast.FunctionDecl target) {
+        Ast.FunctionDecl previous = boundDirectCalls.putIfAbsent(call, target);
+        if (previous != null && previous != target) {
+            throw new IllegalArgumentException(
+                    "one call expression resolved to different function declarations");
+        }
     }
 
     private void validateImports(Ast.Program program) {
@@ -179,6 +201,7 @@ public final class TypeChecker {
         } else {
             ambiguousFunctions.add(fn.name());
             functions.remove(fn.name());
+            enumFunctionFamilies.remove(fn.name());
         }
     }
 
@@ -186,11 +209,51 @@ public final class TypeChecker {
         LinkedHashMap<Integer, Ast.FunctionDecl> family =
                 functions.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
         Ast.FunctionDecl previous = family.putIfAbsent(fn.parameters().size(), fn);
-        if (previous != null) {
+        if (previous == null) return;
+        if (!enumOverloadCompatible(previous, fn)) {
             throw new IllegalArgumentException(
                     "callable '" + key + "' already has arity " + fn.parameters().size()
-                            + "; module/top-level overload identity is name + arity only; "
-                            + "parameter types and return types do not participate");
+                            + "; " + sameArityOverloadDiagnostic(fn.name(),
+                                    previous.parameters(), fn.parameters()));
+        }
+        Map<Integer, List<Ast.FunctionDecl>> overloads =
+                enumFunctionFamilies.computeIfAbsent(key, ignored -> new HashMap<>());
+        List<Ast.FunctionDecl> signatures = overloads.computeIfAbsent(
+                fn.parameters().size(), ignored -> new ArrayList<>(List.of(previous)));
+        var newSignature = NominalEnumOverloads.signature(
+                fn.name(), fn.parameters(), eligibleEnumOverloadSymbols);
+        for (Ast.FunctionDecl alternative : signatures) {
+            var oldSignature = NominalEnumOverloads.signature(
+                    alternative.name(), alternative.parameters(), eligibleEnumOverloadSymbols);
+            if (NominalEnumOverloads.compare(oldSignature, newSignature)
+                    != NominalEnumOverloads.PairStatus.DISTINCT_ENUMS) {
+                throw new IllegalArgumentException(
+                        "same-arity enum overload family must be pairwise "
+                                + "distinguishable by nominal enum identity");
+            }
+        }
+        if (signatures.size() >= NominalEnumOverloads.MAX_SAME_ARITY_CANDIDATES) {
+            throw new IllegalArgumentException("same-arity enum overload family exceeds "
+                    + NominalEnumOverloads.MAX_SAME_ARITY_CANDIDATES + " candidates");
+        }
+        signatures.add(fn);
+    }
+
+    private boolean enumOverloadCompatible(Ast.FunctionDecl first, Ast.FunctionDecl second) {
+        // The initial executable slice excludes generic/actor/supervisor
+        // callables; fnc and routine share the callable namespace.
+        if (!first.genericParameters().isEmpty() || !second.genericParameters().isEmpty()
+                || first.actorKind() != Ast.ActorKind.NONE
+                || second.actorKind() != Ast.ActorKind.NONE) return false;
+        try {
+            return NominalEnumOverloads.compare(
+                    NominalEnumOverloads.signature(
+                            first.name(), first.parameters(), eligibleEnumOverloadSymbols),
+                    NominalEnumOverloads.signature(
+                            second.name(), second.parameters(), eligibleEnumOverloadSymbols))
+                    == NominalEnumOverloads.PairStatus.DISTINCT_ENUMS;
+        } catch (IllegalArgumentException notEligible) {
+            return false;
         }
     }
 
@@ -609,16 +672,45 @@ public final class TypeChecker {
     }
 
     private void validateLocalClassOverloads(Ast.ClassDecl klass) {
-        Set<Ast.MethodArity> instanceMethodOverloads = new HashSet<>();
-        Set<Ast.MethodArity> staticFunctionOverloads = new HashSet<>();
+        Map<Ast.MethodArity, Ast.MethodDecl> instances = new HashMap<>();
+        Map<Ast.MethodArity, Ast.MethodDecl> statics = new HashMap<>();
         for (Ast.MethodDecl method : klass.methods()) {
-            Set<Ast.MethodArity> overloads = method.isStatic() ? staticFunctionOverloads : instanceMethodOverloads;
-            if (!overloads.add(method.overloadIdentity())) {
+            Map<Ast.MethodArity, Ast.MethodDecl> overloads = method.isStatic() ? statics : instances;
+            Ast.MethodDecl previous = overloads.putIfAbsent(method.overloadIdentity(), method);
+            if (previous != null) {
                 String label = method.isStatic() ? "static function" : "method";
-                throw new IllegalArgumentException(label + " '" + klass.name() + "." + method.name() + "' already has arity " + method.arity()
-                        + "; overload identity is name + arity only; parameter types and return types do not participate");
+                throw new IllegalArgumentException(label + " '" + klass.name() + "." + method.name()
+                        + "' already has arity " + method.arity() + "; "
+                        + sameArityOverloadDiagnostic(method.name(),
+                                previous.parameters(), method.parameters()));
             }
         }
+    }
+
+    private String sameArityOverloadDiagnostic(
+            String name, List<Ast.Param> previous, List<Ast.Param> next) {
+        // The policy can recognize a future legal pair, but Java and LLVM
+        // executors still use arity-only dispatch keys. Never admit an enum
+        // pair before compiler-prebound call targets and vtable slots exist.
+        try {
+            var first = NominalEnumOverloads.signature(
+                    name, previous, eligibleEnumOverloadSymbols);
+            var second = NominalEnumOverloads.signature(
+                    name, next, eligibleEnumOverloadSymbols);
+            if (NominalEnumOverloads.compare(first, second)
+                    == NominalEnumOverloads.PairStatus.DISTINCT_ENUMS) {
+                return "distinct primitive-payload nominal enum types are eligible in the new "
+                        + "overload design, but same-arity enum dispatch is not enabled until "
+                        + "compile-time call binding and runtime/LLVM slot parity are implemented; "
+                        + "no structural or runtime overload lookup is permitted";
+            }
+        } catch (IllegalArgumentException notEligible) {
+            // Existing same-arity rejection remains authoritative.
+        }
+        return "overload identity is name + arity only; parameter types and return types do not participate "
+                + "in current executable dispatch; future same-arity overloading is restricted to eligible "
+                + "distinct nominal enums, never primitive differences, structural fields, "
+                + "generic parameters or runtime type inspection";
     }
 
     private record MethodOrigin(Ast.ClassDecl owner, Named ownerType) { }
@@ -2080,9 +2172,18 @@ public final class TypeChecker {
                 int arity = fixedCallArity(
                         call.arguments(), env, generics, self,
                         "function " + functionName.name());
-                Ast.FunctionDecl target = findFunction(functionName.name(), arity);
+                Ast.FunctionDecl target = selectFunctionAtCall(
+                        functionName.name(), arity, call.arguments(), env, generics, self);
                 if (target != null) {
                     rejectImplicitClassCallable(functionName.name());
+                    String ownerModule = unqualifiedFunctionOwners.get(functionName.name());
+                    if (enumFunctionFamilies.containsKey(functionName.name())
+                            && target.visibility() != Ast.Visibility.PUBLIC
+                            && !java.util.Objects.equals(ownerModule, currentLexicalModule)) {
+                        throw new IllegalArgumentException(
+                                "nominal enum overload '" + functionName.name()
+                                        + "' is private to module " + ownerModule);
+                    }
                     if (target.actorKind() != Ast.ActorKind.NONE
                             && currentActorKind != Ast.ActorKind.NONE) {
                         throw new IllegalArgumentException(
@@ -2102,6 +2203,7 @@ public final class TypeChecker {
                             explicitGenericBindings(target.genericParameters(), call.typeArguments(), generics, self, label),
                             label);
                     requireSuspendableCall(target.suspends(), "function '" + target.name() + "'");
+                    bindDirectCall(call, target);
                     return trapResult(target.trapped(), callableResult(target.async(), target.generator(), result));
                 }
             }
@@ -2117,10 +2219,18 @@ public final class TypeChecker {
                 int arity = fixedCallArity(
                         call.arguments(), env, generics, self,
                         "function " + namespace.name() + "." + qualifiedCall.member());
-                Ast.FunctionDecl target = findQualifiedFunction(
+                Ast.FunctionDecl target = selectFunctionAtCall(
                         namespace.name() + "." + qualifiedCall.member(),
-                        arity);
+                        arity, call.arguments(), env, generics, self);
                 if (target != null) {
+                    // A module-qualified call is a public namespace access.
+                    // Private declarations must not type-check only to fail
+                    // later (or accidentally run via prebound dispatch).
+                    if (target.visibility() != Ast.Visibility.PUBLIC) {
+                        throw new IllegalArgumentException(
+                                "module function '" + namespace.name() + "."
+                                        + target.name() + "' is private");
+                    }
                     if (target.actorKind() != Ast.ActorKind.NONE
                             && currentActorKind != Ast.ActorKind.NONE) {
                         throw new IllegalArgumentException(
@@ -2140,6 +2250,7 @@ public final class TypeChecker {
                             explicitGenericBindings(target.genericParameters(), call.typeArguments(), generics, self, label),
                             label);
                     requireSuspendableCall(target.suspends(), "function '" + target.name() + "'");
+                    bindDirectCall(call, target);
                     return trapResult(target.trapped(), callableResult(target.async(), target.generator(), result));
                 }
             }
@@ -8039,16 +8150,79 @@ public final class TypeChecker {
         return functions.containsKey(name);
     }
 
+    private Ast.FunctionDecl selectFunctionAtCall(
+            String name, int arity, List<Ast.Expr> arguments,
+            Env env, Set<String> generics, Type self) {
+        if (ambiguousFunctions.contains(name)) {
+            throw new IllegalArgumentException(
+                    "ambiguous function/routine name '" + name + "'; qualify it with its module");
+        }
+        Map<Integer, List<Ast.FunctionDecl>> families = enumFunctionFamilies.get(name);
+        List<Ast.FunctionDecl> candidates = families == null ? null : families.get(arity);
+        if (candidates == null) {
+            LinkedHashMap<Integer, Ast.FunctionDecl> byArity = functions.get(name);
+            return byArity == null ? null : byArity.get(arity);
+        }
+        if (arguments.size() != arity || arguments.stream().anyMatch(Ast.SpreadExpr.class::isInstance)) {
+            throw new IllegalArgumentException(
+                    "enum overload calls require a statically known direct argument list");
+        }
+        List<NominalEnumOverloads.Signature> signatures = candidates.stream()
+                .map(fn -> NominalEnumOverloads.signature(
+                        fn.name(), fn.parameters(), eligibleEnumOverloadSymbols))
+                .toList();
+        Set<Integer> needed = new HashSet<>();
+        for (int i = 0; i < signatures.size(); i++) {
+            for (int j = i + 1; j < signatures.size(); j++) {
+                for (int pos = 0; pos < arity; pos++) {
+                    if (!signatures.get(i).positions().get(pos)
+                            .equals(signatures.get(j).positions().get(pos))) needed.add(pos);
+                }
+            }
+        }
+        Map<Integer, String> proofs = new HashMap<>();
+        for (int pos : needed) {
+            Type actual = typeOf(arguments.get(pos), env, generics, self);
+            String symbol = NominalEnumOverloads.staticEnumArgumentSymbol(
+                    deref(actual), taggedMessages, eligibleEnumOverloadSymbols);
+            if (symbol == null) {
+                throw new IllegalArgumentException(
+                        "cannot select nominal enum overload of '" + name
+                                + "' at argument " + (pos + 1)
+                                + ": requires a proven static enum type; "
+                                + "Any, Unknown, unions and structural shapes cannot select overloads");
+            }
+            proofs.put(pos, symbol);
+        }
+        NominalEnumOverloads.Signature selected =
+                NominalEnumOverloads.select(signatures, proofs);
+        // The selector inspects only compiler-proven enum symbol IDs.
+        // Ordinary argument assignability runs once, AFTER selection.
+        for (int i = 0; i < signatures.size(); i++) {
+            if (signatures.get(i) == selected) return candidates.get(i);
+        }
+        throw new IllegalStateException("nominal enum overload selector lost declaration identity");
+    }
+
     private Ast.FunctionDecl findFunction(String name, int arity) {
         if (ambiguousFunctions.contains(name)) {
             throw new IllegalArgumentException(
                     "ambiguous function/routine name '" + name + "'; qualify it with its module");
+        }
+        if (enumFunctionFamilies.getOrDefault(name, Map.of()).containsKey(arity)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded callable '" + name
+                            + "' requires an explicitly compiler-bound call site");
         }
         LinkedHashMap<Integer, Ast.FunctionDecl> family = functions.get(name);
         return family == null ? null : family.get(arity);
     }
 
     private Ast.FunctionDecl findSingleFunction(String name) {
+        if (enumFunctionFamilies.containsKey(name)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded function references require explicit signature specialization");
+        }
         if (ambiguousFunctions.contains(name)) {
             throw new IllegalArgumentException(
                     "ambiguous function/routine name '" + name + "'; qualify it with its module");
@@ -8057,11 +8231,20 @@ public final class TypeChecker {
     }
 
     private Ast.FunctionDecl findQualifiedFunction(String qualifiedName, int arity) {
+        if (enumFunctionFamilies.getOrDefault(qualifiedName, Map.of()).containsKey(arity)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded callable '" + qualifiedName
+                            + "' must be statically selected at its call site");
+        }
         LinkedHashMap<Integer, Ast.FunctionDecl> family = functions.get(qualifiedName);
         return family == null ? null : family.get(arity);
     }
 
     private Ast.FunctionDecl findSingleQualifiedFunction(String qualifiedName) {
+        if (enumFunctionFamilies.containsKey(qualifiedName)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded function references require explicit signature specialization");
+        }
         return singleFunction(functions.get(qualifiedName), qualifiedName);
     }
 
