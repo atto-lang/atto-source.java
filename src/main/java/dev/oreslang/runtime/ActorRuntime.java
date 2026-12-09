@@ -2248,7 +2248,7 @@ public final class ActorRuntime implements AutoCloseable {
         // Host-only immutable-per-incarnation IPC tenant authority.
         private volatile IpcIngressBudgetV1 ipcTenantBudget;
         // Installed only for an opt-in automatic replacement before activation.
-        private volatile ActorRestartActivation restartActivation;
+        private volatile ActorRestartActivation.Member restartActivation;
         private final AtomicReference<Throwable> terminationCause = new AtomicReference<>();
         // Observer Futures are runtime-owned: awaiting is allowed, cancelling
         // either observer cannot cancel the actor or fabricate its lifecycle.
@@ -4194,11 +4194,13 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
-    /** Stage one automatic replacement before CONTROL attachment and activation.
+    /** Bind one dormant replacement to an explicit cohort member.
      * Registry insertion is not cohort publication; ordinary DATA is separately gated.
      * Lock order: runtime -> cell -> activation ledger. The ledger never calls runtime.
+     * The returned runtime observer settles only after the member readiness receipt.
      */
-    void stageAutomaticRestart(ActorRef<?> ref, ActorRestartActivation activation, long episode) {
+    OresFuture<Void> stageRestartMember(ActorRef<?> ref, ActorRestartActivation activation,
+            long episode, int child) {
         requireSupervisorShutdownAuthority("stage automatic supervisor replacement");
         Objects.requireNonNull(ref, "ref");
         Objects.requireNonNull(activation, "activation");
@@ -4216,17 +4218,40 @@ public final class ActorRuntime implements AutoCloseable {
                         || ref.restartActivation != null
                         || supervisorEscrowBindings.containsKey(ref.id()))
                     throw new IllegalStateException("replacement must be fresh and dormant");
-                if (!activation.stage(episode, 0, ref.generation()))
+                var receipt = new OresFuture<Void>(() -> false, () -> { });
+                var member = activation.stageMember(this, episode, child, ref.generation());
+                if (member == null)
                     throw new IllegalStateException("replacement activation stage denied");
-                ref.restartActivation = activation;
+                ref.restartActivation = member;
+                try {
+                    // Runtime-owned readiness is the producer of the member receipt.
+                    // This callback may run under the cell lifecycle monitor.
+                    ref.readyFuture.whenCompleteRuntime((ignored, failure) -> {
+                        if (failure != null) {
+                            member.abort();
+                            receipt.failFromRuntime(OresFuture.unwrap(failure));
+                        } else if (member.initialized()) {
+                            receipt.completeFromRuntime(null);
+                        } else {
+                            member.abort();
+                            receipt.failFromRuntime(new IllegalStateException(
+                                    "replacement member readiness denied"));
+                        }
+                    });
+                } catch (RuntimeException | Error failure) {
+                    member.abort();
+                    receipt.failFromRuntime(failure);
+                    throw failure;
+                }
+                return receipt;
             }
         }
     }
 
     /** Only the normal DATA path is gated here, not initialization or CONTROL. */
     private void requireRestartDataAdmission(ActorRef<?> ref) {
-        ActorRestartActivation activation = ref.restartActivation;
-        if (activation != null && !activation.visible(0, ref.generation()))
+        ActorRestartActivation.Member activation = ref.restartActivation;
+        if (activation != null && !activation.visible())
             throw new ActorSealedException(ref.id());
     }
 
