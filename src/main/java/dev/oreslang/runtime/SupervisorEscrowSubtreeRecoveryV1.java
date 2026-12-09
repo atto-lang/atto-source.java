@@ -88,6 +88,20 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
      * guardian cohort. Each declaration slot keeps its own pending plan.
      * Escrow remains the sole terminal/physical authority.
      */
+    private static final class CohortRetirement {
+        final long anchorId;
+        final SupervisorFailureEscrowV1.RestartMember[] selected;
+        // All mutable fields guarded by recovery lock.
+        int remaining;
+        boolean acceptingReceipts;
+        boolean verifying;
+        CohortRetirement(long anchorId, SupervisorFailureEscrowV1.RestartMember[] selected) {
+            this.anchorId = anchorId;
+            this.selected = selected.clone();
+            this.remaining = selected.length;
+        }
+    }
+
     private static final class RootRestartGroup {
         final ActorSupervisorRestartCircuit circuit;
         final java.util.function.LongSupplier clock;
@@ -96,6 +110,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         boolean attaching;
         // Sticky until a future parent-owned cohort activation protocol exists.
         boolean retirementOnly;
+        CohortRetirement retirement;
         final int memberCount;
         RootRestartGroup(ActorSupervisorRestartCircuit.Config config,
                 java.util.function.LongSupplier clock) {
@@ -280,6 +295,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         if (terminal == null || terminal.alive() || !terminal.fenced())
             throw new IllegalStateException("cohort retirement requires terminal anchor");
         final SupervisorFailureEscrowV1.RestartMember[] selected;
+        final CohortRetirement retirement;
         synchronized (lock) {
             var anchor = rootPolicies.get(failedNode);
             if (controlFault.get() != null || anchor == null)
@@ -309,6 +325,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             int first = strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL
                     ? 0 : anchor.slot;
             selected = java.util.Arrays.copyOfRange(roster, first, roster.length);
+            retirement = new CohortRetirement(failedNode, selected);
+            group.retirement = retirement;
             group.retirementOnly = true;
         }
         // No recovery lock may be held while entering the ledger.
@@ -317,9 +335,97 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         // requests are idempotent; physical stop order is not yet certified.
         for (int i = selected.length - 1; i >= 0; i--)
             failedFromRuntime(selected[i].id());
-        if (controlFault.get() != null)
-            throw new IllegalStateException("cohort fenced but CONTROL cancellation faulted",
-                    controlFault.get());
+        synchronized (lock) {
+            if (controlFault.get() != null)
+                throw new IllegalStateException("cohort fenced but CONTROL cancellation faulted",
+                        controlFault.get());
+            // A failed fence or cancellation submission never enables receipts.
+            retirement.acceptingReceipts = true;
+        }
+    }
+
+    /**
+     * Record one verified subtree in reverse declaration order. This is an
+     * ordered observation of irreversible physical release, NOT evidence
+     * that physical cancellation itself completed in that order.
+     *
+     * No caller-provided boolean or DONE alone is authoritative. The existing
+     * trusted verifier must certify irreversible release for each exact
+     * runtime-minted reference. The ledger must already be terminal, fenced,
+     * fully acknowledged and free of pre-fence DATA obligations.
+     * A single verification claim excludes duplicate/reentrant callers;
+     * neither the ledger nor external verifier is invoked under recovery lock.
+     * No successful receipt reopens replacement admission.
+     */
+    boolean acknowledgeRetiredCohortMember(long anchorNode, long memberNode,
+            long generation) {
+        runtime.requireSupervisorShutdownAuthority("verify supervisor cohort quiescence");
+        final CohortRetirement retirement;
+        synchronized (lock) {
+            RootRestartPolicy anchor = rootPolicies.get(anchorNode);
+            if (controlFault.get() != null || anchor == null) return false;
+            retirement = anchor.group.retirement;
+            if (retirement == null || retirement.anchorId != anchorNode
+                    || !retirement.acceptingReceipts || retirement.verifying
+                    || retirement.remaining == 0) return false;
+            var expected = retirement.selected[retirement.remaining - 1];
+            if (expected.id() != memberNode || expected.generation() != generation)
+                return false;
+            retirement.verifying = true;
+        }
+        try {
+            if (!verifyRetiredSubtree(memberNode, generation)) return false;
+            synchronized (lock) {
+                if (controlFault.get() != null || !retirement.acceptingReceipts)
+                    return false;
+                retirement.remaining--;
+                return true;
+            }
+        } finally {
+            synchronized (lock) { retirement.verifying = false; }
+        }
+    }
+
+    /** Diagnostic only; zero never authorizes a successor. */
+    int cohortQuiescenceRemaining(long anchorNode) {
+        runtime.requireSupervisorShutdownAuthority("inspect supervisor cohort quiescence");
+        synchronized (lock) {
+            var anchor = rootPolicies.get(anchorNode);
+            var retirement = anchor == null ? null : anchor.group.retirement;
+            if (controlFault.get() != null || retirement == null
+                    || retirement.anchorId != anchorNode || !retirement.acceptingReceipts)
+                throw new IllegalStateException("cohort retirement is not verifiable");
+            return retirement.remaining;
+        }
+    }
+
+    private boolean verifyRetiredSubtree(long nodeId, long generation) {
+        var states = bridge.snapshot();
+        var root = states.get(nodeId);
+        if (root == null || root.generation() != generation
+                || root.alive() || !root.fenced()) return false;
+        // The fence forbids new descendants and permits. Terminal nodes
+        // cannot become live again; receipts and reservations only settle.
+        var exactRefs = new ArrayList<ActorRuntime.ActorRef<?>>();
+        for (var entry : states.entrySet()) {
+            long id = entry.getKey();
+            if (id != nodeId && !isBelow(id, nodeId, states)) continue;
+            var status = entry.getValue();
+            if (status.alive() || !status.fenced() || status.pending()) return false;
+            ActorRuntime.ActorRef<?> ref;
+            synchronized (lock) { ref = refs.get(id); }
+            if (ref == null || ref.generation() != status.generation()
+                    || !ref.done().isDone()) return false;
+            exactRefs.add(ref);
+        }
+        if (bridge.dataInFlightInSubtree(nodeId) != 0) return false;
+        // All logical and runtime prerequisites are checked before any
+        // external physical verifier call. A TRUE must be irreversible for
+        // the exact reference; a transient observation is not a receipt.
+        for (var ref : exactRefs) {
+            if (!physicalRelease.independentlyReclaimed(ref)) return false;
+        }
+        return true;
     }
 
     /** Called only from the already-fenced runtime failure publication path. */
