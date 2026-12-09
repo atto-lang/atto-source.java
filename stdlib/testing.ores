@@ -184,12 +184,12 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
   let int filtered_count = 0;
   // Keep borrowed member types explicit at this module boundary.
   let String suite_name = suite.name;
-  let List<TestCase> tests = suite.tests;
   let String only = options.only;
   let bool fail_fast = options.fail_fast;
   let bool machine = options.machine;
 
-  for const test_case of tests do
+  // Observe the list in place; do not bind its move-only field as an owner.
+  for const test_case of suite.tests do
     let String full_name = suite_name + "/" + test_case.name;
 
     if !selected(full_name, only); do
@@ -245,6 +245,19 @@ pub fnc require_success(borrow RunSummary summary): void {
     val Result<bool, String> failure = Err("one or more Oreslang tests failed");
     failure.expect("native Oreslang test suite failed");
   fi
+  return;
+}
+
+// Owned cross-module entry points. The imported callable ABI does not
+// currently link borrow lifetimes. Keep the borrowed implementations above
+// for local callers; transfer ownership at the import boundary and create
+// the short-lived loans only inside this source module.
+pub fnc run_suite_owned(TestSuite suite, TestOptions options): RunSummary {
+  return run_suite(rt borrow suite, rt borrow options);
+}
+
+pub fnc require_success_owned(RunSummary summary): void {
+  require_success(rt borrow summary);
   return;
 }
 
