@@ -1,5 +1,7 @@
 package dev.oreslang.runtime;
 
+import java.util.Objects;
+
 /** Fixed-span activation ledger. The runtime must authenticate all receipts,
  * quiesce old generations and reserve budget before construction. Not a scheduler. */
 final class ActorRestartActivation {
@@ -10,7 +12,25 @@ final class ActorRestartActivation {
     private final boolean[] ready;
     private int size;
     private int readyCount;
+    private Object boundOwner;
     private Phase phase = Phase.STAGING;
+
+    /** Immutable runtime member identity; no caller-supplied slot at DATA admission. */
+    static final class Member {
+        private final ActorRestartActivation ledger;
+        private final int child;
+        private final long generation;
+
+        private Member(ActorRestartActivation ledger, int child, long generation) {
+            this.ledger = ledger;
+            this.child = child;
+            this.generation = generation;
+        }
+
+        boolean visible() { return ledger.visible(child, generation); }
+        boolean initialized() { return ledger.initialized(ledger.episode, child, generation); }
+        void abort() { ledger.abort(ledger.episode); }
+    }
 
     ActorRestartActivation(long episode, long[] generations) {
         if (episode <= 0 || generations.length == 0 || generations.length > 4096)
@@ -23,11 +43,26 @@ final class ActorRestartActivation {
             throw new IllegalArgumentException("invalid predecessor");
     }
 
+    private boolean canStage(long e, int child, long generation) {
+        return phase == Phase.STAGING && e == episode && child == size
+                && child < old.length && generation > old[child];
+    }
+
     synchronized boolean stage(long e, int child, long generation) {
-        if (phase != Phase.STAGING || e != episode || child != size || child >= old.length
-                || generation <= old[child]) return false;
+        if (boundOwner != null || !canStage(e, child, generation)) return false;
         staged[size++] = generation;
         return true;
+    }
+
+    /** Bind one ledger to one runtime; reject mixing bound and unbound staging. */
+    synchronized Member stageMember(Object owner, long e, int child, long generation) {
+        Objects.requireNonNull(owner, "owner");
+        if ((boundOwner == null ? size != 0 : boundOwner != owner)
+                || !canStage(e, child, generation)) return null;
+        Member member = new Member(this, child, generation);
+        boundOwner = owner;
+        staged[size++] = generation;
+        return member;
     }
 
     synchronized boolean initialized(long e, int child, long generation) {

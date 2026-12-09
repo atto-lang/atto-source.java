@@ -757,4 +757,77 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
         }
     }
 
+
+    @Test
+    void boundCohortDataRemainsClosedUntilEveryMemberInitializedAndCommit()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                    ref -> true);
+            ActorRuntime.ActorRef<String> old = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> a = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> b = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var ledger = new ActorRestartActivation(42,
+                    new long[]{old.generation(), old.generation()});
+            var readyA = runtime.stageRestartMember(a, ledger, 42, 0);
+            var readyB = runtime.stageRestartMember(b, ledger, 42, 1);
+            recovery.attach(a, null);
+            recovery.attach(b, null);
+            assertThrows(ActorRuntime.ActorSealedException.class, () -> a.send("before"));
+            assertThrows(ActorRuntime.ActorSealedException.class, () -> b.send("before"));
+            a.getReady();
+            readyA.get(5, TimeUnit.SECONDS);
+            assertFalse(readyB.isDone());
+            assertFalse(readyB.cancel(false));
+            assertFalse(ledger.commit(42));
+            assertThrows(ActorRuntime.ActorSealedException.class, () -> a.send("partial"));
+            b.getReady();
+            readyB.get(5, TimeUnit.SECONDS);
+            assertThrows(ActorRuntime.ActorSealedException.class, () -> a.send("uncommitted"));
+            assertThrows(ActorRuntime.ActorSealedException.class, () -> b.send("uncommitted"));
+            assertTrue(ledger.commit(42));
+            assertDoesNotThrow(() -> a.send("committed"));
+            assertDoesNotThrow(() -> b.send("committed"));
+        }
+    }
+
+    @Test
+    void boundCohortInitializerFailureAbortsDataPublicationForReadySibling()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                    ref -> true);
+            ActorRuntime.ActorRef<String> old = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> a = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> b = runtime.spawnPrivate(ignored -> {
+                throw new IllegalArgumentException("cohort initializer failed");
+            });
+            var ledger = new ActorRestartActivation(43,
+                    new long[]{old.generation(), old.generation()});
+            var readyA = runtime.stageRestartMember(a, ledger, 43, 0);
+            var readyB = runtime.stageRestartMember(b, ledger, 43, 1);
+            recovery.attach(a, null);
+            recovery.attach(b, null);
+            a.getReady();
+            readyA.get(5, TimeUnit.SECONDS);
+            b.getReady();
+            var failed = assertThrows(ExecutionException.class,
+                    () -> readyB.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, failed.getCause());
+            assertEquals(ActorRestartActivation.Phase.ROLLING_BACK, ledger.phase());
+            assertEquals(2, ledger.retained());
+            assertFalse(ledger.commit(43));
+            assertThrows(ActorRuntime.ActorSealedException.class, () -> a.send("aborted"));
+        }
+    }
+
 }
