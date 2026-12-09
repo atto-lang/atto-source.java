@@ -418,4 +418,39 @@ final class ActorSupervisorRestartCircuitTest {
         assertThrows(IllegalStateException.class, () -> c.snapshot(Long.MIN_VALUE));
         assertEquals(0, c.snapshot(Long.MAX_VALUE).restartsInWindow());
     }
+
+    @Test
+    void replacementExitBeforeGroupCompletesEscalatesWithoutNewCharge() {
+        for (RestartPolicy policy : RestartPolicy.values()) {
+            var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+            for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+            assertEquals(DecisionKind.RESTART, c.onExit(0, 1, RestartPolicy.PERMANENT,
+                    ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1).kind());
+            assertTrue(c.acknowledgeQuiesced(2, 1, 2));
+            assertTrue(c.acknowledgeQuiesced(1, 1, 2));
+            c.admitGeneration(0, 2, 3);
+            var decision = c.onExit(0, 2, policy, ExitClass.NORMAL, Strategy.ONE_FOR_ONE, 4);
+            assertEquals(DecisionKind.ESCALATE, decision.kind());
+            assertEquals(0, decision.chargedRestarts());
+            assertEquals(3L, c.snapshot(4).acceptedReplacementRestarts());
+            assertEquals(2, c.snapshot(4).pendingReplacements());
+            assertTrue(c.escalated());
+            assertThrows(IllegalStateException.class, () -> c.admitGeneration(1, 2, 5));
+        }
+    }
+
+    @Test
+    void completedGroupReleasesEpisodeMembershipForLaterRestart() {
+        var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+        assertEquals(DecisionKind.RESTART, c.onExit(0, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1).kind());
+        assertTrue(c.acknowledgeQuiesced(2, 1, 2));
+        assertTrue(c.acknowledgeQuiesced(1, 1, 2));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, 2, 3);
+        assertEquals(DecisionKind.RESTART, c.onExit(0, 2, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ONE, 4).kind());
+        assertEquals(4L, c.snapshot(4).acceptedReplacementRestarts());
+        assertFalse(c.escalated());
+    }
 }

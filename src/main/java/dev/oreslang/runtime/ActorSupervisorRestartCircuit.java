@@ -193,10 +193,31 @@ final class ActorSupervisorRestartCircuit {
             }
         }
 
+        long admittedEpisode = restartEpisode[childIndex];
         generation[childIndex] = actorGeneration;
         startedAtNanos[childIndex] = nowNanos;
         live[childIndex] = true;
         clearRestartState(childIndex);
+        if (admittedEpisode != 0) {
+            boolean incomplete = false;
+            for (int i = 0; i < config.childCount(); ++i) {
+                if (restartPending[i] && restartEpisode[i] == admittedEpisode) {
+                    incomplete = true;
+                    break;
+                }
+            }
+            if (incomplete) {
+                // A live replacement remains part of its original episode
+                // until the final selected child has been admitted.
+                restartEpisode[childIndex] = admittedEpisode;
+            } else {
+                for (int i = 0; i < config.childCount(); ++i) {
+                    if (restartEpisode[i] == admittedEpisode) {
+                        restartEpisode[i] = 0L;
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -270,6 +291,18 @@ final class ActorSupervisorRestartCircuit {
                     0, 0, 0, decisionSequence, "supervisor-already-escalated");
         }
 
+        if (restartEpisode[childIndex] != 0) {
+            // A replacement failed before its group completed. Even a
+            // non-restart exit cannot silently complete that episode.
+            escalated = true;
+            escalations = saturatingIncrement(escalations);
+            overlappingEpisodeEscalations =
+                    saturatingIncrement(overlappingEpisodeEscalations);
+            return new RestartPlan(
+                    DecisionKind.ESCALATE, childIndex, childIndex,
+                    0, 0, 0, decisionSequence, "overlapping-restart-episode");
+        }
+
         if (!shouldRestart(policy, exitClass)) {
             noRestartDecisions = saturatingIncrement(noRestartDecisions);
             consecutiveAttempts[childIndex] = 0;
@@ -301,7 +334,7 @@ final class ActorSupervisorRestartCircuit {
         // child fails before that episode completes. Coalescing would require a
         // new budget/order proof; fail closed by escalating instead.
         for (int i = first; i < end; ++i) {
-            if (restartPending[i]) {
+            if (restartEpisode[i] != 0) {
                 escalated = true;
                 escalations = saturatingIncrement(escalations);
                 overlappingEpisodeEscalations =

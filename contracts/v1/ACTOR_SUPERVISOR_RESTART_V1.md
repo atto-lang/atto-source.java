@@ -54,7 +54,10 @@ separate from actor creation, timers and guest callback execution.
 13. **Restart episodes cannot overlap silently.** If a new strategy span
     intersects an already-admitted pending restart episode, the new episode
     escalates instead of overwriting fences, double-charging ambiguously, or
-    coalescing without a proof.
+    coalescing without a proof. An admitted replacement remains a member of
+    its episode until every selected child has been admitted. Its terminal
+    exit during that interval escalates even if the exit policy would otherwise
+    decline a restart; no additional restart capacity is charged.
 14. **Escalation beats thrash.** Restart-intensity exhaustion or an overlapping
     restart episode escalates to the parent supervisor/root CONTROL plane. The
     runtime must not silently reset counters, evict old budget entries early,
