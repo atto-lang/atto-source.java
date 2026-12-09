@@ -219,3 +219,78 @@ This is a syntax/typechecking hardening only; **no execution evidence exists**
 for this stage. Future typed-message dispatch must introduce a separate,
 explicitly versioned contract and must not inherit this legacy hook ABI by
 accident.
+
+## Stage 4 (draft): mandatory actor-local lifecycle hook contracts
+
+Module contracts can now statically require the **already supported**
+`on_start` and `tear_down` hooks without granting actor-local lifecycle
+entry points to ordinary callers:
+
+```atto
+define contract Lifecycle as
+  actor Worker;
+  mtd on_start(Worker worker)(): void;
+  mtd tear_down(Worker worker)(): void;
+end
+```
+
+An implementing actor must declare both nonstatic instance hooks with their
+existing runtime-compatible bodies; an ordinary module `fnc` never satisfies
+them. Requirements must be **private, zero-argument, void**. `pub mtd`,
+additional parameters and non-`void` results are rejected at typecheck time.
+`on_panic`, `on_raise`, `on_throw`, `on_stop` and `on_restart` stay
+reserved until their control-plane semantics and backend lowering are proved.
+A panic is never interceptable by its actor.
+
+This changes **static conformance only**. It does not expose lifecycle hooks,
+introduce external executable receiver bodies, or establish any guest-run or
+NativeAOT test result. The nine added JUnit cases have not been executed.
+
+## Stage 5 (draft): standalone actor syntax has a preserved AST, not a runtime actor
+
+```atto
+define module workers as
+  pub define actor Worker as worker;
+end
+```
+
+The parser retains the nominal `Worker` type, local `worker` binding,
+visibility and generic-actor kind in an explicit `StandaloneActorDecl`. This
+**does not desugar to an empty `ClassDecl`** because doing so would silently
+lose the receiver binding and could make a dormant syntax executable without
+an actor execution permit. Current admission is restricted to a plain
+nongeneric actor without transport or inheritance modifiers. The checker
+fails closed with `STANDALONE_ACTOR_LOWERING_UNSUPPORTED` until source actor
+state, supervisor/control semantics and generation-fenced mailbox dispatch
+are implemented.
+
+Existing `define actor Worker as ... end` remains executable through its
+original `ClassDecl` AST and is unaffected. Parser acceptance is **not**
+compiler/typecheck/guest execution acceptance, and the seven new JUnit tests
+have not been executed. External `define mtd` bodies remain unsupported.
+
+## Stage 6 (draft): external actor receiver method is distinct from a free function
+
+```atto
+define pub mtd receive(Worker worker)(int value): void {
+  // This is an actor receiver body, not a free function.
+}
+define pub fnc bar(Worker worker): void {
+  // This is a normal function accepting an actor reference.
+}
+```
+
+The parser records external `mtd` definitions in an explicit
+`ExternalActorMethodDecl` with nominal actor type, receiver binding, value
+parameters, return type, visibility and parsed body. A `fnc` accepting the
+same actor type remains `FunctionDecl`. Structural or generic receiver types,
+receiver-name shadowing and fake `on_panic` / compiler-owned hooks are
+rejected early. No free-function adapter is synthesized.
+
+The compiler intentionally rejects execution with
+`EXTERNAL_ACTOR_RECEIVER_LOWERING_UNSUPPORTED`: **the body cannot yet run**,
+and neither actor-state loans nor actor execution permits exist for external
+methods. Future lowering must prove module-local actor binding, static
+contract satisfaction, no capability escape, actor-turn nonreentrancy,
+generation-fenced invocation and cross-backend guest parity. This stage's
+seven added JUnit tests are authored but **not executed**.
