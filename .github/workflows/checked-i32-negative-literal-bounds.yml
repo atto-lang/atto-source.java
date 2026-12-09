@@ -7,6 +7,7 @@ on:
       - 'verification/CheckedI32IntervalReplay.java'
       - 'verification/CheckedI32PredicateFlowReplay.java'
       - 'verification/CheckedI32ArithmeticBoundsReplay.java'
+      - 'verification/CheckedI32ArithmeticBoundaryReplay.java'
       - 'formal/CheckedI32ArithmeticTransfer.smt2'
       - 'formal/checked-i32-widened-interval-arithmetic.smt2'
       - 'formal/CheckedI32PredicateWitnessComposition.smt2'
@@ -64,6 +65,14 @@ jobs:
           javac -d "$RUNNER_TEMP/arithmetic" src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java verification/CheckedI32ArithmeticBoundsReplay.java
           java -cp "$RUNNER_TEMP/arithmetic" dev.oreslang.compiler.CheckedI32ArithmeticBoundsReplay | tee "$RUNNER_TEMP/arithmetic.log"
           grep -Fx 'CHECKED_I32_ARITHMETIC_PASS small=70227 wide=150000 negations=50153' "$RUNNER_TEMP/arithmetic.log"
+      - name: Exhaustive boundary interval pair replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java)" = 13fd6b0f0e1fab30bdb6098b2306daac63ac1455
+          test "$(git hash-object verification/CheckedI32ArithmeticBoundaryReplay.java)" = cd720195621f01a0c11a0ff58ef358f03b80e294
+          javac -d "$RUNNER_TEMP/arithmetic-boundary" src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java verification/CheckedI32ArithmeticBoundaryReplay.java
+          java -cp "$RUNNER_TEMP/arithmetic-boundary" dev.oreslang.compiler.CheckedI32ArithmeticBoundaryReplay | tee "$RUNNER_TEMP/arithmetic-boundary.log"
+          grep -Fx 'CHECKED_I32_ARITHMETIC_BOUNDARY_PASS interval_pairs=4356 transfers=13134 witnesses=245388 negatives=4' "$RUNNER_TEMP/arithmetic-boundary.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
