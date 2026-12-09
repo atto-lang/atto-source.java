@@ -1882,9 +1882,12 @@ public final class ActorRuntime implements AutoCloseable {
 
     /**
      * Trusted host driver completion handler. The driver registers BEFORE
-     * calling an NIO asynchronous read/write and passes this handler directly
-     * to the native operation. Actor DONE joins the callback's physical exit,
-     * independently of descriptor close and logical Future cancellation.
+     * calling an asynchronous read/write. completed()/failed() prove only the
+     * delegated Java callback returned; the driver MUST separately invoke
+     * ActorPhysicalIoCallbackLease.providerExited() from outside the enclosing
+     * provider/native callback invocation. Actor DONE joins that explicit
+     * physical-exit witness independently of descriptor close and logical
+     * Future cancellation.
      */
     <V, A> ActorPhysicalIoCallbackLease<V, A> registerActorIoCompletionFromDriver(
             ActorRef<?> owner,
@@ -7370,7 +7373,8 @@ public final class ActorRuntime implements AutoCloseable {
                 ActorCell<?> parent) {
             this.ref = ref;
             this.physicalRetirement = new ActorPhysicalRetirementRegistry(
-                    ref.id(), ref.generation(), this::sourceTaskCleanupQuiesced);
+                    ref.id(), ref.generation(),
+                    this::physicalRetirementObserved, this::sourceTaskCleanupQuiesced);
             this.kind = kind;
             this.dispatchLane = dispatcherFor(kind) instanceof ActorAffinityDispatcher lanes
                     ? lanes.reserveLane() : -1;
@@ -7668,7 +7672,9 @@ public final class ActorRuntime implements AutoCloseable {
                                 physical.failure()));
                 return;
             }
-            if (physical.pending() != 0 || physical.inFlightNotifications() != 0
+            if ((physical.finalizationHandoffInFlight()
+                        && !physicalRetirement.isCurrentFinalizationHandoffThread())
+                    || physical.pending() != 0 || physical.inFlightNotifications() != 0
                     || !physicalChannelLeases.isEmpty()) {
                 // Keep ActorCell, arena and all shared/native loans alive.
                 // Removing the last receipt from pending is not enough while
@@ -7711,10 +7717,9 @@ public final class ActorRuntime implements AutoCloseable {
                     return;
                 }
             }
-            // Under lifecycleLock no new resource can be registered after
-            // STOP. This closes the physical receipt registry permanently.
-            physicalRetirement.retireVerified();
-            finalized = true;
+            // All fallible resource teardown remains PRECOMMIT. Under
+            // lifecycleLock STOP has sealed new physical admission, but the
+            // registry must not publish retired until these releases finish.
             sourceScheduler = null;
             // Cleanup admission never outlives this actor incarnation.
             sourceTaskMailbox.close();
@@ -7740,6 +7745,13 @@ public final class ActorRuntime implements AutoCloseable {
                 // Actor termination must still complete. Runtime cleanup hooks
                 // are best-effort and retryable by the process collector.
             }
+
+            // Terminal physical-retirement publication is the last operation
+            // in the fallible cleanup phase. During a registry finalization
+            // handoff this is only PREPARED here; the registry commits the
+            // retired bit after this entire handoff returns successfully.
+            physicalRetirement.retireVerified();
+            finalized = true;
             unregisterActor(this);
             if (parent != null) parent.childFinalized(this);
             Throwable terminal = ref.terminationCause.get();
@@ -7756,6 +7768,17 @@ public final class ActorRuntime implements AutoCloseable {
             else ref.doneFuture.failFromRuntime(terminal);
             finalizedFuture.completeFromRuntime(null);
             lifecycleLock.notifyAll();
+        }
+
+        /**
+         * Physical receipt notifier: diagnostics only, never finalization.
+         * The registry calls sourceTaskCleanupQuiesced separately only AFTER
+         * the last physical notifier has fully returned and been accounted.
+         */
+        private void physicalRetirementObserved() {
+            synchronized (lifecycleLock) {
+                lifecycleLock.notifyAll();
+            }
         }
 
         private void sourceTaskCleanupQuiesced() {

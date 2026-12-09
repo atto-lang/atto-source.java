@@ -21,12 +21,13 @@ final class ActorPhysicalRetirementRegistry {
     static final int MAX_OUTSTANDING = 4_096;
 
     enum Kind {
-        MUTEX_HANDOFF, TCP_HTTP_HANDLE, FFI_LOAN, ASYNC_ITERATOR,
-        SHARED_BLOB_LEASE, OTHER
+        MUTEX_HANDOFF, TCP_HTTP_HANDLE, NATIVE_IO_OPERATION, FFI_LOAN,
+        ASYNC_ITERATOR, SHARED_BLOB_LEASE, OTHER
     }
 
     record Snapshot(
-            int pending, int inFlightNotifications, Map<Kind, Integer> byKind,
+            int pending, int inFlightNotifications, boolean finalizationHandoffInFlight,
+            Map<Kind, Integer> byKind,
             boolean sealed, boolean retired, Throwable failure) {
         Snapshot {
             byKind = Map.copyOf(byKind);
@@ -61,9 +62,8 @@ final class ActorPhysicalRetirementRegistry {
                     throw new IllegalStateException("foreign physical receipt");
                 }
                 state = 1;
-                // A concurrently observed empty pending set is NOT a safe
-                // physical retirement receipt while this terminal callback
-                // can still be executing on an external driver thread.
+                // A removed ticket is not permission to retire while its
+                // trusted host notification is executing.
                 inFlightNotifications++;
             }
             Throwable failure = null;
@@ -71,24 +71,56 @@ final class ActorPhysicalRetirementRegistry {
                 notifyOwner();
             } catch (RuntimeException | Error callbackFailure) {
                 failure = callbackFailure;
-            } finally {
-                synchronized (lock) {
-                    inFlightNotifications--;
-                }
-                // Wake a STOP that observed the in-flight notification fence.
-                // This recheck runs only AFTER the physical driver has crossed
-                // back out of the first owner callback. Do not hold lock here.
-                try {
-                    notifyOwner();
-                } catch (RuntimeException | Error callbackFailure) {
-                    if (failure == null) failure = callbackFailure;
-                    else if (failure != callbackFailure) {
-                        failure.addSuppressed(callbackFailure);
+            }
+            boolean readyForFinalization;
+            synchronized (lock) {
+                inFlightNotifications--;
+                readyForFinalization = sealed && firstFailure == null
+                        && pending.isEmpty() && inFlightNotifications == 0;
+                if (readyForFinalization) {
+                    // Reserve finalization ownership before releasing the
+                    // registry monitor. Otherwise another actor STOP caller
+                    // could commit DONE before this handoff reports a failure.
+                    if (finalizationHandoffThread != null) {
+                        throw new IllegalStateException("duplicate finalization handoff");
                     }
+                    finalizationHandoffThread = Thread.currentThread();
                 }
             }
             if (failure instanceof RuntimeException runtime) throw runtime;
             if (failure instanceof Error fatal) throw fatal;
+            if (readyForFinalization) {
+                // Distinct trusted finalization handoff, NOT a second physical
+                // notifier. Unrelated threads cannot retire until it finishes.
+                // retireVerified() called by this handoff only PREPARES the
+                // terminal state. The registry publishes retired after the
+                // entire callback returns successfully.
+                try {
+                    notificationDrained.run();
+                    synchronized (lock) {
+                        if (retirementPrepared) {
+                            if (firstFailure != null) {
+                                retirementPrepared = false;
+                                throw new IllegalStateException(
+                                        "finalization handoff failed before retirement commit",
+                                        firstFailure);
+                            }
+                            retired = true;
+                            retirementPrepared = false;
+                        }
+                    }
+                } catch (RuntimeException | Error callbackFailure) {
+                    synchronized (lock) {
+                        retirementPrepared = false;
+                    }
+                    recordFailure(callbackFailure);
+                    throw callbackFailure;
+                } finally {
+                    synchronized (lock) {
+                        finalizationHandoffThread = null;
+                    }
+                }
+            }
             return true;
         }
 
@@ -114,23 +146,34 @@ final class ActorPhysicalRetirementRegistry {
     private final ActorRuntime.ActorId ownerActorId;
     private final long ownerGeneration;
     private final Runnable stateChanged;
+    private final Runnable notificationDrained;
     private final Object lock = new Object();
     private final Set<Receipt> pending =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private Throwable firstFailure;
     private int inFlightNotifications;
+    private Thread finalizationHandoffThread;
+    /*
+     * retireVerified() called from the reserved finalization handoff is only a
+     * prepare marker. The irreversible retired bit is published by the
+     * registry after the handoff callback returns normally, so no later
+     * callback failure can create retired && failure.
+     */
+    private boolean retirementPrepared;
     private boolean sealed;
     private boolean retired;
 
     ActorPhysicalRetirementRegistry(
             ActorRuntime.ActorId ownerActorId, long ownerGeneration,
-            Runnable stateChanged) {
+            Runnable stateChanged, Runnable notificationDrained) {
         this.ownerActorId = Objects.requireNonNull(ownerActorId, "ownerActorId");
         if (ownerGeneration <= 0) {
             throw new IllegalArgumentException("actor generation must be positive");
         }
         this.ownerGeneration = ownerGeneration;
         this.stateChanged = Objects.requireNonNull(stateChanged, "stateChanged");
+        this.notificationDrained = Objects.requireNonNull(
+                notificationDrained, "notificationDrained");
     }
 
     /**
@@ -163,18 +206,22 @@ final class ActorPhysicalRetirementRegistry {
         return result;
     }
 
+    private void recordFailure(Throwable failure) {
+        synchronized (lock) {
+            if (firstFailure == null) firstFailure = failure;
+            else if (firstFailure != failure) firstFailure.addSuppressed(failure);
+        }
+    }
+
     /**
-     * Retirement notifications are trusted host callbacks. A broken callback
-     * is not an arena-release receipt: fail closed and retain the actor.
+     * Trusted physical-event observer: it must never invoke actor finalization.
+     * The separate notificationDrained callback runs after this returns.
      */
     private void notifyOwner() {
         try {
             stateChanged.run();
         } catch (RuntimeException | Error failure) {
-            synchronized (lock) {
-                if (firstFailure == null) firstFailure = failure;
-                else if (firstFailure != failure) firstFailure.addSuppressed(failure);
-            }
+            recordFailure(failure);
             throw failure;
         }
     }
@@ -186,6 +233,14 @@ final class ActorPhysicalRetirementRegistry {
         }
     }
 
+    /** True only on the trusted finalization handoff's synchronous carrier. */
+    boolean isCurrentFinalizationHandoffThread() {
+        synchronized (lock) {
+            return finalizationHandoffThread != null
+                    && finalizationHandoffThread == Thread.currentThread();
+        }
+    }
+
     Snapshot snapshot() {
         synchronized (lock) {
             Map<Kind, Integer> counts = new EnumMap<>(Kind.class);
@@ -193,7 +248,8 @@ final class ActorPhysicalRetirementRegistry {
                 counts.merge(receipt.kind(), 1, Integer::sum);
             }
             return new Snapshot(
-                    pending.size(), inFlightNotifications, counts,
+                    pending.size(), inFlightNotifications,
+                    finalizationHandoffThread != null, counts,
                     sealed, retired, firstFailure);
         }
     }
@@ -201,16 +257,28 @@ final class ActorPhysicalRetirementRegistry {
     /**
      * The finalization winner seals the registry forever. It must hold the
      * actor lifecycle monitor and independently verify dispatcher/scheduler
-     * quiescence before calling this; no callback is run here.
+     * quiescence before calling this. During the reserved notification-drained
+     * handoff this only stages retirement; the registry publishes the retired
+     * bit after that callback returns normally. Outside a handoff the verified
+     * retirement is immediate.
      */
     void retireVerified() {
         synchronized (lock) {
-            if (retired || firstFailure != null || !sealed
-                    || !pending.isEmpty() || inFlightNotifications != 0) {
+            if (retired || retirementPrepared || firstFailure != null || !sealed
+                    || !pending.isEmpty() || inFlightNotifications != 0
+                    || (finalizationHandoffThread != null
+                            && finalizationHandoffThread != Thread.currentThread())) {
                 throw new IllegalStateException(
                         "cannot retire actor with outstanding/failed physical receipts");
             }
-            retired = true;
+            if (finalizationHandoffThread == Thread.currentThread()) {
+                // This callback can still throw after returning from here.
+                // Stage only; completeAfterPhysicalRelease() performs the
+                // nonthrowing terminal publication after the callback exits.
+                retirementPrepared = true;
+            } else {
+                retired = true;
+            }
         }
     }
 }
