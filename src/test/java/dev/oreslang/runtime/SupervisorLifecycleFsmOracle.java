@@ -51,7 +51,7 @@ public final class SupervisorLifecycleFsmOracle {
         mustReject(s, new SupervisorLifecycleFsm.ChildFinished(1, 11, false));
         s = apply(s, new SupervisorLifecycleFsm.ActorsFinished(1, false));
         mustReject(s, new SupervisorLifecycleFsm.ActorsFinished(1, true));
-        s = apply(s, new SupervisorLifecycleFsm.PhysicalRelease(1));
+        mustReject(s, new SupervisorLifecycleFsm.PhysicalRelease(1));
         s = apply(s, new SupervisorLifecycleFsm.BeforeHookFinished(1, false));
         mustReject(s, new SupervisorLifecycleFsm.BeforeHookFinished(1, true));
         check(s.phase() == SupervisorLifecycleFsm.Phase.WAIT_CHILDREN,
@@ -66,6 +66,7 @@ public final class SupervisorLifecycleFsmOracle {
                 "workers already retired but no transition to post-hook");
         s = apply(s, new SupervisorLifecycleFsm.AfterHookFinished(1, false));
         mustReject(s, new SupervisorLifecycleFsm.AfterHookFinished(1, true));
+        s = apply(s, new SupervisorLifecycleFsm.PhysicalRelease(1));
         check(s.phase() == SupervisorLifecycleFsm.Phase.STOPPED,
                 "parent reclaimed before children physically released");
         s = apply(s, new SupervisorLifecycleFsm.ChildReclaimed(1, 11));
@@ -79,9 +80,32 @@ public final class SupervisorLifecycleFsmOracle {
 
         // A pre-fence retirement cannot prove the currently admitted
         // workload has quiesced: the RUNNING phase can admit new workers.
+        // A supervisor in AFTER_HOOK is not physically quiescent:
+        // guest onStopped may still retain or allocate external resources.
+        var stoppedHookPending = SupervisorLifecycleFsm.State.initial();
+        stoppedHookPending = apply(stoppedHookPending,
+                new SupervisorLifecycleFsm.ShutdownWithChildEpochs(1, Map.of()));
+        stoppedHookPending = apply(stoppedHookPending,
+                new SupervisorLifecycleFsm.BeforeHookFinished(1, false));
+        stoppedHookPending = apply(stoppedHookPending,
+                new SupervisorLifecycleFsm.ActorsFinished(1, false));
+        check(stoppedHookPending.phase() == SupervisorLifecycleFsm.Phase.AFTER_HOOK,
+                "test did not reach pending onStopped hook");
+        mustReject(stoppedHookPending, new SupervisorLifecycleFsm.PhysicalRelease(1));
+        check(!stoppedHookPending.physicalReleased(),
+                "rejected early physical receipt modified lifecycle");
+        stoppedHookPending = apply(stoppedHookPending,
+                new SupervisorLifecycleFsm.AfterHookFinished(1, false));
+        check(stoppedHookPending.phase() == SupervisorLifecycleFsm.Phase.STOPPED,
+                "onStopped hook completion did not produce STOPPED");
+        stoppedHookPending = apply(stoppedHookPending,
+                new SupervisorLifecycleFsm.PhysicalRelease(1));
+        check(stoppedHookPending.cleanlyReclaimed(),
+                "physical release after onStopped did not permit RECLAIMED");
+
         var recycled = SupervisorLifecycleFsm.State.initial();
         recycled = apply(recycled, new SupervisorLifecycleFsm.ActorsFinished(1, false));
-        recycled = apply(recycled, new SupervisorLifecycleFsm.PhysicalRelease(1));
+        mustReject(recycled, new SupervisorLifecycleFsm.PhysicalRelease(1));
         recycled = apply(recycled, new SupervisorLifecycleFsm.RestartRequested(1));
         check(!recycled.actorsDone() && !recycled.physicalReleased(),
                 "restart retained stale pre-fence actor/loan receipts");
@@ -93,14 +117,14 @@ public final class SupervisorLifecycleFsmOracle {
 
         var staleLegacy = SupervisorLifecycleFsm.State.initial();
         staleLegacy = apply(staleLegacy, new SupervisorLifecycleFsm.ActorsFinished(1, false));
-        staleLegacy = apply(staleLegacy, new SupervisorLifecycleFsm.PhysicalRelease(1));
+        mustReject(staleLegacy, new SupervisorLifecycleFsm.PhysicalRelease(1));
         staleLegacy = apply(staleLegacy, new SupervisorLifecycleFsm.ShutdownRequested(1, Set.of()));
         check(!staleLegacy.actorsDone() && !staleLegacy.physicalReleased(),
                 "legacy shutdown inherited an unfenced physical release");
 
         var staleShutdown = SupervisorLifecycleFsm.State.initial();
         staleShutdown = apply(staleShutdown, new SupervisorLifecycleFsm.ActorsFinished(1, false));
-        staleShutdown = apply(staleShutdown, new SupervisorLifecycleFsm.PhysicalRelease(1));
+        mustReject(staleShutdown, new SupervisorLifecycleFsm.PhysicalRelease(1));
         staleShutdown = apply(staleShutdown,
                 new SupervisorLifecycleFsm.ShutdownWithChildEpochs(1, Map.of()));
         check(!staleShutdown.actorsDone() && !staleShutdown.physicalReleased(),
@@ -109,6 +133,7 @@ public final class SupervisorLifecycleFsmOracle {
                 new SupervisorLifecycleFsm.BeforeHookFinished(1, false));
         staleShutdown = apply(staleShutdown,
                 new SupervisorLifecycleFsm.ActorsFinished(1, false));
+        mustReject(staleShutdown, new SupervisorLifecycleFsm.PhysicalRelease(1));
         staleShutdown = apply(staleShutdown,
                 new SupervisorLifecycleFsm.AfterHookFinished(1, false));
         check(staleShutdown.phase() == SupervisorLifecycleFsm.Phase.STOPPED,
@@ -116,6 +141,48 @@ public final class SupervisorLifecycleFsmOracle {
         staleShutdown = apply(staleShutdown, new SupervisorLifecycleFsm.PhysicalRelease(1));
         check(staleShutdown.phase() == SupervisorLifecycleFsm.Phase.RECLAIMED,
                 "fresh physical receipt not recognized");
+
+        // A trusted runtime CONTROL failure cannot be erased by an actor
+        // restart even when an earlier actor/hook failure already set failed.
+        var coordinator = SupervisorLifecycleFsm.State.initial();
+        coordinator = apply(coordinator,
+                new SupervisorLifecycleFsm.CoordinatorFailed(1));
+        check(coordinator.failed() && coordinator.coordinatorFailed(),
+                "lost initial coordinator infrastructure fault");
+        check(!coordinator.admissionsOpen() && !coordinator.restartPermitted(),
+                "supervisor advertised admissions after losing CONTROL");
+        mustReject(coordinator, new SupervisorLifecycleFsm.RestartRequested(1));
+        mustReject(coordinator, new SupervisorLifecycleFsm.ShutdownRequested(1, Set.of()));
+        mustReject(coordinator, new SupervisorLifecycleFsm.ShutdownWithChildEpochs(
+                1, Map.of()));
+        // Emergency cleanup is an independent host path; it must not
+        // pretend CONTROL can still initiate guest shutdown hooks.
+        var afterCoordinator = apply(coordinator,
+                new SupervisorLifecycleFsm.CoordinatorFailed(1));
+        check(afterCoordinator == coordinator, "duplicate coordinator fault mutated state");
+
+        var hookAndCoordinator = SupervisorLifecycleFsm.State.initial();
+        hookAndCoordinator = apply(hookAndCoordinator,
+                new SupervisorLifecycleFsm.ShutdownWithChildEpochs(1, Map.of()));
+        hookAndCoordinator = apply(hookAndCoordinator,
+                new SupervisorLifecycleFsm.BeforeHookFinished(1, true));
+        check(hookAndCoordinator.failed() && !hookAndCoordinator.coordinatorFailed(),
+                "hook error incorrectly classified as CONTROL loss");
+        var withInfrastructureFailure = apply(hookAndCoordinator,
+                new SupervisorLifecycleFsm.CoordinatorFailed(1));
+        check(withInfrastructureFailure.coordinatorFailed()
+                        && withInfrastructureFailure.revision()
+                            == hookAndCoordinator.revision() + 1,
+                "CONTROL failure disappeared because failed was already true");
+
+        var reserved = SupervisorLifecycleFsm.State.initial();
+        reserved = apply(reserved, new SupervisorLifecycleFsm.RestartRequested(1));
+        reserved = apply(reserved, new SupervisorLifecycleFsm.ActorsFinished(1, true));
+        reserved = apply(reserved, new SupervisorLifecycleFsm.PhysicalRelease(1));
+        // An actor crash alone may be restartable; infrastructure failure
+        // must not be silently reclassified as a successful replacement.
+        reserved = apply(reserved, new SupervisorLifecycleFsm.CoordinatorFailed(1));
+        mustReject(reserved, new SupervisorLifecycleFsm.RestartCommitted(1));
 
         var restart = SupervisorLifecycleFsm.State.initial();
         restart = apply(restart, new SupervisorLifecycleFsm.RestartRequested(1));
@@ -169,6 +236,12 @@ public final class SupervisorLifecycleFsmOracle {
         check(!s.preHookFailed() || s.preHookDone(), "pre-hook failure without receipt");
         check(!s.actorsFailed() || s.actorsDone(), "actor failure without receipt");
         check(!s.postHookFailed() || s.postHookDone(), "post-hook failure without receipt");
+        check(!s.coordinatorFailed() || s.failed(),
+                "CONTROL infrastructure fault not reflected in failure aggregate");
+        check(!s.coordinatorFailed() || !s.restartPermitted(),
+                "restart advertised despite CONTROL infrastructure fault");
+        check(!s.coordinatorFailed() || !s.admissionsOpen(),
+                "admission advertised despite CONTROL infrastructure fault");
         check(s.failed() || (!s.preHookFailed() && !s.actorsFailed()
                 && !s.postHookFailed() && s.failedChildren().isEmpty()),
                 "failure aggregate dropped completed failure receipt");
