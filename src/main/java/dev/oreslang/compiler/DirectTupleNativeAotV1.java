@@ -59,9 +59,8 @@ public final class DirectTupleNativeAotV1 {
                     || f.actorKind() != Ast.ActorKind.NONE || !f.genericParameters().isEmpty()
                     || !f.annotations().isEmpty() || !f.effects().equals(Ast.EffectSpec.none())
                     || (!INT.equals(f.returnType()) && !BOOL.equals(f.returnType()))
-                    || f.parameters().size() > 64 || f.body().size() != 1
-                    || !(f.body().getFirst() instanceof Ast.ReturnStmt returned) || returned.value() == null)
-                throw denied("only single-return, non-effectful local scalar functions");
+                    || f.parameters().size() > 64 || f.body().isEmpty() || f.body().size() > 128)
+                throw denied("only bounded, non-effectful local scalar functions");
             int[] budget = {4096};
             int count = 0;
             for (Ast.Param p : f.parameters()) {
@@ -109,10 +108,8 @@ public final class DirectTupleNativeAotV1 {
                 if (frame.locals.putIfAbsent(p.name(), new Value(p.type(), names)) != null)
                     throw denied("duplicate formal");
             }
-            Value result = frame.expr(((Ast.ReturnStmt)fn.body().getFirst()).value(), 0);
-            require(fn.returnType(), result);
-            frame.line("*out = " + result.leaves().getFirst() + ";");
-            frame.line("return 0;");
+            if (!frame.statements(fn.body(), fn.returnType(), 0))
+                throw denied("native function can fall through without result");
             formals.add("int64_t *out");
             code.append("static int ").append(symbols.get(fn)).append("(")
                 .append(String.join(", ",formals)).append(") {\n").append(frame.body).append("}\n");
@@ -139,6 +136,48 @@ public final class DirectTupleNativeAotV1 {
             String tmp() { String n="v"+temp++; line("int64_t "+n+" = 0;"); return n; }
             Value scalar(Ast.TypeRef t, String v) { return new Value(t,List.of(v)); }
             String intLeaf(Value v) { require(INT,v); return v.leaves().getFirst(); }
+            // New names bind compiler-generated temporaries; scopes restore
+            // the exact enclosing value map even on a lowering exception.
+            boolean scoped(List<Ast.Stmt> statements, Ast.TypeRef result, int depth) {
+                Map<String,Value> saved = new LinkedHashMap<>(locals);
+                try { return statements(statements, result, depth); }
+                finally { locals.clear(); locals.putAll(saved); }
+            }
+            boolean statements(List<Ast.Stmt> statements, Ast.TypeRef result, int depth) {
+                if (depth > 32) throw denied("native statement depth");
+                boolean terminal = false;
+                for (Ast.Stmt stmt : statements) {
+                    if (++nodes > 16384 || terminal) throw denied("native statement budget or unreachable statement");
+                    if (stmt instanceof Ast.ReturnStmt returned && returned.value()!=null) {
+                        Value value=expr(returned.value(),depth+1); require(result,value);
+                        line("*out = "+value.leaves().getFirst()+";");
+                        line("return 0;"); terminal=true;
+                    } else if (stmt instanceof Ast.BindingStmt binding) {
+                        Ast.TypeRef type=binding.declaredType();
+                        if (binding.initializer()==null || binding.inferredTypeName()!=null
+                                || binding.mutableReferent() || (!INT.equals(type) && !BOOL.equals(type))
+                                || locals.containsKey(binding.name()))
+                            throw denied("only explicitly typed fresh scalar bindings");
+                        Value v=expr(binding.initializer(),depth+1); require(type,v);
+                        String n=tmp(); line(n+" = "+v.leaves().getFirst()+";");
+                        line("(void)"+n+";");
+                        locals.put(binding.name(),scalar(type,n));
+                    } else if (stmt instanceof Ast.IfStmt conditional) {
+                        if (conditional.branches().size()!=1) throw denied("only one conditional branch per statement");
+                        Ast.IfBranch branch=conditional.branches().getFirst();
+                        Value cond=expr(branch.condition(),depth+1); require(BOOL,cond);
+                        line("if ("+cond.leaves().getFirst()+") {");
+                        boolean yes=scoped(branch.body(),result,depth+1);
+                        line("}");
+                        if (!conditional.elseBody().isEmpty()) {
+                            line("else {");
+                            boolean no=scoped(conditional.elseBody(),result,depth+1);
+                            line("}"); terminal=yes && no;
+                        }
+                    } else throw denied("unsupported native statement: "+stmt.getClass().getSimpleName());
+                }
+                return terminal;
+            }
             Value expr(Ast.Expr e, int depth) {
                 if (++nodes > 16384 || depth > 64) throw denied("native expression budget");
                 if (e instanceof Ast.LiteralExpr l) {
@@ -171,7 +210,29 @@ public final class DirectTupleNativeAotV1 {
                     return scalar(INT,out);
                 }
                 if (e instanceof Ast.BinaryExpr b) {
-                    String a=intLeaf(expr(b.left(),depth+1)), z=intLeaf(expr(b.right(),depth+1)), out=tmp();
+                    String operator=b.operator();
+                    Value left=expr(b.left(),depth+1);
+                    if (operator.equals("&&") || operator.equals("||")) {
+                        require(BOOL,left);
+                        String out=tmp();
+                        line(out+" = "+left.leaves().getFirst()+";");
+                        line("if ("+(operator.equals("||")?"!":"")+out+") {");
+                        Value right=expr(b.right(),depth+1); require(BOOL,right);
+                        line(out+" = "+right.leaves().getFirst()+";");
+                        line("}");
+                        return scalar(BOOL,out);
+                    }
+                    Value right=expr(b.right(),depth+1);
+                    if (List.of("==","!=","<","<=",">",">=").contains(operator)) {
+                        if (!INT.equals(left.type()) && !BOOL.equals(left.type())) throw denied("scalar comparison only");
+                        require(left.type(),right);
+                        if (BOOL.equals(left.type()) && !operator.equals("==") && !operator.equals("!="))
+                            throw denied("ordered bool comparison");
+                        String out=tmp();
+                        line(out+" = ("+left.leaves().getFirst()+" "+operator+" "+right.leaves().getFirst()+");");
+                        return scalar(BOOL,out);
+                    }
+                    String a=intLeaf(left), z=intLeaf(right), out=tmp();
                     String op=switch(b.operator()) {
                         case "+" -> "add"; case "-" -> "sub"; case "*" -> "mul"; case "/" -> "div";
                         default -> throw denied("unsupported arithmetic");

@@ -91,6 +91,23 @@ final class DirectTupleNativeAotV1Test {
         nativeCase(prefix+"pub fnc main():int {return sink(b=.(divide(0)),a=overflow(9223372036854775807));}",0,2);
         nativeCase(prefix+"pub fnc main():int {return sink(a=overflow(9223372036854775807),b=.(divide(0)));}",0,1);
     }
+
+    @Test void boundedStatementsAndShortCircuitNative() throws Exception {
+        nativeCase("pub fnc main(): int { let n: int = 40; if n < 0 then return 1; fi return n + 2; }",42,0);
+        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if false && div(0) == 1 then return 1; fi if true || div(0) == 1 then return 42; fi return 2; }",42,0);
+        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if true && div(0) == 1 then return 1; fi return 42; }",0,2);
+        nativeCase("fnc f(int x): int { if x > 0 then let n: int = x+2; return n; fi return 1; } pub fnc main(): int { return f(40); }",42,0);
+        nativeCase("pub fnc main(): int { let n: int = 9223372036854775807; if n > 0 then return n+1; fi return 0; }",0,1);
+    }
+
+    @Test void boundedStatementsRejectUnsupportedMutation() {
+        for (String source : List.of(
+                "pub fnc main():int { let mut int n = 0; n = 1; return n; }",
+                "pub fnc main():int { let n: int = 0; n = 1; return n; }",
+                "pub fnc main():int { if true then return 1; fi }"))
+            assertThrows(IllegalArgumentException.class, () -> DirectTupleNativeAotV1.emitC(source), source);
+    }
+
     @Test void failClosedBeforeEmittingSource() {
         for(String source:List.of(
             PREFIX+"pub fnc main():int {return foo(g=.(1,2),v=5);}",
