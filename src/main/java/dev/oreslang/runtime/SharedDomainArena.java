@@ -64,7 +64,7 @@ public final class SharedDomainArena {
             this.write = write;
         }
 
-        public long domainId() { return domainId; }
+        long domainId() { return domainId; }
     }
 
     /** Opaque shared slot handle; its native FFM Slot never escapes. */
@@ -88,6 +88,10 @@ public final class SharedDomainArena {
      * guest byte authority has not begun until enter() binds the resumed turn.
      */
     public final class Admission implements AutoCloseable {
+        // A logical lease grants one specific domain+membership only.
+        // Actor identity alone is insufficient: the same actor may belong
+        // to multiple shared domains or hold different rights.
+        private final Grant originGrant;
         private final ProxyRwLock.Lease logicalLease;
         private final ActorRuntime.SharedDomainActorIdentity owner;
         private final boolean write;
@@ -95,15 +99,18 @@ public final class SharedDomainArena {
         private final AtomicBoolean released = new AtomicBoolean();
 
         private Admission(
+                Grant originGrant,
                 ProxyRwLock.Lease logicalLease,
                 ActorRuntime.SharedDomainActorIdentity owner,
                 boolean write) {
+            this.originGrant = originGrant;
             this.logicalLease = logicalLease;
             this.owner = owner;
             this.write = write;
         }
 
         public boolean write() { return write; }
+        private SharedDomainArena getOuterArena() { return SharedDomainArena.this; }
 
         private boolean claim() {
             if (released.get()) return false;
@@ -175,6 +182,16 @@ public final class SharedDomainArena {
 
         @Override
         public void close() {
+            if (released.get()) return;
+            // The lexical byte loan may be cleaned up by its actor in a
+            // later turn after exception unwinding, but a foreign/off-carrier
+            // callback cannot revoke an executing actor's critical region.
+            // Continuation/FFI/I/O owners must use LifetimePin instead.
+            var current = runtime.requireCurrentSharedDomainTurn();
+            if (!sameActor(current.actor(), admission.owner)) {
+                throw new SecurityException(
+                        "shared-domain critical access release belongs to another actor");
+            }
             if (released.compareAndSet(false, true)) {
                 admission.close();
             }
@@ -257,7 +274,7 @@ public final class SharedDomainArena {
         }
     }
 
-    public long domainId() { return domainId; }
+    long domainId() { return domainId; }
 
     public synchronized Control takeControl() {
         runtime.requireSharedDomainControlAuthority(
@@ -368,7 +385,7 @@ public final class SharedDomainArena {
                 }
                 return;
             }
-            Admission admission = new Admission(lease, turn.actor(), write);
+            Admission admission = new Admission(grant, lease, turn.actor(), write);
             boolean permitted;
             synchronized (SharedDomainArena.this) {
                 permitted = !closing && grantStillLiveLocked(grant, turn.actor(), write);
@@ -394,6 +411,12 @@ public final class SharedDomainArena {
      */
     public Access enter(Grant grant, Admission admission) {
         Objects.requireNonNull(admission, "admission");
+        // Fail before calling claim()/close(): replaying an admission from
+        // another domain or membership must not consume its valid source
+        // lease or grant byte authority in this arena.
+        if (admission.getOuterArena() != this || admission.originGrant != grant) {
+            throw new SecurityException("foreign shared-domain admission or mismatched grant");
+        }
         ActorRuntime.SharedDomainTurnIdentity turn =
                 runtime.requireCurrentSharedDomainTurn();
         synchronized (this) {
@@ -434,28 +457,49 @@ public final class SharedDomainArena {
             validateControlLocked(control);
             if (!closing) closing = true;
         }
-        gate.failWaiters(
+        requestPhysicalRetirement(
                 new IllegalStateException("shared-domain arena retired"));
-        gate.whenIdle(this::finishPhysicalRetirement);
         return region.physicallyClosed();
     }
 
     void retireFromRuntime() {
-        synchronized (this) {
-            if (closing) return;
-            closing = true;
-        }
-        gate.failWaiters(
+        synchronized (this) { closing = true; }
+        // An earlier attempt may have sealed the domain but failed before
+        // physical FFM reclamation. Repeated runtime close must be retryable.
+        requestPhysicalRetirement(
                 new IllegalStateException("shared-domain runtime retired"));
-        gate.whenIdle(this::finishPhysicalRetirement);
     }
 
     public synchronized boolean closed() { return closing; }
     public boolean physicallyClosed() { return region.physicallyClosed(); }
     public int queuedWaiters() { return gate.queuedWaiters(); }
 
+    private boolean physicalRetirementArmed;
+
+    private void requestPhysicalRetirement(Throwable failure) {
+        boolean install;
+        synchronized (this) {
+            install = !physicalRetirementArmed;
+            if (install) physicalRetirementArmed = true;
+        }
+        if (!install) return;
+        try {
+            gate.failWaiters(failure);
+            gate.whenIdle(this::finishPhysicalRetirement);
+        } catch (RuntimeException | Error error) {
+            synchronized (this) { physicalRetirementArmed = false; }
+            throw error;
+        }
+    }
+
     private void finishPhysicalRetirement() {
-        region.retireFromActor();
+        try {
+            region.retireFromActor();
+        } finally {
+            // One failure or deferred physical pin-release must not strand
+            // retirement permanently. A later trusted retry may re-arm.
+            synchronized (this) { physicalRetirementArmed = false; }
+        }
     }
 
     private ExplicitNativeI64Region.Slot requireHandle(Handle handle) {
