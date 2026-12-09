@@ -85,6 +85,25 @@ public final class OresMain {
     }
 
     private static int runForExitStatus(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("--index-dependency-evidence-v1")) {
+            if (args.length != 3 || !args[1].endsWith(".atto"))
+                throw new UsageException("usage: --index-dependency-evidence-v1 source.atto logical/unit/path");
+            if (!dev.oreslang.compiler.AttoIndexFactsV1.validUnitPath(args[2]))
+                throw new UsageException("E_INDEX_UNIT_ID: expected canonical workspace-relative unit path");
+            Path input = Path.of(args[1]);
+            if (!Files.isRegularFile(input, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new UsageException("dependency evidence requires a regular .atto source");
+            final String bundle;
+            try {
+                bundle = dev.oreslang.compiler.AttoIndexFactsV1.emitDependencyEvidence(readBoundedOresSource(input), args[2], "java-checked-v1");
+            } catch (IllegalArgumentException e) {
+                System.err.println(e.getMessage());
+                return 1;
+            }
+            System.out.writeBytes(bundle.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : 0;
+        }
         if (args.length > 0 && args[0].equals("--index-facts-v1")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
                 throw new UsageException("usage: --index-facts-v1 source.atto logical/unit/path.atto");
