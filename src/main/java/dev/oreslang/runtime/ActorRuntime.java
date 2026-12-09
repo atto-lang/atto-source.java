@@ -245,7 +245,10 @@ public final class ActorRuntime implements AutoCloseable {
             // Cleanup may access an existing arena after STOP; never create a new one.
             if (cell.frameArena == null && !cell.stopped.get() && !current.runtime().closed.get()) {
                 cell.frameArena = new ActorFrameArena(current.logical().allocationDomain(),
-                        ActorFrameArena.DEFAULT_MAX_FRAMES, ActorFrameArena.DEFAULT_MAX_BYTES);
+                        ActorFrameArena.DEFAULT_MAX_FRAMES, ActorFrameArena.DEFAULT_MAX_BYTES,
+                        cell.actorChargeLedger,
+                        n -> current.runtime().reserveSharedRuntimeBytes(n, "actor continuation frames"),
+                        current.runtime()::releaseSharedRuntimeBytes);
             }
             return cell.frameArena;
         }
@@ -11556,11 +11559,18 @@ public final class ActorRuntime implements AutoCloseable {
                     }
                 };
 
+                // Untrusted task quota/cleanup behavior remains unchanged.
+                // Trusted source tasks bind to the exact physical cell arena.
+                ActorFrameArena frames = kind == ActorKind.UNTRUSTED
+                        ? null : currentActorFrameArena();
+                if (kind != ActorKind.UNTRUSTED && frames == null)
+                    throw new SecurityException("trusted source scheduler requires owning actor turn");
                 sourceScheduler = OresScheduler.runtimeOwned(
                         "ores-actor-" + ref.id(),
                         1,
                         mailboxExecutor,
-                        Runnable::run);
+                        Runnable::run,
+                        frames);
                 return sourceScheduler;
             }
         }
@@ -11791,6 +11801,22 @@ public final class ActorRuntime implements AutoCloseable {
                 lifecycleLock.notifyAll();
                 return;
             }
+            // All physical leases are quiesced. Refund failure quarantines the
+            // cell before publishing finalization or releasing its identity.
+            if (frameArena != null) {
+                try {
+                    frameArena.retireQuiesced();
+                    frameArena = null;
+                } catch (VirtualMachineError | ThreadDeath fatal) {
+                    throw fatal;
+                } catch (Throwable failure) {
+                    sourceStopCleanupAborted = true;
+                    recordFinalizationFailure(new OresScheduler.CleanupIncompleteError(
+                            "actor continuation frame refund incomplete; quarantine arena", failure));
+                    lifecycleLock.notifyAll();
+                    return;
+                }
+            }
             abortUpgradesLocked();
             finalized = true;
             // Only release virtual activation ownership after *all* physical
@@ -11798,12 +11824,6 @@ public final class ActorRuntime implements AutoCloseable {
             // Cleanup failures quarantine the logical identity, not guest data.
             boolean virtualPhysicalCleanupComplete = true;
             sourceScheduler = null;
-            // All physical turns, scheduler retirement, native loans and continuation
-            // receipts have quiesced above. STOP alone is never a reclamation receipt.
-            if (frameArena != null) {
-                frameArena.retireQuiesced();
-                frameArena = null;
-            }
             staticSelectCursors.clear();
             // STOP has already joined physical SourceTask cleanup at this
             // finalization point. Only now retire the outstanding receive

@@ -1,10 +1,14 @@
 package dev.oreslang.runtime;
 
+import java.util.Objects;
 import java.util.function.LongConsumer;
 
-/** Per-actor logical charges; callbacks may only acquire the runtime budget lock. */
+/** Per-actor logical charges; callbacks must be fail-atomic and non-reentrant,
+ * and may only acquire the runtime budget lock. Validate local arguments before
+ * invoking external effects. A callback that mutates and then throws violates
+ * this contract; the ledger cannot roll back an arbitrary external effect. */
 final class ActorChargeLedger {
-    enum Kind { HEAP, MAILBOX, OUTPUT, SLICE, SHARD }
+    enum Kind { HEAP, MAILBOX, OUTPUT, SLICE, SHARD, FRAME }
     private final long limit;
     private final long[] used = new long[Kind.values().length];
     private long total;
@@ -20,17 +24,19 @@ final class ActorChargeLedger {
     synchronized void reserve(Kind kind, long bytes, LongConsumer charge) {
         if (bytes < 0) throw new IllegalArgumentException("negative charge");
         if (bytes > limit - total) throw new IllegalStateException("combined actor memory limit exceeded");
-        charge.accept(bytes);
-        used[kind.ordinal()] += bytes;
+        int index = Objects.requireNonNull(kind, "kind").ordinal();
+        Objects.requireNonNull(charge, "charge").accept(bytes);
+        used[index] += bytes;
         total += bytes;
     }
 
     synchronized void release(Kind kind, long bytes, LongConsumer refund) {
-        if (bytes < 0 || bytes > used[kind.ordinal()]) {
+        int index = Objects.requireNonNull(kind, "kind").ordinal();
+        if (bytes < 0 || bytes > used[index]) {
             throw new IllegalStateException("actor charge accounting underflow");
         }
-        refund.accept(bytes);
-        used[kind.ordinal()] -= bytes;
+        Objects.requireNonNull(refund, "refund").accept(bytes);
+        used[index] -= bytes;
         total -= bytes;
     }
 }
