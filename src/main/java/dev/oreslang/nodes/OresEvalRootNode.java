@@ -9,6 +9,7 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.ast.CallableSelector;
 import dev.oreslang.ast.CheckedDispatchPlansV1;
+import dev.oreslang.ast.CheckedTrapPlansV2;
 import dev.oreslang.compiler.AotDispatchPlannerV1;
 import dev.oreslang.types.ReadonlyShapeProjectionV1;
 import dev.oreslang.parser.Parser;
@@ -290,6 +291,7 @@ public final class OresEvalRootNode extends RootNode {
                 java.util.Collections.synchronizedMap(new IdentityHashMap<>());
         /** Immutable, AST-identity-indexed proof snapshot; no global lock in guest call hot paths. */
         private final Map<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans;
+        private final Map<Object, CheckedTrapPlansV2.Shape> checkedTrapPlans;
 
         private int checkedOptionDepth(Ast.CallExpr call) {
             synchronized (optionDepthCache) {
@@ -408,6 +410,7 @@ public final class OresEvalRootNode extends RootNode {
             indexDeclarations();
             indexCallableSlots();
             this.checkedDispatchPlans = verifyCheckedDispatchPlans();
+            this.checkedTrapPlans = CheckedTrapPlansV2.forProgram(program);
         }
 
         /**
@@ -2179,7 +2182,7 @@ public final class OresEvalRootNode extends RootNode {
                                 : "method " + method.name();
                 Object shaped = shapeReturnedValue(returnType, value, label);
                 return function != null && function.trapped()
-                        ? trapOk(shaped) : shaped;
+                        ? trapExpressionOk(requireTrapShape(function), shaped) : shaped;
             }
         }
 
@@ -5020,10 +5023,11 @@ public final class OresEvalRootNode extends RootNode {
                 }
 
                 if (expr instanceof Ast.TrapExpr trapped) {
+                    CheckedTrapPlansV2.Shape shape = requireTrapShape(trapped);
                     evalSuspendableExpr(task, trapped.expression(), env,
                             (t, value, failure) -> {
                                 if (failure == null) {
-                                    continuation.accept(t, trapOk(value), null);
+                                    continuation.accept(t, trapExpressionOk(shape, value), null);
                                 } else if (failure instanceof RuntimeException ordinary
                                         && isTrappableFailure(ordinary)) {
                                     continuation.accept(t, trapErr(ordinary), null);
@@ -7521,18 +7525,28 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object callFunctionBodyRaw(Ast.FunctionDecl fn, List<?> args) {
-            if (!fn.trapped() || functionContainsPotentialSuspension(fn)) {
+            if (!fn.trapped()) return callFunctionBodyUnchecked(fn, args);
+            CheckedTrapPlansV2.Shape shape = requireTrapShape(fn);
+            if (functionContainsPotentialSuspension(fn)) {
                 // SourceTask owns the trap boundary for scheduled execution.
                 return callFunctionBodyUnchecked(fn, args);
             }
             try {
-                return trapOk(callFunctionBodyUnchecked(fn, args));
+                return trapExpressionOk(shape, callFunctionBodyUnchecked(fn, args));
             } catch (RuntimeException failure) {
                 if (!isTrappableFailure(failure)) throw failure;
                 // An ordinary failure becomes Err(Error), sanitized. Control and
                 // authority failures always escape.
                 return trapErr(failure);
             }
+        }
+
+        private CheckedTrapPlansV2.Shape requireTrapShape(Object expression) {
+            CheckedTrapPlansV2.Shape shape = checkedTrapPlans.get(expression);
+            // An unchecked/rewritten AST is a host invariant failure, not a
+            // guest ordinary throw that an enclosing trap can turn into Err.
+            if (shape == null) throw new AssertionError("missing checked trap expression shape");
+            return shape;
         }
 
         private boolean isTrappableFailure(RuntimeException failure) {
@@ -9620,8 +9634,9 @@ public final class OresEvalRootNode extends RootNode {
                         : eval(conditional.whenFalse(), env);
             }
             if (expr instanceof Ast.TrapExpr trapped) {
+                CheckedTrapPlansV2.Shape shape = requireTrapShape(trapped);
                 try {
-                    return trapOk(eval(trapped.expression(), env));
+                    return trapExpressionOk(shape, eval(trapped.expression(), env));
                 } catch (RuntimeException failure) {
                     if (!isTrappableFailure(failure)) throw failure;
                     return trapErr(failure);
@@ -9752,6 +9767,22 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.CallExpr call) {
                 rejectUnloweredNamedArguments(call.arguments(), "synchronous call");
+                CheckedTrapPlansV2.Shape status = checkedTrapPlans.get(call);
+                if (CheckedTrapPlansV2.isStatus(status)) {
+                    Ast.TrapExpr trap = CheckedTrapPlansV2.statusOperand(call, status);
+                    if (requireTrapShape(trap) != CheckedTrapPlansV2.Shape.NORMALIZE_OPTION)
+                        throw new AssertionError("missing checked Option projection child");
+                    boolean wantsOk = status == CheckedTrapPlansV2.Shape.OPTION_STATUS_OK;
+                    try {
+                        return trapOptionStatus(eval(trap.expression(), env), wantsOk);
+                    } catch (RuntimeException failure) {
+                        if (!isTrappableFailure(failure)) throw failure;
+                        // Preserve existing ordinary-failure sanitation on the
+                        // exceptional path; successful local reads allocate no wrapper.
+                        ResultValue result = trapErr(failure);
+                        return result.ok() == wantsOk;
+                    }
+                }
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));
             }
@@ -14831,10 +14862,34 @@ public final class OresEvalRootNode extends RootNode {
         }
         @Override public String toString() { return "Error(" + type + ": " + message + ")"; }
     }
-    /** `trap` success: a value that is already a Result is not wrapped again. */
-    private static Object trapOk(Object value) {
-        return value instanceof ResultValue result ? result : new ResultValue(true, value);
+    /** Checked direct status projection: no intermediate Result or Error object. */
+    private static boolean trapOptionStatus(Object value, boolean wantsOk) {
+        if (!(value instanceof OptionValue option))
+            throw new AssertionError("checked Option trap carrier mismatch");
+        return option.present() == wantsOk;
     }
+
+    /** Typed success; absence is data, not an exception. */
+    private static Object trapExpressionOk(CheckedTrapPlansV2.Shape shape, Object value) {
+        return switch (shape) {
+            case OPTION_STATUS_OK, OPTION_STATUS_ERR ->
+                    throw new AssertionError("status plan used as a trap value");
+            case WRAP_VALUE -> new ResultValue(true, value);
+            case PRESERVE_RESULT -> {
+                if (!(value instanceof ResultValue result))
+                    throw new AssertionError("checked Result trap carrier mismatch");
+                yield result;
+            }
+            case NORMALIZE_OPTION -> {
+                if (!(value instanceof OptionValue option))
+                    throw new AssertionError("checked Option trap carrier mismatch");
+                yield option.present()
+                        ? new ResultValue(true, option.value())
+                        : new ResultValue(false, dev.oreslang.runtime.GuestErrorValue.optionAbsent());
+            }
+        };
+    }
+
     /** A typed ordinary guest throw preserves the original Error identity;
      *  legacy host failures retain the separately documented sanitizer path.
      *  Strict source admission remains closed until typed throw lowering.

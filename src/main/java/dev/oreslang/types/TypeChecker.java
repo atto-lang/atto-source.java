@@ -6,6 +6,7 @@ import dev.oreslang.imports.ImportRules;
 import dev.oreslang.compiler.LinkedFunctionContract;
 import dev.oreslang.ast.CallableSelector;
 import dev.oreslang.ast.CheckedDispatchPlansV1;
+import dev.oreslang.ast.CheckedTrapPlansV2;
 import dev.oreslang.compiler.AotDispatchPlannerV1;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.Types.Function;
@@ -157,6 +158,8 @@ public final class TypeChecker {
     /** Identity-indexed call proofs, published only on successful type checking. */
     private final IdentityHashMap<Ast.CallExpr, CheckedDispatchPlansV1.Plan> checkedDispatchPlans =
             new IdentityHashMap<>();
+
+    private final IdentityHashMap<Object, CheckedTrapPlansV2.Shape> checkedTrapPlans = new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -444,6 +447,7 @@ public final class TypeChecker {
         checker.collect(program);
         checker.validate(program);
         CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+        CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
 
@@ -912,6 +916,7 @@ public final class TypeChecker {
         }
         checker.validate(program);
         CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+        CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
 
@@ -1659,8 +1664,8 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "*_blocking function '" + fn.name() + "' must declare suspends");
         if (fn.trapped()) {
-            if (fn.async()) {
-                throw new IllegalArgumentException("async trap callables are not enabled until the trap boundary spans every await");
+            if (fn.async() || fn.suspends()) {
+                throw new IllegalArgumentException("suspending trap callables are not enabled until the trap boundary spans every await");
             }
             if (fn.generator()) {
                 throw new IllegalArgumentException("trap generators are not enabled until the trap boundary spans generator suspension");
@@ -1762,6 +1767,12 @@ public final class TypeChecker {
         Type returns = fn.generator()
                 ? generatorYieldType(fn.async() || fn.suspends(), declaredReturn)
                 : declaredReturn;
+        if (fn.trapped()) {
+            if (!generics.isEmpty() || returns instanceof Borrow
+                    || (returns instanceof Named named && named.name().equals("Future")))
+                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: trapped declaration requires a closed owned return");
+            recordTrapShape(fn, returns);
+        }
         if (returns == Primitive.VOID && fn.generator()) {
             throw new IllegalArgumentException(
                     "generator '" + module + "." + fn.name() + "' must declare a non-void yielded element type");
@@ -4384,6 +4395,7 @@ public final class TypeChecker {
             if (inner instanceof Borrow)
                 throw new IllegalArgumentException(
                         "trap cannot wrap a borrowed value without a proven Result loan lifetime");
+            recordTrapShape(trapped, inner);
             return trapResultType(inner);
         }
         if (expr instanceof Ast.UnaryExpr unary) {
@@ -4635,6 +4647,34 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "type_of<T>() requires compiler-backed guest AOT lowering; "
                         + "static descriptor query admission is not guest execution");
+            }
+            // A bounded nonescaping status query: keep normal trap admission
+            // and mint a separate identity-indexed call plan. No expected-type
+            // selection, generic or mutable binding, or actor/suspension lane.
+            if (currentFunction != null && !currentMaySuspend && !currentGenerator
+                    && currentActorKind == Ast.ActorKind.NONE && generics.isEmpty()
+                    && call.origin() == Ast.CallOrigin.DIRECT && !call.typeArgumentsPresent()
+                    && call.typeArguments().isEmpty() && call.arguments().isEmpty()
+                    && call.callee() instanceof Ast.MemberExpr status
+                    && (status.member().equals("is_ok") || status.member().equals("is_err"))
+                    && status.receiver() instanceof Ast.TrapExpr trap
+                    && trap.expression() instanceof Ast.NameExpr name
+                    && plainLocalTrapStatusInitializer(currentFunction, call, name.name())) {
+                Env.Binding binding = env.lookup(name.name());
+                if (binding != null && binding.kind() != Ast.BindingKind.LET
+                        && binding.type().equals(new Named("Option", List.of(Primitive.INT)))) {
+                    Type checked = typeOf(trap, env, generics, self);
+                    if (checked.equals(new Named("Result", List.of(Primitive.INT, TRAP_ERROR)))
+                            && checkedTrapPlans.get(trap) == CheckedTrapPlansV2.Shape.NORMALIZE_OPTION) {
+                        var shape = status.member().equals("is_ok")
+                                ? CheckedTrapPlansV2.Shape.OPTION_STATUS_OK
+                                : CheckedTrapPlansV2.Shape.OPTION_STATUS_ERR;
+                        var previous = checkedTrapPlans.putIfAbsent(call, shape);
+                        if (previous != null && previous != shape)
+                            throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: conflicting status plan");
+                        return Primitive.BOOL;
+                    }
+                }
             }
             // Native .atto collection functions back these direct member calls.
             // Never fabricate an Unknown-valued polymorphic method signature.
@@ -12683,7 +12723,60 @@ public final class TypeChecker {
 
     private static final Named TRAP_ERROR = new Named("Error", List.of());
 
+    private static boolean closedTrapOptionPayload(Type type) {
+        if (type == Primitive.INT || type == Primitive.BOOL || type == Primitive.STRING) return true;
+        return type instanceof Named named && named.name().equals("Option")
+                && named.arguments().size() == 1
+                && closedTrapOptionPayload(named.arguments().getFirst());
+    }
+
+    // First projection slice: a direct initializer of a plain synchronous
+    // function, reading an earlier immutable local. Exclude nested control,
+    // defer/try, closures, parameters and module bindings from this fast path.
+    private static boolean plainLocalTrapStatusInitializer(
+            Ast.FunctionDecl function, Ast.CallExpr call, String name) {
+        boolean priorLocal = false;
+        boolean admitted = false;
+        for (Ast.Stmt stmt : function.body()) {
+            if (stmt instanceof Ast.BindingStmt binding) {
+                if (binding.initializer() == call) admitted = priorLocal;
+                if (binding.name().equals(name))
+                    // VAL is non-rebindable but has mutable referent access.
+                    // The only admitted referent here is the closed Option<int>
+                    // checked at the call site: the runtime OptionValue record
+                    // has a fixed tag and scalar payload, no writable fields.
+                    // Do not extend this exception to other referent types.
+                    priorLocal = binding.kind() != Ast.BindingKind.LET;
+            } else if (!(stmt instanceof Ast.ReturnStmt || stmt instanceof Ast.ExprStmt)) {
+                return false;
+            }
+        }
+        return admitted;
+    }
+
+    private void recordTrapShape(Object node, Type inner) {
+        CheckedTrapPlansV2.Shape shape = checkedTrapShape(inner);
+        CheckedTrapPlansV2.Shape previous = checkedTrapPlans.putIfAbsent(node, shape);
+        if (previous != null && previous != shape)
+            throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: conflicting trap specialization");
+    }
+
+    private CheckedTrapPlansV2.Shape checkedTrapShape(Type inner) {
+        if (inner == Unknown.INSTANCE || inner instanceof Generic || containsUnknown(inner))
+            throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: unresolved trap operand type");
+        if (inner instanceof Named named && named.name().equals("Option") && named.arguments().size() == 1) {
+            if (!closedTrapOptionPayload(named.arguments().getFirst()))
+                throw new IllegalArgumentException("E_TRAP_SHAPE_UNVERIFIED: Option payload needs verified lowering and ownership");
+            return CheckedTrapPlansV2.Shape.NORMALIZE_OPTION;
+        }
+        if (inner instanceof Named named && named.name().equals("Result") && named.arguments().size() == 2)
+            return CheckedTrapPlansV2.Shape.PRESERVE_RESULT;
+        return CheckedTrapPlansV2.Shape.WRAP_VALUE;
+    }
+
     private Type trapResultType(Type inner) {
+        if (checkedTrapShape(inner) == CheckedTrapPlansV2.Shape.NORMALIZE_OPTION)
+            return new Named("Result", List.of(((Named) inner).arguments().getFirst(), TRAP_ERROR));
         if (inner instanceof Named named && named.name().equals("Result")
                 && named.arguments().size() == 2) {
             Type error = named.arguments().get(1);
