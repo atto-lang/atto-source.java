@@ -896,4 +896,76 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
         }
     }
 
+
+    @Test
+    void failedForceRevocationReleasesDeferredPublication() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor();
+             var host = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                    ref -> true);
+            ActorRuntime.ActorRef<String> old = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> a = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var ledger = new ActorRestartActivation(46, new long[]{old.generation()});
+            var ready = runtime.stageRestartMember(a, ledger, 46, 0);
+            recovery.attach(a, null);
+            a.getReady();
+            ready.get(5, TimeUnit.SECONDS);
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            runtime.setForceCancellationTreeHook(request -> {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS))
+                        throw new AssertionError("revocation gate timed out");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+                return false;
+            });
+            var cancelled = host.submit(() -> assertThrows(IllegalStateException.class,
+                    () -> runtime.cancel(a, ActorRuntime.CancellationMode.FORCE_ISOLATED)));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var result = new OresFuture<Boolean>(() -> false, () -> { });
+                assertTrue(ledger.requestCommit(46, result::completeFromRuntime));
+                assertFalse(result.isDone());
+                assertThrows(ActorRuntime.ActorSealedException.class, () -> a.send("held"));
+                release.countDown();
+                cancelled.get(5, TimeUnit.SECONDS);
+                assertTrue(result.get(5, TimeUnit.SECONDS));
+                assertDoesNotThrow(() -> a.send("published"));
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void runtimeCloseFencesFullyInitializedUncommittedMember() throws Exception {
+        ActorRuntime runtime = new ActorRuntime();
+        try (runtime; var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                    ref -> true);
+            ActorRuntime.ActorRef<String> old = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> a = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var ledger = new ActorRestartActivation(47, new long[]{old.generation()});
+            var ready = runtime.stageRestartMember(a, ledger, 47, 0);
+            recovery.attach(a, null);
+            a.getReady();
+            ready.get(5, TimeUnit.SECONDS);
+            runtime.close();
+            assertEquals(ActorRestartActivation.Phase.ROLLING_BACK, ledger.phase());
+            assertFalse(ledger.commit(47));
+            assertEquals(1, ledger.retained());
+        }
+    }
+
 }

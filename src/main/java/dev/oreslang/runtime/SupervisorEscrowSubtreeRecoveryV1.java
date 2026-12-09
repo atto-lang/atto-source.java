@@ -642,12 +642,14 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             attached.getReady();
             memberReady.whenCompleteRuntime((ignored, failure) -> {
                 if (failure == null) {
-                    if (publication.commit(episode)) {
-                        job.initialized.completeFromRuntime(attached);
-                    } else {
+                    boolean requested = publication.requestCommit(episode, committed -> {
+                        if (committed) job.initialized.completeFromRuntime(attached);
+                        else job.initialized.failFromRuntime(new IllegalStateException(
+                                "replacement publication aborted"));
+                    });
+                    if (!requested) {
                         var denied = new IllegalStateException("replacement publication denied");
                         publication.abort(episode);
-                        controlFault.compareAndSet(null, denied);
                         job.initialized.failFromRuntime(denied);
                     }
                 } else {

@@ -1,6 +1,7 @@
 package dev.oreslang.runtime;
 
 import java.util.Objects;
+import java.util.function.Consumer;
 
 /** Fixed-span activation ledger. The runtime must authenticate all receipts,
  * quiesce old generations and reserve budget before construction. Not a scheduler. */
@@ -15,6 +16,7 @@ final class ActorRestartActivation {
     private int readyCount;
     private int forceHolds;
     private Object boundOwner;
+    private Consumer<Boolean> pendingCommit;
     private Phase phase = Phase.STAGING;
 
     /** Immutable runtime member identity; no caller-supplied slot at DATA admission. */
@@ -87,23 +89,61 @@ final class ActorRestartActivation {
         return true;
     }
 
-    private synchronized void endForceFence(int child, long generation) {
-        if (child < 0 || child >= size || staged[child] != generation
-                || !forceHeld[child]) return;
-        forceHeld[child] = false;
-        forceHolds--;
+    private void endForceFence(int child, long generation) {
+        Consumer<Boolean> notify = null;
+        synchronized (this) {
+            if (child < 0 || child >= size || staged[child] != generation
+                    || !forceHeld[child]) return;
+            forceHeld[child] = false;
+            forceHolds--;
+            if (forceHolds == 0 && pendingCommit != null && phase == Phase.STAGING) {
+                phase = Phase.ACTIVE;
+                notify = pendingCommit;
+                pendingCommit = null;
+            }
+        }
+        if (notify != null) notify.accept(true);
+    }
+
+    private boolean readyToCommit(long e) {
+        return phase == Phase.STAGING && e == episode && size == old.length
+                && readyCount == size;
     }
 
     synchronized boolean commit(long e) {
-        if (phase != Phase.STAGING || e != episode || size != old.length
-                || readyCount != size || forceHolds != 0) return false;
+        if (!readyToCommit(e) || forceHolds != 0 || pendingCommit != null) return false;
         phase = Phase.ACTIVE;
         return true;
     }
 
-    synchronized boolean abort(long e) {
-        if (phase != Phase.STAGING || e != episode) return false;
-        phase = size == 0 ? Phase.ESCALATED : Phase.ROLLING_BACK;
+    /** One runtime-owned, nonblocking commit request after full readiness.
+     * The callback may only settle a dependent runtime Future; it must not
+     * acquire runtime locks, invoke guest/host user code, or throw.
+     * It runs outside the ledger monitor, but may hold an outer runtime lock.
+     */
+    boolean requestCommit(long e, Consumer<Boolean> completion) {
+        Objects.requireNonNull(completion, "completion");
+        synchronized (this) {
+            if (!readyToCommit(e) || pendingCommit != null) return false;
+            if (forceHolds != 0) {
+                pendingCommit = completion;
+                return true;
+            }
+            phase = Phase.ACTIVE;
+        }
+        completion.accept(true);
+        return true;
+    }
+
+    boolean abort(long e) {
+        Consumer<Boolean> notify;
+        synchronized (this) {
+            if (phase != Phase.STAGING || e != episode) return false;
+            phase = size == 0 ? Phase.ESCALATED : Phase.ROLLING_BACK;
+            notify = pendingCommit;
+            pendingCommit = null;
+        }
+        if (notify != null) notify.accept(false);
         return true;
     }
 

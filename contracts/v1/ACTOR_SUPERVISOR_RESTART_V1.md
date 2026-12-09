@@ -187,12 +187,21 @@ successful revocation aborts any still-staging affected ledgers before
 logical cancellation. Staging a member during an existing force fence is
 denied. This adds no physical retirement receipts or quota refunds.
 
-A force hold denies commit rather than blocking an actor carrier. The
-existing automatic single-slot coordinator fails closed if its one-shot
-commit races with a pending force hold; deferred retry/cleanup orchestration
-remains required. Explicit host cohort callers may retry a commit after
-a failed revocation clears its holds. This is a terminal/sealing ordering
+A force hold denies immediate commit rather than blocking an actor carrier.
+The automatic single-slot coordinator now uses one deferred commit request
+after all members are ready. Releasing the final hold commits a still-staging
+episode and resolves its dependent runtime observer; abort resolves it as
+rejected. Exactly one pending request is retained. No polling or retry loop
+is required. Notification is outside the ledger monitor, although it may
+run under an outer runtime lock, so only runtime Future settlement is allowed.
+Physical cleanup orchestration remains required. This is a terminal/sealing ordering
 contract, not a guarantee against all external failures or proof that all
 physical registries are published atomically. Full runtime close ordering,
 postcommit strategy-specific sibling recovery, external initialization
 effects and physical resource quarantine remain separate work.
+
+Runtime close snapshots registered actors under runtimeLifecycleLock and
+fences their staged ledgers before publishing the closed flag. Staging
+shares this lock. Already committed cohorts are not retroactively aborted.
+This orders the shutdown flag against staged publication; it is not atomic
+physical registry publication or a physical reclamation guarantee.
