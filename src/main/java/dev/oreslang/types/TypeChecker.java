@@ -48,7 +48,7 @@ public final class TypeChecker {
             "ActorOutputStream", "Option", "Result", "Box", "Arc", "Weak",
             "Rc", "RefCell", "Mutex", "RwLock", "SharedMutex",
             "Channel", "Future", "Fnc", "Function",
-            "HttpClientResponse", "HttpClientBody");
+            "NioTcpConnection", "HttpClientResponse", "HttpClientBody");
 
     private record ResolvedMethod(Ast.ClassDecl owner, Named ownerType, Ast.MethodDecl method) { }
     private record ResolvedInterfaceFunction(
@@ -324,13 +324,13 @@ public final class TypeChecker {
     private void validateImports(Ast.Program program) {
         Set<String> exposed = new HashSet<>();
         Set<String> localNames = new HashSet<>(Set.of(
-                "stdio", "std", "process", "actor", "fs", "File", "network", "net", "http", "env",
+                "stdio", "std", "process", "actor", "fs", "File", "network", "net", "http", "env", "crypto",
                 "print", "Some", "None", "Ok", "Err", "And", "Or", "Xor", "BooleanOps",
                 "Box", "Arc", "Weak", "Rc", "RefCell", "Mutex", "RwLock",
                 "SharedMutex", "Channel", "SelectCase", "SelectSet", "SelectResult",
                 "Object", "List", "Option", "Result", "Future",
                 "HttpServer", "HttpExchange", "HttpHandler", "HttpResponse", "TcpConnection",
-                "HttpClientResponse", "HttpClientBody",
+                "NioTcpConnection", "HttpClientResponse", "HttpClientBody",
                 "ActorMail", "ActorOutput", "ActorOutputStream", "ActorId", "ActorKind", "ActorStream", "StreamOperator",
                 "Iterator", "AsyncIterator", "IteratorResult", "Generator", "AsyncGenerator",
                 "int", "uint", "float", "decimal", "complex", "bool", "boolean", "String", "Symbol", "void",
@@ -2430,7 +2430,8 @@ public final class TypeChecker {
                     || name.name().equals("network")
                     || name.name().equals("net")
                     || name.name().equals("http")
-                    || name.name().equals("env")) {
+                    || name.name().equals("env")
+                    || name.name().equals("crypto")) {
                 return new Named(name.name(), List.of());
             }
             if (name.name().equals("Mutex") || name.name().equals("SharedMutex")
@@ -3946,6 +3947,7 @@ public final class TypeChecker {
                 return switch (member.member()) {
                     case "replace_literal" -> new Function(List.of(Primitive.STRING, Primitive.STRING), Primitive.STRING);
                     case "split_literal" -> new Function(List.of(Primitive.STRING), new ListType(Primitive.STRING));
+                    case "utf8_bytes" -> new Function(List.of(), new ListType(Primitive.INT));
                     case "trim" -> new Function(List.of(), Primitive.STRING);
                     case "is_identifier", "is_route_segment" -> new Function(List.of(), Primitive.BOOL);
                     case "starts_with", "ends_with", "contains_literal" ->
@@ -4018,7 +4020,8 @@ public final class TypeChecker {
                         || name.name().equals("network")
                         || name.name().equals("net")
                         || name.name().equals("http")
-                        || name.name().equals("env"))) return Unknown.INSTANCE;
+                        || name.name().equals("env")
+                        || name.name().equals("crypto"))) return Unknown.INSTANCE;
             if (member.receiver() instanceof Ast.NameExpr name && importedValues.contains(name.name())) return Unknown.INSTANCE;
 
             if (receiver instanceof ClassNamespace classNamespace) {
@@ -5578,6 +5581,21 @@ public final class TypeChecker {
 
     private static Type builtinIoMember(Type receiver, String name) {
         if (!(receiver instanceof Named named)) return null;
+        if (named.name().equals("crypto")) {
+            Type bytes = new ListType(Primitive.INT);
+            return switch (name) {
+                case "sha256" -> new Function(List.of(bytes), bytes);
+                case "hmac_sha256" -> new Function(List.of(bytes, bytes), bytes);
+                case "pbkdf2_hmac_sha256" ->
+                        new Function(List.of(bytes, bytes, Primitive.INT, Primitive.INT), bytes);
+                case "base64_encode" -> new Function(List.of(bytes), Primitive.STRING);
+                case "base64_decode" -> new Function(List.of(Primitive.STRING), bytes);
+                case "secure_random_bytes" -> new Function(List.of(Primitive.INT), bytes);
+                case "constant_time_equals" ->
+                        new Function(List.of(bytes, bytes), Primitive.BOOL);
+                default -> null;
+            };
+        }
         if (named.name().equals("env")) {
             switch (name) {
                 case "get": return new Function(List.of(Primitive.STRING),
@@ -5615,8 +5633,17 @@ public final class TypeChecker {
                 }
             }
             case "network", "net" -> {
-                if (!name.equals("connect") && !name.equals("connect_blocking")) return null;
-                result = new Named("TcpConnection", List.of()); parameters = List.of(Primitive.STRING, Primitive.INT);
+                if (name.equals("connect") || name.equals("connect_blocking")) {
+                    result = new Named("TcpConnection", List.of());
+                    parameters = List.of(Primitive.STRING, Primitive.INT);
+                } else if (name.equals("connect_async")) {
+                    result = new Named(
+                            "Future",
+                            List.of(new Named("NioTcpConnection", List.of())));
+                    parameters = List.of(Primitive.STRING, Primitive.INT);
+                } else {
+                    return null;
+                }
             }
             case "TcpConnection" -> {
                 switch (name) {
@@ -5627,6 +5654,25 @@ public final class TypeChecker {
                         result = Primitive.VOID; parameters = List.of(Primitive.STRING);
                     }
                     case "close", "close_blocking" -> { result = Primitive.VOID; parameters = List.of(); }
+                    default -> { return null; }
+                }
+            }
+            case "NioTcpConnection" -> {
+                switch (name) {
+                    case "read_bytes_async" -> {
+                        result = new Named(
+                                "Future",
+                                List.of(new ListType(Primitive.INT)));
+                        parameters = List.of(Primitive.INT);
+                    }
+                    case "write_bytes_async" -> {
+                        result = new Named("Future", List.of(Primitive.INT));
+                        parameters = List.of(new ListType(Primitive.INT));
+                    }
+                    case "close_async" -> {
+                        result = new Named("Future", List.of(Primitive.VOID));
+                        parameters = List.of();
+                    }
                     default -> { return null; }
                 }
             }
@@ -5873,7 +5919,7 @@ public final class TypeChecker {
             throw new IllegalArgumentException(where + " is not actor-boundary sendable: " + type);
         }
 
-        if (named.name().equals("TcpConnection") || named.name().equals("HttpExchange") || named.name().equals("HttpServer") || named.name().equals("HttpHandler") || named.name().equals("HttpResponse") || named.name().equals("HttpResponseDraft")
+        if (named.name().equals("TcpConnection") || named.name().equals("NioTcpConnection") || named.name().equals("HttpExchange") || named.name().equals("HttpServer") || named.name().equals("HttpHandler") || named.name().equals("HttpResponse") || named.name().equals("HttpResponseDraft")
                 || named.name().equals("HttpClientResponse") || named.name().equals("HttpClientBody")
                 || named.name().equals("Box") || named.name().equals("Arc")
                 || named.name().equals("Weak") || named.name().equals("Rc")
@@ -7508,6 +7554,9 @@ public final class TypeChecker {
                 case "set" -> new Function(
                         List.of(Primitive.INT, list.element()),
                         Primitive.VOID);
+                case "utf8_string" -> list.element() == Primitive.INT
+                        ? new Function(List.of(), Primitive.STRING)
+                        : null;
                 default -> null;
             };
         }

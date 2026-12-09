@@ -14,6 +14,7 @@ import dev.oreslang.runtime.ProcessExitSignal;
 import dev.oreslang.runtime.CapabilityChecker;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.NativeIo;
+import dev.oreslang.runtime.VmNioTcpClient;
 import dev.oreslang.runtime.NativeHttp;
 import dev.oreslang.runtime.HttpResponseDraft;
 import dev.oreslang.runtime.OutboundHttpRequest;
@@ -7278,6 +7279,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("network") || name.name().equals("net")) return new NetworkFacade(context);
                 if (name.name().equals("http")) return new HttpFacade(context);
                 if (name.name().equals("env")) return new EnvFacade(context);
+                if (name.name().equals("crypto")) return CryptoFacade.INSTANCE;
                 if (name.name().equals("process")) return new ProcessFacade(context);
                 if (name.name().equals("actor")) return new ActorFacade(context);
                 if (name.name().equals("Mutex")) return new MutexFactory(false, context);
@@ -7718,6 +7720,17 @@ public final class OresEvalRootNode extends RootNode {
                         return new java.util.ArrayList<>(java.util.Arrays.asList(text.split(java.util.regex.Pattern.quote(delimiter), -1)));
                     };
                 }
+                if (name.equals("utf8_bytes")) {
+                    return (Invokable) args -> {
+                        requireZero(args, "string.utf8_bytes");
+                        byte[] encoded = Utf8StringAbi.encode(text).bytes();
+                        ArrayList<Long> bytes = new ArrayList<>(encoded.length);
+                        for (byte value : encoded) {
+                            bytes.add((long) (value & 0xff));
+                        }
+                        return bytes;
+                    };
+                }
                 if (name.equals("trim")) {
                     return (Invokable) args -> { requireZero(args, "string.trim"); return text.trim(); };
                 }
@@ -7845,17 +7858,74 @@ public final class OresEvalRootNode extends RootNode {
                     default -> throw new IllegalArgumentException("unknown filesystem member " + name);
                 };
             }
+            if (receiver instanceof CryptoFacade) {
+                return switch (name) {
+                    case "sha256" -> (Invokable) CryptoFacade::sha256;
+                    case "hmac_sha256" -> (Invokable) CryptoFacade::hmacSha256;
+                    case "pbkdf2_hmac_sha256" -> (Invokable) CryptoFacade::pbkdf2HmacSha256;
+                    case "base64_encode" -> (Invokable) CryptoFacade::base64Encode;
+                    case "base64_decode" -> (Invokable) CryptoFacade::base64Decode;
+                    case "secure_random_bytes" -> (Invokable) CryptoFacade::secureRandomBytes;
+                    case "constant_time_equals" -> (Invokable) CryptoFacade::constantTimeEquals;
+                    default -> throw new IllegalArgumentException(
+                            "unknown crypto member " + name);
+                };
+            }
             if (receiver instanceof NetworkFacade network) {
                 return switch (name) {
                     case "connect", "connect_blocking" -> (Invokable) args -> {
                         requireTwo(args, "network." + name);
                         String host = requireString(args.get(0), "host");
-                        if (!(args.get(1) instanceof Number port)) throw new IllegalArgumentException("port must be an integer");
+                        if (!(args.get(1) instanceof Number port) || !isIntegral(port))
+                            throw new IllegalArgumentException("port must be an integer");
                         List<Object> values = List.of(host, port.intValue());
                         return context.nativeIo().submit(context, dev.oreslang.runtime.RuntimePermissions.Permission.NET,
                                 "network." + name, () -> network.connect(values));
                     };
+                    case "connect_async" -> (Invokable) network::connectAsync;
                     default -> throw new IllegalArgumentException("unknown network member " + name);
+                };
+            }
+            if (receiver instanceof VmNioTcpClient.Connection socket) {
+                return switch (name) {
+                    case "read_bytes_async" -> (Invokable) args -> {
+                        if (args.size() != 1
+                                || !(args.getFirst() instanceof Number maximum)
+                                || !isIntegral(maximum)) {
+                            throw new IllegalArgumentException(
+                                    "NioTcpConnection.read_bytes_async expects one integer maximum");
+                        }
+                        long bound = maximum.longValue();
+                        if (bound < 1 || bound > 65_536) {
+                            throw new IllegalArgumentException(
+                                    "NioTcpConnection.read_bytes_async maximum must be 1..65536");
+                        }
+                        return socket.readBytesAsync((int) bound);
+                    };
+                    case "write_bytes_async" -> (Invokable) args -> {
+                        if (args.size() != 1 || !(args.getFirst() instanceof List<?> raw)) {
+                            throw new IllegalArgumentException(
+                                    "NioTcpConnection.write_bytes_async expects List<int>");
+                        }
+                        ArrayList<Long> bytes = new ArrayList<>(raw.size());
+                        for (Object value : raw) {
+                            if (!(value instanceof Number number)
+                                    || !isIntegral(number)
+                                    || number.longValue() < 0
+                                    || number.longValue() > 255) {
+                                throw new IllegalArgumentException(
+                                        "NioTcpConnection.write_bytes_async bytes must be integers in 0..255");
+                            }
+                            bytes.add(number.longValue());
+                        }
+                        return socket.writeBytesAsync(List.copyOf(bytes));
+                    };
+                    case "close_async" -> (Invokable) args -> {
+                        requireZero(args, "NioTcpConnection.close_async");
+                        return socket.closeAsync();
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown NioTcpConnection member " + name);
                 };
             }
             if (receiver instanceof NativeIo.TcpConnection socket) {
@@ -8439,6 +8509,22 @@ public final class OresEvalRootNode extends RootNode {
                         List<Object> list = (List<Object>) rawList;
                         list.set(checkedSequenceIndex(index, list.size()), args.get(1));
                         return null;
+                    };
+                    case "utf8_string" -> (Invokable) args -> {
+                        requireZero(args, "List<int>.utf8_string");
+                        byte[] bytes = new byte[rawList.size()];
+                        for (int index = 0; index < rawList.size(); index++) {
+                            Object value = rawList.get(index);
+                            if (!(value instanceof Number number)
+                                    || !isIntegral(number)
+                                    || number.longValue() < 0
+                                    || number.longValue() > 255) {
+                                throw new IllegalArgumentException(
+                                        "List<int>.utf8_string bytes must be integers in 0..255");
+                            }
+                            bytes[index] = (byte) number.intValue();
+                        }
+                        return Utf8StringAbi.decode(bytes, bytes.length);
                     };
                     default -> throw new IllegalArgumentException(
                             "unknown List member " + name);
@@ -9796,6 +9882,8 @@ public final class OresEvalRootNode extends RootNode {
             if (name.equals("Generator") || name.equals("Iterator")) return value instanceof GeneratorRuntime.Generator<?>;
             if (name.equals("AsyncGenerator") || name.equals("AsyncIterator")) return value instanceof GeneratorRuntime.AsyncGenerator<?>;
             if (name.equals("IteratorResult")) return value instanceof GeneratorRuntime.Step<?>;
+            if (name.equals("NioTcpConnection"))
+                return value instanceof VmNioTcpClient.Connection;
             if (name.equals("HttpClientResponse"))
                 return value instanceof OutboundHttpRequest.Response;
             if (name.equals("HttpClientBody"))
@@ -9829,6 +9917,7 @@ public final class OresEvalRootNode extends RootNode {
             if (value instanceof GeneratorRuntime.Generator<?>) return "Iterator";
             if (value instanceof GeneratorRuntime.AsyncGenerator<?>) return "AsyncIterator";
             if (value instanceof GeneratorRuntime.Step<?>) return "IteratorResult";
+            if (value instanceof VmNioTcpClient.Connection) return "NioTcpConnection";
             if (value instanceof OutboundHttpRequest.Response) return "HttpClientResponse";
             if (value instanceof OutboundHttpRequest.Body) return "HttpClientBody";
             if (value instanceof List<?>) return "List";
@@ -11314,15 +11403,132 @@ public final class OresEvalRootNode extends RootNode {
         }
     }
 
+    private enum CryptoFacade {
+        INSTANCE;
+
+        private static Object sha256(List<Object> args) {
+            requireOne(args, "crypto.sha256");
+            return guestBytes(CryptoPrimitives.sha256(
+                    checkedByteList(args.getFirst(), "crypto.sha256 input", 16 * 1024 * 1024)));
+        }
+
+        private static Object hmacSha256(List<Object> args) {
+            requireTwo(args, "crypto.hmac_sha256");
+            byte[] key = checkedByteList(args.get(0), "crypto.hmac_sha256 key", 1024 * 1024);
+            byte[] message = checkedByteList(
+                    args.get(1), "crypto.hmac_sha256 message", 16 * 1024 * 1024);
+            return guestBytes(CryptoPrimitives.hmacSha256(key, message));
+        }
+
+        private static Object pbkdf2HmacSha256(List<Object> args) {
+            if (args.size() != 4) {
+                throw new IllegalArgumentException(
+                        "crypto.pbkdf2_hmac_sha256 expects password, salt, iterations, output_bytes");
+            }
+            byte[] password = checkedByteList(
+                    args.get(0), "crypto.pbkdf2_hmac_sha256 password", 1024 * 1024);
+            byte[] salt = checkedByteList(
+                    args.get(1), "crypto.pbkdf2_hmac_sha256 salt", 64 * 1024);
+            int iterations = checkedInt(
+                    args.get(2), "crypto.pbkdf2_hmac_sha256 iterations");
+            int outputBytes = checkedInt(
+                    args.get(3), "crypto.pbkdf2_hmac_sha256 output_bytes");
+            return guestBytes(CryptoPrimitives.pbkdf2HmacSha256(
+                    password, salt, iterations, outputBytes));
+        }
+
+        private static Object base64Encode(List<Object> args) {
+            requireOne(args, "crypto.base64_encode");
+            return CryptoPrimitives.base64Encode(checkedByteList(
+                    args.getFirst(), "crypto.base64_encode input", 16 * 1024 * 1024));
+        }
+
+        private static Object base64Decode(List<Object> args) {
+            requireOne(args, "crypto.base64_decode");
+            String value = requireString(
+                    args.getFirst(), "crypto.base64_decode input");
+            return guestBytes(CryptoPrimitives.base64Decode(value));
+        }
+
+        private static Object secureRandomBytes(List<Object> args) {
+            requireOne(args, "crypto.secure_random_bytes");
+            return guestBytes(CryptoPrimitives.secureRandomBytes(
+                    checkedInt(args.getFirst(), "crypto.secure_random_bytes count")));
+        }
+
+        private static Object constantTimeEquals(List<Object> args) {
+            requireTwo(args, "crypto.constant_time_equals");
+            byte[] left = checkedByteList(
+                    args.get(0), "crypto.constant_time_equals left", 16 * 1024 * 1024);
+            byte[] right = checkedByteList(
+                    args.get(1), "crypto.constant_time_equals right", 16 * 1024 * 1024);
+            return CryptoPrimitives.constantTimeEquals(left, right);
+        }
+
+        private static int checkedInt(Object value, String where) {
+            if (!(value instanceof Number number)
+                    || !isIntegral(number)
+                    || number.longValue() < Integer.MIN_VALUE
+                    || number.longValue() > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(where + " must be a 32-bit integer");
+            }
+            return number.intValue();
+        }
+
+        private static byte[] checkedByteList(
+                Object value, String where, int maximum) {
+            if (!(value instanceof List<?> raw)) {
+                throw new IllegalArgumentException(where + " must be List<int>");
+            }
+            if (raw.size() > maximum) {
+                throw new IllegalArgumentException(
+                        where + " exceeds " + maximum + " bytes");
+            }
+            byte[] bytes = new byte[raw.size()];
+            for (int i = 0; i < raw.size(); i++) {
+                Object item = raw.get(i);
+                if (!(item instanceof Number number)
+                        || !isIntegral(number)
+                        || number.longValue() < 0
+                        || number.longValue() > 255) {
+                    throw new IllegalArgumentException(
+                            where + " bytes must be integral values in 0..255");
+                }
+                bytes[i] = (byte) number.intValue();
+            }
+            return bytes;
+        }
+
+        private static ArrayList<Long> guestBytes(byte[] bytes) {
+            ArrayList<Long> out = new ArrayList<>(bytes.length);
+            for (byte value : bytes) out.add((long) (value & 0xff));
+            java.util.Arrays.fill(bytes, (byte) 0);
+            return out;
+        }
+    }
+
     private record NetworkFacade(OresContext context) {
         private Object connect(List<Object> args) {
             requireTwo(args, "network.connect");
             String host = requireString(args.get(0), "network.connect host");
             Object portValue = args.get(1);
-            if (!(portValue instanceof Number number)) {
+            if (!(portValue instanceof Number number) || !isIntegral(number)) {
                 throw new IllegalArgumentException("network.connect port must be an integer");
             }
             return NativeIo.connect(context, host, number.intValue());
+        }
+
+        private Object connectAsync(List<Object> args) {
+            requireTwo(args, "network.connect_async");
+            String host =
+                    requireString(args.get(0), "network.connect_async host");
+            Object portValue = args.get(1);
+            if (!(portValue instanceof Number number) || !isIntegral(number)) {
+                throw new IllegalArgumentException(
+                        "network.connect_async port must be an integer");
+            }
+            return NativeIo.connectAsync(
+                    context, host, number.intValue());
         }
     }
 
