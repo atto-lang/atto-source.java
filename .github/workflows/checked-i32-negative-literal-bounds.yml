@@ -5,6 +5,8 @@ on:
       - 'src/main/java/dev/oreslang/compiler/CheckedI32*.java'
       - 'verification/CheckedI32LiteralBoundsReplay.java'
       - 'verification/CheckedI32IntervalReplay.java'
+      - 'verification/CheckedI32PredicateFlowReplay.java'
+      - 'formal/CheckedI32PredicateWitnessComposition.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
       - 'formal/CheckedI32IntervalReachability.smt2'
@@ -43,6 +45,14 @@ jobs:
           javac -d "$RUNNER_TEMP/interval" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java verification/CheckedI32IntervalReplay.java
           java -cp "$RUNNER_TEMP/interval" dev.oreslang.compiler.CheckedI32IntervalReplay | tee "$RUNNER_TEMP/interval.log"
           grep -Fx 'CHECKED_I32_INTERVAL_PASS transfers=314160 joins=314721 boundary_transfers=112' "$RUNNER_TEMP/interval.log"
+      - name: Differential predicate composition replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PredicateFlow.java)" = 67aac56e075417df647380ef361d845c37a46d60
+          test "$(git hash-object verification/CheckedI32PredicateFlowReplay.java)" = 35c53910c851e6264a07d79348ada8328acdbf05
+          javac -d "$RUNNER_TEMP/predicate" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java src/main/java/dev/oreslang/compiler/CheckedI32PredicateFlow.java verification/CheckedI32PredicateFlowReplay.java
+          java -cp "$RUNNER_TEMP/predicate" dev.oreslang.compiler.CheckedI32PredicateFlowReplay | tee "$RUNNER_TEMP/predicate.log"
+          grep -Fx 'CHECKED_I32_PREDICATE_FLOW_PASS cases=784080 witnesses=1437480 bottom=300440' "$RUNNER_TEMP/predicate.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -58,4 +68,7 @@ jobs:
           test "$(git hash-object formal/CheckedI32IntervalReachability.smt2)" = 2a576f4d41c7b5bbd5e98103f29951e8e8f89851
           timeout 60s z3 formal/CheckedI32IntervalReachability.smt2 > "$RUNNER_TEMP/reachability.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/reachability.log"
+          test "$(git hash-object formal/CheckedI32PredicateWitnessComposition.smt2)" = b32ecf0dd18167a526f4df49d056a45b842db69b
+          timeout 60s z3 formal/CheckedI32PredicateWitnessComposition.smt2 > "$RUNNER_TEMP/predicate-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/predicate-proof.log"
           git diff --exit-code HEAD --
