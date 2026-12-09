@@ -27,4 +27,13 @@ jobs:
           javac -Xlint:all -Werror -d "$RUNNER_TEMP" "$src"
           java -cp "$RUNNER_TEMP" GenerationAuthority
           java -Xint -cp "$RUNNER_TEMP" GenerationAuthority
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          proof=experiments/stdio-generation-authority-v1/authority_identity.smt2
+          git hash-object "$proof"
+          z3 "$proof" > "$RUNNER_TEMP/authority-results"
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/authority-expected"
+          diff -u "$RUNNER_TEMP/authority-expected" "$RUNNER_TEMP/authority-results"
+          cat "$RUNNER_TEMP/authority-results"
           test -z "$(git status --porcelain --untracked-files=all)"
