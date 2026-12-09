@@ -108,41 +108,113 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorId actorId;
         private final IsolatePolicy coarsePolicy;
         private final ActorPermissionScope scope;
+        /** Exact ActorCell incarnation, not an ActorId resolved at a later time. */
+        private final ActorCell<?> ownerCell;
 
         private NativeIoAuthority(
                 ActorRuntime runtime, ActorId actorId,
-                IsolatePolicy coarsePolicy, ActorPermissionScope scope) {
+                IsolatePolicy coarsePolicy, ActorPermissionScope scope,
+                ActorCell<?> ownerCell) {
             this.runtime = runtime;
             this.actorId = actorId;
             this.coarsePolicy = coarsePolicy;
             this.scope = scope;
+            this.ownerCell = Objects.requireNonNull(ownerCell, "ownerCell");
         }
 
         ActorId actorId() { return actorId; }
         ActorRuntime runtime() { return runtime; }
+
+        /**
+         * Two host-minted authority captures represent the same actor only
+         * when the exact ActorCell, runtime, and permission scope all agree.
+         * An actor ID or inherited permission scope alone is insufficient.
+         */
+        boolean sameIncarnation(NativeIoAuthority other) {
+            return other != null
+                    && runtime == other.runtime
+                    && ownerCell == other.ownerCell
+                    && scope == other.scope
+                    && actorId.equals(other.actorId);
+        }
+
+        private void requireLiveIncarnationLocked(String operation) {
+            // Caller must hold ownerCell.lifecycleLock. STOP sets stopped
+            // under that same lock. A stale worker may finish an admitted
+            // operation, but must never admit another after STOP linearizes.
+            if (runtime.closed.get() || ownerCell.stopped.get()
+                    || ownerCell.sealing || ownerCell.finalized
+                    || ownerCell.forceKillFenced
+                    || runtime.actors.get(actorId) != ownerCell) {
+                throw new SecurityException(
+                        "actor incarnation is stopping or retired for " + operation);
+            }
+        }
+
+        ActorPermissionScope.IoReservation reserveIo(String operation) {
+            // Preserve lock order: lifecycleLock -> permission-scope quota lock.
+            // STOP never acquires AsyncNativeIo's monitor through this path.
+            synchronized (ownerCell.lifecycleLock) {
+                requireLiveIncarnationLocked(operation);
+                return scope.reserveIo(operation);
+            }
+        }
+
+        ActorPermissionScope.ResourceReservation reserveResource(
+                long accountedBytes, String operation) {
+            synchronized (ownerCell.lifecycleLock) {
+                requireLiveIncarnationLocked(operation);
+                return scope.reserveResource(accountedBytes, operation);
+            }
+        }
+
+        /**
+         * Trusted native registration must publish physical ownership while
+         * holding the same lifecycle lock that linearizes actor STOP. Never
+         * execute guest/foreign callbacks inside this critical boundary.
+         */
+        void withLiveIncarnation(String operation, Runnable admission) {
+            Objects.requireNonNull(admission, "admission");
+            synchronized (ownerCell.lifecycleLock) {
+                requireLiveIncarnationLocked(operation);
+                scope.requireActive(operation);
+                admission.run();
+            }
+        }
+
         void requireActive(String operation) {
-            // Admission capture is not authority to start after delegation
-            // revocation. Require the still-live chain on the physical worker
-            // immediately before invoking any admitted native I/O callable.
-            scope.requireActive(operation);
+            synchronized (ownerCell.lifecycleLock) {
+                requireLiveIncarnationLocked(operation);
+                // Retained native workers still need descendant revocation checks.
+                scope.requireActive(operation);
+            }
         }
         void requireCapability(IsolatePolicy.Capability capability, String operation) {
             coarsePolicy.require(capability, operation);
         }
         void requirePermission(
                 RuntimePermissions.Permission permission, String resource, String operation) {
+            requireActive(operation);
             scope.require(permission, resource, operation);
+            requireActive(operation);
         }
         void requireNetworkListen(String resource, String operation) {
+            requireActive(operation);
             scope.requireNetworkListen(resource, operation);
+            requireActive(operation);
         }
     }
 
     static NativeIoAuthority captureNativeIoAuthority() {
         ActorExecutionContext turn = CURRENT_ACTOR_EXECUTION.get();
         if (turn != null) {
+            ActorCell<?> owner = turn.runtime().actors.get(turn.actorId());
+            if (owner == null) {
+                throw new SecurityException(
+                        "native I/O authority cannot capture a missing actor incarnation");
+            }
             return new NativeIoAuthority(turn.runtime(), turn.actorId(),
-                    turn.policy(), turn.permissionScope());
+                    turn.policy(), turn.permissionScope(), owner);
         }
         return CURRENT_NATIVE_IO_AUTHORITY.get();
     }
@@ -242,6 +314,7 @@ public final class ActorRuntime implements AutoCloseable {
 
     /** Enforce the immutable resource policy of the current actor turn. */
     static void requireCurrentActorNetworkListen(String resource, String operation) {
+        requireCurrentActorAuthorityActive(operation);
         ActorExecutionContext turn = CURRENT_ACTOR_EXECUTION.get();
         if (turn != null) turn.permissionScope().requireNetworkListen(resource, operation);
         NativeIoAuthority nativeIo = CURRENT_NATIVE_IO_AUTHORITY.get();
@@ -256,13 +329,29 @@ public final class ActorRuntime implements AutoCloseable {
      */
     static void requireCurrentActorAuthorityActive(String operation) {
         ActorExecutionContext turn = CURRENT_ACTOR_EXECUTION.get();
-        if (turn != null) turn.permissionScope().requireActive(operation);
+        if (turn != null) {
+            ActorCell<?> owner = turn.runtime().actors.get(turn.actorId());
+            if (owner == null) {
+                throw new SecurityException(
+                        "actor incarnation is missing for " + operation);
+            }
+            synchronized (owner.lifecycleLock) {
+                if (turn.runtime().closed.get() || owner.stopped.get()
+                        || owner.sealing || owner.finalized || owner.forceKillFenced
+                        || turn.runtime().actors.get(turn.actorId()) != owner) {
+                    throw new SecurityException(
+                            "actor incarnation is stopping or retired for " + operation);
+                }
+                turn.permissionScope().requireActive(operation);
+            }
+        }
         NativeIoAuthority io = CURRENT_NATIVE_IO_AUTHORITY.get();
         if (io != null) io.requireActive(operation);
     }
 
     static void requireCurrentActorPermission(
             RuntimePermissions.Permission permission, String resource, String operation) {
+        requireCurrentActorAuthorityActive(operation);
         ActorExecutionContext current = CURRENT_ACTOR_EXECUTION.get();
         if (current != null) {
             current.permissionScope().require(permission, resource, operation);
@@ -4626,6 +4715,36 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public PermissionDelegation delegatePermissions(RuntimePermissions restrictions) {
+        return delegatePermissions(restrictions, (Integer) null);
+    }
+
+    /** Caller-only scoped child delegation with a narrowed aggregate I/O budget. */
+    public PermissionDelegation delegatePermissions(
+            RuntimePermissions restrictions, int maxSubtreeIo) {
+        return delegatePermissions(restrictions, Integer.valueOf(maxSubtreeIo),
+                null, null);
+    }
+
+    /**
+     * Narrow child I/O, registered native-handle count, and trusted
+     * accounted-buffer bytes together without minting a broader capability.
+     */
+    public PermissionDelegation delegatePermissions(
+            RuntimePermissions restrictions, int maxSubtreeIo,
+            int maxRegisteredResources, long maxRegisteredResourceBytes) {
+        return delegatePermissions(restrictions, Integer.valueOf(maxSubtreeIo),
+                Integer.valueOf(maxRegisteredResources),
+                Long.valueOf(maxRegisteredResourceBytes));
+    }
+
+    private PermissionDelegation delegatePermissions(
+            RuntimePermissions restrictions, Integer maxSubtreeIo) {
+        return delegatePermissions(restrictions, maxSubtreeIo, null, null);
+    }
+
+    private PermissionDelegation delegatePermissions(
+            RuntimePermissions restrictions, Integer maxSubtreeIo,
+            Integer maxResources, Long maxResourceBytes) {
         requireCallerRuntimeAffinity("mint actor permission delegation");
         requireNotActorGroupMailman("mint actor permission delegation");
         ActorCell<?> parent = currentActor.get();
@@ -4635,8 +4754,19 @@ public final class ActorRuntime implements AutoCloseable {
         if (parent.stopped.get() || parent.finalized || parent.forceKillFenced) {
             throw new SecurityException("stopping actor cannot delegate permissions");
         }
-        return new PermissionDelegation(this, parent.ref.id(),
-                parent.permissionScope.attenuate(Objects.requireNonNull(restrictions)));
+        RuntimePermissions requested = Objects.requireNonNull(restrictions);
+        if ((maxResources == null) != (maxResourceBytes == null)) {
+            throw new IllegalArgumentException(
+                    "resource count and resource byte ceilings must be specified together");
+        }
+        ActorPermissionScope delegated = maxResources == null
+                ? (maxSubtreeIo == null
+                        ? parent.permissionScope.attenuate(requested)
+                        : parent.permissionScope.attenuate(requested, maxSubtreeIo))
+                : parent.permissionScope.attenuate(requested,
+                        Objects.requireNonNull(maxSubtreeIo), maxResources,
+                        maxResourceBytes);
+        return new PermissionDelegation(this, parent.ref.id(), delegated);
     }
 
     /**
