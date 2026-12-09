@@ -2011,7 +2011,9 @@ public final class Parser {
                 throw error(previous(), "duplicate @" + name
                         + " annotation; repeatable annotations require a registered schema");
             }
-            result.add(new Ast.Annotation(name, canonicalArgs));
+            // One canonical negative policy in the AST, including duplicate
+            // and placement checking. Never let an alternate spelling bypass it.
+            result.add(new Ast.Annotation(name.equals("NonCopyable") ? "NoCopy" : name, canonicalArgs));
         }
         return result;
     }
@@ -5096,6 +5098,8 @@ public final class Parser {
                 throw error(peek(), "copy!! accepts exactly two adjacent bangs");
             }
             operation = "copy_deep";
+        } else if (operation.equals("copy")) {
+            operation = "copy_shallow";
         }
         // Canonical mutable borrow is `borrow! mut value`. Keep the earlier
         // `mut borrow! value` form as a compatibility alias, but reject two

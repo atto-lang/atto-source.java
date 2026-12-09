@@ -7869,7 +7869,8 @@ public final class OresEvalRootNode extends RootNode {
                 // The new explicit class plan guarantees a separate owned object,
                 // including nested class/Array fields. Trivial immutable Copy values
                 // preserve their existing value representation.
-                case "copy", "copy_deep" -> copyOwnedValueV1(value);
+                case "copy", "copy_deep" -> copyOwnedValueV1(value, false);
+                case "copy_shallow" -> copyOwnedValueV1(value, true);
                 default -> throw new IllegalArgumentException(
                         "unknown runtime ownership operation 'rt " + operation + "'");
             };
@@ -7880,7 +7881,7 @@ public final class OresEvalRootNode extends RootNode {
          * OwnershipChecker. No reflection, guest callbacks, implicit constructors,
          * shallow map copy or user-defined copy() calls are permitted in v1.
          */
-        private Object copyOwnedValueV1(Object value) {
+        private Object copyOwnedValueV1(Object value, boolean shallow) {
             // An actor object currently lacks runtime provenance proving that
             // the source and destination allocations belong to the same actor
             // heap. Do not duplicate it under an evaluator-global owner tag.
@@ -7891,13 +7892,13 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (value instanceof TypedGuestSequence sequence) {
                 dev.oreslang.types.DerivedCopyPlanV1.Plan plan =
-                        dev.oreslang.types.DerivedCopyPlanV1.derive(sequence.type, this::findClass);
+                        shallow
+                                ? dev.oreslang.types.DerivedCopyPlanV1.deriveShallow(sequence.type, this::findClass)
+                                : dev.oreslang.types.DerivedCopyPlanV1.derive(sequence.type, this::findClass);
                 if (!(plan instanceof dev.oreslang.types.DerivedCopyPlanV1.Sequence)) {
                     throw new IllegalArgumentException("E_COPY_UNPROVEN: typed sequence copy plan missing");
                 }
-                return executeDerivedCopyV1(plan, sequence,
-                        new java.util.IdentityHashMap<>(),
-                        new java.util.IdentityHashMap<>(), new int[]{0}, 0);
+                return executeRootCopyV1(plan, sequence);
             }
             if (!(value instanceof OresObject original)) {
                 return copyExplicitImmutableV1(value, 0);
@@ -7907,14 +7908,15 @@ public final class OresEvalRootNode extends RootNode {
                         "E_COPY_DOMAIN: cannot duplicate a foreign compiler owner's object");
             }
             dev.oreslang.types.DerivedCopyPlanV1.Plan plan =
-                    dev.oreslang.types.DerivedCopyPlanV1.derive(
-                            Ast.TypeRef.simple(original.klass.name()), this::findClass);
+                    shallow
+                            ? dev.oreslang.types.DerivedCopyPlanV1.deriveShallow(
+                                    Ast.TypeRef.simple(original.klass.name()), this::findClass)
+                            : dev.oreslang.types.DerivedCopyPlanV1.derive(
+                                    Ast.TypeRef.simple(original.klass.name()), this::findClass);
             if (!(plan instanceof dev.oreslang.types.DerivedCopyPlanV1.Instance)) {
                 throw new IllegalArgumentException("E_COPY_UNPROVEN: expected class copy plan");
             }
-            return executeDerivedCopyV1(plan, original,
-                    new java.util.IdentityHashMap<>(),
-                    new java.util.IdentityHashMap<>(), new int[]{0}, 0);
+            return executeRootCopyV1(plan, original);
         }
 
         /**
@@ -7940,6 +7942,63 @@ public final class OresEvalRootNode extends RootNode {
                     "E_COPY_UNPROVEN: explicit copy cannot alias a mutable guest handle or untyped collection");
         }
 
+        /**
+         * Flat roots contain no mutable child identity, so no graph memo is
+         * necessary. Keep the same scalar checks, layout and work ceilings as
+         * the general executor; validate and allocate private storage only.
+         */
+        private Object executeRootCopyV1(
+                dev.oreslang.types.DerivedCopyPlanV1.Plan plan, Object value) {
+            if (plan instanceof dev.oreslang.types.DerivedCopyPlanV1.Sequence sequence
+                    && sequence.element() instanceof dev.oreslang.types.DerivedCopyPlanV1.Scalar scalar
+                    && value instanceof TypedGuestSequence source) {
+                int size = source.size();
+                if (size > 8192) {
+                    throw new IllegalArgumentException("E_COPY_BUDGET: copy sequence budget exceeded");
+                }
+                var result = new TypedGuestSequence(source.type, size);
+                for (Object element : source) {
+                    result.add(copyScalarV1(scalar, element));
+                }
+                return result;
+            }
+            if (plan instanceof dev.oreslang.types.DerivedCopyPlanV1.Instance instance
+                    && instance.fields().stream().allMatch(
+                            field -> field.plan() instanceof dev.oreslang.types.DerivedCopyPlanV1.Scalar)) {
+                if (!(value instanceof OresObject source) || source.owner != this
+                        || !source.klass.name().equals(instance.className())
+                        || source.klass.actorKind() != Ast.ActorKind.NONE
+                        || source.fields.size() != instance.fields().size()) {
+                    throw new IllegalArgumentException("E_COPY_TYPE: copied class must have exact owned concrete layout");
+                }
+                var fields = new LinkedHashMap<String, Object>();
+                for (var field : instance.fields()) {
+                    Object payload = source.fields.get(field.name());
+                    if (!source.fields.containsKey(field.name()) || payload == UNINITIALIZED_FIELD) {
+                        throw new IllegalArgumentException("E_COPY_TYPE: missing/uninitialized field " + field.name());
+                    }
+                    fields.put(field.name(), copyScalarV1(
+                            (dev.oreslang.types.DerivedCopyPlanV1.Scalar) field.plan(), payload));
+                }
+                return new OresObject(this, source.klass, fields);
+            }
+            return executeDerivedCopyV1(plan, value, new java.util.IdentityHashMap<>(),
+                    new java.util.IdentityHashMap<>(), new int[]{0}, 0);
+        }
+
+        private Object copyScalarV1(dev.oreslang.types.DerivedCopyPlanV1.Scalar scalar, Object value) {
+            boolean valid = switch (scalar.typeName()) {
+                case "string", "String" -> value instanceof String;
+                case "bool", "Bool" -> value instanceof Boolean;
+                default -> dev.oreslang.types.CopyScalarAdmission.isImmutableNumber(value);
+            };
+            if (!valid) {
+                throw new IllegalArgumentException(
+                        "E_COPY_TYPE: scalar payload does not match " + scalar.typeName());
+            }
+            return value;
+        }
+
         private Object executeDerivedCopyV1(
                 dev.oreslang.types.DerivedCopyPlanV1.Plan plan,
                 Object value,
@@ -7950,17 +8009,7 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("E_COPY_BUDGET: copy depth/node budget exceeded");
             }
             if (plan instanceof dev.oreslang.types.DerivedCopyPlanV1.Scalar scalar) {
-                boolean valid = switch (scalar.typeName()) {
-                    case "string", "String" -> value instanceof String;
-                    case "bool", "Bool" -> value instanceof Boolean;
-                    default -> dev.oreslang.types.CopyScalarAdmission.isImmutableNumber(value);
-                };
-                if (!valid) {
-                    throw new IllegalArgumentException(
-                            "E_COPY_TYPE: scalar payload does not match " + scalar.typeName());
-                }
-                // Strings and boxed numbers/bools are immutable guest values.
-                return value;
+                return copyScalarV1(scalar, value);
             }
             // A repeated source reference may only reuse a clone under the
             // SAME statically proven logical layout. Otherwise an alias could
