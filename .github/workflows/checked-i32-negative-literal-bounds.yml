@@ -17,6 +17,7 @@ on:
       - 'src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java'
       - 'formal/checked-i32-shift-audit-contract.smt2'
       - 'formal/checked-i32-scalar-strength-reduction.smt2'
+      - 'formal/checked-i32-strength-reduction-intervals.smt2'
       - 'formal/checked-i32-rewrite-context-ledger.smt2'
       - 'formal/checked-i32-multiply-rewrite-validator.smt2'
       - 'formal/checked-i32-rewrite-interval-validator.smt2'
@@ -206,4 +207,7 @@ jobs:
           test "$(git hash-object formal/checked-i32-shift-audit-contract.smt2)" = ac7f509cd0539a3a271ca7ca5c0c430fc0f0e27e
           timeout 60s z3 formal/checked-i32-shift-audit-contract.smt2 > "$RUNNER_TEMP/shift-audit-proof.log"
           printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/shift-audit-proof.log"
+          test "$(git hash-object formal/checked-i32-strength-reduction-intervals.smt2)" = dd9f4fd54942437426de3c5de5a5d5edde2e8a01
+          timeout 60s z3 formal/checked-i32-strength-reduction-intervals.smt2 > "$RUNNER_TEMP/shift-interval.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/shift-interval.log"
           git diff --exit-code HEAD --
