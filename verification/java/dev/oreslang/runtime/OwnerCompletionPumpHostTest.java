@@ -46,6 +46,17 @@ public final class OwnerCompletionPumpHostTest {
         }
         for(var t:second)check(!exhausted.cancel(t)&&!exhausted.complete(t,99));
         exhausted.seal();check(exhausted.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);
+        // A serial workload must cycle every reusable slot before reusing one.
+        for(int capacity:new int[]{1,2,3,8,17,64,65536}){
+            var balanced=new OwnerCompletionPump(capacity,3);
+            for(int generation=1;generation<=3;generation++)for(int slot=0;slot<capacity;slot++){
+                long ticket=balanced.reserve();check(ticket!=0);
+                check((ticket&0xffffL)==slot&&((ticket>>>16)&0xfffffffL)==generation);
+                check(balanced.cancel(ticket));
+            }
+            check(balanced.reserve()==0);balanced.seal();
+            check(balanced.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);
+        }
         var issuer=new AtomicInteger((1<<20)-2);
         check(OwnerCompletionPump.allocateDomain(issuer)==(1<<20)-2);
         check(OwnerCompletionPump.allocateDomain(issuer)==(1<<20)-1);
