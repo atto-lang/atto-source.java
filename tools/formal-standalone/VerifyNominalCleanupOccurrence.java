@@ -56,6 +56,9 @@ public final class VerifyNominalCleanupOccurrence {
                 finish(l,nested,secondaryChannel,h);
                 check(l.outstanding()==0 && !l.retire(PATH,child));
                 check(l.retire(PATH,nested));
+                // Free slot and unused sequence: only discharged-primary guard can reject.
+                check(l.issueCleanup(PATH,primary,secondary)==null && l.issued()==3);
+                check(l.issueCleanup(PATH,child,secondary)==null && l.issued()==3);
                 check(l.retire(PATH,child) && l.retire(PATH,primary));
                 var next=l.issue(PATH,original);
                 check(next.slot()==primary.slot() && next.sequence()==4);
