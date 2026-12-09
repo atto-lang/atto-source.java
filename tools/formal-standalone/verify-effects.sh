@@ -18,7 +18,11 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/compiler/ExceptionalCallSidecarV1.java" \
   "$root/tools/formal-standalone/VerifyExceptionalCallSidecar.java" \
   "$root/src/main/java/dev/oreslang/compiler/NominalHandlerMatchV1.java" \
-  "$root/tools/formal-standalone/VerifyNominalHandlerMatch.java"
+  "$root/tools/formal-standalone/VerifyNominalHandlerMatch.java" \
+  "$root/src/main/java/dev/oreslang/compiler/ExceptionalPathSidecarV1.java" \
+  "$root/src/main/java/dev/oreslang/compiler/ExceptionalObligationSidecarV1.java" \
+  "$root/tools/formal-standalone/VerifyObligationIssueWire.java" \
+  "$root/tools/formal-standalone/VerifyCyclicObligationIssueWire.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -33,3 +37,9 @@ java -Xmx256m -cp "$tmp" VerifyExceptionalSidecar
 java -Xmx256m -cp "$tmp" VerifyCallOriginClosure
 java -Xmx256m -cp "$tmp" VerifyExceptionalCallSidecar
 java -Xmx256m -cp "$tmp" VerifyNominalHandlerMatch
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyObligationIssueWire | tee "$tmp/obligation-issue.log"
+grep -Fx 'PASS 18200 graphs/boundaries, 12876 admitted, 5324 rejected, 2712 transfer rows, 4 controls' "$tmp/obligation-issue.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyCyclicObligationIssueWire | tee "$tmp/obligation-cyclic.log"
+grep -Fx 'PASS 5000 cyclic-capable graphs/boundaries, 3960 admitted, 1040 rejected, 512 transfer rows' "$tmp/obligation-cyclic.log"
