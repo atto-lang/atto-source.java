@@ -1353,7 +1353,7 @@ public final class OwnershipChecker {
                 case "copy", "copy_shallow", "copy_deep" -> {
                     // Single bang admits only a fresh root with immutable
                     // immediate fields/elements. Legacy rt copy and double bang
-                    // retain the bounded acyclic deep path for now.
+                    // retain the bounded acyclic deep path with explicit consent.
                     ValueInfo source = checkExpr(argument, scope, false);
                     CopyPolicyProjection projected = copyProjectionPolicy(argument, scope);
                     if (projected != null && projected.noCopy()) {
@@ -1379,7 +1379,7 @@ public final class OwnershipChecker {
                         };
                         DerivedCopyPlanV1.Plan plan = shallow
                                 ? DerivedCopyPlanV1.deriveShallow(source.type, resolver)
-                                : DerivedCopyPlanV1.derive(source.type, resolver);
+                                : DerivedCopyPlanV1.deriveDeep(source.type, resolver);
                         if (sourceClass != null && source.type.name().equals(sourceClass.name())
                                 && !linkedClassLayouts.contains(sourceClass)
                                 && checkedProgram.imports().isEmpty()

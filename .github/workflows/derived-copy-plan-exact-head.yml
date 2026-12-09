@@ -18,6 +18,9 @@ on:
       - 'tests/graph-topology-host/CopyScalarAdmissionTest.java'
       - 'tests/graph-topology-host/TopologyTest.java'
       - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - 'src/main/java/dev/oreslang/parser/Lexer.java'
+      - 'src/test/java/dev/oreslang/MoveBangAliasTest.java'
+      - 'src/test/java/dev/oreslang/ShallowCopyLexicalLoanGuestTest.java'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/DerivedGraphCopyPlanTest.java'
       - 'src/test/java/dev/oreslang/GraphCopyTransactionTest.java'
@@ -27,7 +30,7 @@ on:
       - 'src/test/java/dev/oreslang/CopyPolicyCompilerTest.java'
       - '.github/workflows/derived-copy-plan-exact-head.yml'
   push:
-    branches: [feat/derived-copy-plan-v1-20261116]
+    branches: [feat/derived-copy-plan-v1-20261116, feat/compiler-issued-copy-plans-20261125]
   workflow_dispatch:
 permissions:
   contents: read
@@ -95,7 +98,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mvn -B -ntp -Dtest=DerivedCopyPlanGuestTest,CopyPolicyCompilerTest,OwnershipAndClosureTest,DerivedGraphCopyPlanTest,GraphCopyTransactionTest,CopyPlanCacheTest,GuestClassGraphLeaseTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          mvn -B -ntp -Dtest=MoveBangAliasTest,DerivedCopyPlanGuestTest,CopyPolicyCompilerTest,OwnershipAndClosureTest,DerivedGraphCopyPlanTest,GraphCopyTransactionTest,CopyPlanCacheTest,GuestClassGraphLeaseTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+      - name: Run lexical shallow-copy and nominal consent target gates
+        if: always()
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=ShallowCopyLexicalLoanGuestTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
       - name: Capture executed Surefire receipts
         if: always()
         shell: bash
