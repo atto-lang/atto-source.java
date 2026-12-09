@@ -121,8 +121,6 @@ final class ToolManifestV1Test {
 
     @Test
     void rejectsMalformedUnicodeAndInvalidParameterIdentifiers() {
-        Ast.FunctionDecl malformed = function("badUnicode", "bad_unicode",
-                List.of(), "int");
         Ast.FunctionDecl withBadDescription = new Ast.FunctionDecl(
                 "badUnicode", Ast.CallableKind.FNC, Ast.Visibility.PUBLIC,
                 false, false, false, false, false, false, Ast.ActorKind.NONE,
@@ -132,7 +130,7 @@ final class ToolManifestV1Test {
         assertThrows(IllegalArgumentException.class,
                 () -> ToolManifestV1.canonicalJson(program(withBadDescription)));
 
-        Ast.FunctionDecl badParameter = function("badParameter", "bad_parameter",
+        Ast.FunctionDecl badParameter = function("badParameter", "bad_parameter", "valid description",
                 List.of(new Ast.Param(Ast.TypeRef.simple("int"), "bad-name")), "int");
         assertThrows(IllegalArgumentException.class,
                 () -> ToolManifestV1.canonicalJson(program(badParameter)));
