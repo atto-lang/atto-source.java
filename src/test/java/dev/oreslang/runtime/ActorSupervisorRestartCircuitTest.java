@@ -548,4 +548,91 @@ final class ActorSupervisorRestartCircuitTest {
         assertFalse(c.acknowledgeQuiesced(1, 1, 2));
         assertThrows(IllegalStateException.class, () -> c.admitGeneration(1, 2, 2));
     }
+
+    @Test
+    void atomicCohortAdmissionValidatesAllSlotsBeforeAnyMutation() {
+        for (Strategy strategy : new Strategy[] {Strategy.ONE_FOR_ALL, Strategy.REST_FOR_ONE}) {
+            var c = new ActorSupervisorRestartCircuit(config(3, 6, 1000, 10, 10, 0));
+            for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+            var plan = c.onExitAwaitingQuiescence(1, 1, RestartPolicy.PERMANENT,
+                    ExitClass.ABNORMAL, strategy, 1);
+            int first = plan.firstChild();
+            int width = plan.width();
+            long episode = plan.decisionSequence();
+            long[] fresh = new long[width];
+            java.util.Arrays.fill(fresh, 2);
+            assertThrows(IllegalStateException.class,
+                    () -> c.admitCohortGenerations(episode, first, fresh, 1));
+            for (int i = 2; i >= first; --i) assertTrue(c.acknowledgeQuiesced(i, 1, 2));
+            assertThrows(IllegalStateException.class,
+                    () -> c.admitCohortGenerations(episode, first, fresh, 10));
+            long[] invalidLast = fresh.clone();
+            invalidLast[width - 1] = 1;
+            assertThrows(IllegalStateException.class,
+                    () -> c.admitCohortGenerations(episode, first, invalidLast, 11));
+            assertThrows(IllegalStateException.class,
+                    () -> c.admitCohortGenerations(episode + 1, first, fresh, 11));
+            assertThrows(IllegalStateException.class,
+                    () -> c.admitCohortGenerations(episode, first, new long[]{2}, 11));
+            for (int i = 0; i < 3; ++i) assertEquals(1, c.generation(i));
+            assertEquals(width, c.snapshot(11).pendingReplacements());
+            assertEquals(width, c.snapshot(11).quiescedPendingReplacements());
+            assertEquals(width, c.snapshot(11).acceptedReplacementRestarts());
+            c.admitCohortGenerations(episode, first, fresh, 11);
+            for (int i = 0; i < 3; ++i) assertEquals(i < first ? 1 : 2, c.generation(i));
+            assertEquals(0, c.snapshot(11).pendingReplacements());
+            assertEquals(width, c.snapshot(11).acceptedReplacementRestarts());
+            assertThrows(IllegalStateException.class,
+                    () -> c.admitCohortGenerations(episode, first, fresh, 12));
+        }
+    }
+
+    @Test
+    void atomicCohortAdmissionRejectsPartiallyAdmittedEpisode() {
+        var c = new ActorSupervisorRestartCircuit(config(3, 6, 100, 0, 0, 0));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+        var plan = c.onExitAwaitingQuiescence(0, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1);
+        for (int i = 2; i >= 0; --i) assertTrue(c.acknowledgeQuiesced(i, 1, 2));
+        c.admitGeneration(0, 2, 2);
+        assertThrows(IllegalStateException.class,
+                () -> c.admitCohortGenerations(plan.decisionSequence(), 0, new long[]{3, 2, 2}, 2));
+        assertThrows(IllegalStateException.class,
+                () -> c.admitCohortGenerations(plan.decisionSequence(), 1, new long[]{2, 2}, 2));
+        assertEquals(2, c.generation(0));
+        assertEquals(1, c.generation(1));
+        assertEquals(1, c.generation(2));
+        assertEquals(2, c.snapshot(2).pendingReplacements());
+    }
+
+    @Test
+    void concurrentCohortAdmissionHasExactlyOneWinner() throws Exception {
+        var c = new ActorSupervisorRestartCircuit(config(3, 6, 100, 0, 0, 0));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+        var plan = c.onExitAwaitingQuiescence(0, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1);
+        for (int i = 2; i >= 0; --i) assertTrue(c.acknowledgeQuiesced(i, 1, 2));
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Boolean> attempt = () -> {
+                start.await();
+                try {
+                    c.admitCohortGenerations(plan.decisionSequence(), 0, new long[]{2, 2, 2}, 2);
+                    return true;
+                } catch (IllegalStateException denied) {
+                    return false;
+                }
+            };
+            var first = pool.submit(attempt);
+            var second = pool.submit(attempt);
+            start.countDown();
+            assertNotEquals(first.get(5, java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, c.snapshot(2).pendingReplacements());
+            assertEquals(3, c.snapshot(2).acceptedReplacementRestarts());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 }
