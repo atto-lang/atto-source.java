@@ -1593,10 +1593,14 @@ public final class ActorRuntime implements AutoCloseable {
                     || original.cleanupFailureRecorded.get()) {
                 throw new IllegalStateException("original subtree has not qualified for restart");
             }
-            // No factory or lifecycle I/O under the lane monitor. After the
-            // claim, even an exception cannot imply fenced nonapplication.
-            rootSupervisionControl.admitManagedRestart(delivery, attempt);
-            ActorRef<M> replacement = spawn(ActorKind.SHARED, original.spawnPolicy, replacementFactory);
+            // Serialize the capacity preflight with normal spawn admission.
+            // The lane monitor is released before any lifecycle construction.
+            // After the claim, an exception is still uncertain.
+            ActorRef<M> replacement;
+            synchronized (runtimeLifecycleLock) {
+                rootSupervisionControl.admitManagedRestart(delivery, attempt);
+                replacement = spawn(ActorKind.SHARED, original.spawnPolicy, replacementFactory);
+            }
             if (replacement.id().equals(original.id())
                     || replacement.generation() <= original.generation()) {
                 throw new IllegalStateException("replacement incarnation is not fresh");
@@ -1635,6 +1639,60 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalStateException("root CONTROL lease already settled");
             try {
                 rootSupervisionControl.confirmManagedRestart(delivery, attempt, replacement);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
+        /**
+         * Retire a proven pre-execution capacity deferral without discarding
+         * the original notice. A fresh policy decision requires a fresh lease.
+         */
+        public void abandonDeferredManagedRootRestart(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("abandon deferred managed root restart");
+            requireCallerRuntimeAffinity("abandon deferred managed root restart");
+            requireBlockingHostContext("abandon deferred managed root restart");
+            if (!settled.compareAndSet(false, true))
+                throw new IllegalStateException("root CONTROL lease already settled");
+            try {
+                rootSupervisionControl.abandonDeferredManagedRestart(delivery, attempt);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
+        /**
+         * Complete a failed managed restart only after its exact replacement
+         * failed initialization, qualified its subtree retirement and published
+         * a still-pending independent failure notice. This is not a rollback
+         * of startup side effects; a subsequent decision targets the new notice.
+         */
+        public void confirmManagedRootRestartFailed(
+                RootControlEffectAttempt attempt, ActorRef<?> replacement) {
+            requireSupervisorContext("confirm failed managed root restart");
+            requireCallerRuntimeAffinity("confirm failed managed root restart");
+            requireBlockingHostContext("confirm failed managed root restart");
+            Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(replacement, "replacement");
+            if (!replacement.ownedBy(ActorRuntime.this)
+                    || attempt.kind() != RootControlEffectKind.RESTART
+                    || !replacement.readyFuture.isDone()
+                    || !replacement.readyFuture.isCompletedExceptionally()
+                    || replacement.retirementBarrier.getCount() != 0
+                    || !replacement.subtreeRetirement.qualified()
+                    || replacement.cleanupFailureRecorded.get()) {
+                throw new IllegalStateException("no qualified failed replacement retirement");
+            }
+            ActorFailureNotice replacementFailure = replacement.terminalFailureNotice.get();
+            if (replacementFailure == null)
+                throw new IllegalStateException("replacement failure notice missing");
+            if (!settled.compareAndSet(false, true))
+                throw new IllegalStateException("root CONTROL lease already settled");
+            try {
+                rootSupervisionControl.confirmManagedRestartFailure(
+                        delivery, attempt, replacement, replacementFailure);
             } catch (RuntimeException failure) {
                 settled.set(false);
                 throw failure;

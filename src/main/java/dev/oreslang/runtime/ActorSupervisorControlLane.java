@@ -277,7 +277,23 @@ final class ActorSupervisorControlLane {
         requiredUncertain(delivery, attempt);
         if (attempt.kind() != ActorRuntime.RootControlEffectKind.RESTART)
             throw new IllegalArgumentException("not a RESTART invocation");
+        // Check space for a distinct replacement CONTROL slot. This is
+        // a pre-execution rejection, not an exception from spawn or startup.
+        if (slots.size() == capacity) {
+            attempt.managedRestart.defer();
+            reservationRejected = saturatingIncrement(reservationRejected);
+            throw new RejectedExecutionException("managed restart needs a spare CONTROL slot");
+        }
         attempt.managedRestart.admit();
+    }
+
+    synchronized void abandonDeferredManagedRestart(Delivery delivery,
+            ActorRuntime.RootControlEffectAttempt attempt) {
+        Slot slot = requiredUncertain(delivery, attempt);
+        attempt.managedRestart.requireDeferred();
+        // No executor was admitted. Retire this invocation, not its notice.
+        slot.effectAttempt = null;
+        requeue(slot);
     }
 
     synchronized Optional<ActorRuntime.ActorRef<?>> managedReplacement(
@@ -291,6 +307,26 @@ final class ActorSupervisorControlLane {
         Slot slot = requiredUncertain(delivery, attempt);
         attempt.managedRestart.requireExactReplacement(replacement);
         settle(slot);
+    }
+
+    /**
+     * Failed startup is a completed failed attempt, NOT proof of
+     * nonapplication. Retain the replacement's independent failure notice
+     * as the next policy input before releasing the original slot.
+     */
+    synchronized void confirmManagedRestartFailure(Delivery delivery,
+            ActorRuntime.RootControlEffectAttempt attempt, ActorRuntime.ActorRef<?> replacement,
+            ActorRuntime.ActorFailureNotice replacementFailure) {
+        Slot original = requiredUncertain(delivery, attempt);
+        attempt.managedRestart.requireExactReplacement(replacement);
+        if (replacementFailure == null || !replacement.id().equals(replacementFailure.actor())
+                || replacement.generation() != replacementFailure.generation())
+            throw new IllegalArgumentException("failure notice does not identify replacement");
+        Slot successor = required(replacementFailure.actor(), replacementFailure.generation());
+        if (successor == original || successor.notice != replacementFailure
+                || !successor.queued || successor.inFlight || successor.effectAttempt != null)
+            throw new IllegalStateException("replacement failure is not an untouched pending CONTROL notice");
+        settle(original);
     }
 
     private Slot requiredUncertain(Delivery delivery, ActorRuntime.RootControlEffectAttempt attempt) {
