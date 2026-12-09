@@ -42,4 +42,5 @@ jobs:
           javac -Xlint:all -Werror -cp "$RUNNER_TEMP" -d "$RUNNER_TEMP" experiments/stdio-generation-authority-v1/IntegratedHandoff.java
           timeout 30 java -cp "$RUNNER_TEMP" IntegratedHandoff
           timeout 30 java -Xint -cp "$RUNNER_TEMP" IntegratedHandoff
+          node experiments/stdio-generation-authority-v1/integrated_handoff_model.mjs
           test -z "$(git status --porcelain --untracked-files=all)"
