@@ -1,0 +1,34 @@
+name: Concurrent causal async trace audit
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/OresAsyncTrace.java'
+      - 'tests/async-trace/AsyncTraceConcurrentAudit.java'
+      - '.github/workflows/async-trace-concurrent-audit.yml'
+permissions:
+  contents: read
+jobs:
+  concurrent-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute actual concurrent attachment audit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresAsyncTrace.java)" = 3fc15062c854ee0d6cf24b6e1f2957ac4d0d645f
+          git hash-object tests/async-trace/AsyncTraceConcurrentAudit.java
+          java --version
+          mkdir -p "$RUNNER_TEMP/trace-concurrent"
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/trace-concurrent" src/main/java/dev/oreslang/runtime/OresAsyncTrace.java tests/async-trace/AsyncTraceConcurrentAudit.java
+          timeout 90s java -cp "$RUNNER_TEMP/trace-concurrent" AsyncTraceConcurrentAudit | tee "$RUNNER_TEMP/trace-concurrent.log"
+          grep -Fx 'ATTO_ASYNC_TRACE_CONCURRENT_PASS rounds=128 workers=8 distinct=64 cap=32' "$RUNNER_TEMP/trace-concurrent.log"
+          git diff --exit-code
