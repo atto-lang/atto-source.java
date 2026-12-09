@@ -14,7 +14,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Immutable shared candidate corpus. No production ownership rule is changed. */
+/** Immutable shared corpus and narrow direct scalar callback regression. */
 final class SpinMiddlewareLoanBoundaryTest {
     private static final Path ROOT = Path.of("src/test/resources/atto/spin-callback-loan-v1");
     private static final Map<String, String> BLOBS = Map.of(
@@ -54,6 +54,23 @@ final class SpinMiddlewareLoanBoundaryTest {
                     source, id + ".atto").build()).asLong());
         }
         System.out.println("JAVA_SPIN_CALLBACK_GUEST_RESULT|" + id + "|" + BLOBS.get(id) + "|42");
+    }
+
+
+    @Test void narrowCallbackDoesNotAdmitSharedOrOpaqueInvocations() throws Exception {
+        String source = fixture("direct-callback-execution");
+        for (String invalid : new String[] {
+                source.replace("borrow! mut box", "borrow! box"),
+                source.replace("borrow! mut box", "box"),
+                source.replace("let mut Box box", "const Box box"),
+                source.replace("s.value = 42;", "s.value = 40 + 2;"),
+                source.replace("callback(borrow! mut box);",
+                        "val Fnc<borrow mut Box, void> alias = callback; alias(borrow! mut box);")
+        }) {
+            assertNotEquals(source, invalid);
+            assertThrows(IllegalArgumentException.class,
+                    () -> OwnershipChecker.check(Parser.parse(invalid)), invalid);
+        }
     }
 
     @Test void storedCallbackSignatureCurrentRejectionCharacterization() throws Exception {
