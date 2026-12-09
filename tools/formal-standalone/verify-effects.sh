@@ -23,7 +23,9 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/compiler/ExceptionalObligationSidecarV1.java" \
   "$root/tools/formal-standalone/VerifyObligationIssueWire.java" \
   "$root/tools/formal-standalone/VerifyCyclicObligationIssueWire.java" \
-  "$root/tools/formal-standalone/VerifySingleRootWireParity.java"
+  "$root/tools/formal-standalone/VerifySingleRootWireParity.java" \
+  "$root/src/main/java/dev/oreslang/compiler/NominalSnapshotMatchV1.java" \
+  "$root/tools/formal-standalone/VerifyNominalSnapshotMatch.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -47,3 +49,6 @@ grep -Fx 'PASS 5000 cyclic-capable graphs/boundaries, 3960 admitted, 1040 reject
 
 java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifySingleRootWireParity | tee "$tmp/single-root-wire.log"
 grep -Fx 'PASS 48 single-root wire contracts, 32 distinct backend hints, 7 invalid units; SYNTHETIC_GRAPHS_ONLY' "$tmp/single-root-wire.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalSnapshotMatch | tee "$tmp/nominal-snapshot.log"
+grep -Fx 'PASS 315 rooted hierarchies, 23625 nominal decisions, 141750 unknown pin/partial checks, 7 controls; STRUCTURAL_ONLY' "$tmp/nominal-snapshot.log"
