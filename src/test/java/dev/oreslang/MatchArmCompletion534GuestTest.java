@@ -66,6 +66,44 @@ final class MatchArmCompletion534GuestTest {
                 """));
     }
 
+    @Test
+    void nestedCooperationPreservesArmPayloadAndCleanupOrder() throws Exception {
+        String source = """
+                fnc choose(bool flag): int {
+                    defer stdio.stdout.write("F");
+                    val int chosen = match flag over
+                        on true -> {
+                            defer stdio.stdout.write("O");
+                            val int inner_value = match flag over
+                                on true -> {
+                                    defer stdio.stdout.write("1");
+                                    defer stdio.stdout.write("2");
+                                    stdio.stdout.write("B");
+                                    rt cooperate;
+                                    stdio.stdout.write("A");
+                                    return 42;
+                                }
+                                on false -> { return 7; }
+                            end;
+                            stdio.stdout.write("J");
+                            return inner_value;
+                        }
+                        on false -> { return 3; }
+                    end;
+                    stdio.stdout.write("K");
+                    return chosen;
+                }
+                pub async fnc main(): void {
+                    stdio.stdout.write(choose(true));
+                    stdio.stdout.write("|");
+                    stdio.stdout.write(choose(false));
+                    return;
+                }
+                """;
+        assertEquals("BA21JOKF42|KF3", run(source, false));
+        assertEquals("BA21JOKF42|KF3", run(source, true));
+    }
+
     private static String run(String source, boolean optimize) throws Exception {
         dev.oreslang.ast.Ast.Program program;
         if (optimize) {
