@@ -979,4 +979,82 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertNull(recovery.controlFault());
         }
     }
+
+    private static ActorRuntime.BehaviorFactory<String> dormantFactory() {
+        return ignored -> { throw new AssertionError("unpublished actor initialized"); };
+    }
+
+    @Test
+    void dormantCohortReservesCapacityWithoutInitializingAndRejectsForeignHandle() {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 3);
+             ActorRuntime foreign = new ActorRuntime()) {
+            var predecessor = runtime.spawnPrivate(dormantFactory());
+            long old = predecessor.generation();
+            var factories = java.util.List.of(dormantFactory(), dormantFactory());
+            var reservation = runtime.reserveDormantRestartCohort(42, new long[]{old, old}, factories);
+            assertEquals(3, runtime.actorCount());
+            long[] generations = runtime.dormantRestartGenerations(reservation, 42);
+            assertEquals(2, generations.length);
+            assertTrue(generations[0] > old);
+            assertTrue(generations[1] > generations[0]);
+            generations[0] = -1;
+            assertTrue(runtime.dormantRestartGenerations(reservation, 42)[0] > old);
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.spawnPrivate(dormantFactory()));
+            assertThrows(IllegalStateException.class,
+                    () -> foreign.discardDormantRestartCohort(reservation, 42));
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.discardDormantRestartCohort(reservation, 43));
+            assertEquals(3, runtime.actorCount());
+            runtime.discardDormantRestartCohort(reservation, 42);
+            assertEquals(1, runtime.actorCount());
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.discardDormantRestartCohort(reservation, 42));
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.dormantRestartGenerations(reservation, 42));
+            assertEquals(1, runtime.actorCount());
+        }
+    }
+
+    @Test
+    void dormantCohortPartialCapacityFailureRefundsOnlyCompletedCleanup() {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 3)) {
+            var predecessor = runtime.spawnPrivate(dormantFactory());
+            long old = predecessor.generation();
+            var three = java.util.List.of(dormantFactory(), dormantFactory(), dormantFactory());
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.reserveDormantRestartCohort(1, new long[]{old, old, old}, three));
+            assertEquals(1, runtime.actorCount(), "partial reservation must roll back");
+            var two = java.util.List.of(dormantFactory(), dormantFactory());
+            var next = runtime.reserveDormantRestartCohort(2, new long[]{old, old}, two);
+            assertEquals(3, runtime.actorCount());
+            runtime.discardDormantRestartCohort(next, 2);
+            assertEquals(1, runtime.actorCount());
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.reserveDormantRestartCohort(3, new long[]{old, Long.MAX_VALUE - 1}, two));
+            assertEquals(1, runtime.actorCount(), "stale generation failure must roll back prefix");
+        }
+    }
+
+    @Test
+    void runtimeCloseDrainsAbandonedDormantCohortsAndInvalidatesHandles() {
+        ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 4);
+        try {
+            var predecessor = runtime.spawnPrivate(dormantFactory());
+            long old = predecessor.generation();
+            var first = runtime.reserveDormantRestartCohort(1, new long[]{old},
+                    java.util.List.of(dormantFactory()));
+            var second = runtime.reserveDormantRestartCohort(2, new long[]{old, old},
+                    java.util.List.of(dormantFactory(), dormantFactory()));
+            assertEquals(4, runtime.actorCount());
+            runtime.close();
+            assertEquals(0, runtime.actorCount());
+            assertThrows(IllegalStateException.class, () -> runtime.dormantRestartGenerations(first, 1));
+            assertThrows(IllegalStateException.class, () -> runtime.discardDormantRestartCohort(second, 2));
+            assertThrows(IllegalStateException.class, () -> runtime.reserveDormantRestartCohort(3,
+                    new long[]{old}, java.util.List.of(dormantFactory())));
+        } finally {
+            runtime.close();
+        }
+    }
 }
