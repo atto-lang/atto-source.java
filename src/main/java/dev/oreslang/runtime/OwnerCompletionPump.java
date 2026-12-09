@@ -33,7 +33,7 @@ final class OwnerCompletionPump {
     private final long[] generations, values;
     private final int[] ready, free;
     private final long generationLimit;
-    private int freeCount;
+    private int freeCount, freeHead, freeTail;
     private int head, tail, count, live;
     private boolean sealed, active;
     OwnerCompletionPump(int capacity) {this(capacity,MAX_GENERATION);}
@@ -45,7 +45,7 @@ final class OwnerCompletionPump {
         phases=new byte[capacity]; generations=new long[capacity];
         values=new long[capacity]; ready=new int[capacity];
         free=new int[capacity];freeCount=capacity;
-        for(int i=0;i<capacity;i++)free[i]=capacity-1-i;
+        for(int i=0;i<capacity;i++)free[i]=i;
     }
     private int advance(int i){return i+1==phases.length?0:i+1;}
     private static int slot(long ticket){return (int)(ticket&0xffffL);}
@@ -57,14 +57,16 @@ final class OwnerCompletionPump {
     }
     private void release(int i){
         phases[i]=FREE; values[i]=0; --live;
-        if(generations[i]<generationLimit)free[freeCount++]=i;
+        if(generations[i]<generationLimit){
+            free[freeTail]=i;freeTail=advance(freeTail);++freeCount;
+        }
     }
     // Zero is backpressure or sealed/exhausted; no allocation in slot bookkeeping.
     long reserve(){
         lock.lock();
         try {
             if(sealed||freeCount==0)return 0;
-            int i=free[--freeCount];
+            int i=free[freeHead];freeHead=advance(freeHead);--freeCount;
             long generation=++generations[i];phases[i]=RESERVED;++live;
             return ((long)domain<<44)|(generation<<16)|i;
         } finally {lock.unlock();}
