@@ -11,6 +11,8 @@ on:
       - 'verification/CheckedI32ReassociationValidatorReplay.java'
       - 'verification/CheckedI32MultiplyRewriteValidatorReplay.java'
       - 'verification/CheckedI32RewriteLedgerReplay.java'
+      - 'verification/CheckedI32ScalarRewriteReplay.java'
+      - 'formal/checked-i32-scalar-strength-reduction.smt2'
       - 'formal/checked-i32-rewrite-context-ledger.smt2'
       - 'formal/checked-i32-multiply-rewrite-validator.smt2'
       - 'formal/checked-i32-rewrite-interval-validator.smt2'
@@ -117,6 +119,14 @@ jobs:
           javac -d "$RUNNER_TEMP/rewrite-ledger" src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java src/main/java/dev/oreslang/compiler/CheckedI32MultiplyRewriteValidator.java src/main/java/dev/oreslang/compiler/CheckedI32RewriteLedger.java verification/CheckedI32RewriteLedgerReplay.java
           java -cp "$RUNNER_TEMP/rewrite-ledger" dev.oreslang.compiler.CheckedI32RewriteLedgerReplay | tee "$RUNNER_TEMP/rewrite-ledger.log"
           grep -Fx 'CHECKED_I32_REWRITE_LEDGER_PASS histories=46656 observations=279936 controls=2' "$RUNNER_TEMP/rewrite-ledger.log"
+      - name: Execute checked scalar rewrite replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ScalarRewrite.java)" = cf47965904c1ce8bd730044f9580ab8e5940676f
+          test "$(git hash-object verification/CheckedI32ScalarRewriteReplay.java)" = ae2ba24e4fee78beb11008124eb651ffc6c707c9
+          javac -d "$RUNNER_TEMP/scalar-rewrite" src/main/java/dev/oreslang/compiler/CheckedI32ScalarRewrite.java verification/CheckedI32ScalarRewriteReplay.java
+          java -cp "$RUNNER_TEMP/scalar-rewrite" dev.oreslang.compiler.CheckedI32ScalarRewriteReplay | tee "$RUNNER_TEMP/scalar-rewrite.log"
+          grep -Fx 'CHECKED_I32_SCALAR_REWRITE_PASS folds=347283 intervals=71111 accepted=19009 witnesses=193789 controls=11' "$RUNNER_TEMP/scalar-rewrite.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -165,4 +175,7 @@ jobs:
           test "$(git hash-object formal/checked-i32-rewrite-context-ledger.smt2)" = 269c7a32c994fb839a9b54f7a5fa8572ce1bca04
           timeout 60s z3 formal/checked-i32-rewrite-context-ledger.smt2 > "$RUNNER_TEMP/rewrite-ledger-proof.log"
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/rewrite-ledger-proof.log"
+          test "$(git hash-object formal/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
+          timeout 60s z3 formal/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/scalar-shift-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scalar-shift-proof.log"
           git diff --exit-code HEAD --
