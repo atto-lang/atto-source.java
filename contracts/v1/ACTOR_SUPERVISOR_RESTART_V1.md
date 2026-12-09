@@ -43,6 +43,11 @@ separate from actor creation, timers and guest callback execution.
     - one_for_one: failed child only;
     - one_for_all: every declared child;
     - rest_for_one: failed child and all younger declared children.
+    The v1 fixed-roster circuit requires every selected sibling to be live and
+    every selected generation to have a representable successor. Inactive or
+    exhausted selected members escalate before budget reservation; no implicit
+    resurrection or fabricated quiescence is permitted. Dynamic roster and
+    per-sibling eligibility policy require a separately specified runtime layer.
 11. **Physical quiescence is proven before replacement.** A RESTART decision
     logically fences all selected old generations. The failed child's terminal
     CONTROL receipt is itself the physical-finalization proof for that child.

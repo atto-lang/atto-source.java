@@ -453,4 +453,59 @@ final class ActorSupervisorRestartCircuitTest {
         assertEquals(4L, c.snapshot(4).acceptedReplacementRestarts());
         assertFalse(c.escalated());
     }
+
+    @Test
+    void inactiveGroupMemberEscalatesBeforeChargingOrInventingQuiescence() {
+        for (Strategy strategy : new Strategy[] { Strategy.ONE_FOR_ALL, Strategy.REST_FOR_ONE }) {
+            for (boolean retired : new boolean[] { false, true }) {
+                var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+                c.admitGeneration(0, 1, 0);
+                c.admitGeneration(1, 1, 0);
+                if (retired) {
+                    c.admitGeneration(2, 1, 0);
+                    assertEquals(DecisionKind.NO_RESTART, c.onExit(2, 1, RestartPolicy.TEMPORARY,
+                            ExitClass.NORMAL, Strategy.ONE_FOR_ONE, 1).kind());
+                }
+                var plan = c.onExit(0, 1, RestartPolicy.PERMANENT,
+                        ExitClass.ABNORMAL, strategy, 2);
+                assertEquals(DecisionKind.ESCALATE, plan.kind());
+                assertEquals("inactive-restart-member", plan.reason());
+                assertEquals(0, plan.chargedRestarts());
+                assertEquals(0L, c.snapshot(2).acceptedReplacementRestarts());
+                assertEquals(0, c.snapshot(2).pendingReplacements());
+                assertFalse(c.acknowledgeQuiesced(2, retired ? 1 : 0, 3));
+                assertThrows(IllegalStateException.class, () -> c.admitGeneration(2, 2, 3));
+            }
+        }
+    }
+
+    @Test
+    void unrelatedInactiveMemberDoesNotBlockOneForOne() {
+        var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+        c.admitGeneration(1, 1, 0);
+        var plan = c.onExit(1, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ONE, 1);
+        assertEquals(DecisionKind.RESTART, plan.kind());
+        assertEquals(1, plan.chargedRestarts());
+        c.admitGeneration(1, 2, 2);
+        assertFalse(c.escalated());
+    }
+
+    @Test
+    void exhaustedGenerationInSelectedSpanEscalatesBeforeCharging() {
+        for (int exhausted : new int[] { 0, 2 }) {
+            var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+            for (int i = 0; i < 3; ++i) {
+                c.admitGeneration(i, i == exhausted ? Long.MAX_VALUE : 1, 0);
+            }
+            var plan = c.onExit(0, exhausted == 0 ? Long.MAX_VALUE : 1,
+                    RestartPolicy.PERMANENT, ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1);
+            assertEquals(DecisionKind.ESCALATE, plan.kind());
+            assertEquals("restart-generation-exhausted", plan.reason());
+            assertEquals(0, plan.chargedRestarts());
+            assertEquals(0, c.snapshot(1).pendingReplacements());
+            assertEquals(0L, c.snapshot(1).acceptedReplacementRestarts());
+            assertThrows(IllegalStateException.class, () -> c.admitGeneration(1, 2, 2));
+        }
+    }
 }

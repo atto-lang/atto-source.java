@@ -351,6 +351,24 @@ final class ActorSupervisorRestartCircuit {
             }
         }
 
+        // The v1 planner has no authority to resurrect an inactive roster
+        // slot or invent a physical-finalization receipt for it. Fail closed
+        // before reserving any budget; a parent must reconcile the roster.
+        for (int i = first; i < end; ++i) {
+            if (i != childIndex && !live[i]) {
+                escalated = true;
+                escalations = saturatingIncrement(escalations);
+                return new RestartPlan(DecisionKind.ESCALATE, first, end,
+                        0, 0, 0, decisionSequence, "inactive-restart-member");
+            }
+            if (generation[i] == Long.MAX_VALUE) {
+                escalated = true;
+                escalations = saturatingIncrement(escalations);
+                return new RestartPlan(DecisionKind.ESCALATE, first, end,
+                        0, 0, 0, decisionSequence, "restart-generation-exhausted");
+            }
+        }
+
         pruneWindow(nowNanos);
         if (width > config.maxRestarts()
                 || restartSize > config.maxRestarts() - width) {
