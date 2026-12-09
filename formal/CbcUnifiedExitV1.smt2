@@ -1,0 +1,48 @@
+; Abstract one-step combined stack and nominal-channel preservation.
+; Assumes distinct live slots and a trusted emitted nominal tag.
+(set-logic QF_AUFLIA)
+(declare-const s (Array Int Int))
+(declare-const t (Array Int Int))
+(declare-const n Int)
+(declare-const m Int)
+(declare-const x Int)
+(declare-const i Int)
+(declare-const actual Int)
+(declare-const pending Int)
+(declare-const nextTag Int)
+(declare-const handler Int)
+(assert (and (>= n 0) (> actual 0) (= pending actual)))
+; Push creates new top; old live prefix remains unchanged.
+(push)
+(assert (and (= t (store s n x)) (= m (+ n 1)) (>= i 0) (< i n)))
+(assert (or (not (= (select t i) (select s i))) (not (= (select t (- m 1)) x))))
+(check-sat)
+(pop)
+; Pop requires matching top and preserves remaining prefix and pending tag.
+(push)
+(assert (and (> n 0) (= x (select s (- n 1))) (= t s) (= m (- n 1)) (= nextTag pending) (>= i 0) (< i m)))
+(assert (or (< m 0) (not (= (select t i) (select s i))) (not (= nextTag actual))))
+(check-sat)
+(pop)
+; A correctly matched handler cannot discharge a different nominal error.
+(push)
+(assert (= handler pending))
+(assert (not (= handler actual)))
+(check-sat)
+(pop)
+; A positive live depth cannot meet the empty-terminal rule.
+(push)
+(assert (> n 0))
+(assert (= n 0))
+(check-sat)
+(pop)
+; Mutant: allowing a non-top slot to be consumed admits wrong-order release.
+(push)
+(assert (and (= n 2) (= (select s 0) 10) (= (select s 1) 20) (= x 10) (not (= x (select s (- n 1))))))
+(check-sat)
+(pop)
+; Mutant: omit handler identity check, retain a different handler.
+(push)
+(assert (and (> handler 0) (not (= handler pending))))
+(check-sat)
+(pop)
