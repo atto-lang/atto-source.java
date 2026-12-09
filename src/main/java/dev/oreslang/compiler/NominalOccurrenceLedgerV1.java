@@ -19,7 +19,7 @@ public final class NominalOccurrenceLedgerV1 {
         public int slot() { return slot; }
         public long sequence() { return sequence; }
     }
-    private record Entry(Token token, NominalClaimLedgerV1 ledger) {}
+    private record Entry(Token token, NominalClaimLedgerV1 ledger, Token primary) {}
     private final Snapshot snapshot;
     private final String path;
     private final Entry[] entries;
@@ -36,13 +36,23 @@ public final class NominalOccurrenceLedgerV1 {
     }
     /** Reject exhaustion without advancing the sequence or publishing an entry. */
     public Token issue(String expectedPath, Origin origin) {
+        return issueInternal(expectedPath, origin, null);
+    }
+    /** A cleanup failure is a distinct occurrence linked to an already-live primary.
+     * Refusal never discharges or replaces the primary. Links are local and structural. */
+    public Token issueCleanup(String expectedPath, Token primary, Origin origin) {
+        Entry e = resolve(expectedPath, primary);
+        if (e == null || e.ledger().outstanding() != 1) return null;
+        return issueInternal(expectedPath, origin, primary);
+    }
+    private Token issueInternal(String expectedPath, Origin origin, Token primary) {
         if (!path.equals(expectedPath) || issued == sequenceLimit) return null;
         for (int i = 0; i < entries.length; i++) {
             if (entries[i] != null) continue;
             long next = issued + 1; // issued < sequenceLimit <= Long.MAX_VALUE
             var ledger = new NominalClaimLedgerV1(snapshot,path,List.of(origin));
             var token = new Token(i,next);
-            var entry = new Entry(token,ledger);
+            var entry = new Entry(token,ledger,primary);
             if (!ledger.issue(path,0)) throw new IllegalStateException("fresh occurrence rejected");
             entries[i] = entry;
             issued = next;
@@ -54,6 +64,15 @@ public final class NominalOccurrenceLedgerV1 {
         if (!path.equals(expectedPath) || token == null || token.slot < 0 || token.slot >= entries.length) return null;
         Entry entry = entries[token.slot];
         return entry != null && entry.token() == token ? entry : null;
+    }
+    /** Exact originating primary, if retained; null for root or invalid token. */
+    public Token primary(String expectedPath, Token token) {
+        Entry e = resolve(expectedPath,token);
+        return e == null ? null : e.primary();
+    }
+    public Origin origin(String expectedPath, Token token) {
+        Entry e = resolve(expectedPath,token);
+        return e == null ? null : e.ledger().origin(0);
     }
     public State state(String expectedPath, Token token) {
         Entry e = resolve(expectedPath,token);
@@ -75,10 +94,12 @@ public final class NominalOccurrenceLedgerV1 {
         Entry e = resolve(expectedPath,token);
         return e != null && e.ledger().discharge(path,0,handler,site,disposition);
     }
-    /** Only a discharged occurrence can release the slot. Old tokens are never reused. */
+    /** Retain primary provenance until all direct dependents retire; nested links
+     * enforce child-before-parent retirement transitively. No implicit discharge. */
     public boolean retire(String expectedPath, Token token) {
         Entry e = resolve(expectedPath,token);
         if (e == null || e.ledger().state(0) != State.DISCHARGED) return false;
+        for (Entry child : entries) if (child != null && child.primary() == token) return false;
         entries[token.slot] = null;
         return true;
     }
