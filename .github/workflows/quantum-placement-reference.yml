@@ -1,0 +1,26 @@
+name: QPU explicit placement finite reference
+on:
+  pull_request:
+    paths:
+      - 'formal/quantum-placement-reference.cjs'
+      - '.github/workflows/quantum-placement-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute finite reference and record exact identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git rev-parse HEAD:formal/quantum-placement-reference.cjs
+          node formal/quantum-placement-reference.cjs
+          git diff --exit-code HEAD --
+          echo 'QPU_PLACEMENT_REFERENCE_PASS; implementation_refinement=false'
