@@ -33,7 +33,8 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/tools/formal-standalone/VerifyNominalOccurrenceLedger.java" \
   "$root/tools/formal-standalone/VerifyNominalCleanupOccurrence.java" \
   "$root/tools/formal-standalone/VerifyNominalRefusalOrigin.java" \
-  "$root/tools/formal-standalone/VerifyNominalEmergencyContainment.java"
+  "$root/tools/formal-standalone/VerifyNominalEmergencyContainment.java" \
+  "$root/tools/formal-standalone/VerifyNominalHeapFailure.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -78,3 +79,6 @@ grep -Fx 'PASS 3600 refusal origin and retry cases; STRUCTURAL_ONLY' "$tmp/nomin
 
 java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalEmergencyContainment | tee "$tmp/nominal-emergency.log"
 grep -Fx 'PASS 1200 injected OOM cases; capacity, sequence, reentry and success controls; STRUCTURAL_ONLY' "$tmp/nominal-emergency.log"
+
+java -Xmx16m -cp "$tmp" dev.oreslang.compiler.VerifyNominalHeapFailure | tee "$tmp/nominal-heap-failure.log"
+grep -Fx 'PASS JVM heap allocation failure at prepublication seam; STRUCTURAL_ONLY' "$tmp/nominal-heap-failure.log"
