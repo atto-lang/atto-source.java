@@ -22,7 +22,8 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/compiler/ExceptionalPathSidecarV1.java" \
   "$root/src/main/java/dev/oreslang/compiler/ExceptionalObligationSidecarV1.java" \
   "$root/tools/formal-standalone/VerifyObligationIssueWire.java" \
-  "$root/tools/formal-standalone/VerifyCyclicObligationIssueWire.java"
+  "$root/tools/formal-standalone/VerifyCyclicObligationIssueWire.java" \
+  "$root/tools/formal-standalone/VerifySingleRootWireParity.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -43,3 +44,6 @@ grep -Fx 'PASS 18200 graphs/boundaries, 12876 admitted, 5324 rejected, 2712 tran
 
 java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyCyclicObligationIssueWire | tee "$tmp/obligation-cyclic.log"
 grep -Fx 'PASS 5000 cyclic-capable graphs/boundaries, 3960 admitted, 1040 rejected, 512 transfer rows' "$tmp/obligation-cyclic.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifySingleRootWireParity | tee "$tmp/single-root-wire.log"
+grep -Fx 'PASS 48 single-root wire contracts, 32 distinct backend hints, 7 invalid units; SYNTHETIC_GRAPHS_ONLY' "$tmp/single-root-wire.log"
