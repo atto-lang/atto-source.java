@@ -1,0 +1,42 @@
+name: Deferred cancellation link characterization (host only)
+on:
+  pull_request:
+    paths:
+      - 'verification/TaskCancellationDeferredLinkContractTest.java'
+      - 'verification/TaskCancellationLinkReceiptTest.java'
+      - 'src/main/java/dev/oreslang/runtime/TaskCancellation*.java'
+      - '.github/workflows/deferred-cancellation-link-characterization.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require source-local candidate
+        env:
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          TARGET_REPO: ${{ github.repository }}
+        run: test "$SOURCE_REPO" = "$TARGET_REPO"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and deterministic JVM characterization
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          root=src/main/java/dev/oreslang/runtime
+          test "$(git hash-object "$root/TaskCancellation.java")" = 2a068a4ae9aaccb7f33ba1434c29a194e39c49ff
+          test "$(git hash-object "$root/TaskCancellationBatch.java")" = 29df8e7d6427c8eaf82a00d08a16f2faf934cbde
+          test "$(git hash-object "$root/TaskCancellationDispatch.java")" = ddecf30939e23cfe6fae2e7025897bdb09c50fa0
+          test "$(git hash-object verification/TaskCancellationLinkReceiptTest.java)" = c9e297c4a7dde87f73ab42174ab9c7882aad79ce
+          test "$(git hash-object verification/TaskCancellationDeferredLinkContractTest.java)" = 162c5fc0724bebf7e1f798508a8dbba2878eb9c6
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          javac -Xlint:all,-removal -Werror -d "$RUNNER_TEMP/classes" "$root/TaskCancellation.java" "$root/TaskCancellationBatch.java" "$root/TaskCancellationDispatch.java" verification/TaskCancellationLinkReceiptTest.java verification/TaskCancellationDeferredLinkContractTest.java
+          timeout 30s java -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.TaskCancellationDeferredLinkContractTest | tee "$RUNNER_TEMP/result"
+          grep -Fx 'JAVA_DEFERRED_LINK_CHARACTERIZATION_PASS cases=5 closed_before_capture=2 controls=2 target_retirement=1' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --
