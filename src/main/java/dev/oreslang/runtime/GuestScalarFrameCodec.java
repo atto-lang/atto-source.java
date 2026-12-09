@@ -113,6 +113,18 @@ public final class GuestScalarFrameCodec {
         return List.copyOf(values);
     }
 
+    /** Decode exactly one canonical long/bool call-continuation cell. */
+    static Object decodeCallScalar(byte[] encoded) {
+        if (encoded == null || encoded.length != SLOT_BYTES) {
+            throw new IllegalArgumentException("invalid actor call-frame scalar slot length");
+        }
+        Object value = decode(encoded).getFirst();
+        if (!(value instanceof Long || value instanceof Boolean)) {
+            throw new IllegalArgumentException("actor call frames accept tagged long/bool scalars only");
+        }
+        return value;
+    }
+
     private static IllegalArgumentException invalidPayload() {
         return new IllegalArgumentException("noncanonical typed guest slot payload");
     }
