@@ -31,6 +31,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class AsyncNativeIo implements AutoCloseable {
     private static final long CLOSE_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
     private static final int CONTROL_CAPACITY = 16;
+    // These are admission limits, not proof of actual OS/native allocation.
+    private static final long MAX_ACCOUNTED_REGISTERED_BYTES = 64L * 1024 * 1024;
     // Failed close must not permit the model or GC to reclaim live resource
     // owners after a host releases its last direct reference to this object.
     // The only release path is a subsequent verified, successful close().
@@ -50,6 +52,13 @@ public final class AsyncNativeIo implements AutoCloseable {
     /** Identity, not equals/hashCode: each registered native handle is unique. */
     private final Map<AutoCloseable, ResourceLeaseState> resourceLoans =
             new IdentityHashMap<>();
+    /** Open registrations + deferred unregisters still physically loaned. */
+    private final int maxRegisteredResources;
+    /** Trusted host-supplied attribution; unknown sizes must not count as verified. */
+    private long registeredAccountedBytes;
+    /** Pre-creation permits count against context capacity until published or aborted. */
+    private int pendingResourceCreations;
+    private long pendingCreationBytes;
     /** Counts entire I/O operations from admission through callback drain. */
     private final ConcurrentHashMap<ActorRuntime.ActorId, Integer> actorOperations =
             new ConcurrentHashMap<>();
@@ -79,14 +88,204 @@ public final class AsyncNativeIo implements AutoCloseable {
         final long generation;
         final AutoCloseable resource;
         final ActorRuntime.ActorId registeredBy;
+        final ActorPermissionScope.ResourceReservation resourceQuota;
+        final long accountedBytes;
         int active;
         boolean unregistered;
+        /** Prevent new loans while a trusted adapter is closing this handle. */
+        boolean closeInProgress;
+        boolean closeFailed;
+        /** Only an actual successful trusted adapter callback can mint this. */
+        boolean adapterCloseSucceeded;
         ResourceLeaseState(long generation, AutoCloseable resource,
-                ActorRuntime.ActorId registeredBy) {
+                ActorRuntime.ActorId registeredBy,
+                ActorPermissionScope.ResourceReservation resourceQuota, long accountedBytes) {
             this.generation = generation;
             this.resource = resource;
             this.registeredBy = registeredBy;
+            this.resourceQuota = resourceQuota;
+            this.accountedBytes = accountedBytes;
         }
+    }
+
+    /**
+     * Host-only permit acquired before native resource construction. Its
+     * original actor quota and actor liveness lease move to the registered
+     * resource without any refund/re-admission gap.
+     */
+    final class ResourceCreationPermit implements AutoCloseable {
+        private final AsyncNativeIo owner = AsyncNativeIo.this;
+        private final long accountedBytes;
+        private final ActorRuntime.ActorId actorId;
+        private final ActorRuntime.NativeIoAuthority authority;
+        private final ActorPermissionScope.ResourceReservation scopeQuota;
+        private boolean attached;
+        private boolean abandoned;
+        private boolean quarantined;
+
+        private ResourceCreationPermit(long accountedBytes,
+                ActorRuntime.ActorId actorId,
+                ActorRuntime.NativeIoAuthority authority,
+                ActorPermissionScope.ResourceReservation scopeQuota) {
+            this.accountedBytes = accountedBytes;
+            this.actorId = actorId;
+            this.authority = authority;
+            this.scopeQuota = scopeQuota;
+        }
+
+        /** True if a post-admission STOP now owns the physical handle. */
+        boolean quarantined() { synchronized (AsyncNativeIo.this) { return quarantined; } }
+
+        @Override public void close() {
+            ActorRuntime.ActorId retired = null;
+            synchronized (AsyncNativeIo.this) {
+                if (attached || abandoned) return;
+                // An untransferred permit may be abandoned only by the
+                // identity that minted it. A sibling cannot refund another
+                // actor's physical construction budget before publication.
+                ActorRuntime.NativeIoAuthority caller =
+                        ActorRuntime.captureNativeIoAuthority();
+                if (authority == null ? caller != null
+                        : !authority.sameIncarnation(caller)) {
+                    throw new SecurityException(
+                            "native creation permit abort belongs to another actor incarnation");
+                }
+                if (pendingResourceCreations <= 0
+                        || pendingCreationBytes < accountedBytes) {
+                    recordIncomplete(new IllegalStateException(
+                            "native creation permit underflow"));
+                    throw new IllegalStateException("native creation permit underflow");
+                }
+                // This exact actor scope receipt cannot be reused by another
+                // native resource after an abandoned constructor.
+                try {
+                    if (scopeQuota != null) scopeQuota.close();
+                } catch (RuntimeException badReceipt) {
+                    recordIncomplete(badReceipt);
+                    throw badReceipt;
+                }
+                abandoned = true;
+                pendingResourceCreations--;
+                pendingCreationBytes -= accountedBytes;
+                retired = decrementActorOperationLocked(actorId);
+                AsyncNativeIo.this.notifyAll();
+            }
+            notifyActorRetirement(retired);
+        }
+    }
+
+    /**
+     * Claim a native handle slot BEFORE construction. The trusted adapter
+     * must close this permit on constructor failure and transfer it exactly
+     * once to registerCreated(...) after actual creation.
+     */
+    synchronized ResourceCreationPermit reserveResourceCreation(long accountedBytes) {
+        if (accountedBytes < 0 || accountedBytes > MAX_ACCOUNTED_REGISTERED_BYTES)
+            throw new IllegalArgumentException("invalid native creation size");
+        if (closed || incompleteReceipt != null)
+            throw new RejectedExecutionException("native creation context sealed/quarantined");
+        if (resourceLoans.size() + pendingResourceCreations >= maxRegisteredResources
+                || accountedBytes > MAX_ACCOUNTED_REGISTERED_BYTES
+                        - registeredAccountedBytes - pendingCreationBytes) {
+            throw new RejectedExecutionException(
+                    "native resource creation credit exhausted before allocation");
+        }
+        ActorRuntime.NativeIoAuthority authority = ActorRuntime.captureNativeIoAuthority();
+        // STOP and its final physical-loan gate share the actor lifecycle
+        // monitor. Keep that monitor across quota reservation AND publication
+        // of the pre-creation physical owner, not merely the quota check.
+        if (authority == null)
+            return reserveResourceCreationLocked(accountedBytes, null);
+        AtomicReference<ResourceCreationPermit> minted = new AtomicReference<>();
+        authority.withLiveIncarnation("reserve native creation credit", () ->
+                minted.set(reserveResourceCreationLocked(accountedBytes, authority)));
+        return minted.get();
+    }
+
+    /** AsyncNativeIo monitor and, for actors, exact incarnation lock held. */
+    private ResourceCreationPermit reserveResourceCreationLocked(
+            long accountedBytes, ActorRuntime.NativeIoAuthority authority) {
+        ActorPermissionScope.ResourceReservation quota = authority == null
+                ? null : authority.reserveResource(accountedBytes, "create native resource");
+        ActorRuntime.ActorId actor = currentOwnerActor();
+        pendingResourceCreations++;
+        pendingCreationBytes += accountedBytes;
+        incrementActorOperationLocked(actor);
+        return new ResourceCreationPermit(accountedBytes, actor, authority, quota);
+    }
+
+    /** Transfer an already-charged pre-creation permit to the real handle. */
+    synchronized void registerCreated(
+            AutoCloseable resource, ResourceCreationPermit permit) {
+        Objects.requireNonNull(resource, "native resource");
+        Objects.requireNonNull(permit, "creation permit");
+        if (permit.owner != this) {
+            throw new SecurityException("native creation permit belongs to another context");
+        }
+        if (permit.attached || permit.abandoned)
+            throw new IllegalStateException("native creation permit already consumed");
+        if (resourceLoans.containsKey(resource))
+            throw new IllegalStateException("duplicate native resource registration");
+        if (pendingResourceCreations <= 0
+                || pendingCreationBytes < permit.accountedBytes) {
+            recordIncomplete(new IllegalStateException("creation permit missing from context"));
+            throw new IllegalStateException("creation permit accounting is incomplete");
+        }
+        // The permit must be consumed by the SAME physical actor incarnation
+        // that reserved it. Siblings may share an inherited permission scope,
+        // but that is not authority to attach each other's native handles.
+        // If physical construction has already happened, reject publication
+        // while retaining the created resource for the trusted close sweep.
+        ActorRuntime.NativeIoAuthority caller;
+        try {
+            caller = ActorRuntime.captureNativeIoAuthority();
+        } catch (SecurityException missingIdentity) {
+            attachCreatedResourceLocked(resource, permit, true);
+            throw missingIdentity;
+        }
+        if (permit.authority == null ? caller != null
+                : !permit.authority.sameIncarnation(caller)) {
+            attachCreatedResourceLocked(resource, permit, true);
+            throw new SecurityException(
+                    "native resource creation permit belongs to a different actor incarnation");
+        }
+        // Pre-reserved handle is now physically real: even a simultaneous
+        // actor STOP cannot discard this resource. On rejection, retain it
+        // for the context's physical close sweep, not for guest publication.
+        Runnable publish = () -> attachCreatedResourceLocked(resource, permit, false);
+        if (!closed && permit.authority != null) {
+            try {
+                permit.authority.withLiveIncarnation(
+                        "publish pre-created native resource", publish);
+                return;
+            } catch (SecurityException revoked) {
+                attachCreatedResourceLocked(resource, permit, true);
+                throw revoked;
+            }
+        }
+        if (!closed) {
+            publish.run();
+        } else {
+            attachCreatedResourceLocked(resource, permit, true);
+            throw new RejectedExecutionException(
+                    "native creation completed after context shutdown; resource quarantined");
+        }
+    }
+
+    private void attachCreatedResourceLocked(
+            AutoCloseable resource, ResourceCreationPermit permit, boolean quarantine) {
+        // AsyncNativeIo monitor held; for live actors, the exact incarnation
+        // lock is also held. The permit already owns quota and actor liveness.
+        resources.add(resource);
+        resourceLoans.put(resource, new ResourceLeaseState(
+                nextResourceGeneration.incrementAndGet(), resource,
+                permit.actorId, permit.scopeQuota, permit.accountedBytes));
+        registeredAccountedBytes += permit.accountedBytes;
+        pendingResourceCreations--;
+        pendingCreationBytes -= permit.accountedBytes;
+        permit.attached = true;
+        permit.quarantined = quarantine;
+        AsyncNativeIo.this.notifyAll();
     }
 
     /**
@@ -110,6 +309,7 @@ public final class AsyncNativeIo implements AutoCloseable {
                 throw new IllegalStateException("duplicate physical I/O loan receipt");
             }
             ActorRuntime.ActorId retireActor;
+            ActorRuntime.ActorId retiredRegistration = null;
             synchronized (AsyncNativeIo.this) {
                 if (resourceLoans.get(lease.resource) != lease
                         || lease.generation != identity.resourceGeneration()
@@ -121,12 +321,14 @@ public final class AsyncNativeIo implements AutoCloseable {
                 }
                 lease.active--;
                 if (lease.active == 0 && lease.unregistered) {
+                    retiredRegistration = retireRegisteredResourceLocked(lease);
                     resourceLoans.remove(lease.resource);
                     deferredUnregister.remove(lease.resource);
                 }
                 retireActor = decrementActorOperationLocked(identity.actorId());
                 AsyncNativeIo.this.notifyAll();
             }
+            notifyActorRetirement(retiredRegistration);
             notifyActorRetirement(retireActor);
         }
     }
@@ -138,7 +340,8 @@ public final class AsyncNativeIo implements AutoCloseable {
      */
     synchronized IoLoan borrow(AutoCloseable resource) {
         ResourceLeaseState state = resourceLoans.get(Objects.requireNonNull(resource));
-        if (closed || state == null || state.unregistered) {
+        if (closed || state == null || state.unregistered
+                || state.closeInProgress || state.closeFailed) {
             throw new RejectedExecutionException(
                     "native resource is closed, unregistered or shutdown-sealed");
         }
@@ -146,11 +349,44 @@ public final class AsyncNativeIo implements AutoCloseable {
         // calls from a worker whose earlier admission captured this actor.
         ActorRuntime.requireCurrentActorAuthorityActive("borrow native I/O resource");
         ActorRuntime.ActorId actorId = currentOwnerActor();
+        if (state.registeredBy != null && actorId != null
+                && !state.registeredBy.equals(actorId)) {
+            throw new SecurityException(
+                    "native resource belongs to a different actor incarnation");
+        }
+        // Resources intentionally registered by the trusted host remain
+        // shareable; an actor-owned resource cannot be borrowed by a sibling.
         state.active++;
         incrementActorOperationLocked(actorId);
         return new IoLoan(state, new IoLoanIdentity(
                 state.generation, nextLoanGeneration.incrementAndGet(), actorId));
     }
+
+    private ActorRuntime.ActorId retireRegisteredResourceLocked(ResourceLeaseState lease) {
+        // AsyncNativeIo monitor held; fail closed before dropping physical reachability.
+        if (lease.active != 0) {
+            recordIncomplete(new IllegalStateException(
+                    "registered native resource retired with active loans"));
+            throw new IllegalStateException("physical resource loan still active");
+        }
+        if (registeredAccountedBytes < lease.accountedBytes) {
+            recordIncomplete(new IllegalStateException(
+                    "registered native resource byte accounting underflow"));
+            throw new IllegalStateException("registered native resource byte underflow");
+        }
+        try {
+            if (lease.resourceQuota != null) lease.resourceQuota.close();
+        } catch (RuntimeException badReceipt) {
+            recordIncomplete(badReceipt);
+            throw badReceipt;
+        }
+        registeredAccountedBytes -= lease.accountedBytes;
+        return decrementActorOperationLocked(lease.registeredBy);
+    }
+
+    synchronized int registeredResourceCount() { return resourceLoans.size(); }
+
+    synchronized long registeredAccountedBytes() { return registeredAccountedBytes; }
 
     int outstandingActorOperations(ActorRuntime.ActorId id) {
         // Called under ActorCell.lifecycleLock. NEVER acquire the AsyncNativeIo
@@ -212,11 +448,18 @@ public final class AsyncNativeIo implements AutoCloseable {
 
     /** Bounded deterministic worker and queue configuration for test coverage. */
     AsyncNativeIo(int capacity, int workerCount, int queueSize) {
+        this(capacity, workerCount, queueSize, Math.max(64, Math.min(capacity, 65_536)));
+    }
+
+    /** Explicit host ceiling for registered resources, including deferred loans. */
+    AsyncNativeIo(int capacity, int workerCount, int queueSize, int maxRegisteredResources) {
         if (capacity < 1 || workerCount < 1 || queueSize < 1
-                || workerCount > capacity) {
+                || workerCount > capacity || maxRegisteredResources < 1
+                || maxRegisteredResources > 65_536) {
             throw new IllegalArgumentException("invalid native I/O worker capacity");
         }
         this.capacity = capacity;
+        this.maxRegisteredResources = maxRegisteredResources;
         workers = new ThreadPoolExecutor(workerCount, workerCount, 0L,
                 TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(queueSize),
                 Thread.ofVirtual().name("ores-native-io-", 0).factory(),
@@ -459,12 +702,36 @@ public final class AsyncNativeIo implements AutoCloseable {
     }
 
     private ActorRuntime.ActorId currentOwnerActor() {
-        ActorRuntime.ActorId id = currentOperationActor.get();
-        return id != null ? id : ActorRuntime.currentActorId().orElse(null);
+        ActorRuntime.ActorId operation = currentOperationActor.get();
+        ActorRuntime.ActorId turn = ActorRuntime.currentActorId().orElse(null);
+        ActorRuntime.NativeIoAuthority nativeAuthority =
+                ActorRuntime.currentNativeIoAuthority();
+        ActorRuntime.ActorId nativeActor = nativeAuthority == null
+                ? null : nativeAuthority.actorId();
+        if (operation != null && nativeActor != null
+                && !operation.equals(nativeActor)) {
+            throw new SecurityException("native resource operation/authority actor mismatch");
+        }
+        if (turn != null && nativeActor != null && !turn.equals(nativeActor)) {
+            throw new SecurityException("native resource turn/authority actor mismatch");
+        }
+        if (operation != null && turn != null && !operation.equals(turn)) {
+            throw new SecurityException("native resource operation/turn actor mismatch");
+        }
+        // A native-I/O worker may have only its captured authority installed
+        // outside the work.call() thread-local. It is still an actor, never
+        // an unscoped host that may transfer native resources freely.
+        return operation != null ? operation : turn != null ? turn : nativeActor;
     }
 
-    synchronized void register(AutoCloseable resource) throws Exception {
+    void register(AutoCloseable resource) throws Exception {
+        register(resource, 0L);
+    }
+
+    synchronized void register(AutoCloseable resource, long accountedBytes) throws Exception {
         Objects.requireNonNull(resource);
+        if (accountedBytes < 0 || accountedBytes > MAX_ACCOUNTED_REGISTERED_BYTES)
+            throw new IllegalArgumentException("invalid native resource byte attribution");
         if (resourceLoans.containsKey(resource)) {
             throw new IllegalStateException(
                     "duplicate registration or stale native resource generation");
@@ -483,10 +750,21 @@ public final class AsyncNativeIo implements AutoCloseable {
             // admission. Closing it on this worker/monitor would release a
             // native handle before all context loans have exited. Retain it
             // for the post-join resource sweep and reject publication.
+            // An OS handle may already have been created by an admitted
+            // operation before STOP. Retain it for quarantine even if this
+            // crosses a quota; it is too late to reject physical creation.
+            if (resourceLoans.size() >= maxRegisteredResources
+                    || accountedBytes > MAX_ACCOUNTED_REGISTERED_BYTES - registeredAccountedBytes) {
+                recordIncomplete(new IllegalStateException(
+                        "late native resource exceeded registration budget; quarantined"));
+            }
+            ActorRuntime.ActorId owner = currentOwnerActor();
             resources.add(resource);
             resourceLoans.put(resource, new ResourceLeaseState(
                     nextResourceGeneration.incrementAndGet(), resource,
-                    currentOwnerActor()));
+                    owner, null, accountedBytes));
+            registeredAccountedBytes += accountedBytes;
+            incrementActorOperationLocked(owner);
             throw new IllegalStateException("I/O context closed");
         }
         // Check AFTER the closed-path quarantine branch: a resource created
@@ -495,22 +773,179 @@ public final class AsyncNativeIo implements AutoCloseable {
         // In the normal open path, reject revoked actor/worker authority
         // before publishing a new native resource to the context.
         ActorRuntime.requireCurrentActorAuthorityActive("register native I/O resource");
-        resources.add(resource);
-        resourceLoans.put(resource, new ResourceLeaseState(
-                nextResourceGeneration.incrementAndGet(), resource,
-                currentOwnerActor()));
+        if (resourceLoans.size() + pendingResourceCreations >= maxRegisteredResources
+                || accountedBytes > MAX_ACCOUNTED_REGISTERED_BYTES
+                        - registeredAccountedBytes - pendingCreationBytes) {
+            throw new RejectedExecutionException(
+                    "native registered resource handle/byte admission capacity exhausted");
+        }
+        ActorRuntime.NativeIoAuthority authority = ActorRuntime.captureNativeIoAuthority();
+        Runnable publish = () -> {
+            // Only trusted ownership bookkeeping (no guest/FFI callbacks)
+            // may run inside the actor lifecycle monitor. The identity maps
+            // can still allocate; this is not a hard-real-time allocation-free path.
+            // STOP cannot see zero loans
+            // between admission and publication of this registered handle.
+            ActorPermissionScope.ResourceReservation quota = authority == null
+                    ? null : authority.reserveResource(
+                            accountedBytes, "register native resource");
+            ActorRuntime.ActorId owner = currentOwnerActor();
+            resources.add(resource);
+            resourceLoans.put(resource, new ResourceLeaseState(
+                    nextResourceGeneration.incrementAndGet(), resource,
+                    owner, quota, accountedBytes));
+            registeredAccountedBytes += accountedBytes;
+            incrementActorOperationLocked(owner);
+        };
+        if (authority == null) publish.run();
+        else authority.withLiveIncarnation("register native resource", publish);
     }
 
-    synchronized void unregister(AutoCloseable resource) {
-        ResourceLeaseState state = resourceLoans.get(resource);
-        if (state == null || state.unregistered) return;
-        state.unregistered = true;
-        resources.remove(resource);
-        if (state.active != 0) {
-            deferredUnregister.add(resource);
-        } else {
-            resourceLoans.remove(resource);
+    /**
+     * Trusted host-side ownership transfer. A resource with active loans stays
+     * charged until the final loan retires. The caller explicitly assumes
+     * ownership of the unregistered handle and must close it separately.
+     */
+    void unregister(AutoCloseable resource) {
+        ActorRuntime.ActorId retired = null;
+        synchronized (this) {
+            ResourceLeaseState state = resourceLoans.get(resource);
+            if (state == null || state.unregistered) return;
+            ActorRuntime.ActorId actorId = currentOwnerActor();
+            if (state.registeredBy != null && actorId != null
+                    && !state.registeredBy.equals(actorId)) {
+                throw new SecurityException(
+                        "native resource transfer belongs to a different actor incarnation");
+            }
+            // An actor cannot declare a still-open Socket physically retired
+            // simply by dropping its registration. Trusted host transfers are
+            // distinct: a null actor identity means an explicit host owner,
+            // which must account for the transferred physical descriptor.
+            //
+            // This check must precede state.unregistered and any quota refund.
+            if (actorId != null && state.registeredBy != null
+                    && resource instanceof java.net.Socket socket
+                    && (resource.getClass() != java.net.Socket.class || !socket.isClosed())) {
+                // isClosed() is overrideable on Socket subclasses. Never
+                // accept an actor-controlled override as kernel-handle proof.
+                // Unknown subclasses require trusted-host retirement instead.
+                throw new SecurityException(
+                        "actor-owned native socket must be plain Socket and closed before unregister");
+            }
+            // The host may transfer a generic AutoCloseable and assume its
+            // native ownership, but an actor must not issue that transfer
+            // without a successful trusted adapter close callback. Otherwise
+            // a guest could refund its quota while holding the real resource.
+            if (actorId != null && state.registeredBy != null
+                    && !(resource instanceof java.net.Socket)
+                    && !state.adapterCloseSucceeded) {
+                throw new SecurityException(
+                        "actor-owned generic native resource requires trusted close receipt");
+            }
+            if (state.closeInProgress && !state.adapterCloseSucceeded) {
+                throw new RejectedExecutionException(
+                        "native resource close is still physically in progress");
+            }
+            // Trusted host cleanup remains permitted; it owns the resource
+            // transfer protocol and does not acquire guest actor privileges.
+            if (state.active != 0) {
+                state.unregistered = true;
+                resources.remove(resource);
+                deferredUnregister.add(resource);
+            } else {
+                // A bad quota receipt must not erase the last physical
+                // resource reference or allow a successful context join.
+                try {
+                    retired = retireRegisteredResourceLocked(state);
+                } catch (RuntimeException badReceipt) {
+                    recordIncomplete(badReceipt);
+                    throw badReceipt;
+                }
+                state.unregistered = true;
+                resourceLoans.remove(resource);
+                resources.remove(resource);
+            }
         }
+        notifyActorRetirement(retired);
+    }
+
+    /**
+     * Trusted adapter's synchronous close-and-retire operation for generic
+     * AutoCloseables. This callback is a HOST attestation, not an OS-level
+     * physical-close proof: foreign FFI allocators must validate their own
+     * native descriptor/region retirement.
+     *
+     * No native callback runs under the AsyncNativeIo monitor. A failed close
+     * leaves the resource tracked and ineligible for new loans, and an exact
+     * trusted retry may finish it. The context shutdown sweep still retains
+     * the same strongly reachable resource on failure.
+     */
+    void closeAndUnregister(AutoCloseable resource) throws Exception {
+        Objects.requireNonNull(resource, "native resource");
+        final ResourceLeaseState state;
+        synchronized (this) {
+            state = resourceLoans.get(resource);
+            if (state == null || state.unregistered) {
+                throw new IllegalStateException("native resource not registered");
+            }
+            ActorRuntime.requireCurrentActorAuthorityActive("close registered native resource");
+            ActorRuntime.ActorId caller = currentOwnerActor();
+            if (state.registeredBy != null && caller != null
+                    && !state.registeredBy.equals(caller)) {
+                throw new SecurityException(
+                        "native resource close belongs to a different actor incarnation");
+            }
+            if (state.active != 0) {
+                throw new RejectedExecutionException(
+                        "native resource still has active physical loans");
+            }
+            if (state.closeInProgress && !state.closeFailed) {
+                throw new RejectedExecutionException(
+                        "native resource physical close already in progress");
+            }
+            state.closeInProgress = true;
+            state.closeFailed = false;
+        }
+        try {
+            resource.close();
+        } catch (Exception | Error failure) {
+            synchronized (this) {
+                state.closeFailed = true;
+                // Keep closeInProgress set to deny all new borrows. An
+                // explicit same-owner retry is allowed above. The shutdown
+                // join may now attempt its own trusted physical-close retry.
+                this.notifyAll();
+            }
+            throw failure;
+        }
+        ActorRuntime.ActorId retired = null;
+        synchronized (this) {
+            // A trusted host may concurrently initiate context shutdown but
+            // may not retire this registration before this callback returns.
+            if (resourceLoans.get(resource) != state || state.unregistered
+                    || state.active != 0) {
+                recordIncomplete(new IllegalStateException(
+                        "native close receipt changed before registration retirement"));
+                throw new IllegalStateException(
+                        "native close receipt is no longer unique");
+            }
+            state.adapterCloseSucceeded = true;
+            // If a quota receipt is invalid, retain both strong ownership
+            // sets and quarantine the entire context. Never remove the handle
+            // from the sweep before its logical retirement is complete.
+            try {
+                retired = retireRegisteredResourceLocked(state);
+            } catch (RuntimeException badReceipt) {
+                recordIncomplete(badReceipt);
+                throw badReceipt;
+            }
+            state.unregistered = true;
+            resourceLoans.remove(resource);
+            resources.remove(resource);
+            deferredUnregister.remove(resource);
+            this.notifyAll();
+        }
+        notifyActorRetirement(retired);
     }
 
     private void reportDiscarded(List<Runnable> discarded) {
@@ -602,14 +1037,20 @@ public final class AsyncNativeIo implements AutoCloseable {
                         // physical callback receipts until their last terminal
                         // subscriber has returned. Wait only to the deadline.
                         while ((!pending.isEmpty() || !controls.isEmpty()
-                                || resourceLoans.values().stream().anyMatch(x -> x.active != 0))
+                                || pendingResourceCreations != 0
+                                || resourceLoans.values().stream().anyMatch(
+                                        x -> x.active != 0
+                                                || (x.closeInProgress && !x.closeFailed)))
                                 && incompleteReceipt == null) {
                             wait = deadline - System.nanoTime();
                             if (wait <= 0) break;
                             TimeUnit.NANOSECONDS.timedWait(this, wait);
                         }
                         joined = pending.isEmpty() && controls.isEmpty()
-                                && resourceLoans.values().stream().noneMatch(x -> x.active != 0)
+                                && pendingResourceCreations == 0
+                                && resourceLoans.values().stream().noneMatch(
+                                        x -> x.active != 0
+                                                || (x.closeInProgress && !x.closeFailed))
                                 && incompleteReceipt == null;
                     }
                 }
@@ -637,10 +1078,55 @@ public final class AsyncNativeIo implements AutoCloseable {
             resourceCloseActive = true;
             try {
                 for (AutoCloseable resource : closing) {
+                    ResourceLeaseState claimed;
+                    synchronized (this) {
+                        claimed = resourceLoans.get(resource);
+                        if (claimed != null && claimed.closeInProgress
+                                && !claimed.closeFailed) {
+                            // A close callback may have begun after the
+                            // earlier join snapshot. It still owns this
+                            // resource: never close it concurrently.
+                            IllegalStateException racing = new IllegalStateException(
+                                    "trusted native resource close still in progress");
+                            if (closeFailure == null) closeFailure = racing;
+                            else closeFailure.addSuppressed(racing);
+                            continue;
+                        }
+                        if (claimed != null) {
+                            claimed.closeInProgress = true;
+                            claimed.closeFailed = false;
+                        }
+                    }
+                    boolean physicallyClosed = false;
                     try {
                         resource.close();
-                        synchronized (this) { resources.remove(resource); }
-                    } catch (Exception failure) {
+                        physicallyClosed = true;
+                        ActorRuntime.ActorId retired = null;
+                        synchronized (this) {
+                            ResourceLeaseState lease = resourceLoans.get(resource);
+                            if (lease != null) {
+                                retired = retireRegisteredResourceLocked(lease);
+                                resourceLoans.remove(resource);
+                                deferredUnregister.remove(resource);
+                            }
+                            resources.remove(resource);
+                            this.notifyAll();
+                        }
+                        notifyActorRetirement(retired);
+                    } catch (Exception | Error failure) {
+                        if (claimed != null) {
+                            synchronized (this) {
+                                if (physicallyClosed) {
+                                    // Never repeat a successfully invoked
+                                    // physical close merely to fix a broken
+                                    // accounting receipt. Quarantine instead.
+                                    recordIncomplete(failure);
+                                } else {
+                                    claimed.closeFailed = true;
+                                }
+                                this.notifyAll();
+                            }
+                        }
                         if (closeFailure == null) closeFailure = failure;
                         else if (closeFailure != failure) closeFailure.addSuppressed(failure);
                     }
@@ -652,7 +1138,8 @@ public final class AsyncNativeIo implements AutoCloseable {
                 resourceCloseActive = false;
             }
             synchronized (this) {
-                if (!resources.isEmpty()) {
+                if (!resources.isEmpty() || !resourceLoans.isEmpty()
+                        || pendingResourceCreations != 0) {
                     // A resource-close callback (or a concurrent late
                     // connector) can register another handle AFTER the
                     // closing snapshot. register() retains this late handle
