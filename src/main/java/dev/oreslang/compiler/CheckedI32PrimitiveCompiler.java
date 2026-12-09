@@ -298,26 +298,12 @@ public final class CheckedI32PrimitiveCompiler {
             bound = Range.checked(value,value);
         } else return result;
         if (bound == null || bound.lo != bound.hi) return result;
-        if (!truth) op = switch(op) {
-            case "<" -> ">="; case "<=" -> ">";
-            case ">" -> "<="; case ">=" -> "<";
-            case "eq","==" -> "neq"; case "neq","!=" -> "eq";
-            default -> "";
-        };
-        long k = bound.lo, lo = current.lo, hi = current.hi;
-        switch(op) {
-            case "<" -> hi = Math.min(hi,k-1);
-            case "<=" -> hi = Math.min(hi,k);
-            case ">" -> lo = Math.max(lo,k+1);
-            case ">=" -> lo = Math.max(lo,k);
-            case "eq","==" -> { lo = Math.max(lo,k); hi = Math.min(hi,k); }
-            case "neq","!=" -> {
-                if (lo == k) lo++;
-                if (hi == k) hi--;
-            }
-            default -> { return result; }
-        }
-        if (lo <= hi) result.put(name.name(),Range.checked(lo,hi));
+        CheckedI32Interval narrowed = CheckedI32Interval.of(current.lo,current.hi)
+                .refine(op,bound.lo,truth);
+        // Preserve the existing admission policy until unreachable-expression
+        // structural validation and short-circuit lowering are qualified.
+        if (narrowed.reachable())
+            result.put(name.name(),Range.checked(narrowed.lo(),narrowed.hi()));
         return result;
     }
 
