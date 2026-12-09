@@ -28,6 +28,9 @@ jobs:
           java -Xmx256m -cp "$RUNNER_TEMP/cbc-reuse" dev.oreslang.compiler.CbcRankReuseV1Probe | grep -Fx 'CBC_RANK_REUSE_PASS pairs=294849 reused=21857 invalidated=272992 deletion_only=9449 checked_added_edges=15888 controls=5'
           java -Xmx256m -cp "$RUNNER_TEMP/cbc-reuse" dev.oreslang.compiler.CbcRankTraceV1Probe > "$RUNNER_TEMP/ranks.tsv"
           printf '%s  %s\n' 94442d4b8dc6cd185104162818c1b0bb13e0fb438fdd421234656bfc2268ba7c "$RUNNER_TEMP/ranks.tsv" | sha256sum -c -
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-reuse" dev.oreslang.compiler.CbcRankReuseV1Probe --trace > "$RUNNER_TEMP/reuse.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/reuse.tsv")" -eq 294849
+          printf '%s  %s\n' b276af1c2ad7acbe7531b72abd23283640f6858cf96c5cc65bb516ee978e6f68 "$RUNNER_TEMP/reuse.tsv" | sha256sum -c -
           git diff --exit-code HEAD --
       - name: Replay abstract delta validity equivalence
         run: |
