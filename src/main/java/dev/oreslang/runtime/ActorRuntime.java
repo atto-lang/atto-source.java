@@ -465,6 +465,9 @@ public final class ActorRuntime implements AutoCloseable {
     private final Map<ActorId, Set<ActorGroupId>> createdGroupsByActor =
             new java.util.HashMap<>();
     private final AtomicInteger actorCount = new AtomicInteger();
+    // Unpublished quarantines remain charged. Guarded by runtimeLifecycleLock.
+    private ActorUnpublishedCleanupV1.Ticket unpublishedQuarantine;
+    private int unpublishedQuarantineCount;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong privateMemoryBytes = new AtomicLong();
     private final AtomicLong sharedMemoryBytes = new AtomicLong();
@@ -809,6 +812,10 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public int actorCount() { return actorCount.get(); }
+
+    public int quarantinedUnpublishedActorCount() {
+        synchronized (runtimeLifecycleLock) { return unpublishedQuarantineCount; }
+    }
 
     /**
      * Compiler/runtime hook for fair static-select sites.
@@ -4848,9 +4855,11 @@ public final class ActorRuntime implements AutoCloseable {
             if (inheritedControl != null && !inheritedControl.bridge().hasRecoveryCoordinatorFromRuntime()) {
                 throw new IllegalStateException("supervised nested spawn requires CONTROL recovery coordinator");
             }
+            var rollback = new ActorUnpublishedCleanupV1.Ticket();
             reserveActorSlot();
 
             ActorCell<M> cell = null;
+            boolean constructing = false;
             boolean linkedToParent = false;
             SupervisorEscrowBinding reservedChildEscrow = null;
             try {
@@ -4863,6 +4872,7 @@ public final class ActorRuntime implements AutoCloseable {
                     throw new IllegalStateException("actor generation sequence exhausted");
                 }
                 ActorRef<M> ref = new ActorRef<>(id, kind, generation);
+                constructing = true;
                 cell = new ActorCell<>(
                         ref,
                         kind,
@@ -4872,7 +4882,8 @@ public final class ActorRuntime implements AutoCloseable {
                         codeImage,
                         codeExecutor,
                         codeActorType,
-                        parent);
+                        parent, rollback);
+                constructing = false;
 
                 if (parent != null) {
                     synchronized (parent.lifecycleLock) {
@@ -4976,7 +4987,8 @@ public final class ActorRuntime implements AutoCloseable {
                                         reservedChildEscrow.bridge().rollbackInheritedChildFromRuntime(
                                                 ref, reservedChildEscrow.nodeId(), parentEscrow.nodeId());
                                     } catch (RuntimeException | Error cleanup) {
-                                        publishFailure.addSuppressed(cleanup);
+                                        rollback.markUncertain();
+                                        if (cleanup != publishFailure) publishFailure.addSuppressed(cleanup);
                                     } finally {
                                         reservedChildEscrow = null;
                                     }
@@ -4991,33 +5003,46 @@ public final class ActorRuntime implements AutoCloseable {
                 }
                 return ref;
             } catch (RuntimeException | Error failure) {
-                // Roll back every registry when spawn admission fails. In
-                // particular, never strand an inherited group ownership ref.
-                if (cell != null) actors.remove(cell.ref.id(), cell);
-                if (linkedToParent && cell != null) parent.children.remove(cell);
-                if (cell != null) {
-                    ActorGroupId inheritedId = cell.managedByGroup.get();
-                    ActorGroup inherited = inheritedId == null
-                            ? null : actorGroups.get(inheritedId);
-                    if (inherited != null) {
-                        synchronized (inherited.authorityLock) {
-                            inherited.managedWorkers.remove(cell.ref.id(), cell.ref);
+                // A constructor that did not return may have acquired resources
+                // outside the known rollback prefix. Never infer reclamation.
+                if (constructing) rollback.markUncertain();
+                try {
+                    if (cell != null) actors.remove(cell.ref.id(), cell);
+                    if (linkedToParent && cell != null) parent.children.remove(cell);
+                    if (cell != null) {
+                        ActorGroupId inheritedId = cell.managedByGroup.get();
+                        ActorGroup inherited = inheritedId == null
+                                ? null : actorGroups.get(inheritedId);
+                        if (inherited != null) {
+                            synchronized (inherited.authorityLock) {
+                                inherited.managedWorkers.remove(cell.ref.id(), cell.ref);
+                            }
+                        }
+                    }
+                } catch (RuntimeException | Error registryFailure) {
+                    rollback.markUncertain();
+                    if (failure != registryFailure) failure.addSuppressed(registryFailure);
+                } finally {
+                    try {
+                        if (cell != null) cell.abortUnpublished(failure, rollback);
+                    } catch (RuntimeException | Error cleanupFailure) {
+                        rollback.markUncertain();
+                        if (failure != cleanupFailure) failure.addSuppressed(cleanupFailure);
+                    } finally {
+                        if (rollback.refundable()) {
+                            actorCount.decrementAndGet();
+                        } else {
+                            // No new allocation is necessary to retain this charge.
+                            // Do not replay cleanup methods that may have already
+                            // performed a partial, non-idempotent physical release.
+                            rollback.admissionFailure = failure;
+                            rollback.retainedOwner = cell;
+                            rollback.next = unpublishedQuarantine;
+                            unpublishedQuarantine = rollback;
+                            unpublishedQuarantineCount++;
                         }
                     }
                 }
-                // ActorCell already reserved output-stream, channel and
-                // possibly private arena ownership during construction. A
-                // failed child/group/CONTROL publication has no lifecycle
-                // finalizer, so release all of them here before dropping the
-                // actor slot. Keep the original admission error authoritative.
-                if (cell != null) {
-                    try {
-                        cell.abortUnpublished(failure);
-                    } catch (RuntimeException | Error cleanupFailure) {
-                        failure.addSuppressed(cleanupFailure);
-                    }
-                }
-                actorCount.decrementAndGet();
                 throw failure;
             }
         }
@@ -7348,6 +7373,12 @@ public final class ActorRuntime implements AutoCloseable {
                             + dispatchersTerminated);
         }
 
+        synchronized (runtimeLifecycleLock) {
+            if (unpublishedQuarantineCount != 0) {
+                throw new IllegalStateException("unpublished actor reclamation unverified: "
+                        + unpublishedQuarantineCount + " charged slot(s)");
+            }
+        }
         for (ActorGroup group : List.copyOf(actorGroups.values())) group.closeFromRuntime();
         actorGroups.clear();
         for (ActorOutputStream<?> stream : List.copyOf(actorOutputStreams)) {
@@ -7568,7 +7599,8 @@ public final class ActorRuntime implements AutoCloseable {
                 SharedCodeImageStore.CodeImage codeImage,
                 ActorCodeExecutor codeExecutor,
                 String codeActorType,
-                ActorCell<?> parent) {
+                ActorCell<?> parent,
+                ActorUnpublishedCleanupV1.Ticket rollback) {
             this.ref = ref;
             this.kind = kind;
             this.dispatchLane = dispatcherFor(kind) instanceof ActorAffinityDispatcher lanes
@@ -7584,34 +7616,41 @@ public final class ActorRuntime implements AutoCloseable {
                             Integer.MAX_VALUE - INTERNAL_CONTINUATION_SLOTS
                     ? Integer.MAX_VALUE
                     : policy.maxMailboxMessages() + INTERNAL_CONTINUATION_SLOTS;
-            this.mailbox = new ChannelRuntime.Channel<>(mailboxCapacity);
-            this.outputChannel = new ChannelRuntime.Channel<>(
-                    Math.max(1, policy.maxMailboxMessages()));
-            this.outputStream = new ActorOutputStream<>(
-                    ref.id(), outputChannel);
-            ref.outputStream = outputStream;
-            actorOutputStreams.add(outputStream);
+            ChannelRuntime.Channel<MessageEnvelope> preparedMailbox = null;
+            ChannelRuntime.Channel<ActorOutputEnvelope> preparedOutput = null;
+            ActorOutputStream<Object> preparedStream = null;
             ActorMemorySlice preparedSlice;
             try {
+                preparedMailbox = new ChannelRuntime.Channel<>(mailboxCapacity);
+                preparedOutput = new ChannelRuntime.Channel<>(
+                        Math.max(1, policy.maxMailboxMessages()));
+                preparedStream = new ActorOutputStream<>(ref.id(), preparedOutput);
+                ref.outputStream = preparedStream;
+                actorOutputStreams.add(preparedStream);
                 preparedSlice = isPrivateKind(kind)
                         ? new ActorMemorySlice(ref.id(), policy.maxHeapBytes())
                         : null;
             } catch (RuntimeException | Error constructionFailure) {
-                // ActorCell never reached the caller: do not strand the output
-                // stream registry if the final owned-memory construction fails.
-                ActorUnpublishedCleanupV1.release(constructionFailure,
-                        outputStream::closeAndDrainFromRuntime);
-                ActorUnpublishedCleanupV1.release(constructionFailure, mailbox::close);
-                ActorUnpublishedCleanupV1.release(constructionFailure, continuationMailbox::close);
+                rollback.markUncertain();
+                if (preparedStream != null)
+                    rollback.releaseOwned(constructionFailure, preparedStream::closeAndDrainFromRuntime);
+                else if (preparedOutput != null)
+                    rollback.releaseOwned(constructionFailure, preparedOutput::close);
+                if (preparedMailbox != null)
+                    rollback.releaseOwned(constructionFailure, preparedMailbox::close);
+                rollback.releaseOwned(constructionFailure, continuationMailbox::close);
                 throw constructionFailure;
             }
+            this.mailbox = preparedMailbox;
+            this.outputChannel = preparedOutput;
+            this.outputStream = preparedStream;
             this.memorySlice = preparedSlice;
         }
 
         /** A failed spawn must release resources constructed before actors.put.
          * No actor turn, mailbox message or output observer may have started:
          * successful publication and the returned ActorRef are both absent. */
-        private void abortUnpublished(Throwable primary) {
+        private void abortUnpublished(Throwable primary, ActorUnpublishedCleanupV1.Ticket rollback) {
             if (activationRequested || scheduled.get() || carrierActive
                     || activeTurns != 0 || nextUserMessageSequence != 0) {
                 throw new IllegalStateException(
@@ -7622,10 +7661,10 @@ public final class ActorRuntime implements AutoCloseable {
             // Do not let a later cleanup failure hide the admission failure
             // or an earlier cleanup failure.
             if (memorySlice != null)
-                ActorUnpublishedCleanupV1.release(primary, memorySlice::close);
-            ActorUnpublishedCleanupV1.release(primary, outputStream::closeAndDrainFromRuntime);
-            ActorUnpublishedCleanupV1.release(primary, mailbox::close);
-            ActorUnpublishedCleanupV1.release(primary, continuationMailbox::close);
+                rollback.releaseOwned(primary, memorySlice::close);
+            rollback.releaseOwned(primary, outputStream::closeAndDrainFromRuntime);
+            rollback.releaseOwned(primary, mailbox::close);
+            rollback.releaseOwned(primary, continuationMailbox::close);
         }
 
         private long nextStaticSelectTicket(Object selectSite) {
