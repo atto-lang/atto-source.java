@@ -14,6 +14,8 @@ on:
       - 'verification/CheckedI32ScalarRewriteReplay.java'
       - 'verification/CheckedI32ShiftOpcodeReplay.java'
       - 'verification/CheckedI32ShiftClassfileReplay.java'
+      - 'verification/CheckedI32ScaleLedgerReplay.java'
+      - 'formal/checked-i32-scale-ledger.smt2'
       - 'src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java'
       - 'formal/checked-i32-shift-audit-contract.smt2'
       - 'formal/checked-i32-scalar-strength-reduction.smt2'
@@ -143,7 +145,7 @@ jobs:
       - name: Standalone exact classfile auditor and JVM reference execution
         run: |
           set -euo pipefail
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java)" = 5c1fb509dcc6102da3710641c04427fe0752e5a1
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java)" = ebd307c153e8a25f829243b75badd01f70b45426
           test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java)" = 1d49ce8e9486e8999d394a36974e67750bebbd53
           test "$(git hash-object verification/CheckedI32ShiftClassfileReplay.java)" = fe8e3342c4ad907f68b4017338baa679b41bc597
           grep -F 'public static final String CLASS_NAME = "RtPrimitiveModule";' src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java
@@ -153,6 +155,14 @@ jobs:
           java -cp "$RUNNER_TEMP/standalone-shift/classes" dev.oreslang.compiler.CheckedI32ShiftClassfileReplay | tee "$RUNNER_TEMP/shift-classfile-standalone.log"
           grep -Fx 'CHECKED_I32_SHIFT_CLASSFILE_PASS methods=30 witnesses=150 candidate_denials=7 default_denials=8 legacy=1' "$RUNNER_TEMP/shift-classfile-standalone.log"
           echo STANDALONE_AUDITOR_WITH_CLASS_NAME_STUB_NOT_ATTO_COMPILER
+      - name: Execute context-sensitive scale ledger
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ScaleLedger.java)" = ae63d69d6ad33dbd6920eda387ee34d07d043932
+          test "$(git hash-object verification/CheckedI32ScaleLedgerReplay.java)" = 09f186d33105d72883d76579b949e621df75bddb
+          javac -d "$RUNNER_TEMP/scale-ledger" src/main/java/dev/oreslang/compiler/CheckedI32ScaleLedger.java verification/CheckedI32ScaleLedgerReplay.java
+          java -cp "$RUNNER_TEMP/scale-ledger" dev.oreslang.compiler.CheckedI32ScaleLedgerReplay | tee "$RUNNER_TEMP/scale-ledger.log"
+          grep -Fx 'CHECKED_I32_SCALE_LEDGER_PASS histories=46656 observations=279936 controls=2' "$RUNNER_TEMP/scale-ledger.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -210,4 +220,8 @@ jobs:
           test "$(git hash-object formal/checked-i32-strength-reduction-intervals.smt2)" = dd9f4fd54942437426de3c5de5a5d5edde2e8a01
           timeout 60s z3 formal/checked-i32-strength-reduction-intervals.smt2 > "$RUNNER_TEMP/shift-interval.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/shift-interval.log"
+          test "$(git hash-object formal/checked-i32-scale-ledger.smt2)" = 7c5ae46c0fd27a7ae96ff92c8a1d49770a158911
+          timeout 60s z3 formal/checked-i32-scale-ledger.smt2 > "$RUNNER_TEMP/scale-ledger-proof.log" 2> "$RUNNER_TEMP/scale-ledger-proof.err"
+          test ! -s "$RUNNER_TEMP/scale-ledger-proof.err"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-ledger-proof.log"
           git diff --exit-code HEAD --
