@@ -283,7 +283,9 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
      * recovery). Queue structured cancellation only after the atomic fence.
      * A rejected ledger transaction leaves the roster retirement-only; an
      * external parent must reconcile it. Unselected actors remain unfenced.
-     * Cancellation request order does not prove physical retirement order.
+     * Only the highest selected slot is requested initially. Each verified
+     * receipt authorizes the next lower slot's retirement request. Independent
+     * actor failure or external cancellation can still terminate a member early.
      */
     void retireRestartManagedCohort(long failedNode,
             ActorSupervisorRestartCircuit.Strategy strategy) {
@@ -331,23 +333,39 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
         // No recovery lock may be held while entering the ledger.
         bridge.fenceRestartCohort(failedNode, terminal.generation(), selected);
-        // The queue may already contain the triggering terminal event. These
-        // requests are idempotent; physical stop order is not yet certified.
-        for (int i = selected.length - 1; i >= 0; i--)
-            failedFromRuntime(selected[i].id());
+        // Do not batch cancellation requests. The next slot must wait for
+        // the previous selected subtree's independently verified release.
+        requestNextCohortRetirement(retirement, selected[selected.length - 1]);
         synchronized (lock) {
             if (controlFault.get() != null)
+                throw new IllegalStateException("cohort CONTROL cancellation faulted",
+                        controlFault.get());
+            retirement.acceptingReceipts = true;
+        }
+    }
+
+    /** The caller owns initialization or the single-flight receipt claim.
+     * Never submit CONTROL while holding the recovery monitor. If submission
+     * faults, preserve the already committed receipt and leave the rest of
+     * the cohort fenced; parent reconciliation is required. */
+    private void requestNextCohortRetirement(CohortRetirement retirement,
+            SupervisorFailureEscrowV1.RestartMember member) {
+        if (controlFault.get() == null) failedFromRuntime(member.id());
+        synchronized (lock) {
+            if (controlFault.get() != null) {
+                retirement.acceptingReceipts = false;
                 throw new IllegalStateException("cohort fenced but CONTROL cancellation faulted",
                         controlFault.get());
-            // A failed fence or cancellation submission never enables receipts.
-            retirement.acceptingReceipts = true;
+            }
         }
     }
 
     /**
      * Record one verified subtree in reverse declaration order. This is an
-     * ordered observation of irreversible physical release, NOT evidence
-     * that physical cancellation itself completed in that order.
+     * ordered observation of irreversible physical release and the only
+     * path advancing coordinator-owned sibling cancellation. The triggering
+     * failure and independent external termination remain exceptions to
+     * physical completion ordering.
      *
      * No caller-provided boolean or DONE alone is authoritative. The existing
      * trusted verifier must certify irreversible release for each exact
@@ -375,12 +393,19 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
         try {
             if (!verifyRetiredSubtree(memberNode, generation)) return false;
+            final SupervisorFailureEscrowV1.RestartMember next;
             synchronized (lock) {
                 if (controlFault.get() != null || !retirement.acceptingReceipts)
                     return false;
                 retirement.remaining--;
-                return true;
+                next = retirement.remaining == 0 ? null
+                        : retirement.selected[retirement.remaining - 1];
             }
+            // Retain the single-flight claim until submission returns. A
+            // competing receipt cannot overtake the next cancellation request.
+            // Submission failure does not undo the already recorded release.
+            if (next != null) requestNextCohortRetirement(retirement, next);
+            return true;
         } finally {
             synchronized (lock) { retirement.verifying = false; }
         }
