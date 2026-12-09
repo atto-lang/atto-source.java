@@ -210,7 +210,10 @@ public final class DirectTupleNativeAotV1 {
                     return scalar(INT,out);
                 }
                 if (e instanceof Ast.BinaryExpr b) {
-                    String operator=b.operator();
+                    // Parser normalizes both historical and strict equality spellings.
+                    String operator=switch(b.operator()) {
+                        case "eq" -> "=="; case "neq" -> "!="; default -> b.operator();
+                    };
                     Value left=expr(b.left(),depth+1);
                     if (operator.equals("&&") || operator.equals("||")) {
                         require(BOOL,left);
