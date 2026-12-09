@@ -1,0 +1,32 @@
+; 256-slot bitvector abstraction of a normal branch/join and terminal consume.
+; No acquisition, order, source completeness or Java refinement claim.
+(set-logic QF_BV)
+(declare-const live (_ BitVec 256))
+(declare-const left (_ BitVec 256))
+(declare-const right (_ BitVec 256))
+(declare-const cleanup (_ BitVec 256))
+(define-fun zero () (_ BitVec 256) (_ bv0 256))
+(define-fun subset ((x (_ BitVec 256)) (y (_ BitVec 256))) Bool (= (bvand x (bvnot y)) zero))
+(define-fun l () (_ BitVec 256) (bvand live (bvnot left)))
+(define-fun r () (_ BitVec 256) (bvand live (bvnot right)))
+(define-fun operational () Bool (and (subset left live) (subset right live) (= l r) (subset cleanup l) (= (bvand l (bvnot cleanup)) zero)))
+(define-fun closed-form () Bool (and (subset left live) (= left right) (= cleanup l)))
+(push)
+(assert (xor operational closed-form))
+(check-sat)
+(pop)
+; Omission of equality at joins admits an incompatible right path.
+(push)
+(assert (and (subset left live) (subset right live) (= cleanup l) (not (= l r))))
+(check-sat)
+(pop)
+; Omission of terminal emptiness admits a live resource.
+(push)
+(assert (and (subset left live) (subset right live) (= l r) (subset cleanup l) (not (= (bvand l (bvnot cleanup)) zero))))
+(check-sat)
+(pop)
+; Valid graph with nonempty initial resources is possible.
+(push)
+(assert (and operational (not (= live zero))))
+(check-sat)
+(pop)
