@@ -19,6 +19,8 @@ import org.junit.jupiter.api.Timeout;
 final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
     private static final AtomicReference<CountDownLatch> SIBLING_PROGRESS =
             new AtomicReference<>();
+    private static final AtomicReference<CountDownLatch> INIT_GATE =
+            new AtomicReference<>();
 
     @Test
     void failedSupervisorAutomaticallyCancelsNestedPolicyChildrenButNotSibling()
@@ -598,6 +600,10 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                 assertTrue(recovery.cancelRestartJob(cancelled));
                 assertFalse(recovery.cancelRestartJob(cancelled));
                 assertTrue(cancelled.completion().toCompletableFuture().isCompletedExceptionally());
+                var cancelledInit = assertThrows(ExecutionException.class,
+                        () -> cancelled.initialization().get(5, TimeUnit.SECONDS));
+                assertInstanceOf(java.util.concurrent.CancellationException.class,
+                        cancelledInit.getCause());
                 assertEquals(2, bridge.snapshot().size(), "cancel must not allocate a successor");
                 clock.addAndGet(100);
                 var job = recovery.<String>scheduleRestartReplacement(
@@ -614,6 +620,7 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                 }
                 gate.countDown();
                 var replacement = job.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertSame(replacement, job.initialization().get(5, TimeUnit.SECONDS));
                 replacement.getReady().get(5, TimeUnit.SECONDS);
                 assertTrue(replacement.isAlive());
                 assertTrue(replacement.generation() > first.generation());
@@ -654,6 +661,9 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             var failure = assertThrows(ExecutionException.class,
                     () -> denied.completion().toCompletableFuture().get(5, TimeUnit.SECONDS));
             assertInstanceOf(IllegalStateException.class, failure.getCause());
+            var initFailure = assertThrows(ExecutionException.class,
+                    () -> denied.initialization().get(5, TimeUnit.SECONDS));
+            assertSame(failure.getCause(), initFailure.getCause());
             assertEquals(2, bridge.snapshot().size());
             assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.PHYSICAL_RELEASE_UNVERIFIED,
                     recovery.restartBlocker(node));
@@ -666,6 +676,80 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(3, bridge.snapshot().size());
             assertTrue(replacement.isAlive());
             assertNull(recovery.controlFault());
+        }
+    }
+
+
+    @Test
+    void replacementAttachmentDoesNotImplyInitializationAndObserverCannotCancel()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor();
+             var timer = Executors.newSingleThreadScheduledExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                    ref -> true);
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { throw new IllegalStateException("fail"); });
+            long node = recovery.attachRestartManagedRoot(first,
+                    new ActorSupervisorRestartCircuit.Config(1, 1, 1_000, 0, 0, 0), () -> 1L);
+            first.send("fail");
+            assertThrows(ExecutionException.class, () -> first.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(node), () -> { }));
+            var permit = recovery.reserveRestart(node);
+            var gate = new CountDownLatch(1);
+            INIT_GATE.set(gate);
+            try {
+                var job = recovery.<String>scheduleRestartReplacement(permit, timer, ignored -> {
+                    if (!INIT_GATE.get().await(10, TimeUnit.SECONDS))
+                        throw new IllegalStateException("initializer gate timed out");
+                    return (message, turn) -> { };
+                });
+                var ref = job.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertFalse(job.initialization().isDone());
+                assertFalse(job.initialization().cancel(false));
+                assertFalse(recovery.cancelRestartJob(job));
+                assertFalse(job.initialization().isDone());
+                gate.countDown();
+                assertSame(ref, job.initialization().get(5, TimeUnit.SECONDS));
+                assertTrue(ref.isAlive());
+            } finally {
+                gate.countDown();
+                INIT_GATE.set(null);
+            }
+        }
+    }
+
+    @Test
+    void replacementInitializerFailureRejectsReadinessButNotAttachmentReceipt()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor();
+             var timer = Executors.newSingleThreadScheduledExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                    ref -> true);
+            ActorRuntime.ActorRef<String> first = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { throw new IllegalStateException("fail"); });
+            long node = recovery.attachRestartManagedRoot(first,
+                    new ActorSupervisorRestartCircuit.Config(1, 1, 1_000, 0, 0, 0), () -> 1L);
+            first.send("fail");
+            assertThrows(ExecutionException.class, () -> first.done().get(5, TimeUnit.SECONDS));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(node), () -> { }));
+            var permit = recovery.reserveRestart(node);
+            var job = recovery.<String>scheduleRestartReplacement(permit, timer, ignored -> {
+                throw new IllegalArgumentException("replacement initializer failed");
+            });
+            var ref = job.completion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            var rejected = assertThrows(ExecutionException.class,
+                    () -> job.initialization().get(5, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, rejected.getCause());
+            assertEquals("replacement initializer failed", rejected.getCause().getMessage());
+            var done = assertThrows(ExecutionException.class,
+                    () -> ref.done().get(5, TimeUnit.SECONDS));
+            assertSame(done.getCause(), rejected.getCause());
+            assertFalse(ref.isAlive());
+            assertFalse(job.initialization().cancel(false));
         }
     }
 

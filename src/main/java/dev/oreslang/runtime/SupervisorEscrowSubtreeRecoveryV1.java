@@ -67,11 +67,15 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
     /**
      * One host-owned automatic replacement attempt. Success means attached
      * and activation requested, not completion of guest initialization.
+     * initialization() is the separate non-cancellable runtime-owned observer.
+     * It settles from the actual ActorRef readiness barrier, not CONTROL admission.
      */
     static final class RestartJob {
         private final RestartPermit permit;
         private final java.util.function.Supplier<ActorRuntime.ActorRef<?>> spawn;
         private final CompletableFuture<ActorRuntime.ActorRef<?>> result = new CompletableFuture<>();
+        private final OresFuture<ActorRuntime.ActorRef<?>> initialized =
+                new OresFuture<>(() -> false, () -> { });
         private RestartWakeup wakeup; // guarded by recovery lock
         private RestartJob(RestartPermit permit,
                 java.util.function.Supplier<ActorRuntime.ActorRef<?>> spawn) {
@@ -80,6 +84,9 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
         CompletionStage<ActorRuntime.ActorRef<?>> completion() {
             return result.minimalCompletionStage();
+        }
+        java.util.concurrent.Future<ActorRuntime.ActorRef<?>> initialization() {
+            return initialized;
         }
     }
 
@@ -620,7 +627,15 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             // The internal claim is required all the way through admission.
             // Any competing manual attach or duplicate job loses.
             attachReplacement(job.permit, replacement, null, job);
-            replacement.getReady(); // nonblocking activation; never await on CONTROL
+            final ActorRuntime.ActorRef<?> attached = replacement;
+            // This waiter runs only runtime Future settlement, not a host
+            // CompletionStage callback or a guest continuation. It may be
+            // called under the actor lifecycle monitor; never acquire the
+            // coordinator lock or block here.
+            attached.getReady().whenCompleteRuntime((ignored, failure) -> {
+                if (failure == null) job.initialized.completeFromRuntime(attached);
+                else job.initialized.failFromRuntime(OresFuture.unwrap(failure));
+            });
             finishRestartJob(job, replacement, null);
         } catch (RuntimeException | Error failure) {
             if (replacement != null) {
@@ -641,7 +656,10 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             if (!restartJobs.remove(job.permit, job)) return;
         }
         if (failure == null) job.result.complete(replacement);
-        else job.result.completeExceptionally(failure);
+        else {
+            job.initialized.failFromRuntime(failure);
+            job.result.completeExceptionally(failure);
+        }
     }
 
     boolean cancelRestartJob(RestartJob job) {
@@ -663,7 +681,11 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
         if (timer != null) timer.cancel(false);
         wakeup.ready.cancel(false);
-        if (wakeup.job != null) wakeup.job.result.cancel(false);
+        if (wakeup.job != null) {
+            wakeup.job.initialized.failFromRuntime(new java.util.concurrent.CancellationException(
+                    "automatic replacement cancelled before CONTROL claim"));
+            wakeup.job.result.cancel(false);
+        }
         return true;
     }
 
