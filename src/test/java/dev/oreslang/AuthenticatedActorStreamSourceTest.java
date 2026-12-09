@@ -135,6 +135,41 @@ final class AuthenticatedActorStreamSourceTest {
     }
 
     @Test
+    void duplicatePreexistingActorIsRejectedAfterInlineSpawnInFunctionForm()
+            throws Exception {
+        String source = fixture().replace(
+                "return ActorUtils.pipe(\n        spawn Source(),\n        spawn Transform(),\n        spawn Sink()\n    );",
+                "val retained = spawn Source();\n"
+                        + "    return ActorUtils.pipe(spawn Source(), retained, retained);");
+        assertNotEquals(fixture(), source);
+        // The first inline actor is owned by this attempted construction;
+        // 'retained' was created separately and must not be cancelled by
+        // construction rollback.
+        assertTimeoutPreemptively(Duration.ofSeconds(8), () -> {
+            PolyglotException rejected = assertThrows(
+                    PolyglotException.class, () -> execute(source));
+            assertTrue(rejected.toString().contains("distinct same-runtime SHARED"),
+                    rejected::toString);
+        });
+    }
+
+    @Test
+    void duplicatePreexistingActorIsRejectedAfterInlineSpawnInInfixForm()
+            throws Exception {
+        String source = fixture().replace(
+                "return ActorUtils.pipe(\n        spawn Source(),\n        spawn Transform(),\n        spawn Sink()\n    );",
+                "val retained = spawn Source();\n"
+                        + "    return spawn Source() pipe retained pipe retained;");
+        assertNotEquals(fixture(), source);
+        assertTimeoutPreemptively(Duration.ofSeconds(8), () -> {
+            PolyglotException rejected = assertThrows(
+                    PolyglotException.class, () -> execute(source));
+            assertTrue(rejected.toString().contains("distinct same-runtime SHARED"),
+                    rejected::toString);
+        });
+    }
+
+    @Test
     void reservedPipelineTypesCannotBeRebound() {
         assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
@@ -149,4 +184,17 @@ final class AuthenticatedActorStreamSourceTest {
                         pub fnc main(): int { return 1; }
                         """)));
     }
+    @Test
+    void requiresExplicitConcreteActorStreamReturnDomain() throws Exception {
+        // The compiled graph is ActorStream<int>, not an erased any stream.
+        // Allowing a dynamic return signature here could bypass its checked
+        // send(T) boundary after the local capability escapes the factory.
+        String source = fixture().replace(
+                "make_actor_pipeline(): ActorStream<int>",
+                "make_actor_pipeline(): ActorStream<any>");
+        assertNotEquals(fixture(), source);
+        assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(source)));
+    }
+
 }
