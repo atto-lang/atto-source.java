@@ -10,6 +10,9 @@ on:
       - 'verification/CheckedI32ArithmeticBoundaryReplay.java'
       - 'formal/CheckedI32ArithmeticTransfer.smt2'
       - 'formal/checked-i32-widened-interval-arithmetic.smt2'
+      - 'formal/checked-i32-multiply-endpoints.smt2'
+      - 'formal/checked-i32-div-rem.smt2'
+      - 'formal/checked-i32-multiply-machine.smt2'
       - 'formal/CheckedI32PredicateWitnessComposition.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
@@ -97,4 +100,13 @@ jobs:
           test "$(git hash-object formal/checked-i32-widened-interval-arithmetic.smt2)" = d1fc755f8d412ce3c78addb463bdfc9361cdf239
           timeout 60s z3 formal/checked-i32-widened-interval-arithmetic.smt2 > "$RUNNER_TEMP/widened-interval.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/widened-interval.log"
+          test "$(git hash-object formal/checked-i32-multiply-endpoints.smt2)" = 7e2b972577a9b7078693ae6854c1a9f9e900ccf5
+          timeout 60s z3 formal/checked-i32-multiply-endpoints.smt2 > "$RUNNER_TEMP/checked-i32-multiply-endpoints.smt2.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-multiply-endpoints.smt2.log"
+          test "$(git hash-object formal/checked-i32-div-rem.smt2)" = 4c541a2f648a08ba8f8c2e376f4c5859128bf88e
+          timeout 60s z3 formal/checked-i32-div-rem.smt2 > "$RUNNER_TEMP/checked-i32-div-rem.smt2.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/checked-i32-div-rem.smt2.log"
+          test "$(git hash-object formal/checked-i32-multiply-machine.smt2)" = 0156444a55b1d1bd217a3ab495db135126fcad59
+          timeout 60s z3 formal/checked-i32-multiply-machine.smt2 > "$RUNNER_TEMP/checked-i32-multiply-machine.smt2.log"
+          printf '%s\n' unsat unsat unsat sat | diff - "$RUNNER_TEMP/checked-i32-multiply-machine.smt2.log"
           git diff --exit-code HEAD --
