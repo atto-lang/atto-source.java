@@ -42,7 +42,9 @@ class Verify {
         var required = Set.of("typedRootDecisionDoesNotExecuteOrSettleAnEffect",
           "typedParentDecisionAcknowledgesWithoutInvokingLegacyCallback",
           "typedParentEscalationRetainsTypedInvocationAtRoot",
-          "parentStopWinningBeforeTypedDecisionReturnCannotAdmitEscalation");
+          "parentStopWinningBeforeTypedDecisionReturnCannotAdmitEscalation",
+          "retiredLeafStopRequiresPhysicalBarrierAndExactInvocation",
+          "retiredLeafStopRejectsCleanupFailureEvenAfterBarrier");
         if (!names.containsAll(required)) throw new AssertionError("missing typed decision integration regressions");
       }
       System.out.println("SUPERVISOR_CONTROL_JUNIT_PASS " + test + " tests=" + cases.getLength());
