@@ -4215,7 +4215,7 @@ public final class ActorRuntime implements AutoCloseable {
                         || cell.activationRequested || cell.scheduled.get()
                         || cell.carrierActive || cell.activeTurns != 0
                         || cell.nextUserMessageSequence != 0 || ref.readyFuture.isDone()
-                        || ref.restartActivation != null
+                        || cell.forceKillFenced || ref.restartActivation != null
                         || supervisorEscrowBindings.containsKey(ref.id()))
                     throw new IllegalStateException("replacement must be fresh and dormant");
                 var receipt = new OresFuture<Void>(() -> false, () -> { });
@@ -5583,6 +5583,11 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         try {
+            // Revocation succeeded: fence every staged member before logical teardown.
+            for (ActorCell<?> cell : attempt.cells) {
+                var member = cell.ref.restartActivation;
+                if (member != null) member.fenceTermination();
+            }
             attempt.root.cancel(new ActorCancelledException(
                     ref.id(),
                     "actor " + ref.id() + " was force-cancelled"));
@@ -5616,6 +5621,8 @@ public final class ActorRuntime implements AutoCloseable {
             }
 
             for (ActorCell<?> cell : cells) {
+                var member = cell.ref.restartActivation;
+                if (member != null) member.beginForceFence();
                 cell.forceKillFenced = true;
             }
 
@@ -5642,6 +5649,8 @@ public final class ActorRuntime implements AutoCloseable {
         synchronized (runtimeLifecycleLock) {
             for (ActorCell<?> cell : attempt.cells) {
                 cell.forceKillFenced = false;
+                var member = cell.ref.restartActivation;
+                if (member != null) member.endForceFence();
                 if (resume
                         && !cell.stopped.get()
                         && !cell.finalized()
@@ -5691,6 +5700,8 @@ public final class ActorRuntime implements AutoCloseable {
         final OresFuture<Void> barrier;
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized || cell.sealing) return ref.done();
+            var member = ref.restartActivation;
+            if (member != null) member.fenceTermination();
             cell.sealing = true;
             // Reserve a single shutdown waiter even when public observers hit
             // their per-actor quota. Repeated gracefulStop calls reuse ref.done().
@@ -8471,6 +8482,10 @@ public final class ActorRuntime implements AutoCloseable {
             List<DrainWaiter> failedDrainWaiters;
             synchronized (lifecycleLock) {
                 if (finalized) return;
+                // The ledger monitor orders precommit termination against publication.
+                // A commit that already won is not undone here; normal terminal handling follows.
+                var member = ref.restartActivation;
+                if (member != null) member.fenceTermination();
                 if (recordCause && cause != null) {
                     ref.terminationCause.compareAndSet(null, cause);
                 }
