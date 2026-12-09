@@ -36,7 +36,9 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalo
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
 
-verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java d553dd40c160cd20c3e711827eb2e489c32b3aaa
+verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 3f057fab01179f7f733ad403b213f5e77258681b
+verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java 927ce0b417a9249ac5740dd74c72759d4a4c3d1f
+verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java f964986439a57bbcf11ebc1ee5d030c452910155
 
 # The existing dependency-free saturated-allocation host lane remains mandatory.
 bash scripts/verify-supervisor-failure-escrow-v1.sh
@@ -48,19 +50,39 @@ grep -Fxq "PASS CONTROL_IDENTITY rounds=32 attempts=32768 admitted=4064 rejected
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 
-# Compile the actual full ActorRuntime source tree and run real JUnit tests.
-mvn -B -q -Dtest=SupervisorFailureEscrowRuntimeIntegrationTest,SupervisorEscrowSubtreeRecoveryIntegrationTest,SupervisorEscrowAdmissionLinearizationIntegrationTest,SupervisorEscrowInheritedChildRaceIntegrationTest -DfailIfNoTests=true test
+# Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
+# Remove only the required report files so stale results cannot satisfy this run.
+suites=(
+  'SupervisorFailureEscrowRuntimeIntegrationTest:5'
+  'SupervisorEscrowSubtreeRecoveryIntegrationTest:12'
+  'SupervisorEscrowAdmissionLinearizationIntegrationTest:7'
+  'SupervisorEscrowInheritedChildRaceIntegrationTest:7'
+  'ActorSupervisorRestartCircuitTest:21'
+  'ActorSupervisorRestartSignedWrapTest:6'
+)
+test_names=()
+for spec in "${suites[@]}"; do
+  suite="${spec%%:*}"
+  test_names+=("$suite")
+  rm -f -- "target/surefire-reports/TEST-dev.oreslang.runtime.${suite}.xml"
+done
+test_csv="$(IFS=,; echo "${test_names[*]}")"
+mvn -B -q -Dtest="$test_csv" -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
 
-for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:12' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:7'; do
+for spec in "${suites[@]}"; do
   suite="${spec%%:*}"
   count="${spec##*:}"
   report="target/surefire-reports/TEST-dev.oreslang.runtime.${suite}.xml"
   [[ -s "$report" ]] || { echo "MISSING_SUREFIRE_REPORT: $suite" >&2; exit 3; }
-  for metric in "tests=\"$count\"" 'errors="0"' 'failures="0"' 'skipped="0"'; do
-    grep -Fq "$metric" "$report" || { echo "BAD_SUREFIRE_METRIC: $suite $metric" >&2; exit 4; }
+  # Check attributes on the root suite header, not arbitrary output/testcase lines.
+  header="$(grep -m1 '^<testsuite ' "$report")"
+  for metric in "name=\"dev.oreslang.runtime.$suite\"" "tests=\"$count\"" 'errors="0"' 'failures="0"' 'skipped="0"'; do
+    [[ " $header " == *" $metric "* || " $header " == *" $metric>"* ]] || {
+      echo "BAD_SUREFIRE_METRIC: $suite $metric" >&2; exit 4;
+    }
   done
 done
-echo 'PASS exact-source supervisor runtime bridge: 31 real ActorRuntime JUnit tests, 0 failed/errored/skipped'
+echo 'PASS exact-source supervisor gate: 31 real ActorRuntime + 27 restart-circuit JUnit tests (58 total), 0 failed/errored/skipped'
 test "$(git rev-parse HEAD)" = "$actual_head" || {
   echo 'GIT_HEAD_CHANGED_DURING_TEST' >&2; exit 6;
 }
