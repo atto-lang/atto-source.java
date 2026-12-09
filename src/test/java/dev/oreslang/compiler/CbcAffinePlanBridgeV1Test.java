@@ -22,8 +22,8 @@ final class CbcAffinePlanBridgeV1Test {
     }
     @Test void sourceCheckedOlderOwnerTransferStillAdmitted() {
         var p=OresCompiler.elaborateAffineDropsStrictAtto("""
-                fnc compute(Array<int> a, Array<int> b): Array<int> {
-                    return rt take(a);
+                fnc compute(Array<int> a, Array<int> b, bool flag): Array<int> {
+                    return rt take a;
                 }
                 """);
         assertTrue(p.returnsOwner());
