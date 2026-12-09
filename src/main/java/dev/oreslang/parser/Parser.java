@@ -908,6 +908,9 @@ public final class Parser {
         Token.Type terminator = braceStyle ? RBRACE : END;
         List<Ast.FieldDecl> fields = new ArrayList<>();
         List<Ast.MethodDecl> methods = new ArrayList<>();
+        boolean stateSchemaSeen = false;
+        Ast.ActorStateSchema stateSchema = null;
+        boolean legacyActorFieldSeen = false;
         int requestConcurrency = 1;
         int messageConcurrency = 1;
         boolean declaredRequestConcurrency = false;
@@ -916,12 +919,20 @@ public final class Parser {
         while (!check(terminator) && !check(EOF)) {
             List<Ast.Annotation> annotations = parseAnnotations();
             Modifiers mods = parseModifiers();
-            // A typed state schema is not a legacy actor field/method.
-            // Reject it with an explicit admission error until the AST,
-            // checker, lifetime rules and runtime-owned loan are integrated.
+            // Dedicated typed source-schema parsing; no runtime permission
+            // follows from this AST marker. TypeChecker must fail closed until
+            // compiler-generated lexical loans and arenas are implemented.
             if (isContextualIdentifier("state") && checkNext(LBRACE)) {
-                throw error(peek(), "actor state schema requires compiler-sealed "
-                        + "state ownership and handle_state lowering; not yet enabled");
+                if (!annotations.isEmpty())
+                    throw error(peek(), "actor state schema does not accept annotations");
+                validateNoModifiers(mods, "actor state schema");
+                if (stateSchemaSeen)
+                    throw error(peek(), "actor may declare only one state schema");
+                if (legacyActorFieldSeen)
+                    throw error(peek(), "actor state cannot mix schema with ordinary fields");
+                stateSchema = parseActorStateSchema();
+                stateSchemaSeen = true;
+                continue;
             }
             if (isContextualIdentifier("int") && current + 1 < tokens.size()
                     && (tokens.get(current + 1).lexeme().equals("requestConcurrency")
@@ -971,11 +982,17 @@ public final class Parser {
             }
 
             if (isBindingKind(peek().type())) {
+                if (stateSchemaSeen)
+                    throw error(peek(), "ordinary actor fields cannot follow state schema");
+                legacyActorFieldSeen = true;
                 validateActorFieldModifiers(mods);
                 fields.add(parseField(annotations, mods.visibility));
                 continue;
             }
             if (isContextualIdentifier("final") && checkNext(IDENT)) {
+                if (stateSchemaSeen)
+                    throw error(peek(), "ordinary actor fields cannot follow state schema");
+                legacyActorFieldSeen = true;
                 validateActorFieldModifiers(mods);
                 fields.add(parseFinalActorField(annotations, mods.visibility));
                 continue;
@@ -1065,7 +1082,46 @@ public final class Parser {
         }
         return new Ast.ClassDecl(
                 name, visibility, false, actorKind, generics, parents, interfaces, fields, null, methods,
-                new Ast.ActorConcurrency(prefix.transport(), requestConcurrency, messageConcurrency));
+                new Ast.ActorConcurrency(prefix.transport(), requestConcurrency, messageConcurrency),
+                stateSchema);
+    }
+
+    /**
+     * Parse a single, typed actor-owned state declaration into distinct AST
+     * marked members. This is compiler frontend groundwork only: TypeChecker
+     * rejects the marker until a physical actor arena and lexical loan
+     * lowering can preserve exclusive access and non-escape semantics.
+     */
+    private Ast.ActorStateSchema parseActorStateSchema() {
+        List<Ast.FieldDecl> fields = new ArrayList<>();
+        consumeContextualIdentifier("state", "expected 'state'");
+        consume(LBRACE, "actor state schema must use 'state { ... }'");
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        if (check(RBRACE))
+            throw error(peek(), "actor state schema requires at least one typed field");
+        while (!check(RBRACE) && !check(EOF)) {
+            if (!check(IDENT) || !checkNext(COLON))
+                throw error(peek(), "actor state requires 'name: Type = value;' fields");
+            String name = advance().lexeme();
+            consume(COLON, "expected ':' after actor state field name");
+            Ast.TypeRef fieldType = parseTypeRef();
+            consume(EQUAL, "actor state field needs an explicit initializer");
+            Ast.Expr initializer = parseExpression();
+            consumeExpressionClassFieldTerminator(
+                    initializer, "actor state field should end with ';'");
+            if (!names.add(name))
+                throw error(previous(), "duplicate actor state field '" + name + "'");
+            fields.add(new Ast.FieldDecl(
+                    name,
+                    Ast.Visibility.PRIVATE,
+                    Ast.BindingKind.LET,
+                    fieldType,
+                    List.of(),
+                    initializer,
+                    false));
+        }
+        consume(RBRACE, "expected '}' to close actor state schema");
+        return new Ast.ActorStateSchema(fields);
     }
 
     private void validateActorFieldModifiers(Modifiers modifiers) {
@@ -1693,20 +1749,40 @@ public final class Parser {
         List<Ast.TypeRef> thrown = List.of();
         List<Ast.TypeRef> raised = List.of();
         List<Ast.TypeRef> panicked = List.of();
+        boolean stateRead = false, stateWrite = false;
         java.util.Set<String> seen = new java.util.HashSet<>();
-        while (isContextualIdentifier("throws")
-                || isContextualIdentifier("raises")
-                || isContextualIdentifier("panics")) {
+        while (isContextualIdentifier("throws") || isContextualIdentifier("raises")
+                || isContextualIdentifier("panics") || isContextualIdentifier("with")) {
             String category = advance().lexeme();
             if (!seen.add(category)) {
                 throw error(previous(), "duplicate checked " + category + " clause");
             }
+            if (category.equals("with")) {
+                do {
+                    Token domain = consume(IDENT, "state effect must name state.read or state.write");
+                    if (!domain.lexeme().equals("state"))
+                        throw error(domain, "only state.read/state.write effects are supported");
+                    consume(DOT, "state effect requires a dot");
+                    Token selector = consume(IDENT, "state effect requires read or write");
+                    switch (selector.lexeme()) {
+                        case "read" -> {
+                            if (stateRead) throw error(selector, "duplicate state.read effect");
+                            stateRead = true;
+                        }
+                        case "write" -> {
+                            if (stateWrite) throw error(selector, "duplicate state.write effect");
+                            stateWrite = true;
+                        }
+                        default -> throw error(selector, "state effect must be read or write");
+                    }
+                } while (match(COMMA));
+                continue;
+            }
             List<Ast.TypeRef> types = new ArrayList<>();
             if (check(LBRACE) || check(SEMICOLON) || check(END)
                     || check(EOF) || check(RBRACE)
-                    || isContextualIdentifier("throws")
-                    || isContextualIdentifier("raises")
-                    || isContextualIdentifier("panics")) {
+                    || isContextualIdentifier("throws") || isContextualIdentifier("raises")
+                    || isContextualIdentifier("panics") || isContextualIdentifier("with")) {
                 throw error(peek(), "checked " + category + " requires a type");
             }
             types.add(parseTypeRef());
@@ -1721,10 +1797,11 @@ public final class Parser {
                 default -> throw new IllegalStateException("unknown checked effect");
             }
         }
-        return new Ast.EffectSpec(thrown, raised, panicked);
+        return new Ast.EffectSpec(thrown, raised, panicked,
+                new Ast.StateEffect(stateRead, stateWrite));
     }
 
-    private Ast.TypeRef parseReturnType(List<Ast.Annotation> annotations) {
+        private Ast.TypeRef parseReturnType(List<Ast.Annotation> annotations) {
         Ast.TypeRef annotated = null;
         for (Ast.Annotation annotation : annotations) {
             if (annotation.name().equals("Ret")) {
@@ -4061,11 +4138,11 @@ public final class Parser {
             if (check(LT) && adjacent(previous(), peek()) && looksLikeTypeArgumentCall()) {
                 List<Ast.TypeRef> typeArguments = parseCallTypeArguments();
                 consume(LPAREN, "expected '(' after call type arguments");
-                List<Ast.Expr> args = parseCallArgumentsUntil(RPAREN);
+                List<Ast.Expr> args = parseCriticalActorArgumentsOrOrdinary(expr);
                 consume(RPAREN, "expected ')' after arguments");
                 expr = new Ast.CallExpr(expr, typeArguments, args);
             } else if (match(LPAREN)) {
-                List<Ast.Expr> args = parseCallArgumentsUntil(RPAREN);
+                List<Ast.Expr> args = parseCriticalActorArgumentsOrOrdinary(expr);
                 consume(RPAREN, "expected ')' after arguments");
                 expr = new Ast.CallExpr(expr, args);
             } else if (match(DOT, DOUBLE_COLON)) {
@@ -4468,6 +4545,57 @@ public final class Parser {
             }
         }
         return false;
+    }
+
+    /**
+     * Only self.handle_state(...) owns the critical state-loan syntax.
+     * Do not rewrite ordinary subtraction, indexing, or userland calls.
+     * The resulting AST mode is normalized but NOT executable: the
+     * TypeChecker and OwnershipChecker reject it before loan lowering.
+     */
+    private List<Ast.Expr> parseCriticalActorArgumentsOrOrdinary(Ast.Expr callee) {
+        if (!(callee instanceof Ast.MemberExpr member)
+                || !member.member().equals("handle_state")
+                || !(member.receiver() instanceof Ast.NameExpr receiver)
+                || !receiver.name().equals("self")
+                || !isContextualIdentifier("critical")) {
+            return parseCallArgumentsUntil(RPAREN);
+        }
+        Token keyword = advance(); // contextual 'critical'
+        Ast.CriticalLoanMode mode = Ast.CriticalLoanMode.WRITE;
+        if (match(LBRACKET)) {
+            Token selector = consume(IDENT, "critical[...] expects read or write");
+            mode = switch (selector.lexeme()) {
+                case "read" -> Ast.CriticalLoanMode.READ;
+                case "write" -> Ast.CriticalLoanMode.WRITE;
+                default -> throw error(selector,
+                        "critical[...] accepts only read or write");
+            };
+            consume(RBRACKET, "critical[...] requires exactly one read/write mode");
+        } else if (check(MINUS)) {
+            Token hyphen = advance();
+            if (!adjacent(keyword, hyphen))
+                throw error(hyphen, "critical-read/write requires an adjacent ASCII '-'");
+            Token selector = consume(IDENT, "critical-read/write expects read or write");
+            if (!adjacent(hyphen, selector))
+                throw error(selector, "critical-read/write requires an adjacent ASCII '-'");
+            mode = switch (selector.lexeme()) {
+                case "read" -> Ast.CriticalLoanMode.READ;
+                case "write" -> Ast.CriticalLoanMode.WRITE;
+                default -> throw error(selector,
+                        "critical-read/write accepts only read or write");
+            };
+        }
+        if (!check(PIPE))
+            throw error(peek(), "critical state mode must prefix an inline |state| -> lambda");
+        Ast.LambdaExpr callback = parsePipeLambda(false);
+        if (callback.parameters().size() != 1)
+            throw error(previous(), "critical state loan requires exactly one named state parameter");
+        if (match(COMMA))
+            throw error(previous(), "critical state loan requires exactly one callback argument");
+        return List.of(new Ast.LambdaExpr(
+                callback.parameters(), callback.expressionBody(), callback.blockBody(),
+                callback.nonLexical(), mode));
     }
 
     private List<Ast.Expr> parseCallArgumentsUntil(Token.Type terminator) {
