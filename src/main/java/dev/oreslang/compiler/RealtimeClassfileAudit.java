@@ -60,6 +60,12 @@ public final class RealtimeClassfileAudit {
     }
 
     // Candidate profile only. Not used by the emitter, cache or public audit.
+    static Report auditCheckedStrengthReduction(Path classFile) throws IOException {
+        try (var input=Files.newInputStream(classFile)) {
+            return auditCheckedStrengthReduction(input.readNBytes(MAX_CLASS_BYTES + 1));
+        }
+    }
+
     static Report auditCheckedStrengthReduction(byte[] candidate) throws IOException {
         return audit(candidate,true);
     }
