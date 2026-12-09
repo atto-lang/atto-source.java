@@ -1577,6 +1577,12 @@ public final class OwnershipChecker {
             checkFormattingArguments(call.arguments(), scope);
             return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
         }
+        if (call.callee() instanceof Ast.MemberExpr cryptoCall
+                && cryptoCall.receiver() instanceof Ast.NameExpr namespace
+                && namespace.name().equals("crypto")
+                && scope.lookup("crypto") == null) {
+            return checkBuiltinCryptoCall(cryptoCall.member(), call.arguments(), scope);
+        }
         if (call.callee() instanceof Ast.MemberExpr factoryCall
                 && factoryCall.receiver() instanceof Ast.NameExpr factory
                 && (factory.name().equals("Mutex") || factory.name().equals("SharedMutex"))
@@ -1656,6 +1662,8 @@ public final class OwnershipChecker {
             if (sumCall != null) return sumCall;
             ValueInfo stringCall = checkBuiltinStringCall(member, call.arguments(), scope);
             if (stringCall != null) return stringCall;
+            ValueInfo utf8ListCall = checkBuiltinUtf8ListCall(member, call.arguments(), scope);
+            if (utf8ListCall != null) return utf8ListCall;
             // Native collection mutations are effects on the receiver, not
             // harmless reads. TypeChecker validates method availability/arity.
             // A const/let read-only view must not gain mutation via .add/.set.
@@ -1961,6 +1969,55 @@ public final class OwnershipChecker {
         return new ValueInfo(Ast.TypeRef.inferred(), ValueKind.MOVE_ONLY, null);
     }
 
+    private ValueInfo checkBuiltinCryptoCall(
+            String member,
+            List<Ast.Expr> arguments,
+            Scope scope) {
+        int arity;
+        Ast.TypeRef result;
+        switch (member) {
+            case "sha256" -> {
+                arity = 1;
+                result = new Ast.TypeRef("List", List.of(Ast.TypeRef.simple("int")), false);
+            }
+            case "hmac_sha256", "constant_time_equals" -> {
+                arity = 2;
+                result = member.equals("constant_time_equals")
+                        ? Ast.TypeRef.simple("bool")
+                        : new Ast.TypeRef("List", List.of(Ast.TypeRef.simple("int")), false);
+            }
+            case "pbkdf2_hmac_sha256" -> {
+                arity = 4;
+                result = new Ast.TypeRef("List", List.of(Ast.TypeRef.simple("int")), false);
+            }
+            case "base64_encode" -> {
+                arity = 1;
+                result = Ast.TypeRef.simple("String");
+            }
+            case "base64_decode", "secure_random_bytes" -> {
+                arity = 1;
+                result = new Ast.TypeRef("List", List.of(Ast.TypeRef.simple("int")), false);
+            }
+            default -> throw error("unknown crypto member '" + member + "'");
+        }
+        if (arguments.size() != arity) {
+            throw error("crypto." + member + " expects " + arity
+                    + " argument(s), got " + arguments.size());
+        }
+        // Crypto reads/copies its byte inputs and always returns a fresh value.
+        // Do not consume an affine List merely because it crossed a host
+        // intrinsic boundary; SCRAM must derive ClientKey and ServerKey from
+        // the same SaltedPassword.
+        for (Ast.Expr argument : arguments) {
+            ValueInfo info = checkExpr(argument, scope, false);
+            if (isBorrowValue(info) || containsMutexGuardType(info.type)) {
+                throw error("crypto." + member
+                        + " cannot retain a borrow or guard-bearing input");
+            }
+        }
+        return new ValueInfo(result, kindOfType(result), null);
+    }
+
     private boolean isBooleanIntrinsicCall(Ast.CallExpr call, Scope scope) {
         if (call.callee() instanceof Ast.NameExpr name) {
             return isBooleanIntrinsicName(name.name())
@@ -2149,6 +2206,11 @@ public final class OwnershipChecker {
                 result = new Ast.TypeRef(
                         "List", List.of(Ast.TypeRef.simple("String")), false);
             }
+            case "utf8_bytes" -> {
+                arity = 0;
+                result = new Ast.TypeRef(
+                        "List", List.of(Ast.TypeRef.simple("int")), false);
+            }
             case "trim" -> {
                 arity = 0;
                 result = Ast.TypeRef.simple("String");
@@ -2174,6 +2236,28 @@ public final class OwnershipChecker {
         for (Ast.Expr argument : arguments) {
             checkExpr(argument, scope, false);
         }
+        return new ValueInfo(result, kindOfType(result), null);
+    }
+
+    private ValueInfo checkBuiltinUtf8ListCall(
+            Ast.MemberExpr member,
+            List<Ast.Expr> arguments,
+            Scope scope) {
+        if (!member.member().equals("utf8_string")) return null;
+        Ast.TypeRef receiver = receiverType(member.receiver(), scope);
+        if (receiver == null) return null;
+        Ast.TypeRef concrete = receiver.isBorrow() ? receiver.borrowedTarget() : receiver;
+        if (!concrete.name().equals("List")
+                || concrete.arguments().size() != 1
+                || !concrete.arguments().getFirst().name().equals("int")) {
+            return null;
+        }
+        if (!arguments.isEmpty()) {
+            throw error("built-in List<int>.utf8_string expects 0 argument(s), got "
+                    + arguments.size());
+        }
+        checkExpr(member.receiver(), scope, false);
+        Ast.TypeRef result = Ast.TypeRef.simple("String");
         return new ValueInfo(result, kindOfType(result), null);
     }
 
@@ -4172,6 +4256,17 @@ public final class OwnershipChecker {
                     left.send() && right.send(),
                     left.sync() && right.sync(),
                     left.share() && right.share());
+        }
+
+        // NioTcpConnection is an affine VM-owned transport handle. It may
+        // MOVE exactly once into an independently scheduled Task, whose
+        // continuation then becomes the sole guest owner. It is deliberately
+        // neither Copy, Sync nor Share, and actor-boundary checking still
+        // rejects sending it through a mailbox.
+        if (name.equals("NioTcpConnection")) {
+            return type.arguments().isEmpty()
+                    ? new AutoTraitRules.Capabilities(true, false, false)
+                    : none;
         }
 
         if (name.equals("Future")) {
