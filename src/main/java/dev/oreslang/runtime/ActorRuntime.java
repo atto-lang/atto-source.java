@@ -739,6 +739,48 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Host-only per-actor memory accounting. Private heap values are absent for
+     * SHARED actors, whose memory is represented by the separate mailbox/output
+     * and shard counters. These are charged runtime bytes, not an estimate of
+     * JVM object headers, stacks, carrier stacks, or un-attributable native state.
+     */
+    public record ActorMemoryDiagnostics(
+            ActorId actorId,
+            long generation,
+            OptionalLong privateHeapUsedBytes,
+            OptionalLong privateHeapLimitBytes,
+            long shardReservedBytes,
+            long sharedMailboxBytes,
+            long outputBytes) {
+        public ActorMemoryDiagnostics {
+            Objects.requireNonNull(actorId, "actorId");
+            Objects.requireNonNull(privateHeapUsedBytes, "privateHeapUsedBytes");
+            Objects.requireNonNull(privateHeapLimitBytes, "privateHeapLimitBytes");
+            if (privateHeapUsedBytes.isPresent() != privateHeapLimitBytes.isPresent()) {
+                throw new IllegalArgumentException("private heap usage and limit availability must agree");
+            }
+            if (privateHeapUsedBytes.isPresent()
+                    && (privateHeapUsedBytes.getAsLong() < 0
+                            || privateHeapLimitBytes.getAsLong() < privateHeapUsedBytes.getAsLong())) {
+                throw new IllegalArgumentException("invalid private heap accounting");
+            }
+            if (shardReservedBytes < 0 || sharedMailboxBytes < 0 || outputBytes < 0) {
+                throw new IllegalArgumentException("actor memory accounting cannot be negative");
+            }
+        }
+
+        /**
+         * Canonical v1 metrics only, not a process/actor observation envelope.
+         * The trusted host must separately bind process identity and sample time.
+         * No aggregate, allocation ledger, or shard split is inferred.
+         */
+        public java.util.Map<String, java.util.Map<String, String>> canonicalMetricsV1() {
+            return ActorMemoryMetricsV1.fromCharges(privateHeapUsedBytes, privateHeapLimitBytes,
+                    shardReservedBytes, sharedMailboxBytes, outputBytes);
+        }
+    }
+
     /** Bounded process/runtime-level actor diagnostics. */
     public record ActorRuntimeDiagnostics(
             int activeActors,
@@ -1534,6 +1576,39 @@ public final class ActorRuntime implements AutoCloseable {
                     controlStats(
                             cell.childControl.snapshot(),
                             cell.supervisorFairnessYields.get()));
+        }
+    }
+
+    /**
+     * Inspect charged memory for one exact actor incarnation. This method is
+     * host/supervisor-only and exposes counters only; it never returns heap
+     * handles, payloads, actor state, mailbox values, or native addresses.
+     */
+    public ActorMemoryDiagnostics actorMemoryDiagnostics(ActorRef<?> ref) {
+        requireSupervisorContext("inspect actor memory diagnostics");
+        Objects.requireNonNull(ref, "ref");
+        if (!ref.ownedBy(this)) {
+            throw new ActorInvalidReferenceException(
+                    "ActorRef belongs to a different ActorRuntime");
+        }
+        ActorCell<?> cell = actors.get(ref.id());
+        if (cell == null || cell.ref != ref) throw terminated(ref);
+
+        synchronized (cell.lifecycleLock) {
+            // A lookup before acquiring this lock may race physical retirement.
+            // Do not return counters from a finalized or replaced actor cell.
+            if (cell.finalized || actors.get(ref.id()) != cell || cell.ref != ref) {
+                throw terminated(ref);
+            }
+            ActorMemorySlice slice = cell.memorySlice;
+            return new ActorMemoryDiagnostics(
+                    ref.id(),
+                    ref.generation(),
+                    slice == null ? OptionalLong.empty() : OptionalLong.of(slice.usedBytes()),
+                    slice == null ? OptionalLong.empty() : OptionalLong.of(slice.limitBytes()),
+                    cell.shardReservedBytes,
+                    cell.sharedMailboxBytes.get(),
+                    cell.outputBytes.get());
         }
     }
 
