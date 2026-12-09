@@ -25,9 +25,9 @@ verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBri
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
 verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java b8ae572328743ecedc1be7206f0a5b5608782e19
-verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java d212513d12b790385d85d18e7fe76df3f1113bda
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java d379aa473d0fba10ee131205002cb116a4b26c03
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
-verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java 09f2060a6697db2a8af02ea725140b588acb80c8
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java fe72dc3411e896588dbb189731a2e764f29abf6c
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowDataAdmissionRaceStandalone.java 0d8e5a4eba9eff407b4c610ce09f1e2a1cd827d0
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowAdmissionLinearizationIntegrationTest.java 6a4255c3c21ae5427867273ae754a105a4004cdf
 
@@ -35,6 +35,8 @@ verify_blob src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java 60
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java 05d729d8d51c39a61c3fdd576d02ad0267065dd7
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
+
+verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java d553dd40c160cd20c3e711827eb2e489c32b3aaa
 
 # The existing dependency-free saturated-allocation host lane remains mandatory.
 bash scripts/verify-supervisor-failure-escrow-v1.sh
@@ -49,7 +51,7 @@ java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 # Compile the actual full ActorRuntime source tree and run real JUnit tests.
 mvn -B -q -Dtest=SupervisorFailureEscrowRuntimeIntegrationTest,SupervisorEscrowSubtreeRecoveryIntegrationTest,SupervisorEscrowAdmissionLinearizationIntegrationTest,SupervisorEscrowInheritedChildRaceIntegrationTest -DfailIfNoTests=true test
 
-for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:5' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:7'; do
+for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:12' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:7'; do
   suite="${spec%%:*}"
   count="${spec##*:}"
   report="target/surefire-reports/TEST-dev.oreslang.runtime.${suite}.xml"
@@ -58,7 +60,7 @@ for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowS
     grep -Fq "$metric" "$report" || { echo "BAD_SUREFIRE_METRIC: $suite $metric" >&2; exit 4; }
   done
 done
-echo 'PASS exact-source supervisor runtime bridge: 24 real ActorRuntime JUnit tests, 0 failed/errored/skipped'
+echo 'PASS exact-source supervisor runtime bridge: 31 real ActorRuntime JUnit tests, 0 failed/errored/skipped'
 test "$(git rev-parse HEAD)" = "$actual_head" || {
   echo 'GIT_HEAD_CHANGED_DURING_TEST' >&2; exit 6;
 }

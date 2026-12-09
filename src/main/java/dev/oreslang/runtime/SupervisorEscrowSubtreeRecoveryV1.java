@@ -9,6 +9,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -31,7 +36,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
     enum RestartBlocker {
         READY, CONTROL_FAILED, UNKNOWN_NODE, ALREADY_REPLACED, STILL_ALIVE, PENDING_FAILURE,
         DATA_ADMISSIONS_IN_FLIGHT, CHILD_STILL_RUNNING,
-        PHYSICAL_RELEASE_UNVERIFIED, PARENT_UNAVAILABLE
+        PHYSICAL_RELEASE_UNVERIFIED, PARENT_UNAVAILABLE, RESTART_ESCALATED
     }
 
     static final class RestartPermit {
@@ -46,6 +51,70 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
     }
 
+    /** Readiness notification only: never a replacement or a new permit. */
+    static final class RestartWakeup {
+        private final RestartPermit permit;
+        private final CompletableFuture<Void> ready = new CompletableFuture<>();
+        private ScheduledFuture<?> timer; // guarded by recovery lock
+        private final RestartJob job;
+        private RestartWakeup(RestartPermit permit, RestartJob job) {
+            this.permit = permit;
+            this.job = job;
+        }
+        CompletionStage<Void> completion() { return ready.minimalCompletionStage(); }
+    }
+
+    /**
+     * One host-owned automatic replacement attempt. Success means attached
+     * and activation requested, not completion of guest initialization.
+     */
+    static final class RestartJob {
+        private final RestartPermit permit;
+        private final java.util.function.Supplier<ActorRuntime.ActorRef<?>> spawn;
+        private final CompletableFuture<ActorRuntime.ActorRef<?>> result = new CompletableFuture<>();
+        private RestartWakeup wakeup; // guarded by recovery lock
+        private RestartJob(RestartPermit permit,
+                java.util.function.Supplier<ActorRuntime.ActorRef<?>> spawn) {
+            this.permit = permit;
+            this.spawn = spawn;
+        }
+        CompletionStage<ActorRuntime.ActorRef<?>> completion() {
+            return result.minimalCompletionStage();
+        }
+    }
+
+    /**
+     * One bounded ONE_FOR_ONE circuit shared by an explicitly registered
+     * guardian cohort. Each declaration slot keeps its own pending plan.
+     * Escrow remains the sole terminal/physical authority.
+     */
+    private static final class RootRestartGroup {
+        final ActorSupervisorRestartCircuit circuit;
+        final java.util.function.LongSupplier clock;
+        // Guarded by the recovery lock. Runtime attachment happens outside
+        // that lock; no new decision may overtake an in-flight attachment.
+        boolean attaching;
+        RootRestartGroup(ActorSupervisorRestartCircuit.Config config,
+                java.util.function.LongSupplier clock) {
+            this.clock = Objects.requireNonNull(clock, "clock");
+            this.circuit = new ActorSupervisorRestartCircuit(config);
+        }
+    }
+
+    private static final class RootRestartPolicy {
+        final RootRestartGroup group;
+        final int slot;
+        ActorSupervisorRestartCircuit.RestartPlan plan;
+        long decidedAt;
+        RootRestartPolicy(RootRestartGroup group, int slot) {
+            this.group = group;
+            this.slot = slot;
+        }
+    }
+
+    // Guarded by lock. A slot follows its successor, not its physical node.
+    private final Map<Long, RootRestartPolicy> rootPolicies = new HashMap<>();
+
     private final ActorRuntime runtime;
     private final SupervisorFailureEscrowRuntimeBridgeV1 bridge;
     private final Executor control;
@@ -57,6 +126,10 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
     private final Runnable controlWake = this::runControlWake;
     private final Set<RestartPermit> issued = new HashSet<>();
     private final Map<Long, Long> successorIds = new HashMap<>();
+    // At most one wakeup per exact issued permit. Guarded by lock.
+    private final Map<RestartPermit, RestartWakeup> wakeups = new HashMap<>();
+    private final Map<RestartPermit, RestartJob> restartJobs = new HashMap<>();
+    private final ThreadLocal<Boolean> submittingWakeup = new ThreadLocal<>();
     private final AtomicReference<Throwable> controlFault = new AtomicReference<>();
     private final ThreadLocal<Boolean> submitting = new ThreadLocal<>();
     private boolean scheduled;
@@ -97,6 +170,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
      * Does not execute guest callbacks or schedule CONTROL work.
      */
     void registerInheritedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
+        Objects.requireNonNull(ref, "ref");
         synchronized (lock) {
             if (controlFault.get() != null) {
                 throw new IllegalStateException("CONTROL coordinator is faulted");
@@ -109,9 +183,73 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
 
     void rollbackInheritedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
         synchronized (lock) {
-            if (!refs.remove(nodeId, ref)) {
+            if (refs.get(nodeId) != ref || refs.remove(nodeId) != ref) {
                 throw new IllegalStateException("CONTROL child rollback lost its registration");
             }
+        }
+    }
+
+    /**
+     * Host-only explicit opt-in. As with attach(), callers must not activate
+     * the actor until registration returns. Convenience wrapper for a
+     * one-slot guardian cohort.
+     */
+    long attachRestartManagedRoot(ActorRuntime.ActorRef<?> ref,
+            ActorSupervisorRestartCircuit.Config config) {
+        return attachRestartManagedRoot(ref, config, System::nanoTime);
+    }
+
+    // Package-private trusted clock injection for deterministic host tests.
+    long attachRestartManagedRoot(ActorRuntime.ActorRef<?> ref,
+            ActorSupervisorRestartCircuit.Config config,
+            java.util.function.LongSupplier clock) {
+        runtime.requireSupervisorShutdownAuthority("attach restart-managed guardian child");
+        Objects.requireNonNull(ref, "ref");
+        return attachRestartManagedRoots(List.of(ref), config, clock).get(0);
+    }
+
+    /**
+     * Register a fixed declaration-ordered guardian cohort before activation.
+     * All members share one intensity window and sticky escalation, but
+     * ONE_FOR_ONE plans remain per slot. No guest receives the policy handle.
+     */
+    List<Long> attachRestartManagedRoots(List<? extends ActorRuntime.ActorRef<?>> roots,
+            ActorSupervisorRestartCircuit.Config config) {
+        return attachRestartManagedRoots(roots, config, System::nanoTime);
+    }
+
+    List<Long> attachRestartManagedRoots(List<? extends ActorRuntime.ActorRef<?>> roots,
+            ActorSupervisorRestartCircuit.Config config,
+            java.util.function.LongSupplier clock) {
+        runtime.requireSupervisorShutdownAuthority("attach restart-managed guardian cohort");
+        var actors = List.copyOf(Objects.requireNonNull(roots, "roots"));
+        Objects.requireNonNull(config, "config");
+        if (actors.size() != config.childCount())
+            throw new IllegalArgumentException("cohort size must match restart circuit child count");
+        var identities = new HashSet<ActorRuntime.ActorId>();
+        for (var actor : actors) {
+            if (!identities.add(actor.id()))
+                throw new IllegalArgumentException("duplicate actor in restart cohort");
+        }
+        var group = new RootRestartGroup(config, clock);
+        long now = group.clock.getAsLong();
+        for (int slot = 0; slot < actors.size(); slot++)
+            group.circuit.admitGeneration(slot, actors.get(slot).generation(), now);
+        var ids = new ArrayList<Long>(actors.size());
+        try {
+            for (int slot = 0; slot < actors.size(); slot++) {
+                long id = attach(actors.get(slot), null);
+                ids.add(id);
+                synchronized (lock) {
+                    rootPolicies.put(id, new RootRestartPolicy(group, slot));
+                }
+            }
+            return List.copyOf(ids);
+        } catch (RuntimeException | Error failure) {
+            // Partial host registration is not a valid smaller cohort.
+            // Preserve all existing ledger fences and poison CONTROL.
+            controlFault.compareAndSet(null, failure);
+            throw failure;
         }
     }
 
@@ -235,6 +373,9 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         if (root == null || nodeId == 1) return RestartBlocker.UNKNOWN_NODE;
         synchronized (lock) {
             if (successorIds.containsKey(nodeId)) return RestartBlocker.ALREADY_REPLACED;
+            RootRestartPolicy policy = rootPolicies.get(nodeId);
+            if (policy != null && policy.group.circuit.escalated())
+                return RestartBlocker.RESTART_ESCALATED;
         }
         if (root.alive()) return RestartBlocker.STILL_ALIVE;
         if (root.parentId() != 1) {
@@ -289,41 +430,320 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             throw new IllegalStateException("subtree is not safely reclaimed");
         var old = bridge.snapshot().get(nodeId);
         var permit = new RestartPermit(nodeId, old.generation(), old.parentId());
+        final RootRestartPolicy policy;
+        synchronized (lock) { policy = rootPolicies.get(nodeId); }
         synchronized (lock) {
-            if (successorIds.containsKey(nodeId) ||
+            if (controlFault.get() != null || successorIds.containsKey(nodeId) ||
                     issued.stream().anyMatch(p -> p.oldNodeId == nodeId)) {
                 throw new IllegalStateException("restart already reserved or committed");
+            }
+            if (policy != null) {
+                if (policy.group.attaching)
+                    throw new IllegalStateException("cohort replacement attachment in progress");
+                // Only a trusted nonblocking monotonic clock may be injected.
+                // Sample in the same order as decisions across all slots.
+                long now = policy.group.clock.getAsLong();
+                // We have passed terminal ACK and independent physical release.
+                // PERMANENT treats normal and abnormal exits identically.
+                // Charge exactly once per old generation, not per retry.
+                if (policy.plan == null) {
+                    policy.plan = policy.group.circuit.onExit(policy.slot, old.generation(),
+                            ActorSupervisorRestartCircuit.RestartPolicy.PERMANENT,
+                            ActorSupervisorRestartCircuit.ExitClass.NORMAL,
+                            ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ONE, now);
+                    policy.decidedAt = now;
+                }
+                if (policy.plan.kind() != ActorSupervisorRestartCircuit.DecisionKind.RESTART)
+                    throw new IllegalStateException("restart circuit escalated; parent recovery required");
             }
             issued.add(permit);
         }
         return permit;
     }
 
+    /**
+     * Nonblocking host scheduler input; no sleep or new timer thread. The
+     * actual attach path independently checks the circuit's elapsed-time gate.
+     */
+    long restartDelayRemainingNanos(RestartPermit permit) {
+        runtime.requireSupervisorShutdownAuthority("inspect remaining restart backoff");
+        Objects.requireNonNull(permit, "permit");
+        synchronized (lock) { return remainingDelayLocked(permit); }
+    }
+
+    private long remainingDelayLocked(RestartPermit permit) {
+        if (!issued.contains(permit) || permit.used || controlFault.get() != null)
+            throw new IllegalStateException("stale restart permit or CONTROL fault");
+        RootRestartPolicy policy = rootPolicies.get(permit.oldNodeId);
+        if (policy == null) return 0L;
+        if (policy.group.circuit.escalated() || policy.plan == null)
+            throw new IllegalStateException("restart permit no longer admitted");
+        long elapsed = policy.group.clock.getAsLong() - policy.decidedAt;
+        if (elapsed < 0L) throw new IllegalStateException("restart clock regressed");
+        return Math.max(0L, policy.plan.delayNanos() - elapsed);
+    }
+
+    /**
+     * Schedule one cancellable readiness notification on a caller-owned
+     * trusted scheduler, then hand it to the existing queued CONTROL
+     * executor. No actor is created, no carrier sleeps, and no permit is
+     * consumed. The actual attachment still checks every admission gate.
+     */
+    RestartWakeup scheduleRestartWakeup(RestartPermit permit,
+            ScheduledExecutorService scheduler) {
+        runtime.requireSupervisorShutdownAuthority("schedule supervisor restart wakeup");
+        Objects.requireNonNull(permit, "permit");
+        Objects.requireNonNull(scheduler, "scheduler");
+        return scheduleWakeup(permit, scheduler, null);
+    }
+
+    /**
+     * Explicit opt-in automatic replacement after the already admitted
+     * guardian permit becomes ready. The runtime creates a fresh dormant
+     * private actor from the compiler-compatible BehaviorFactory. The
+     * factory itself runs in actor initialization, not on CONTROL.
+     */
+    <M> RestartJob scheduleRestartReplacement(RestartPermit permit,
+            ScheduledExecutorService scheduler, ActorRuntime.BehaviorFactory<M> factory) {
+        runtime.requireSupervisorShutdownAuthority("schedule automatic supervisor replacement");
+        Objects.requireNonNull(permit, "permit");
+        Objects.requireNonNull(scheduler, "scheduler");
+        Objects.requireNonNull(factory, "factory");
+        var job = new RestartJob(permit, () -> runtime.spawnPrivate(factory));
+        scheduleWakeup(permit, scheduler, job);
+        return job;
+    }
+
+    private RestartWakeup scheduleWakeup(RestartPermit permit,
+            ScheduledExecutorService scheduler, RestartJob job) {
+        var wakeup = new RestartWakeup(permit, job);
+        final long delay;
+        synchronized (lock) {
+            delay = remainingDelayLocked(permit);
+            if (wakeups.containsKey(permit) || restartJobs.containsKey(permit))
+                throw new IllegalStateException("restart wakeup or replacement already scheduled");
+            if (job != null) {
+                if (permit.oldParentId != 1L || !rootPolicies.containsKey(permit.oldNodeId))
+                    throw new IllegalStateException("automatic restart requires a managed guardian slot");
+                restartJobs.put(permit, job);
+                job.wakeup = wakeup;
+            }
+            wakeups.put(permit, wakeup);
+        }
+
+        try {
+            submittingWakeup.set(Boolean.TRUE);
+            ScheduledFuture<?> timer;
+            try {
+                timer = scheduler.schedule(() -> dispatchRestartWakeup(wakeup),
+                        delay, TimeUnit.NANOSECONDS);
+            } finally {
+                submittingWakeup.remove();
+            }
+            boolean retained;
+            synchronized (lock) {
+                retained = wakeups.get(permit) == wakeup;
+                if (retained) wakeup.timer = timer;
+            }
+            if (!retained) timer.cancel(false);
+        } catch (RuntimeException | Error failure) {
+            finishRestartWakeup(wakeup, failure);
+            throw failure;
+        }
+        return wakeup;
+    }
+
+    private void dispatchRestartWakeup(RestartWakeup wakeup) {
+        if (Boolean.TRUE.equals(submittingWakeup.get())
+                || ActorRuntime.inActorExecution()
+                || ActorRuntime.inActorGroupMailmanExecution()) {
+            finishRestartWakeup(wakeup, new IllegalStateException(
+                    "restart timer executed inline or on actor carrier"));
+            return;
+        }
+        synchronized (lock) {
+            if (wakeups.get(wakeup.permit) != wakeup) return;
+        }
+        submittingWakeup.set(Boolean.TRUE);
+        try {
+            control.execute(() -> {
+                if (Boolean.TRUE.equals(submittingWakeup.get())
+                        || ActorRuntime.inActorExecution()
+                        || ActorRuntime.inActorGroupMailmanExecution()) {
+                    finishRestartWakeup(wakeup, new IllegalStateException(
+                            "restart wakeup CONTROL executed inline or on actor carrier"));
+                    return;
+                }
+                finishRestartWakeup(wakeup, null);
+            });
+        } catch (RuntimeException | Error failure) {
+            finishRestartWakeup(wakeup, failure);
+        } finally {
+            submittingWakeup.remove();
+        }
+    }
+
+    private void finishRestartWakeup(RestartWakeup wakeup, Throwable failure) {
+        synchronized (lock) {
+            if (!wakeups.remove(wakeup.permit, wakeup)) return;
+            if (failure == null) {
+                try {
+                    if (remainingDelayLocked(wakeup.permit) != 0)
+                        throw new IllegalStateException("restart timer fired before backoff elapsed");
+                } catch (RuntimeException | Error denied) {
+                    failure = denied;
+                }
+            }
+        }
+        // Host continuations must never run under recovery/admission locks.
+        if (failure == null) {
+            if (wakeup.job != null) runRestartJob(wakeup.job);
+            wakeup.ready.complete(null);
+        } else {
+            if (wakeup.job != null) finishRestartJob(wakeup.job, null, failure);
+            wakeup.ready.completeExceptionally(failure);
+        }
+    }
+
+    private void runRestartJob(RestartJob job) {
+        ActorRuntime.ActorRef<?> replacement = null;
+        try {
+            synchronized (lock) {
+                if (restartJobs.get(job.permit) != job
+                        || remainingDelayLocked(job.permit) != 0)
+                    throw new IllegalStateException("automatic restart no longer admitted");
+            }
+            // Recheck physical release BEFORE allocating the dormant actor.
+            if (restartBlocker(job.permit.oldNodeId) != RestartBlocker.READY)
+                throw new IllegalStateException("automatic restart subtree not reclaimed");
+            replacement = Objects.requireNonNull(job.spawn.get(), "replacement");
+            // The internal claim is required all the way through admission.
+            // Any competing manual attach or duplicate job loses.
+            attachReplacement(job.permit, replacement, null, job);
+            replacement.getReady(); // nonblocking activation; never await on CONTROL
+            finishRestartJob(job, replacement, null);
+        } catch (RuntimeException | Error failure) {
+            if (replacement != null) {
+                try {
+                    runtime.cancel(replacement);
+                } catch (RuntimeException | Error cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                    controlFault.compareAndSet(null, cleanupFailure);
+                }
+            }
+            finishRestartJob(job, null, failure);
+        }
+    }
+
+    private void finishRestartJob(RestartJob job, ActorRuntime.ActorRef<?> replacement,
+            Throwable failure) {
+        synchronized (lock) {
+            if (!restartJobs.remove(job.permit, job)) return;
+        }
+        if (failure == null) job.result.complete(replacement);
+        else job.result.completeExceptionally(failure);
+    }
+
+    boolean cancelRestartJob(RestartJob job) {
+        runtime.requireSupervisorShutdownAuthority("cancel automatic supervisor replacement");
+        Objects.requireNonNull(job, "job");
+        // Once CONTROL has claimed the wakeup, cancellation loses rather
+        // than interrupting creation or recalling an attached actor.
+        return cancelRestartWakeup(job.wakeup);
+    }
+
+    boolean cancelRestartWakeup(RestartWakeup wakeup) {
+        runtime.requireSupervisorShutdownAuthority("cancel supervisor restart wakeup");
+        Objects.requireNonNull(wakeup, "wakeup");
+        final ScheduledFuture<?> timer;
+        synchronized (lock) {
+            if (!wakeups.remove(wakeup.permit, wakeup)) return false;
+            timer = wakeup.timer;
+            if (wakeup.job != null) restartJobs.remove(wakeup.permit, wakeup.job);
+        }
+        if (timer != null) timer.cancel(false);
+        wakeup.ready.cancel(false);
+        if (wakeup.job != null) wakeup.job.result.cancel(false);
+        return true;
+    }
+
     long attachReplacement(RestartPermit permit, ActorRuntime.ActorRef<?> replacement,
             ActorRuntime.ActorRef<?> liveParent) {
+        return attachReplacement(permit, replacement, liveParent, null);
+    }
+
+    private long attachReplacement(RestartPermit permit, ActorRuntime.ActorRef<?> replacement,
+            ActorRuntime.ActorRef<?> liveParent, RestartJob job) {
         runtime.requireSupervisorShutdownAuthority("commit supervisor replacement");
         Objects.requireNonNull(permit, "permit");
         Objects.requireNonNull(replacement, "replacement");
+        // Reject foreign/replayed permits before running a potentially
+        // expensive external physical-release verifier.
+        synchronized (lock) {
+            if (!issued.contains(permit) || permit.used
+                    || successorIds.containsKey(permit.oldNodeId)
+                    || restartJobs.get(permit) != job) {
+                throw new IllegalStateException("stale, foreign or reused restart permit");
+            }
+        }
         if (restartBlocker(permit.oldNodeId) != RestartBlocker.READY)
             throw new IllegalStateException("subtree not physically verified");
         if (replacement.generation() <= permit.oldGeneration)
             throw new IllegalStateException("replacement generation not newer");
         long actualParent = liveParent == null ? 1L : bridge.nodeId(liveParent);
         long expectedParent;
+        final RootRestartPolicy policy;
+        synchronized (lock) { policy = rootPolicies.get(permit.oldNodeId); }
         synchronized (lock) {
             expectedParent = successorIds.getOrDefault(
                     permit.oldParentId, permit.oldParentId);
-            if (!issued.remove(permit) || permit.used || actualParent != expectedParent)
+            // Validation must precede mutation. A denied misparented
+            // attempt must not consume the legitimate parent's permit.
+            // Recheck after the external verifier and reserve atomically.
+            if (controlFault.get() != null || !issued.contains(permit)
+                    || permit.used || successorIds.containsKey(permit.oldNodeId)
+                    || actualParent != expectedParent || restartJobs.get(permit) != job) {
                 throw new IllegalStateException("stale, reused or misparented restart permit");
+            }
+            if (wakeups.containsKey(permit))
+                throw new IllegalStateException("restart wakeup is still pending");
+            if (policy != null) {
+                // Early timing denial must leave the permit intact. If actor
+                // attachment later fails, successor -1 keeps the old node
+                // permanently fenced; no second attempt spends the budget.
+                if (policy.group.attaching)
+                    throw new IllegalStateException("cohort replacement attachment in progress");
+                policy.group.circuit.admitGeneration(policy.slot, replacement.generation(),
+                        policy.group.clock.getAsLong());
+                policy.group.attaching = true;
+            }
+            issued.remove(permit);
             // Reserve the successor slot BEFORE releasing lock. Until the new
             // registration commits, -1 means permanently fenced/incomplete.
             // No second permit may race in the gap between validation and attach.
             permit.used = true;
             successorIds.put(permit.oldNodeId, -1L);
         }
-        long newNode = attach(replacement, liveParent);
-        synchronized (lock) { successorIds.put(permit.oldNodeId, newNode); }
-        return newNode;
+        try {
+            long newNode = attach(replacement, liveParent);
+            synchronized (lock) {
+                successorIds.put(permit.oldNodeId, newNode);
+                if (policy != null) {
+                    rootPolicies.remove(permit.oldNodeId);
+                    policy.plan = null;
+                    policy.decidedAt = 0L;
+                    rootPolicies.put(newNode, policy);
+                }
+            }
+            return newNode;
+        } catch (RuntimeException | Error failure) {
+            if (policy != null) controlFault.compareAndSet(null, failure);
+            throw failure;
+        } finally {
+            if (policy != null) {
+                synchronized (lock) { policy.group.attaching = false; }
+            }
+        }
     }
 
     Throwable controlFault() {
