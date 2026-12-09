@@ -8,6 +8,7 @@ on:
       - 'verification/CheckedI32PredicateFlowReplay.java'
       - 'verification/CheckedI32ArithmeticBoundsReplay.java'
       - 'formal/CheckedI32ArithmeticTransfer.smt2'
+      - 'formal/checked-i32-widened-interval-arithmetic.smt2'
       - 'formal/CheckedI32PredicateWitnessComposition.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
@@ -84,4 +85,7 @@ jobs:
           test "$(git hash-object formal/CheckedI32ArithmeticTransfer.smt2)" = 13941bc7e62c09186f2efe9a906d00be3a4fa49a
           timeout 60s z3 formal/CheckedI32ArithmeticTransfer.smt2 > "$RUNNER_TEMP/arithmetic-proof.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/arithmetic-proof.log"
+          test "$(git hash-object formal/checked-i32-widened-interval-arithmetic.smt2)" = d1fc755f8d412ce3c78addb463bdfc9361cdf239
+          timeout 60s z3 formal/checked-i32-widened-interval-arithmetic.smt2 > "$RUNNER_TEMP/widened-interval.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/widened-interval.log"
           git diff --exit-code HEAD --
