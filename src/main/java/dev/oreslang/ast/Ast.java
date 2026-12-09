@@ -61,7 +61,8 @@ public final class Ast {
      * effects, and for virtual actors logical-identity incarnation fencing.
      */
     public sealed interface Decl permits FunctionDecl, ClassDecl, InterfaceDecl, FieldDecl,
-            TypeAliasDecl, StateContainerDecl, VirtualActorDecl { }
+            TypeAliasDecl, StateContainerDecl, VirtualActorDecl, StandaloneActorDecl,
+            ExternalActorMethodDecl { }
 
     public record ProtectedStateField(String name, TypeRef type, Expr initializer) {
         public ProtectedStateField {
@@ -119,6 +120,53 @@ public final class Ast {
             java.util.Objects.requireNonNull(visibility, "visibility");
             stateFields = List.copyOf(stateFields);
             methods = List.copyOf(methods);
+        }
+    }
+
+    /**
+     * Parsed source-level actor identity plus its local receiver-binding name.
+     * Deliberately distinct from an executable ClassDecl: until the actor
+     * dispatcher, state-loan and activation-generation checks understand this
+     * declaration, it must not be turned into an empty actor class.
+     */
+    public record StandaloneActorDecl(
+            String name, String receiverName, Visibility visibility, ActorKind actorKind)
+            implements Decl {
+        public StandaloneActorDecl {
+            if (name == null || name.isBlank() || receiverName == null
+                    || receiverName.isBlank() || name.equals(receiverName)) {
+                throw new IllegalArgumentException(
+                        "standalone actor requires distinct nominal type and receiver binding names");
+            }
+            java.util.Objects.requireNonNull(visibility, "standalone actor visibility");
+            if (actorKind != ActorKind.SHARED) {
+                throw new IllegalArgumentException(
+                        "standalone actor AST currently supports only generic shared actors");
+            }
+        }
+    }
+
+    /**
+     * Parsed external actor receiver method. The receiver is a nominal
+     * actor name, NOT a normal value parameter. Until compiler-controlled
+     * dispatch and execution permits exist, type checking must reject this
+     * node instead of lowering it as a free FunctionDecl.
+     */
+    public record ExternalActorMethodDecl(
+            String actorName, String receiverName, String name,
+            Visibility visibility, List<Param> parameters,
+            TypeRef returnType, List<Stmt> body) implements Decl {
+        public ExternalActorMethodDecl {
+            if (actorName == null || actorName.isBlank()
+                    || receiverName == null || receiverName.isBlank()
+                    || name == null || name.isBlank()) {
+                throw new IllegalArgumentException(
+                        "external actor method requires nominal actor, receiver and method names");
+            }
+            java.util.Objects.requireNonNull(visibility, "external method visibility");
+            java.util.Objects.requireNonNull(returnType, "external method return type");
+            parameters = List.copyOf(parameters);
+            body = List.copyOf(body);
         }
     }
 
