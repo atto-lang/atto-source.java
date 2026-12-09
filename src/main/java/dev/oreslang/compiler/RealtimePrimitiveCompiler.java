@@ -40,6 +40,7 @@ public final class RealtimePrimitiveCompiler {
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops;
     private final Set<Ast.AssignExpr> writes;
     private final Set<Ast.BinaryExpr> checkedRewrites;
+    private final boolean checkedLiteralFolding;
     private int currentNesting;
     private int matchExpressionSlots;
     private static final int MAX_MATCH_EXPRESSION_SLOTS = 64;
@@ -70,11 +71,12 @@ public final class RealtimePrimitiveCompiler {
     private final LinkedHashSet<String> reachable = new LinkedHashSet<>();
 
     private RealtimePrimitiveCompiler(Ast.Program program) {
-        this(program,Map.of(),Set.of(),Set.of());
+        this(program,Map.of(),Set.of(),Set.of(),false);
     }
 
     private RealtimePrimitiveCompiler(Ast.Program program,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
-            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites) {
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites,boolean checkedLiteralFolding) {
+        this.checkedLiteralFolding=checkedLiteralFolding;
         this.loops=loops;
         this.writes=writes;
         this.checkedRewrites=checkedRewrites;
@@ -114,13 +116,20 @@ public final class RealtimePrimitiveCompiler {
     static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
             Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
             Set<Ast.AssignExpr> writes) throws IOException {
-        return compile(checkedProgram,entry,arity,budget,outputDirectory,loops,writes,Set.of());
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,loops,writes,Set.of(),false);
     }
 
     static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
             Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
             Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites) throws IOException {
-        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes,checkedRewrites);
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,loops,writes,checkedRewrites,true);
+    }
+
+    private static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites,
+            boolean checkedLiteralFolding) throws IOException {
+        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes,checkedRewrites,checkedLiteralFolding);
         SourceReport report = compiler.report(entry, arity, budget);
         if (outputDirectory == null) throw invalid("output directory is required");
         Files.createDirectories(outputDirectory);
@@ -617,10 +626,29 @@ public final class RealtimePrimitiveCompiler {
         return expr.toString();
     }
 
+    private static Long numericLiteral(Ast.Expr expr) {
+        if (expr instanceof Ast.LiteralExpr literal) {
+            Object value=literal.value();
+            if (value instanceof Byte || value instanceof Short
+                    || value instanceof Integer || value instanceof Long)
+                return ((Number)value).longValue();
+        }
+        return null;
+    }
+
     private String emitExpr(Ast.Expr expr) {
         if (expr instanceof Ast.LiteralExpr lit) return String.valueOf(lit.value());
         if (expr instanceof Ast.NameExpr name) return name.name();
         if (expr instanceof Ast.BinaryExpr b) {
+            // Original strict admission and source-budget checks precede emission.
+            // Only pure literal operands are folded, and only in the checked profile.
+            if (checkedLiteralFolding) {
+                Long left=numericLiteral(b.left()), right=numericLiteral(b.right());
+                if (left!=null && right!=null) {
+                    Integer folded=CheckedI32ScalarRewrite.fold(b.operator(),left,right);
+                    if (folded!=null) return "("+folded+")";
+                }
+            }
             // Proof decisions are bound to the exact AST node, never structural equality.
             // The default modular primitive compiler receives an empty proof set.
             if (checkedRewrites.contains(b)
