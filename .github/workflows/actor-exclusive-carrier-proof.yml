@@ -72,3 +72,27 @@ jobs:
             timeout 120s java -cp /tmp/ores-tla2tools.jar tlc2.TLC \
               -workers 1 -config "${name}.cfg" "${name}.tla"
           done
+ 
+  group-activation-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Execute candidate ledger and concurrent commit-abort smoke
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRestartActivation.java)" = 334c923cfb0702c158cfa844df64282c76fe4f46
+          test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java)" = 9ebd1ad1d0b78c189ac75db81f67cd39887fa76b
+          javac -d /tmp/atto-activation src/main/java/dev/oreslang/runtime/ActorRestartActivation.java src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java
+          java -cp /tmp/atto-activation dev.oreslang.runtime.ActorRestartActivationSmoke

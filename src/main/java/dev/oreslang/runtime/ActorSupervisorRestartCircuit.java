@@ -1,21 +1,20 @@
 package dev.oreslang.runtime;
 
-import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.Objects;
 
 /**
  * Deterministic bounded restart-intensity circuit for one supervisor.
  *
- * <p>This class decides restart <em>admission</em>; it does not create actors,
- * sleep, schedule timers or invoke guest code. The caller must first observe a
- * generation-fenced terminal CONTROL notice, ask this circuit for a plan,
- * quiesce the selected old generations, wait the returned delay without
- * blocking a carrier, then publish replacement generations in declared order.</p>
+ * <p>This class decides restart <em>admission</em> and enforces the ordering
+ * proof around it; it does not create actors, sleep, schedule timers or invoke
+ * guest code. The caller must first observe a generation-fenced terminal
+ * CONTROL notice, ask this circuit for a plan, quiesce selected old generations
+ * in reverse declaration order, wait the returned delay without blocking a
+ * carrier, then publish replacements in declaration order.</p>
  *
  * <p>Restart budget is charged per replacement child, not merely per failure
- * episode. Thus one-for-all cannot bypass the intensity limit by restarting a
- * large subtree as one logical event.</p>
+ * episode. Restart history uses a fixed primitive ring buffer, so restart storms
+ * do not allocate boxed timestamps on the hot failure path.</p>
  */
 final class ActorSupervisorRestartCircuit {
     enum Strategy { ONE_FOR_ONE, ONE_FOR_ALL, REST_FOR_ONE }
@@ -82,9 +81,13 @@ final class ActorSupervisorRestartCircuit {
 
     record Snapshot(
             int restartsInWindow,
+            int pendingReplacements,
+            int quiescedPendingReplacements,
             long acceptedReplacementRestarts,
             long escalations,
+            long overlappingEpisodeEscalations,
             long staleNotices,
+            long staleQuiescenceAcks,
             long noRestartDecisions,
             long clockRegressions,
             long nextDecisionSequence) { }
@@ -94,20 +97,37 @@ final class ActorSupervisorRestartCircuit {
     private final long[] startedAtNanos;
     private final int[] consecutiveAttempts;
     private final boolean[] live;
+
     /**
-     * Old generations selected by a restart episode. A new generation may be
-     * admitted only after the runtime has physically quiesced the old one.
+     * Selected generations are logically fenced immediately. The failed child
+     * is already physically quiesced when its terminal CONTROL notice arrives;
+     * selected siblings must be acknowledged explicitly before replacement.
      */
     private final boolean[] restartPending;
-    private final ArrayDeque<Long> restartTimes = new ArrayDeque<>();
+    private final boolean[] restartQuiesced;
+    private final long[] restartEpisode;
+    // Store elapsed-time origin and duration, never a signed absolute
+    // deadline: nanoTime can wrap while the episode is pending.
+    private final long[] restartDecidedAtNanos;
+    private final long[] restartDelayNanos;
 
-    private boolean clockInitialized;
-    private long lastRawNowNanos;
-    private long elapsedNowNanos;
+    /** Fixed-capacity primitive ring: no Long boxing during a restart storm. */
+    private final long[] restartTimes;
+    private int restartHead;
+    private int restartSize;
+
+    // Escalation transfers authority to the parent/root. This circuit must
+    // never resume admission merely because time passes or a child retries.
+    private boolean escalated;
+    private boolean hasNowNanos;
+    private long lastNowNanos;
+    private long clockElapsedNanos;
     private long nextDecisionSequence = 1L;
     private long acceptedReplacementRestarts;
     private long escalations;
+    private long overlappingEpisodeEscalations;
     private long staleNotices;
+    private long staleQuiescenceAcks;
     private long noRestartDecisions;
     private long clockRegressions;
 
@@ -118,6 +138,11 @@ final class ActorSupervisorRestartCircuit {
         this.consecutiveAttempts = new int[config.childCount()];
         this.live = new boolean[config.childCount()];
         this.restartPending = new boolean[config.childCount()];
+        this.restartQuiesced = new boolean[config.childCount()];
+        this.restartEpisode = new long[config.childCount()];
+        this.restartDecidedAtNanos = new long[config.childCount()];
+        this.restartDelayNanos = new long[config.childCount()];
+        this.restartTimes = new long[config.maxRestarts()];
     }
 
     synchronized void admitGeneration(
@@ -125,7 +150,10 @@ final class ActorSupervisorRestartCircuit {
             long actorGeneration,
             long nowNanos) {
         requireChild(childIndex);
-        long now = requireMonotonicTime(nowNanos);
+        requireMonotonicTime(nowNanos);
+        if (escalated) {
+            throw new IllegalStateException("supervisor restart circuit escalated; parent recovery required");
+        }
         if (actorGeneration <= 0) {
             throw new IllegalArgumentException("actor generation must be positive");
         }
@@ -135,10 +163,94 @@ final class ActorSupervisorRestartCircuit {
         if (actorGeneration <= generation[childIndex]) {
             throw new IllegalStateException("replacement generation must increase");
         }
+
+        if (restartPending[childIndex]) {
+            if (!restartQuiesced[childIndex]) {
+                throw new IllegalStateException(
+                        "replacement cannot start before old generation physically quiesces");
+            }
+            long elapsed = nonNegativeElapsed(nowNanos, restartDecidedAtNanos[childIndex]);
+            if (elapsed < restartDelayNanos[childIndex]) {
+                throw new IllegalStateException(
+                        "replacement cannot start before its admitted restart backoff elapses");
+            }
+            long episode = restartEpisode[childIndex];
+            // Reverse-order retirement must finish for the ENTIRE episode
+            // before any replacement starts, including a failed first child
+            // whose terminal CONTROL already proves its own quiescence.
+            for (int i = 0; i < config.childCount(); ++i) {
+                if (restartPending[i] && restartEpisode[i] == episode
+                        && !restartQuiesced[i]) {
+                    throw new IllegalStateException(
+                            "all selected old generations must physically quiesce before replacement");
+                }
+            }
+            for (int i = 0; i < childIndex; ++i) {
+                if (restartPending[i] && restartEpisode[i] == episode) {
+                    throw new IllegalStateException(
+                            "replacement generations must start in declaration order");
+                }
+            }
+        }
+
+        long admittedEpisode = restartEpisode[childIndex];
         generation[childIndex] = actorGeneration;
-        startedAtNanos[childIndex] = now;
+        startedAtNanos[childIndex] = nowNanos;
         live[childIndex] = true;
-        restartPending[childIndex] = false;
+        clearRestartState(childIndex);
+        if (admittedEpisode != 0) {
+            boolean incomplete = false;
+            for (int i = 0; i < config.childCount(); ++i) {
+                if (restartPending[i] && restartEpisode[i] == admittedEpisode) {
+                    incomplete = true;
+                    break;
+                }
+            }
+            if (incomplete) {
+                // A live replacement remains part of its original episode
+                // until the final selected child has been admitted.
+                restartEpisode[childIndex] = admittedEpisode;
+            } else {
+                for (int i = 0; i < config.childCount(); ++i) {
+                    if (restartEpisode[i] == admittedEpisode) {
+                        restartEpisode[i] = 0L;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Record physical finalization of one selected old sibling. A duplicate or
+     * stale generation returns false; an out-of-order quiescence proof is a
+     * runtime orchestration bug and fails closed.
+     */
+    synchronized boolean acknowledgeQuiesced(
+            int childIndex,
+            long actorGeneration,
+            long nowNanos) {
+        requireChild(childIndex);
+        requireMonotonicTime(nowNanos);
+
+        if (!restartPending[childIndex]
+                || generation[childIndex] != actorGeneration
+                || restartQuiesced[childIndex]) {
+            staleQuiescenceAcks = saturatingIncrement(staleQuiescenceAcks);
+            return false;
+        }
+
+        long episode = restartEpisode[childIndex];
+        for (int i = childIndex + 1; i < config.childCount(); ++i) {
+            if (restartPending[i]
+                    && restartEpisode[i] == episode
+                    && !restartQuiesced[i]) {
+                throw new IllegalStateException(
+                        "selected old generations must quiesce in reverse declaration order");
+            }
+        }
+
+        restartQuiesced[childIndex] = true;
+        return true;
     }
 
     synchronized RestartPlan onExit(
@@ -152,11 +264,11 @@ final class ActorSupervisorRestartCircuit {
         Objects.requireNonNull(policy, "policy");
         Objects.requireNonNull(exitClass, "exitClass");
         Objects.requireNonNull(strategy, "strategy");
-        long now = requireMonotonicTime(nowNanos);
+        requireMonotonicTime(nowNanos);
         long decisionSequence = nextDecisionSequence();
 
         if (!live[childIndex] || generation[childIndex] != actorGeneration) {
-            staleNotices++;
+            staleNotices = saturatingIncrement(staleNotices);
             return new RestartPlan(
                     DecisionKind.STALE,
                     childIndex,
@@ -168,14 +280,33 @@ final class ActorSupervisorRestartCircuit {
                     "stale-or-already-planned-generation");
         }
 
-        // The terminal event is now owned by this decision. A duplicate notice
-        // for the same generation becomes STALE and cannot consume budget.
+        // Terminal CONTROL is published only after physical finalization, so
+        // the failed generation itself is already quiesced at this boundary.
         live[childIndex] = false;
 
+        if (escalated) {
+            escalations = saturatingIncrement(escalations);
+            return new RestartPlan(
+                    DecisionKind.ESCALATE, childIndex, childIndex,
+                    0, 0, 0, decisionSequence, "supervisor-already-escalated");
+        }
+
+        if (restartEpisode[childIndex] != 0) {
+            // A replacement failed before its group completed. Even a
+            // non-restart exit cannot silently complete that episode.
+            escalated = true;
+            escalations = saturatingIncrement(escalations);
+            overlappingEpisodeEscalations =
+                    saturatingIncrement(overlappingEpisodeEscalations);
+            return new RestartPlan(
+                    DecisionKind.ESCALATE, childIndex, childIndex,
+                    0, 0, 0, decisionSequence, "overlapping-restart-episode");
+        }
+
         if (!shouldRestart(policy, exitClass)) {
-            noRestartDecisions++;
+            noRestartDecisions = saturatingIncrement(noRestartDecisions);
             consecutiveAttempts[childIndex] = 0;
-            restartPending[childIndex] = false;
+            clearRestartState(childIndex);
             return new RestartPlan(
                     DecisionKind.NO_RESTART,
                     childIndex,
@@ -198,11 +329,51 @@ final class ActorSupervisorRestartCircuit {
         };
         int width = end - first;
 
-        pruneWindow(now);
+        // Never overwrite an already admitted restart episode. This can occur
+        // when REST_FOR_ONE has younger replacements pending and an older live
+        // child fails before that episode completes. Coalescing would require a
+        // new budget/order proof; fail closed by escalating instead.
+        for (int i = first; i < end; ++i) {
+            if (restartEpisode[i] != 0) {
+                escalated = true;
+                escalations = saturatingIncrement(escalations);
+                overlappingEpisodeEscalations =
+                        saturatingIncrement(overlappingEpisodeEscalations);
+                return new RestartPlan(
+                        DecisionKind.ESCALATE,
+                        first,
+                        end,
+                        0,
+                        0,
+                        0,
+                        decisionSequence,
+                        "overlapping-restart-episode");
+            }
+        }
+
+        // The v1 planner has no authority to resurrect an inactive roster
+        // slot or invent a physical-finalization receipt for it. Fail closed
+        // before reserving any budget; a parent must reconcile the roster.
+        for (int i = first; i < end; ++i) {
+            if (i != childIndex && !live[i]) {
+                escalated = true;
+                escalations = saturatingIncrement(escalations);
+                return new RestartPlan(DecisionKind.ESCALATE, first, end,
+                        0, 0, 0, decisionSequence, "inactive-restart-member");
+            }
+            if (generation[i] == Long.MAX_VALUE) {
+                escalated = true;
+                escalations = saturatingIncrement(escalations);
+                return new RestartPlan(DecisionKind.ESCALATE, first, end,
+                        0, 0, 0, decisionSequence, "restart-generation-exhausted");
+            }
+        }
+
+        pruneWindow(nowNanos);
         if (width > config.maxRestarts()
-                || restartTimes.size() > config.maxRestarts() - width) {
-            escalations++;
-            Arrays.fill(restartPending, first, end, false);
+                || restartSize > config.maxRestarts() - width) {
+            escalated = true;
+            escalations = saturatingIncrement(escalations);
             return new RestartPlan(
                     DecisionKind.ESCALATE,
                     first,
@@ -215,7 +386,7 @@ final class ActorSupervisorRestartCircuit {
         }
 
         long livedFor = nonNegativeElapsed(
-                now, startedAtNanos[childIndex]);
+                nowNanos, startedAtNanos[childIndex]);
         int attempt;
         if (config.stableResetNanos() > 0
                 && livedFor >= config.stableResetNanos()) {
@@ -224,17 +395,22 @@ final class ActorSupervisorRestartCircuit {
             attempt = incrementAttempt(consecutiveAttempts[childIndex]);
         }
         consecutiveAttempts[childIndex] = attempt;
+        long delay = restartDelayNanos(childIndex, actorGeneration, attempt);
 
-        // Mark every selected old generation logically fenced before returning
-        // the plan. Runtime orchestration must still physically stop/quiesce
-        // live siblings before admitGeneration() of replacements.
+        // Fence the complete episode before returning the plan. The failed
+        // child is already quiesced; siblings are not.
         for (int i = first; i < end; ++i) {
             live[i] = false;
             restartPending[i] = true;
+            restartQuiesced[i] = i == childIndex;
+            restartEpisode[i] = decisionSequence;
+            restartDecidedAtNanos[i] = nowNanos;
+            restartDelayNanos[i] = delay;
         }
 
-        for (int i = 0; i < width; ++i) restartTimes.addLast(now);
-        acceptedReplacementRestarts += width;
+        for (int i = 0; i < width; ++i) addRestartTime(nowNanos);
+        acceptedReplacementRestarts =
+                saturatingAdd(acceptedReplacementRestarts, width);
 
         return new RestartPlan(
                 DecisionKind.RESTART,
@@ -242,14 +418,23 @@ final class ActorSupervisorRestartCircuit {
                 end,
                 attempt,
                 width,
-                restartDelayNanos(childIndex, actorGeneration, attempt),
+                delay,
                 decisionSequence,
                 "restart-admitted");
+    }
+
+    synchronized boolean escalated() {
+        return escalated;
     }
 
     synchronized boolean restartPending(int childIndex) {
         requireChild(childIndex);
         return restartPending[childIndex];
+    }
+
+    synchronized boolean restartQuiesced(int childIndex) {
+        requireChild(childIndex);
+        return restartQuiesced[childIndex];
     }
 
     synchronized long generation(int childIndex) {
@@ -258,13 +443,25 @@ final class ActorSupervisorRestartCircuit {
     }
 
     synchronized Snapshot snapshot(long nowNanos) {
-        long now = requireMonotonicTime(nowNanos);
-        pruneWindow(now);
+        requireMonotonicTime(nowNanos);
+        pruneWindow(nowNanos);
+        int pending = 0;
+        int quiesced = 0;
+        for (int i = 0; i < config.childCount(); ++i) {
+            if (restartPending[i]) {
+                pending++;
+                if (restartQuiesced[i]) quiesced++;
+            }
+        }
         return new Snapshot(
-                restartTimes.size(),
+                restartSize,
+                pending,
+                quiesced,
                 acceptedReplacementRestarts,
                 escalations,
+                overlappingEpisodeEscalations,
                 staleNotices,
+                staleQuiescenceAcks,
                 noRestartDecisions,
                 clockRegressions,
                 nextDecisionSequence);
@@ -317,38 +514,60 @@ final class ActorSupervisorRestartCircuit {
         return z ^ (z >>> 31);
     }
 
-    private void pruneWindow(long nowNanos) {
-        long cutoff;
-        try {
-            cutoff = Math.subtractExact(nowNanos, config.windowNanos());
-        } catch (ArithmeticException underflow) {
-            cutoff = Long.MIN_VALUE;
+    private void addRestartTime(long nowNanos) {
+        if (restartTimes.length == 0 || restartSize >= restartTimes.length) {
+            throw new IllegalStateException("restart intensity ring overflow");
         }
-        // Half-open window [now-window, now]: a restart exactly at the cutoff
-        // still counts, avoiding boundary-dependent intensity oscillation.
-        while (!restartTimes.isEmpty() && restartTimes.peekFirst() < cutoff) {
-            restartTimes.removeFirst();
-        }
+        int tail = (restartHead + restartSize) % restartTimes.length;
+        restartTimes[tail] = nowNanos;
+        restartSize++;
     }
 
-    private long requireMonotonicTime(long rawNowNanos) {
-        if (!clockInitialized) {
-            clockInitialized = true;
-            lastRawNowNanos = rawNowNanos;
-            return 0L;
+    private void pruneWindow(long nowNanos) {
+        /*
+         * Compare elapsed age, never absolute signed timestamps. System.nanoTime
+         * has an arbitrary signed origin and may cross Long.MAX_VALUE ->
+         * Long.MIN_VALUE while the VM is alive. Signed cutoff comparisons would
+         * retain stale restart entries across that boundary and can manufacture
+         * a false restart-storm escalation.
+         *
+         * requireMonotonicTime() already establishes forward modulo-long time
+         * for each observation. Exact-window entries still count; only ages
+         * strictly greater than windowNanos expire.
+         */
+        while (restartSize != 0) {
+            long age = nowNanos - restartTimes[restartHead];
+            if (age < 0) {
+                throw new IllegalStateException(
+                        "restart history age exceeded the supported monotonic interval");
+            }
+            if (age <= config.windowNanos()) break;
+            restartHead = (restartHead + 1) % restartTimes.length;
+            restartSize--;
         }
-        long delta = rawNowNanos - lastRawNowNanos;
-        if (delta < 0) {
-            clockRegressions++;
-            throw new IllegalArgumentException("supervisor monotonic clock regressed");
+        if (restartSize == 0) restartHead = 0;
+    }
+
+    private void requireMonotonicTime(long nowNanos) {
+        // Preserve the parent's bounded cumulative elapsed-time contract while
+        // keeping raw modulo-long timestamps for the v2 ring and backoff.
+        if (hasNowNanos) {
+            long delta = nowNanos - lastNowNanos;
+            if (delta < 0) {
+                clockRegressions = saturatingIncrement(clockRegressions);
+                throw new IllegalArgumentException("supervisor monotonic clock regressed");
+            }
+            final long nextElapsed;
+            try {
+                nextElapsed = Math.addExact(clockElapsedNanos, delta);
+            } catch (ArithmeticException exhausted) {
+                // Do not publish the rejected raw sample or partial elapsed time.
+                throw new IllegalStateException("supervisor elapsed-time sequence exhausted", exhausted);
+            }
+            clockElapsedNanos = nextElapsed;
         }
-        lastRawNowNanos = rawNowNanos;
-        try {
-            elapsedNowNanos = Math.addExact(elapsedNowNanos, delta);
-        } catch (ArithmeticException exhausted) {
-            throw new IllegalStateException("supervisor elapsed-time sequence exhausted", exhausted);
-        }
-        return elapsedNowNanos;
+        hasNowNanos = true;
+        lastNowNanos = nowNanos;
     }
 
     private long nextDecisionSequence() {
@@ -360,21 +579,39 @@ final class ActorSupervisorRestartCircuit {
         return value;
     }
 
+    private void clearRestartState(int childIndex) {
+        restartPending[childIndex] = false;
+        restartQuiesced[childIndex] = false;
+        restartEpisode[childIndex] = 0L;
+        restartDecidedAtNanos[childIndex] = 0L;
+        restartDelayNanos[childIndex] = 0L;
+    }
+
     private static int incrementAttempt(int previous) {
         if (previous == Integer.MAX_VALUE) return Integer.MAX_VALUE;
         return previous + 1;
     }
 
     private static long nonNegativeElapsed(long now, long started) {
-        if (now < started) {
+        long elapsed = now - started;
+        if (elapsed < 0) {
             throw new IllegalStateException("child start time is in the future");
         }
-        return now - started;
+        return elapsed;
     }
 
     private void requireChild(int childIndex) {
         if (childIndex < 0 || childIndex >= config.childCount()) {
             throw new IndexOutOfBoundsException("child index out of range");
         }
+    }
+
+    private static long saturatingIncrement(long value) {
+        return value == Long.MAX_VALUE ? Long.MAX_VALUE : value + 1L;
+    }
+
+    private static long saturatingAdd(long value, long delta) {
+        if (delta <= 0) return value;
+        return value > Long.MAX_VALUE - delta ? Long.MAX_VALUE : value + delta;
     }
 }
