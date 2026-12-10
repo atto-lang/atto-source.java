@@ -926,6 +926,8 @@ public final class Parser {
                 if (checkNext(ACTOR) || ((checkNext(PUB) || checkNext(PRIVATE))
                         && current + 2 < tokens.size() && tokens.get(current + 2).type() == ACTOR)) {
                     rootDeclarations.add(parseDeclaredActor(annotations, modifiers));
+                } else if (completeTypeAliasAhead()) {
+                    rootDeclarations.add(parseCompleteDeclaredAlias(annotations, modifiers));
                 } else {
                     rootForwards.add(parseForwardType(annotations, modifiers));
                 }
@@ -1686,6 +1688,7 @@ public final class Parser {
         }
 
         if (isContextualIdentifier("declare")) {
+            if (completeTypeAliasAhead()) return parseCompleteDeclaredAlias(annotations, modifiers);
             if (moduleForwards == null) throw error(peek(), "forward declaration outside module scope");
             moduleForwards.add(parseForwardType(annotations, modifiers));
             return null;
@@ -4052,6 +4055,33 @@ public final class Parser {
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
         consume(SEMICOLON, "declared actor must end with ';' and cannot supply a body");
         return new Ast.StandaloneActorDecl(name, null, after.visibility, Ast.ActorKind.SHARED, interfaces);
+    }
+
+    // Complete non-generic alias declarations use the same AST and checker
+    // as define type. Keep legacy semicolon-only forwards on their own path.
+    private boolean completeTypeAliasAhead() {
+        int i = current + 1;
+        if (i < tokens.size() && (tokens.get(i).type() == PUB || tokens.get(i).type() == PRIVATE)) i++;
+        return i + 2 < tokens.size() && tokens.get(i).type() == TYPE
+                && tokens.get(i + 1).type() == IDENT && tokens.get(i + 2).type() == EQUAL;
+    }
+
+    private Ast.TypeAliasDecl parseCompleteDeclaredAlias(List<Ast.Annotation> annotations, Modifiers before) {
+        Token start = advance();
+        if (!annotations.isEmpty() || before.visibilitySeen || before.async || before.suspends
+                || before.generator || before.structural || before.nonLexical || before.trapped
+                || before.isStatic || before.isAbstract || before.shared || before.untrusted) {
+            throw error(start, "complete type declarations must start with 'declare'; visibility follows it");
+        }
+        Modifiers after = parseModifiers();
+        validateOnlyVisibilityModifiers(after, "complete type declarations");
+        consume(TYPE, "expected type after declare");
+        String name = consumeTypeDeclarationName("expected declared alias name");
+        consume(EQUAL, "expected '=' in complete type declaration");
+        Ast.TypeRef target = parseTypeRef();
+        // Strict terminator: never discard refinements or attached bodies.
+        consume(SEMICOLON, "complete type declaration must end with ';'");
+        return recordVisibility(new Ast.TypeAliasDecl(name, after.visibility, List.of(), target), after);
     }
 
     private ForwardType parseForwardType(List<Ast.Annotation> annotations, Modifiers before) {

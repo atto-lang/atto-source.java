@@ -30,15 +30,28 @@ final class ScalarAliasLocalParityTest {
                     tests.add(DynamicTest.dynamicTest(label + "/accept", () ->
                         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(accepted)), accepted)));
                     tests.add(DynamicTest.dynamicTest(label + "/reject", () ->
-                        assertThrows(IllegalArgumentException.class,
-                            () -> TypeChecker.check(Parser.parse(rejected)), rejected)));
+                        {
+                            var parsed = assertDoesNotThrow(() -> Parser.parse(rejected), rejected);
+                            assertThrows(IllegalArgumentException.class,
+                                () -> TypeChecker.check(parsed), rejected);
+                        }));
                 }
             }
         }
         tests.add(DynamicTest.dynamicTest("unknown alias rejects", () ->
             assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
                 "pub fnc main(): int { const item: MissingScalar = 1; return 1; }")))));
-        assertEquals(17, tests.size());
+        tests.add(DynamicTest.dynamicTest("complete alias AST equivalence", () ->
+            assertEquals(Parser.parse("declare pub type LocalScalar = int;"),
+                Parser.parse("define pub type LocalScalar = int;"))));
+        tests.add(DynamicTest.dynamicTest("module complete alias", () ->
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(
+                "define module api as declare pub type LocalScalar = bool; "
+                + "pub fnc main(): int { const item: LocalScalar = true; return 1; } end")))));
+        tests.add(DynamicTest.dynamicTest("reject refinement instead of erasure", () ->
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                "declare type LocalScalar = int with min 0;")))));
+        assertEquals(20, tests.size());
         return tests;
     }
 }
