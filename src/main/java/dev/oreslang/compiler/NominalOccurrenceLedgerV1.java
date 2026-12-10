@@ -25,6 +25,14 @@ public final class NominalOccurrenceLedgerV1 {
     private final Entry[] entries;
     private final long sequenceLimit;
     private long issued;
+    // The emergency cell is embedded in the ledger and never reused after sealing.
+    private boolean reserved;
+    private Origin emergencyOrigin;
+    private Token emergencyPrimary;
+    private EmergencyReason emergencyReason;
+    private static final Emergency CONTAINED = Emergency.CONTAINED;
+    private static final Emergency BUSY = Emergency.SEALED_OR_BUSY;
+    private static final EmergencyReason ALLOCATION_FAILURE = EmergencyReason.ALLOCATION_FAILURE;
 
     public NominalOccurrenceLedgerV1(Snapshot snapshot, String path, int capacity, long sequenceLimit) {
         this.snapshot = Objects.requireNonNull(snapshot);
@@ -35,7 +43,9 @@ public final class NominalOccurrenceLedgerV1 {
         this.sequenceLimit = sequenceLimit;
     }
     public enum Refusal { INVALID_PATH, INVALID_PRIMARY, PRIMARY_NOT_LIVE, INVALID_ORIGIN, CAPACITY, SEQUENCE_EXHAUSTED }
-    public sealed interface Admission permits Accepted, Unadmitted {}
+    public sealed interface Admission permits Accepted, Unadmitted, Emergency {}
+    public enum Emergency implements Admission { CONTAINED, SEALED_OR_BUSY }
+    public enum EmergencyReason { CAPACITY, SEQUENCE_EXHAUSTED, ALLOCATION_FAILURE }
     public record Accepted(Token token) implements Admission {
         public Accepted { Objects.requireNonNull(token); }
     }
@@ -55,43 +65,105 @@ public final class NominalOccurrenceLedgerV1 {
         return result instanceof Accepted accepted ? accepted.token() : null;
     }
     public Admission tryIssue(String expectedPath, Origin origin) {
-        return issueInternal(expectedPath, origin, null);
+        if (locked()) return BUSY;
+        return issueInternal(expectedPath, origin, null, null);
     }
     /** A cleanup failure is a distinct occurrence linked to an already-live primary.
      * Refusal returns the original nominal origin and leaves all existing claims unchanged. */
     public Admission tryIssueCleanup(String expectedPath, Token primary, Origin origin) {
+        if (locked()) return BUSY;
+        return cleanupInternal(expectedPath, primary, origin, null);
+    }
+    private Admission cleanupInternal(String expectedPath, Token primary, Origin origin,
+                                      java.util.function.IntConsumer checkpoint) {
         if (!path.equals(expectedPath)) return new Unadmitted(Refusal.INVALID_PATH, origin);
         Entry e = resolve(expectedPath, primary);
         if (e == null) return new Unadmitted(Refusal.INVALID_PRIMARY, origin);
         if (e.ledger().outstanding() != 1) return new Unadmitted(Refusal.PRIMARY_NOT_LIVE, origin);
-        return issueInternal(expectedPath, origin, primary);
+        return issueInternal(expectedPath, origin, primary, checkpoint);
     }
-    private boolean validOrigin(Origin origin) {
-        if (origin == null || !snapshot.digest().equals(origin.payload().snapshot())) return false;
+
+    private boolean locked() { return reserved || emergencyReason != null; }
+    public boolean sealed() { return emergencyReason != null; }
+    public Origin containedOrigin() { return sealed() ? emergencyOrigin : null; }
+    public Token containedPrimary() { return sealed() ? emergencyPrimary : null; }
+    public EmergencyReason containmentReason() { return emergencyReason; }
+
+    /** Opt-in containment of one offered origin. CONTAINED means the ledger is
+     * terminally sealed, not that the origin is authenticated or discharged.
+     * SEALED_OR_BUSY leaves the offered origin with the caller. */
+    public Admission admitOrContain(String expectedPath, Origin origin) {
+        return guardedAdmission(expectedPath, null, origin, false, null);
+    }
+    public Admission admitCleanupOrContain(String expectedPath, Token primary, Origin origin) {
+        return guardedAdmission(expectedPath, primary, origin, true, null);
+    }
+    // Package-local deterministic fault injection; production entrypoints pass null.
+    Admission guardedAdmission(String expectedPath, Token primary, Origin origin,
+                               boolean cleanup, java.util.function.IntConsumer checkpoint) {
+        if (locked()) return BUSY;
+        if (origin == null) return new Unadmitted(Refusal.INVALID_ORIGIN, null);
+        // Root callers cannot supply a parent; cleanup parents may be unverified
+        // if OOM interrupts validation. Containment is explicitly not admission.
+        emergencyOrigin = origin;
+        emergencyPrimary = cleanup ? primary : null;
+        reserved = true;
         try {
-            return snapshot.key(origin.payload().ordinal()).equals(origin.payload());
-        } catch (IllegalArgumentException ex) {
-            return false;
+            return cleanup
+                ? cleanupInternal(expectedPath, primary, origin, checkpoint)
+                : issueInternal(expectedPath, origin, null, checkpoint);
+        } catch (OutOfMemoryError failure) {
+            // Only pre-publication allocation sites can throw here.
+            // Preinitialized result and existing references; no allocation in this branch.
+            emergencyReason = ALLOCATION_FAILURE;
+            return CONTAINED;
+        } finally {
+            if (!sealed()) {
+                emergencyOrigin = null;
+                emergencyPrimary = null;
+            }
+            reserved = false;
         }
     }
-    private Admission issueInternal(String expectedPath, Origin origin, Token primary) {
+    private static void checkpoint(java.util.function.IntConsumer hook, int stage) {
+        if (hook != null) hook.accept(stage);
+    }
+
+    private boolean validOrigin(Origin origin) {
+        return origin != null && snapshot.local(origin.payload());
+    }
+    private Admission exhausted(Refusal reason, EmergencyReason emergency, Origin origin) {
+        if (reserved) {
+            emergencyReason = emergency;
+            return CONTAINED;
+        }
+        return new Unadmitted(reason, origin);
+    }
+    private Admission issueInternal(String expectedPath, Origin origin, Token primary,
+                                    java.util.function.IntConsumer hook) {
+        checkpoint(hook, 0);
         if (!path.equals(expectedPath)) return new Unadmitted(Refusal.INVALID_PATH, origin);
         if (!validOrigin(origin)) return new Unadmitted(Refusal.INVALID_ORIGIN, origin);
-        if (issued == sequenceLimit) return new Unadmitted(Refusal.SEQUENCE_EXHAUSTED, origin);
+        if (issued == sequenceLimit) return exhausted(Refusal.SEQUENCE_EXHAUSTED, EmergencyReason.SEQUENCE_EXHAUSTED, origin);
         for (int i = 0; i < entries.length; i++) {
             if (entries[i] != null) continue;
             long next = issued + 1; // issued < sequenceLimit <= Long.MAX_VALUE
             var ledger = new NominalClaimLedgerV1(snapshot,path,List.of(origin));
+            checkpoint(hook, 1);
             var token = new Token(i,next);
+            checkpoint(hook, 2);
             var entry = new Entry(token,ledger,primary);
+            checkpoint(hook, 3);
             var accepted = new Accepted(token);
+            checkpoint(hook, 4);
             if (!ledger.issue(path,0)) throw new IllegalStateException("fresh occurrence rejected");
+            checkpoint(hook, 5);
             // Complete all potentially allocating result construction before publication.
             entries[i] = entry;
             issued = next;
             return accepted;
         }
-        return new Unadmitted(Refusal.CAPACITY, origin);
+        return exhausted(Refusal.CAPACITY, EmergencyReason.CAPACITY, origin);
     }
     private Entry resolve(String expectedPath, Token token) {
         if (!path.equals(expectedPath) || token == null || token.slot < 0 || token.slot >= entries.length) return null;
@@ -116,20 +188,24 @@ public final class NominalOccurrenceLedgerV1 {
         return e == null ? null : e.ledger().effectiveChannel(0);
     }
     public boolean trap(String expectedPath, Token token) {
+        if (locked()) return false;
         Entry e = resolve(expectedPath,token);
         return e != null && e.ledger().trap(path,0);
     }
     public boolean claim(String expectedPath, Token token, Channel channel, Key handler, int site) {
+        if (locked()) return false;
         Entry e = resolve(expectedPath,token);
         return e != null && e.ledger().claim(path,0,channel,handler,site);
     }
     public boolean discharge(String expectedPath, Token token, Key handler, int site, Disposition disposition) {
+        if (locked()) return false;
         Entry e = resolve(expectedPath,token);
         return e != null && e.ledger().discharge(path,0,handler,site,disposition);
     }
     /** Retain primary provenance until all direct dependents retire; nested links
      * enforce child-before-parent retirement transitively. No implicit discharge. */
     public boolean retire(String expectedPath, Token token) {
+        if (locked()) return false;
         Entry e = resolve(expectedPath,token);
         if (e == null || e.ledger().state(0) != State.DISCHARGED) return false;
         for (Entry child : entries) if (child != null && child.primary() == token) return false;

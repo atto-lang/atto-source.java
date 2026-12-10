@@ -24,7 +24,8 @@ public final class NominalSnapshotMatchV1 {
             if (ordinal < 0 || ordinal >= count) throw new IllegalArgumentException("unknown declaration");
             return new Key(digest, ordinal);
         }
-        private boolean local(Key key) {
+        /** Structural key membership without allocating another key or exception. */
+        boolean local(Key key) {
             return key != null && digest.equals(key.snapshot()) && key.ordinal() >= 0 && key.ordinal() < count;
         }
         /** A stale or foreign key is unknown even when its ordinal coincides. */
