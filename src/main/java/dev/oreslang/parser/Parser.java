@@ -7176,6 +7176,11 @@ public final class Parser {
         }
         if (match(AWAIT)) return new Ast.AwaitExpr(parseUnary());
 
+        // Scheduling options must not be discarded by ordinary task lowering.
+        if (check(IDENT) && peek().lexeme().equals("task") && current + 1 < tokens.size()
+                && tokens.get(current + 1).lexeme().equals("with")) {
+            throw error(peek(), "E_TASK_OPTIONS_UNSUPPORTED: task scheduling requires typed admission and runtime lowering");
+        }
         // task is contextual: task(...) and identifiers named task remain legal.
         if (check(IDENT) && peek().lexeme().equals("task") && checkNext(LBRACE)) {
             advance();
@@ -7914,6 +7919,10 @@ public final class Parser {
             consume(LPAREN, "expected '(' after actor type");
             List<Ast.Expr> args = parseArgumentsUntil(RPAREN);
             consume(RPAREN, "expected ')' after actor spawn arguments");
+            // Named or parenthesized scheduling policies are not ordinary spawn.
+            if (isContextualIdentifier("with") && !checkNext(LBRACE)) {
+                throw error(peek(), "E_SPAWN_OPTIONS_UNSUPPORTED: typed spawn scheduling policy requires runtime lowering");
+            }
             // Grouped spawn options bind to spawn, not immutable with-update.
             // Parse the closed grammar, but deny execution until lowering is safe.
             if (isContextualIdentifier("with") && checkNext(LBRACE)) {
