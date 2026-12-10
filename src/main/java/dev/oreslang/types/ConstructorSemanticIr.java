@@ -61,11 +61,15 @@ public final class ConstructorSemanticIr {
             Objects.requireNonNull(receiverBinding, "receiver binding");
             Objects.requireNonNull(source, "source constructor");
             userParameters = List.copyOf(userParameters);
-            if (key.effectiveArity() != userParameters.size()) {
+            if (key.effectiveArity() != userParameters.size()
+                    || source.arity() != key.effectiveArity()
+                    || !source.parameters().equals(userParameters)) {
                 throw new IllegalArgumentException(
-                        "constructor key arity " + key.effectiveArity()
-                                + " does not match " + userParameters.size()
-                                + " caller-visible parameters");
+                        "constructor semantic parameters must match exact source declaration");
+            }
+            if (delegatesTo != null && delegatesTo.equals(key)) {
+                throw new IllegalArgumentException(
+                        "constructor cannot delegate directly to itself");
             }
             if (delegatesTo != null && !key.owner().equals(delegatesTo.owner())) {
                 throw new IllegalArgumentException(
@@ -280,7 +284,12 @@ public final class ConstructorSemanticIr {
          * fixpoint. This is required for invocation but is not an external
          * ownership capture and can never become portable DATA.
          */
-        RECURSIVE_SELF
+        RECURSIVE_SELF,
+        /**
+         * The runtime-proven current actor receiver. This semantic tag, never
+         * source spelling, is the authority for the actor-turn reborrow rule.
+         */
+        CANONICAL_ACTOR_SELF
     }
 
     public record CaptureBinding(
@@ -359,6 +368,7 @@ public final class ConstructorSemanticIr {
             CaptureBindingId bindingId,
             String debugName,
             Types.Type type,
+            CaptureOrigin origin,
             CaptureAccess access,
             CaptureTransfer transfer,
             Set<CallableCapability> capabilities) {
@@ -368,16 +378,65 @@ public final class ConstructorSemanticIr {
                 throw new IllegalArgumentException("capture debug name cannot be blank");
             }
             Objects.requireNonNull(type, "capture type");
+            Objects.requireNonNull(origin, "capture origin");
             Objects.requireNonNull(access, "capture access");
             Objects.requireNonNull(transfer, "capture transfer");
             capabilities = Set.copyOf(capabilities);
+
+            if (origin == CaptureOrigin.RECURSIVE_SELF) {
+                if (access != CaptureAccess.READ) {
+                    throw new IllegalArgumentException(
+                            "recursive callable self slot cannot be an outer mutable capture");
+                }
+                if (transfer != CaptureTransfer.LEXICAL_SLOT_ALIAS) {
+                    throw new IllegalArgumentException(
+                            "recursive callable self slot must retain its lexical fixpoint cell");
+                }
+                if (!capabilities.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "recursive callable self slot cannot carry outer ownership/capability metadata");
+                }
+            } else if (origin == CaptureOrigin.CANONICAL_ACTOR_SELF) {
+                if (access != CaptureAccess.READ) {
+                    throw new IllegalArgumentException(
+                            "canonical actor self is a read-only actor-turn capability binding");
+                }
+                if (transfer != CaptureTransfer.ACTOR_SELF_REBORROW) {
+                    throw new IllegalArgumentException(
+                            "canonical actor self must use actor-self reborrow transfer");
+                }
+                if (!capabilities.equals(Set.of(CallableCapability.ACTOR_LOCAL))) {
+                    throw new IllegalArgumentException(
+                            "canonical actor self must carry only ACTOR_LOCAL capability metadata");
+                }
+            } else if (transfer == CaptureTransfer.ACTOR_SELF_REBORROW) {
+                throw new IllegalArgumentException(
+                        "actor-self reborrow requires canonical actor-self semantic origin");
+            }
+        }
+
+        /** Compatibility constructor: ordinary resolved captures are external bindings. */
+        public ResolvedCaptureBinding(
+                CaptureBindingId bindingId,
+                String debugName,
+                Types.Type type,
+                CaptureAccess access,
+                CaptureTransfer transfer,
+                Set<CallableCapability> capabilities) {
+            this(bindingId, debugName, type, CaptureOrigin.EXTERNAL_BINDING,
+                    access, transfer, capabilities);
+        }
+
+        public boolean participatesInExternalOwnership() {
+            return origin == CaptureOrigin.EXTERNAL_BINDING;
         }
 
         public ResolvedCaptureBinding merge(ResolvedCaptureBinding other) {
             Objects.requireNonNull(other, "other capture binding");
             if (!bindingId.equals(other.bindingId)
                     || !debugName.equals(other.debugName)
-                    || !type.equals(other.type)) {
+                    || !type.equals(other.type)
+                    || origin != other.origin) {
                 throw new IllegalArgumentException(
                         "cannot merge inconsistent semantic capture bindings");
             }
@@ -388,6 +447,7 @@ public final class ConstructorSemanticIr {
                     bindingId,
                     debugName,
                     type,
+                    origin,
                     access.merge(other.access),
                     transfer.merge(other.transfer),
                     mergedCapabilities);
@@ -405,6 +465,8 @@ public final class ConstructorSemanticIr {
         public CapturePlan {
             bindings = List.copyOf(bindings);
             java.util.HashSet<CaptureBindingId> ids = new java.util.HashSet<>();
+            CaptureBindingId recursiveSelf = null;
+            CaptureBindingId canonicalActorSelf = null;
             for (ResolvedCaptureBinding binding : bindings) {
                 Objects.requireNonNull(binding, "capture binding");
                 if (!ids.add(binding.bindingId())) {
@@ -412,20 +474,47 @@ public final class ConstructorSemanticIr {
                             "duplicate semantic capture binding id: "
                                     + binding.bindingId().declarationId());
                 }
+                if (binding.origin() == CaptureOrigin.RECURSIVE_SELF) {
+                    if (recursiveSelf != null) {
+                        throw new IllegalArgumentException(
+                                "one callable capture plan cannot contain multiple recursive self fixpoint cells: "
+                                        + recursiveSelf.declarationId() + " and "
+                                        + binding.bindingId().declarationId());
+                    }
+                    recursiveSelf = binding.bindingId();
+                } else if (binding.origin() == CaptureOrigin.CANONICAL_ACTOR_SELF) {
+                    if (canonicalActorSelf != null) {
+                        throw new IllegalArgumentException(
+                                "one capture plan cannot contain multiple canonical actor-self bindings: "
+                                        + canonicalActorSelf.declarationId() + " and "
+                                        + binding.bindingId().declarationId());
+                    }
+                    canonicalActorSelf = binding.bindingId();
+                }
             }
+            bindings = bindings.stream()
+                    .sorted(java.util.Comparator.comparing(
+                            binding -> binding.bindingId().declarationId()))
+                    .toList();
         }
 
         public static CapturePlan empty() {
             return new CapturePlan(List.of());
         }
 
+        public List<ResolvedCaptureBinding> externalOwnershipBindings() {
+            return bindings.stream()
+                    .filter(ResolvedCaptureBinding::participatesInExternalOwnership)
+                    .toList();
+        }
+
         public boolean capturesBorrow() {
-            return bindings.stream().anyMatch(binding ->
+            return externalOwnershipBindings().stream().anyMatch(binding ->
                     binding.capabilities().contains(CallableCapability.BORROWED));
         }
 
         public boolean capturesConstructionState() {
-            return bindings.stream().anyMatch(binding ->
+            return externalOwnershipBindings().stream().anyMatch(binding ->
                     binding.capabilities().contains(CallableCapability.CONSTRUCTION_SCOPED));
         }
 
