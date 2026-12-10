@@ -503,7 +503,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         ActorRuntime.DormantRestartCohort reservation = null;
         try {
             // Runtime lifecycle locks are never acquired under recovery lock.
-            reservation = runtime.reserveDormantRestartCohort(episode, old, roster);
+            reservation = runtime.reserveDormantRestartCohort(episode, old, roster, bridge, retirement.selected);
             long[] staged = runtime.dormantRestartGenerations(reservation, episode);
             synchronized (lock) {
                 if (controlFault.get() != null)

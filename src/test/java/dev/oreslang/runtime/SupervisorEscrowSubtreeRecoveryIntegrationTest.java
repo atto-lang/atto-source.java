@@ -712,6 +712,13 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                     () -> recovery.retireRestartManagedCohort(nodes.get(1), strategy));
             assertTrue(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
             assertTrue(bridge.mayAdmitFromRuntime(nodes.get(2), later.generation()));
+            int actorsBeforeInvalidControl = runtime.actorCount();
+            var liveControl = new SupervisorFailureEscrowV1.RestartMember(nodes.get(0), earlier.generation());
+            assertThrows(IllegalStateException.class, () -> runtime.reserveDormantRestartCohort(
+                    1, new long[]{earlier.generation()}, java.util.List.of(dormantFactory()),
+                    bridge, new SupervisorFailureEscrowV1.RestartMember[]{liveControl}));
+            assertEquals(actorsBeforeInvalidControl, runtime.actorCount(),
+                    "invalid CONTROL predecessor must roll back dormant actor allocation");
 
             anchor.send("fail");
             assertThrows(ExecutionException.class,
@@ -797,9 +804,15 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
                     nodes.get(1), budget.decisionSequence(), java.util.List.of(dormantFactory())));
             assertEquals(beforeStaging, runtime.actorCount());
+            var beforeControl = bridge.snapshot();
+            int beforePublished = runtime.publishedActorCountForSupervisor();
+            int beforeOutput = runtime.publishedOutputStreamCountForSupervisor();
             long[] staged = recovery.stageRetiredCohort(
                     nodes.get(1), budget.decisionSequence(), factories);
             assertEquals(selectedCount, staged.length);
+            assertEquals(beforeControl, bridge.snapshot(), "dormant CONTROL IDs must not register nodes");
+            assertEquals(beforePublished, runtime.publishedActorCountForSupervisor());
+            assertEquals(beforeOutput, runtime.publishedOutputStreamCountForSupervisor());
             assertEquals(beforeStaging + selectedCount, runtime.actorCount());
             for (int i = 1; i < staged.length; i++) assertTrue(staged[i] > staged[i - 1]);
             assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
@@ -808,6 +821,7 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                     nodes.get(1), budget.decisionSequence() + 1));
             recovery.discardStagedCohort(nodes.get(1), budget.decisionSequence());
             assertEquals(beforeStaging, runtime.actorCount());
+            assertEquals(beforeControl, bridge.snapshot(), "discard cannot publish dormant CONTROL IDs");
             assertThrows(IllegalStateException.class, () -> recovery.discardStagedCohort(
                     nodes.get(1), budget.decisionSequence()));
             assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
@@ -820,6 +834,13 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             }
             assertThrows(IllegalStateException.class,
                     () -> recovery.retireRestartManagedCohort(nodes.get(1), strategy));
+            long priorMax = beforeControl.keySet().stream().mapToLong(Long::longValue).max().orElseThrow();
+            var probe = runtime.spawnPrivate(dormantFactory());
+            long next = recovery.attach(probe, null);
+            assertEquals(priorMax + selectedCount + 1L, next,
+                    "discarded detached CONTROL identities must never be reused");
+            for (long id = priorMax + 1; id < next; ++id)
+                assertFalse(bridge.snapshot().containsKey(id));
             assertNull(recovery.controlFault());
         }
     }

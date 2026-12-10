@@ -5240,6 +5240,30 @@ public final class ActorRuntime implements AutoCloseable {
      * scoped to this exact runtime-owned handle, not a globally unique number.
      * The caller must separately authenticate the supervisor plan and receipts.
      */
+    /** Non-escaping request carrying exact runtime-owned dormant identities.
+     * Construction is restricted to this enclosing runtime. */
+    static final class DormantControlRequest {
+        private final ActorRuntime owner;
+        private final long episode;
+        private final SupervisorFailureEscrowV1.RestartMember[] predecessors;
+        private final List<ActorRef<?>> replacements;
+        private DormantControlRequest(ActorRuntime owner, long episode,
+                SupervisorFailureEscrowV1.RestartMember[] predecessors,
+                List<ActorRef<?>> replacements) {
+            this.owner = owner;
+            this.episode = episode;
+            this.predecessors = predecessors.clone();
+            this.replacements = List.copyOf(replacements);
+        }
+        boolean ownedBy(ActorRuntime runtime) {
+            return owner == runtime && episode > 0
+                    && Thread.holdsLock(runtime.runtimeLifecycleLock);
+        }
+        int size() { return predecessors.length; }
+        SupervisorFailureEscrowV1.RestartMember predecessor(int slot) { return predecessors[slot]; }
+        ActorRef<?> replacement(int slot) { return replacements.get(slot); }
+    }
+
     final class DormantRestartCohort extends CohortStagingClaimV1.Reservation {
         private final ActorRuntime owner = ActorRuntime.this;
         private final long episode;
@@ -5247,6 +5271,7 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorCell<?>[] cells;
         private int retained;
         private Throwable cleanupFault;
+        private SupervisorFailureEscrowRuntimeBridgeV1.DormantControlRoster controlRoster;
 
         private DormantRestartCohort(long episode, long[] oldGenerations) {
             super(episode);
@@ -5264,6 +5289,15 @@ public final class ActorRuntime implements AutoCloseable {
      */
     DormantRestartCohort reserveDormantRestartCohort(long episode, long[] oldGenerations,
             List<? extends BehaviorFactory<?>> factories) {
+        return reserveDormantRestartCohort(episode, oldGenerations, factories, null, null);
+    }
+
+    /** Coordinator-only authenticated predecessor roster; detached CONTROL
+     * identities are not yet ledger capacity or publication authority. */
+    DormantRestartCohort reserveDormantRestartCohort(long episode, long[] oldGenerations,
+            List<? extends BehaviorFactory<?>> factories,
+            SupervisorFailureEscrowRuntimeBridgeV1 bridge,
+            SupervisorFailureEscrowV1.RestartMember[] predecessors) {
         requireSupervisorShutdownAuthority("reserve dormant restart cohort");
         requireCallerRuntimeAffinity("reserve dormant restart cohort");
         Objects.requireNonNull(oldGenerations, "oldGenerations");
@@ -5273,6 +5307,16 @@ public final class ActorRuntime implements AutoCloseable {
             throw new IllegalArgumentException("invalid dormant cohort roster");
         long[] old = oldGenerations.clone();
         var immutableFactories = List.copyOf(factories);
+        var predecessorRoster = predecessors == null ? null : predecessors.clone();
+        if ((bridge == null) != (predecessorRoster == null))
+            throw new IllegalArgumentException("incomplete dormant CONTROL roster");
+        if (predecessorRoster != null) {
+            if (predecessorRoster.length != old.length)
+                throw new IllegalArgumentException("invalid dormant CONTROL roster width");
+            for (int i = 0; i < old.length; i++)
+                if (predecessorRoster[i] == null || predecessorRoster[i].generation() != old[i])
+                    throw new IllegalArgumentException("dormant CONTROL generation mismatch");
+        }
         if (immutableFactories.size() != old.length)
             throw new IllegalArgumentException("changed factory roster");
         for (long generation : old)
@@ -5295,6 +5339,14 @@ public final class ActorRuntime implements AutoCloseable {
             try {
                 for (var factory : immutableFactories)
                     reserveDormantRestartCell(cohort, policy, factory);
+                if (bridge != null) {
+                    var replacements = new java.util.ArrayList<ActorRef<?>>(cohort.retained);
+                    for (var cell : cohort.cells) replacements.add(cell.ref);
+                    var request = new DormantControlRequest(this, episode, predecessorRoster, replacements);
+                    cohort.controlRoster = bridge.reserveDormantControlFromRuntime(request);
+                    if (!cohort.controlRoster.matches(bridge, request))
+                        throw new IllegalStateException("dormant CONTROL roster mismatch");
+                }
                 return cohort;
             } catch (RuntimeException | Error failure) {
                 try {
@@ -5388,6 +5440,7 @@ public final class ActorRuntime implements AutoCloseable {
             cohort.retained--;
             actorCount.decrementAndGet();
         }
+        cohort.controlRoster = null;
         dormantRestartCohorts.remove(cohort);
         cohort.confirmCleanupReleased();
     }
