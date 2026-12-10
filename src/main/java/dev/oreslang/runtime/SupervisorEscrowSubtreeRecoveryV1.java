@@ -514,7 +514,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         } catch (RuntimeException | Error failure) {
             if (reservation != null) {
                 try {
-                    runtime.discardDormantRestartCohort(reservation, episode);
+                    // Close may have released this exact handle before issuance.
+                    runtime.discardOwnedDormantRestartCohort(reservation, episode);
                 } catch (RuntimeException | Error cleanup) {
                     if (failure != cleanup) failure.addSuppressed(cleanup);
                     controlFault.compareAndSet(null, cleanup);
@@ -546,7 +547,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             reservation = retirement.stagingClaim.takeForDiscard(episode);
         }
         try {
-            runtime.discardClaimedDormantRestartCohort(reservation, episode);
+            runtime.discardOwnedDormantRestartCohort(reservation, episode);
         } catch (RuntimeException | Error failure) {
             // Preserve the retained claim and sticky fault, not a false receipt.
             controlFault.compareAndSet(null, failure);

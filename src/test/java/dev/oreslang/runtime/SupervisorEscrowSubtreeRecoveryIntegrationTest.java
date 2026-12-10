@@ -1053,9 +1053,9 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertTrue(claim.reconcileReleased(42));
             assertFalse(claim.reconcileReleased(42));
             assertEquals(CohortStagingClaimV1.Phase.CLOSED, claim.phase());
-            runtime.discardClaimedDormantRestartCohort(reservation, 42);
+            runtime.discardOwnedDormantRestartCohort(reservation, 42);
             assertThrows(IllegalStateException.class,
-                    () -> foreign.discardClaimedDormantRestartCohort(reservation, 42));
+                    () -> foreign.discardOwnedDormantRestartCohort(reservation, 42));
             assertEquals(1, runtime.actorCount());
             assertEquals(1, runtime.publishedActorCountForSupervisor());
             assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());
@@ -1110,6 +1110,15 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(0, runtime.publishedOutputStreamCountForSupervisor());
             assertThrows(IllegalStateException.class, () -> runtime.dormantRestartGenerations(first, 1));
             assertThrows(IllegalStateException.class, () -> runtime.discardDormantRestartCohort(second, 2));
+            assertTrue(first.cleanupReleased());
+            assertTrue(second.cleanupReleased());
+            // Staging may fail after runtime close has already drained the fresh
+            // reservation. Exact owned rollback must not report a false fault.
+            runtime.discardOwnedDormantRestartCohort(first, 1);
+            runtime.discardOwnedDormantRestartCohort(second, 2);
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.discardOwnedDormantRestartCohort(first, 2));
+            assertEquals(0, runtime.actorCount());
             assertThrows(IllegalStateException.class, () -> runtime.reserveDormantRestartCohort(3,
                     new long[]{old}, java.util.List.of(dormantFactory())));
         } finally {

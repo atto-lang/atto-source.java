@@ -5347,10 +5347,10 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
-    /** Coordinator discard may race runtime close. Accept an already released
+    /** Coordinator staging rollback or discard may race runtime close. Accept an already released
      * exact owned handle, never a foreign handle or merely fenced cleanup. */
-    void discardClaimedDormantRestartCohort(DormantRestartCohort cohort, long episode) {
-        requireSupervisorShutdownAuthority("discard claimed dormant restart cohort");
+    void discardOwnedDormantRestartCohort(DormantRestartCohort cohort, long episode) {
+        requireSupervisorShutdownAuthority("discard owned dormant restart cohort");
         synchronized (runtimeLifecycleLock) {
             if (cohort == null || cohort.owner != this || cohort.episode != episode)
                 throw new IllegalStateException("foreign or stale dormant reservation");
