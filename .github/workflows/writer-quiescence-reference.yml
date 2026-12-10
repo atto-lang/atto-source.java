@@ -1,0 +1,29 @@
+name: Writer quiescence bounded reference
+on:
+  pull_request:
+    paths:
+      - 'formal/WriterQuiescenceReference.mjs'
+      - 'experiments/mailbox-spsc-v1/MailboxWriterGuardV1.java'
+      - '.github/workflows/writer-quiescence-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact bounded reference
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object experiments/mailbox-spsc-v1/MailboxWriterGuardV1.java)" = 008e2b5fc75b60ec214f3e172a1cac45b02b2737
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          timeout 60s node formal/WriterQuiescenceReference.mjs | tee "$RUNNER_TEMP/model.txt"
+          grep -Fx 'ATTO_WRITER_QUIESCENCE_REFERENCE_PASS mutants=4' "$RUNNER_TEMP/model.txt"
+          git diff --exit-code HEAD --
