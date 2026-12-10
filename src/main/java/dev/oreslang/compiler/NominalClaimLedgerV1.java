@@ -19,6 +19,7 @@ public final class NominalClaimLedgerV1 {
     private final String path;
     private final List<Origin> origins;
     private final State[] states;
+    private final boolean[] converted;
     private final Claim[] claims;
     private final Disposition[] dispositions;
 
@@ -34,6 +35,7 @@ public final class NominalClaimLedgerV1 {
                 throw new IllegalArgumentException("foreign origin");
         states = new State[this.origins.size()];
         java.util.Arrays.fill(states, State.FRESH);
+        converted = new boolean[this.origins.size()];
         claims = new Claim[this.origins.size()];
         dispositions = new Disposition[this.origins.size()];
     }
@@ -41,6 +43,19 @@ public final class NominalClaimLedgerV1 {
         return path.equals(expectedPath) && slot >= 0 && slot < states.length;
     }
     public State state(int slot) { return states[slot]; }
+    public Origin origin(int slot) { return origins.get(slot); }
+    public boolean converted(int slot) { return converted[slot]; }
+    public Channel effectiveChannel(int slot) {
+        return converted[slot] ? Channel.ERR : origins.get(slot).channel();
+    }
+    /** Ordinary trap converts only a pending Throw, exactly once. The original
+     * origin and outstanding obligation remain unchanged. */
+    public boolean trap(String expectedPath, int slot) {
+        if (!local(expectedPath,slot) || states[slot] != State.PENDING
+                || origins.get(slot).channel() != Channel.THROW || converted[slot]) return false;
+        converted[slot] = true;
+        return true;
+    }
     public Disposition disposition(int slot) { return dispositions[slot]; }
     public int outstanding() {
         int count = 0;
@@ -55,7 +70,7 @@ public final class NominalClaimLedgerV1 {
     public boolean claim(String expectedPath, int slot, Channel channel, Key handler, int site) {
         if (!local(expectedPath,slot) || states[slot] != State.PENDING || site < 0 || site >= 4096) return false;
         Origin origin = origins.get(slot);
-        if (channel != origin.channel() || snapshot.match(snapshot.digest(),origin.payload(),origin.mode(),handler) != Evidence.YES)
+        if (channel != effectiveChannel(slot) || snapshot.match(snapshot.digest(),origin.payload(),origin.mode(),handler) != Evidence.YES)
             return false;
         claims[slot] = new Claim(handler,site);
         states[slot] = State.CLAIMED;
