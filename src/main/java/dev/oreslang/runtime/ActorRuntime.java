@@ -470,6 +470,8 @@ public final class ActorRuntime implements AutoCloseable {
     private final AtomicLong sharedMemoryBytes = new AtomicLong();
     private final Object memoryBudgetLock = new Object();
     private final Object runtimeLifecycleLock = new Object();
+    // Unpublished reservation ownership. Guarded by runtimeLifecycleLock.
+    private final Set<DormantRestartCohort> dormantRestartCohorts = new java.util.HashSet<>();
     private final Set<SyncCell<?>> syncCells = ConcurrentHashMap.newKeySet();
     private final Set<Shared<?>> sharedValues = ConcurrentHashMap.newKeySet();
     /** Read-only parent-observable streams retained until drained/runtime close. */
@@ -809,6 +811,18 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public int actorCount() { return actorCount.get(); }
+
+    /** Package-scoped diagnostic: reservations count against capacity, but
+     * must not be present in either externally observable live registry. */
+    int publishedActorCountForSupervisor() {
+        requireSupervisorShutdownAuthority("inspect published actor count");
+        return actors.size();
+    }
+
+    int publishedOutputStreamCountForSupervisor() {
+        requireSupervisorShutdownAuthority("inspect published actor output count");
+        return actorOutputStreams.size();
+    }
 
     /**
      * Compiler/runtime hook for fair static-select sites.
@@ -4809,7 +4823,7 @@ public final class ActorRuntime implements AutoCloseable {
                         codeImage,
                         codeExecutor,
                         codeActorType,
-                        parent);
+                        parent, true);
 
                 if (parent != null) {
                     synchronized (parent.lifecycleLock) {
@@ -5218,6 +5232,217 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
         return completion;
+    }
+
+    /**
+     * Host-only opaque reservation. No ActorRef escapes before a future
+     * authenticated registry publication transaction. Episode identity is
+     * scoped to this exact runtime-owned handle, not a globally unique number.
+     * The caller must separately authenticate the supervisor plan and receipts.
+     */
+    /** Non-escaping request carrying exact runtime-owned dormant identities.
+     * Construction is restricted to this enclosing runtime. */
+    static final class DormantControlRequest {
+        private final ActorRuntime owner;
+        private final long episode;
+        private final SupervisorFailureEscrowV1.RestartMember[] predecessors;
+        private final List<ActorRef<?>> replacements;
+        private DormantControlRequest(ActorRuntime owner, long episode,
+                SupervisorFailureEscrowV1.RestartMember[] predecessors,
+                List<ActorRef<?>> replacements) {
+            this.owner = owner;
+            this.episode = episode;
+            this.predecessors = predecessors.clone();
+            this.replacements = List.copyOf(replacements);
+        }
+        boolean ownedBy(ActorRuntime runtime) {
+            return owner == runtime && episode > 0
+                    && Thread.holdsLock(runtime.runtimeLifecycleLock);
+        }
+        int size() { return predecessors.length; }
+        SupervisorFailureEscrowV1.RestartMember predecessor(int slot) { return predecessors[slot]; }
+        ActorRef<?> replacement(int slot) { return replacements.get(slot); }
+    }
+
+    final class DormantRestartCohort extends CohortStagingClaimV1.Reservation {
+        private final ActorRuntime owner = ActorRuntime.this;
+        private final long episode;
+        private final long[] oldGenerations;
+        private final ActorCell<?>[] cells;
+        private int retained;
+        private Throwable cleanupFault;
+        private SupervisorFailureEscrowRuntimeBridgeV1.DormantControlRoster controlRoster;
+
+        private DormantRestartCohort(long episode, long[] oldGenerations) {
+            super(episode);
+            this.episode = episode;
+            this.oldGenerations = oldGenerations;
+            this.cells = new ActorCell<?>[oldGenerations.length];
+        }
+    }
+
+    /**
+     * Reserve actual private ActorCells, mailboxes, output streams and memory
+     * slices, but never add them to actors or schedule guest initialization.
+     * The ordinary actor limit includes unpublished reservations. No physical
+     * guest heap usage is fabricated: the slices start empty.
+     */
+    DormantRestartCohort reserveDormantRestartCohort(long episode, long[] oldGenerations,
+            List<? extends BehaviorFactory<?>> factories) {
+        return reserveDormantRestartCohort(episode, oldGenerations, factories, null, null);
+    }
+
+    /** Coordinator-only authenticated predecessor roster; detached CONTROL
+     * identities are not yet ledger capacity or publication authority. */
+    DormantRestartCohort reserveDormantRestartCohort(long episode, long[] oldGenerations,
+            List<? extends BehaviorFactory<?>> factories,
+            SupervisorFailureEscrowRuntimeBridgeV1 bridge,
+            SupervisorFailureEscrowV1.RestartMember[] predecessors) {
+        requireSupervisorShutdownAuthority("reserve dormant restart cohort");
+        requireCallerRuntimeAffinity("reserve dormant restart cohort");
+        Objects.requireNonNull(oldGenerations, "oldGenerations");
+        Objects.requireNonNull(factories, "factories");
+        if (episode <= 0 || oldGenerations.length == 0 || oldGenerations.length > 4096
+                || factories.size() != oldGenerations.length)
+            throw new IllegalArgumentException("invalid dormant cohort roster");
+        long[] old = oldGenerations.clone();
+        var immutableFactories = List.copyOf(factories);
+        var predecessorRoster = predecessors == null ? null : predecessors.clone();
+        if ((bridge == null) != (predecessorRoster == null))
+            throw new IllegalArgumentException("incomplete dormant CONTROL roster");
+        if (predecessorRoster != null) {
+            if (predecessorRoster.length != old.length)
+                throw new IllegalArgumentException("invalid dormant CONTROL roster width");
+            for (int i = 0; i < old.length; i++)
+                if (predecessorRoster[i] == null || predecessorRoster[i].generation() != old[i])
+                    throw new IllegalArgumentException("dormant CONTROL generation mismatch");
+        }
+        if (immutableFactories.size() != old.length)
+            throw new IllegalArgumentException("changed factory roster");
+        for (long generation : old)
+            if (generation <= 0 || generation == Long.MAX_VALUE)
+                throw new IllegalArgumentException("invalid predecessor generation");
+        for (var factory : immutableFactories) requireStatelessActorFactory(factory);
+        IsolatePolicy policy = defaultSpawnPolicy().withoutCapabilities(
+                IsolatePolicy.Capability.SHARED_MEMORY,
+                IsolatePolicy.Capability.ACTOR_SHARE_READONLY,
+                IsolatePolicy.Capability.JAVA_INTEROP,
+                IsolatePolicy.Capability.JAVA_SOURCE_INTEROP);
+        requireWithinCeiling(policy);
+        requireWithinCallerPolicy(policy);
+        var cohort = new DormantRestartCohort(episode, old);
+        synchronized (runtimeLifecycleLock) {
+            if (closed.get()) throw new IllegalStateException("actor runtime is closed");
+            // Establish ownership before the first reservation. Allocation
+            // failure in any later slot rolls back the already retained prefix.
+            dormantRestartCohorts.add(cohort);
+            try {
+                for (var factory : immutableFactories)
+                    reserveDormantRestartCell(cohort, policy, factory);
+                if (bridge != null) {
+                    var replacements = new java.util.ArrayList<ActorRef<?>>(cohort.retained);
+                    for (var cell : cohort.cells) replacements.add(cell.ref);
+                    var request = new DormantControlRequest(this, episode, predecessorRoster, replacements);
+                    cohort.controlRoster = bridge.reserveDormantControlFromRuntime(request);
+                    if (!cohort.controlRoster.matches(bridge, request))
+                        throw new IllegalStateException("dormant CONTROL roster mismatch");
+                }
+                return cohort;
+            } catch (RuntimeException | Error failure) {
+                try {
+                    discardDormantRestartCohortLocked(cohort);
+                } catch (RuntimeException | Error cleanup) {
+                    if (cleanup != failure) failure.addSuppressed(cleanup);
+                }
+                throw failure;
+            }
+        }
+    }
+
+    private <M> void reserveDormantRestartCell(DormantRestartCohort cohort,
+            IsolatePolicy policy, BehaviorFactory<M> factory) {
+        reserveActorSlot();
+        try {
+            int slot = cohort.retained;
+            long generation = nextActorGeneration.getAndIncrement();
+            if (generation <= 0 || generation <= cohort.oldGenerations[slot])
+                throw new IllegalStateException("dormant generation must increase");
+            var ref = new ActorRef<M>(ActorId.create(), ActorKind.PRIVATE, generation);
+            var cell = new ActorCell<M>(ref, ActorKind.PRIVATE, policy, factory, false,
+                    null, null, null, null, false);
+            // Preallocated array: no fallible registry insertion after construction.
+            cohort.cells[slot] = cell;
+            cohort.retained++;
+        } catch (RuntimeException | Error failure) {
+            actorCount.decrementAndGet();
+            throw failure;
+        }
+    }
+
+    /** Detached diagnostic values, never a publication or activation permit. */
+    long[] dormantRestartGenerations(DormantRestartCohort cohort, long episode) {
+        requireSupervisorShutdownAuthority("inspect dormant restart generations");
+        synchronized (runtimeLifecycleLock) {
+            requireDormantRestartCohortLocked(cohort, episode);
+            long[] generations = new long[cohort.retained];
+            for (int i = 0; i < generations.length; i++)
+                generations[i] = cohort.cells[i].ref.generation();
+            return generations;
+        }
+    }
+
+    void discardDormantRestartCohort(DormantRestartCohort cohort, long episode) {
+        requireSupervisorShutdownAuthority("discard dormant restart cohort");
+        synchronized (runtimeLifecycleLock) {
+            requireDormantRestartCohortLocked(cohort, episode);
+            discardDormantRestartCohortLocked(cohort);
+        }
+    }
+
+    /** Coordinator staging rollback or discard may race runtime close. Accept an already released
+     * exact owned handle, never a foreign handle or merely fenced cleanup. */
+    void discardOwnedDormantRestartCohort(DormantRestartCohort cohort, long episode) {
+        requireSupervisorShutdownAuthority("discard owned dormant restart cohort");
+        synchronized (runtimeLifecycleLock) {
+            if (cohort == null || cohort.owner != this || cohort.episode != episode)
+                throw new IllegalStateException("foreign or stale dormant reservation");
+            if (cohort.cleanupReleased()) return;
+            requireDormantRestartCohortLocked(cohort, episode);
+            discardDormantRestartCohortLocked(cohort);
+        }
+    }
+
+    private void requireDormantRestartCohortLocked(DormantRestartCohort cohort, long episode) {
+        if (cohort == null || !dormantRestartCohorts.contains(cohort)
+                || cohort.episode != episode || cohort.cleanupFault != null)
+            throw new IllegalStateException("foreign, stale or faulted dormant reservation");
+    }
+
+    /** Release capacity only after unpublished-cell cleanup succeeds. A failed
+     * cleanup is sticky: never treat a retry of a partially closed slice as
+     * proof of physical release, or refund the retained reservation. */
+    private void discardDormantRestartCohortLocked(DormantRestartCohort cohort) {
+        // Fence publication before touching any dormant resource. The
+        // runtime lifecycle lock separately serializes physical cleanup.
+        if (!cohort.fenceCleanup())
+            throw new IllegalStateException("published cohort cannot be discarded as dormant");
+        if (cohort.cleanupFault != null)
+            throw new IllegalStateException("dormant cleanup remains unverified", cohort.cleanupFault);
+        while (cohort.retained != 0) {
+            int slot = cohort.retained - 1;
+            try {
+                cohort.cells[slot].abortUnpublished();
+            } catch (RuntimeException | Error failure) {
+                cohort.cleanupFault = failure;
+                throw failure;
+            }
+            cohort.cells[slot] = null;
+            cohort.retained--;
+            actorCount.decrementAndGet();
+        }
+        cohort.controlRoster = null;
+        dormantRestartCohorts.remove(cohort);
+        cohort.confirmCleanupReleased();
     }
 
     private void reserveActorSlot() {
@@ -7183,9 +7408,19 @@ public final class ActorRuntime implements AutoCloseable {
 
         final boolean firstClose;
         final List<ActorCell<?>> snapshot;
+        Throwable dormantCleanupFailure = null;
         synchronized (runtimeLifecycleLock) {
             firstClose = closed.compareAndSet(false, true);
             if(firstClose)ipcIngressRegistry.close();
+            for (var cohort : List.copyOf(dormantRestartCohorts)) {
+                try {
+                    discardDormantRestartCohortLocked(cohort);
+                } catch (RuntimeException | Error failure) {
+                    if (dormantCleanupFailure == null) dormantCleanupFailure = failure;
+                    else if (dormantCleanupFailure != failure)
+                        dormantCleanupFailure.addSuppressed(failure);
+                }
+            }
             snapshot = List.copyOf(actors.values());
         }
         for (ActorCell<?> cell : snapshot) cell.stop();
@@ -7262,6 +7497,11 @@ public final class ActorRuntime implements AutoCloseable {
                             + stillRunning.size() + " actor(s) still running, dispatchersTerminated="
                             + dispatchersTerminated);
         }
+
+        // Normal actor shutdown above still runs even if a dormant cleanup
+        // faulted. Do not erase the retained resource/slot accounting below.
+        if (dormantCleanupFailure != null)
+            throw new IllegalStateException("unverified dormant restart cleanup", dormantCleanupFailure);
 
         for (ActorGroup group : List.copyOf(actorGroups.values())) group.closeFromRuntime();
         actorGroups.clear();
@@ -7483,7 +7723,8 @@ public final class ActorRuntime implements AutoCloseable {
                 SharedCodeImageStore.CodeImage codeImage,
                 ActorCodeExecutor codeExecutor,
                 String codeActorType,
-                ActorCell<?> parent) {
+                ActorCell<?> parent,
+                boolean registerOutputStream) {
             this.ref = ref;
             this.kind = kind;
             this.dispatchLane = dispatcherFor(kind) instanceof ActorAffinityDispatcher lanes
@@ -7505,9 +7746,12 @@ public final class ActorRuntime implements AutoCloseable {
             this.outputStream = new ActorOutputStream<>(
                     ref.id(), outputChannel);
             ref.outputStream = outputStream;
-            actorOutputStreams.add(outputStream);
             ActorMemorySlice preparedSlice;
             try {
+                // Preserve ordinary spawn ordering: a failed registry insertion
+                // must not strand a successfully constructed memory slice.
+                // Dormant cells do not register output before publication.
+                if (registerOutputStream) actorOutputStreams.add(outputStream);
                 preparedSlice = isPrivateKind(kind)
                         ? new ActorMemorySlice(ref.id(), policy.maxHeapBytes())
                         : null;

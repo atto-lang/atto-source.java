@@ -334,7 +334,9 @@ final class SupervisorEscrowAdmissionLinearizationIntegrationTest {
             assertTrue(signal.await(5, TimeUnit.SECONDS));
             Throwable failure = SPAWN_DENIED.get();
             assertNotNull(failure, "unregistered nested child should be rejected");
-            assertTrue(failure.getMessage().contains("atomic CONTROL child registration"));
+            assertEquals("supervised nested spawn requires CONTROL recovery coordinator",
+                    failure.getMessage(),
+                    "the missing recovery coordinator must deny before allocation");
             assertEquals(1, runtime.actorCount(),
                     "nested spawn denial before ActorCell allocation must not leak actor slots");
             assertEquals(0, bridge.pendingCount(),

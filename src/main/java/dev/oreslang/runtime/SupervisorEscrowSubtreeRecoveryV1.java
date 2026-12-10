@@ -98,6 +98,9 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         int remaining;
         boolean acceptingReceipts;
         boolean verifying;
+        // One staging attempt per admitted episode. Retain ownership until
+        // explicit discard or runtime close. Never expose the raw handle.
+        CohortStagingClaimV1<ActorRuntime.DormantRestartCohort> stagingClaim;
         CohortRetirement(long anchorId, int firstSlot, RootRestartGroup group,
                 SupervisorFailureEscrowV1.RestartMember[] selected) {
             this.anchorId = anchorId;
@@ -354,6 +357,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                         group.clock.getAsLong());
                 retirement.budgetPlan = plan;
                 if (plan.kind() == ActorSupervisorRestartCircuit.DecisionKind.RESTART) {
+                    retirement.stagingClaim = new CohortStagingClaimV1<>(plan.decisionSequence());
                     if (plan.firstChild() != retirement.firstSlot
                             || plan.width() != selected.length
                             || plan.chargedRestarts() != selected.length)
@@ -457,6 +461,99 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         } finally {
             synchronized (lock) { retirement.verifying = false; }
         }
+    }
+
+    /**
+     * Prepare real dormant cells only for an admitted, completely retired
+     * cohort. The exact old generation roster comes from the fenced plan,
+     * never from host input. This is not circuit commit or live publication.
+     * A failed attempt is terminal for staging; parent reconciliation required.
+     */
+    long[] stageRetiredCohort(long anchorNode, long episode,
+            List<? extends ActorRuntime.BehaviorFactory<?>> factories) {
+        runtime.requireSupervisorShutdownAuthority("stage verified supervisor cohort");
+        var roster = List.copyOf(Objects.requireNonNull(factories, "factories"));
+        final CohortRetirement retirement;
+        final long[] old;
+        synchronized (lock) {
+            var anchor = rootPolicies.get(anchorNode);
+            retirement = anchor == null ? null : anchor.group.retirement;
+            if (controlFault.get() != null || retirement == null
+                    || retirement.anchorId != anchorNode
+                    || !retirement.acceptingReceipts || retirement.verifying
+                    || retirement.remaining != 0 || retirement.stagingClaim == null
+                    || !retirement.stagingClaim.canBegin(episode)
+                    || retirement.budgetPlan == null
+                    || retirement.budgetPlan.kind() != ActorSupervisorRestartCircuit.DecisionKind.RESTART
+                    || retirement.budgetPlan.decisionSequence() != episode
+                    || retirement.group.circuit.escalated()
+                    || roster.size() != retirement.selected.length)
+                throw new IllegalStateException("cohort staging not admitted");
+            old = new long[retirement.selected.length];
+            for (int i = 0; i < old.length; i++) {
+                int slot = retirement.firstSlot + i;
+                old[i] = retirement.selected[i].generation();
+                if (retirement.group.circuit.generation(slot) != old[i]
+                        || !retirement.group.circuit.restartPending(slot)
+                        || !retirement.group.circuit.restartQuiesced(slot))
+                    throw new IllegalStateException("cohort circuit receipt mismatch");
+            }
+            retirement.stagingClaim.begin(episode);
+        }
+        ActorRuntime.DormantRestartCohort reservation = null;
+        try {
+            // Runtime lifecycle locks are never acquired under recovery lock.
+            reservation = runtime.reserveDormantRestartCohort(episode, old, roster, bridge, retirement.selected);
+            long[] staged = runtime.dormantRestartGenerations(reservation, episode);
+            synchronized (lock) {
+                if (controlFault.get() != null)
+                    throw new IllegalStateException("CONTROL fault during cohort staging");
+                retirement.stagingClaim.finishReservation(reservation);
+            }
+            return staged;
+        } catch (RuntimeException | Error failure) {
+            if (reservation != null) {
+                try {
+                    // Close may have released this exact handle before issuance.
+                    runtime.discardOwnedDormantRestartCohort(reservation, episode);
+                } catch (RuntimeException | Error cleanup) {
+                    if (failure != cleanup) failure.addSuppressed(cleanup);
+                    controlFault.compareAndSet(null, cleanup);
+                }
+            }
+            synchronized (lock) { retirement.stagingClaim.failReservation(); }
+            throw failure;
+        }
+    }
+
+    /** Discard an admitted staging reservation exactly once. Do not refund
+     * restart budget or allow retry of the same episode after disposal. */
+    void discardStagedCohort(long anchorNode, long episode) {
+        runtime.requireSupervisorShutdownAuthority("discard staged supervisor cohort");
+        final CohortRetirement retirement;
+        final ActorRuntime.DormantRestartCohort reservation;
+        synchronized (lock) {
+            var anchor = rootPolicies.get(anchorNode);
+            retirement = anchor == null ? null : anchor.group.retirement;
+            if (retirement == null || retirement.anchorId != anchorNode
+                    || retirement.budgetPlan == null
+                    || retirement.budgetPlan.decisionSequence() != episode
+                    || retirement.stagingClaim == null)
+                throw new IllegalStateException("no matching staged cohort");
+            // Close may already have physically released the staged handle.
+            // Never steal an in-flight DISCARDING operation's completion.
+            if (retirement.stagingClaim.phase() == CohortStagingClaimV1.Phase.STAGED
+                    && retirement.stagingClaim.reconcileReleased(episode)) return;
+            reservation = retirement.stagingClaim.takeForDiscard(episode);
+        }
+        try {
+            runtime.discardOwnedDormantRestartCohort(reservation, episode);
+        } catch (RuntimeException | Error failure) {
+            // Preserve the retained claim and sticky fault, not a false receipt.
+            controlFault.compareAndSet(null, failure);
+            throw failure;
+        }
+        synchronized (lock) { retirement.stagingClaim.finishDiscard(); }
     }
 
     /** Detached budget evidence; never a replacement permit. */

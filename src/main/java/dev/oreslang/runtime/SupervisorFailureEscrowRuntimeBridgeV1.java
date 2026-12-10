@@ -140,6 +140,60 @@ final class SupervisorFailureEscrowRuntimeBridgeV1 {
         rollbackInheritedChildFromRuntime(actor, nodeId, parentId);
     }
 
+    /** Detached CONTROL identities, not registered ledger nodes or DATA permits.
+     * A future publication transaction must still reserve actual ledger capacity
+     * and revalidate the exact request. IDs are never recycled after discard. */
+    static final class DormantControlRoster {
+        private final SupervisorFailureEscrowRuntimeBridgeV1 owner;
+        private final ActorRuntime.DormantControlRequest request;
+        private final long[] nodeIds;
+        private DormantControlRoster(SupervisorFailureEscrowRuntimeBridgeV1 owner,
+                ActorRuntime.DormantControlRequest request, long[] nodeIds) {
+            this.owner = owner;
+            this.request = request;
+            this.nodeIds = nodeIds.clone();
+        }
+        boolean matches(SupervisorFailureEscrowRuntimeBridgeV1 bridge,
+                ActorRuntime.DormantControlRequest expected) {
+            return owner == bridge && request == expected && nodeIds.length == expected.size();
+        }
+    }
+
+    /** The request is minted only by ActorRuntime for its actual dormant cells.
+     * Lock order: runtime lifecycle -> bridge -> ledger. No callbacks, live
+     * ledger insertion or recovery lock acquisition in this detached step. */
+    synchronized DormantControlRoster reserveDormantControlFromRuntime(
+            ActorRuntime.DormantControlRequest request) {
+        if (request == null || !request.ownedBy(runtime) || recovery == null
+                || request.size() == 0 || request.size() >= SupervisorFailureEscrowV1.MAX_NODES)
+            throw new IllegalStateException("invalid dormant CONTROL roster");
+        synchronized (ledger) {
+            var snapshot = ledger.snapshot();
+            var guardian = snapshot.get(GUARDIAN);
+            if (guardian == null || !guardian.alive() || guardian.fenced())
+                throw new IllegalStateException("guardian CONTROL unavailable");
+            var seenOld = new java.util.HashSet<Long>();
+            var seenNew = new java.util.HashSet<ActorRuntime.ActorId>();
+            for (int i = 0; i < request.size(); i++) {
+                var old = request.predecessor(i);
+                var replacement = request.replacement(i);
+                var status = snapshot.get(old.id());
+                if (status == null || status.parentId() != GUARDIAN
+                        || status.generation() != old.generation()
+                        || status.alive() || !status.fenced() || status.pending()
+                        || ledger.dataInFlightInSubtree(old.id()) != 0
+                        || replacement.generation() <= old.generation()
+                        || ids.containsKey(replacement.id())
+                        || !seenOld.add(old.id()) || !seenNew.add(replacement.id()))
+                    throw new IllegalStateException("dormant CONTROL predecessor or replacement mismatch");
+            }
+            long[] identities = new long[request.size()];
+            for (int i = 0; i < identities.length; i++)
+                identities[i] = SupervisorControlIdentityV1.reserve(nextId);
+            return new DormantControlRoster(this, request, identities);
+        }
+    }
+
     /**
      * Runtime-only inherited CONTROL authority. The caller MUST hold this
      * bridge's monitor through both reservation and actor publication.
