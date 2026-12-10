@@ -21,8 +21,8 @@ final class CohortStagingClaimV1Standalone {
         try {
             for (int round = 0; round < rounds; round++) {
                 long episode = round + 1L;
-                var claim = new CohortStagingClaimV1<Object>(episode);
-                Object token = new Object();
+                var claim = new CohortStagingClaimV1<CohortStagingClaimV1.Reservation>(episode);
+                var token = new CohortStagingClaimV1.Reservation(episode);
                 reject(() -> claim.begin(episode + 1));
                 reject(() -> claim.finishReservation(token));
                 reject(() -> claim.takeForDiscard(episode));

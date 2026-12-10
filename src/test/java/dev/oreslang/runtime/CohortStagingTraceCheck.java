@@ -11,8 +11,8 @@ final class CohortStagingTraceCheck {
         };
         int accepted = 0, denied = 0;
         for (int h = 0; h < 32768; h++) {
-            var claim = new CohortStagingClaimV1<Object>(17);
-            Object token = new Object();
+            var claim = new CohortStagingClaimV1<CohortStagingClaimV1.Reservation>(17);
+            var token = new CohortStagingClaimV1.Reservation(17);
             int model = 0, encoded = h;
             for (int i = 0; i < 5; i++) {
                 int op = encoded & 7; encoded >>>= 3;

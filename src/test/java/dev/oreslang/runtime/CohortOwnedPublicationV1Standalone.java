@@ -20,8 +20,8 @@ final class CohortOwnedPublicationV1Standalone {
     private static CohortPublicationV1.Entry live(long gen) {
         return new CohortPublicationV1.Entry(gen, new Object(), new Object(), new Object());
     }
-    private static CohortStagingClaimV1<Object> staged(long episode, Object token) {
-        var claim = new CohortStagingClaimV1<Object>(episode);
+    private static CohortStagingClaimV1<CohortStagingClaimV1.Reservation> staged(long episode, CohortStagingClaimV1.Reservation token) {
+        var claim = new CohortStagingClaimV1<CohortStagingClaimV1.Reservation>(episode);
         claim.begin(episode);
         claim.finishReservation(token);
         return claim;
@@ -32,7 +32,8 @@ final class CohortOwnedPublicationV1Standalone {
             var registry = new CohortPublicationV1(List.of(retired(1), retired(2)));
             var before = registry.snapshot();
             long ea = 9007199254740993L, eb = 9007199254740994L;
-            Object ta = new Object(), tb = new Object();
+            var ta = new CohortStagingClaimV1.Reservation(ea);
+            var tb = new CohortStagingClaimV1.Reservation(eb);
             var a = staged(ea, ta);
             var b = staged(eb, tb);
             var va = List.of(live(3), live(4));
@@ -90,7 +91,7 @@ final class CohortOwnedPublicationV1Standalone {
                 var l0 = left.snapshot();
                 var r0 = right.snapshot();
                 var entries = List.of(live(3), live(4));
-                Object token = new Object();
+                var token = new CohortStagingClaimV1.Reservation(17);
                 var claim = staged(17, token);
                 var a = left.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
                 var b = right.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
@@ -110,7 +111,8 @@ final class CohortOwnedPublicationV1Standalone {
         } finally { pool.shutdownNow(); }
 
         // A no-op, stale CAS, or mismatched reservation cannot consume a claim.
-        Object token = new Object(), before = new Object(), after = new Object();
+        var token = new CohortStagingClaimV1.Reservation(17);
+        Object before = new Object(), after = new Object();
         var claim = staged(17, token);
         var view = new java.util.concurrent.atomic.AtomicReference<>(before);
         check(!claim.commitPublication(18, token, view, before, after));
@@ -133,9 +135,9 @@ final class CohortOwnedPublicationV1Standalone {
                 var other = new CohortPublicationV1(List.of(retired(1), retired(2)));
                 var before = registry.snapshot();
                 var next = List.of(live(3), live(4));
-                Object token = new Object();
+                var token = new CohortStagingClaimV1.Reservation(17);
                 var claim = staged(17, token);
-                var wrongClaim = staged(17, token);
+                var wrongClaim = staged(17, new CohortStagingClaimV1.Reservation(17));
                 reject(() -> registry.prepareStaged(17, 0, new long[]{1, 2}, next, claim, new Object()));
                 reject(() -> registry.prepareStaged(18, 0, new long[]{1, 2}, next, claim, token));
                 var prepared = registry.prepareStaged(17, 0, new long[]{1, 2}, next, claim, token);
@@ -180,13 +182,14 @@ final class CohortOwnedPublicationV1Standalone {
                 // A competing claim changes the baseline; losing CAS must
                 // not consume its reservation or falsely report cleanup.
                 var staleRegistry = new CohortPublicationV1(List.of(retired(1), retired(2)));
-                var loser = staged(21, token);
-                var lost = staleRegistry.prepareStaged(21, 0, new long[]{1, 2}, next, loser, token);
+                var losingToken = new CohortStagingClaimV1.Reservation(21);
+                var loser = staged(21, losingToken);
+                var lost = staleRegistry.prepareStaged(21, 0, new long[]{1, 2}, next, loser, losingToken);
                 var won = staleRegistry.prepare(22, 0, new long[]{1, 2}, List.of(live(5), live(6)));
                 check(staleRegistry.commit(won, 22));
                 check(!staleRegistry.commitStaged(lost, 21, loser));
-                check(loser.ownsStaged(21, token));
-                check(loser.takeForDiscard(21) == token);
+                check(loser.ownsStaged(21, losingToken));
+                check(loser.takeForDiscard(21) == losingToken);
                 loser.finishDiscard();
             }
         } finally { pool.shutdownNow(); }

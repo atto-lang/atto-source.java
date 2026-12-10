@@ -25,7 +25,7 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRestartCohortFenceStand
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java 60bf5607d8d17f472fe257a0e2a3bd2836d954b4
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
-verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java 70d6ca5ef4d0494a193e0d23307e6c5a0aea5561
+verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java d3c170c78d5b808918f74ee6fa48c6512cdc88bc
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java 65df312c3873607a99a34c0803e611f2dfc84ec0
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java 41fb42c42dbb6ffac67597c26524413234355833
@@ -39,10 +39,11 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRac
 
 verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java bef88ad4cbc9657b4dab0f620e36e1e2485eeb4d
 verify_blob src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java fd97206af00d6ee40ec0e9e41355645a1e0ba402
-verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java 5b58e1410a928770272d0c68c287149b5a4bb9ab
-verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 8d3b8171e6b6e7df5c80da129f286a6ab2e3d6cd
-verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java d5db2b872527c3c25a97458b3048304358956097
-verify_blob src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java b227105b791f3809988bcafc03dec7d59b28e789
+verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java f6c319d4dcc55ced08cf80d8c4ab61b6923bff3f
+verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 8fe6edd3c557cad2905e8c5fc3fd492899adfddb
+verify_blob src/test/java/dev/oreslang/runtime/UniqueReservationCheck.java bf6ca3ac5b9e648c9a41e15c0fbdffdd80b8fe01
+verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java a2cd50d620ee2367b76225f9995dec5c53a45cc2
+verify_blob src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java 0b1f8d72e3efc762fa150513da6cee6d6296d2d0
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 0b7a5a1f01e6c116a2fcaa0890f431d116762c8b
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java ad765c38bc63dc5c07edd69a300c0c09f0e9c33f
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java f964986439a57bbcf11ebc1ee5d030c452910155
@@ -72,6 +73,9 @@ java -cp "$work" dev.oreslang.runtime.CohortOwnedPublicationV1Standalone | tee "
 grep -Fxq 'PASS OWNED_COHORT_PUBLICATION rounds=256 ownership_races=85 stale_cleanup=256' "$work/owned-publication.txt"
 grep -Fxq 'PASS OWNED_PUBLICATION_TRACES histories=32768 transitions=163840 accepted=53208 denied=110632' "$work/owned-publication.txt"
 grep -Fxq 'PASS SHARED_CLAIM_PUBLICATION races=128 denied_transitions=5' "$work/owned-publication.txt"
+javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/UniqueReservationCheck.java
+java -cp "$work" dev.oreslang.runtime.UniqueReservationCheck | tee "$work/unique-reservation.txt"
+grep -Fxq 'PASS UNIQUE_RESERVATION rounds=256 competitors=2048 winners=256 losers=1792 wrong_episode=256 replay_denials=640' "$work/unique-reservation.txt"
 
 # Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
 # Remove only the required report files so stale results cannot satisfy this run.

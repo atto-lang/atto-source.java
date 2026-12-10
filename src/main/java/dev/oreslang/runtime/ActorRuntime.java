@@ -5240,7 +5240,7 @@ public final class ActorRuntime implements AutoCloseable {
      * scoped to this exact runtime-owned handle, not a globally unique number.
      * The caller must separately authenticate the supervisor plan and receipts.
      */
-    final class DormantRestartCohort {
+    final class DormantRestartCohort extends CohortStagingClaimV1.Reservation {
         private final long episode;
         private final long[] oldGenerations;
         private final ActorCell<?>[] cells;
@@ -5248,6 +5248,7 @@ public final class ActorRuntime implements AutoCloseable {
         private Throwable cleanupFault;
 
         private DormantRestartCohort(long episode, long[] oldGenerations) {
+            super(episode);
             this.episode = episode;
             this.oldGenerations = oldGenerations;
             this.cells = new ActorCell<?>[oldGenerations.length];

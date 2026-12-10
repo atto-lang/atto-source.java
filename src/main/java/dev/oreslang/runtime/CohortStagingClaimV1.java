@@ -2,11 +2,25 @@ package dev.oreslang.runtime;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** One-shot ownership transfer for an independently authorized dormant cohort.
  * This ledger does not authenticate physical receipts or publish actor refs.
  * The recovery coordinator owns the wider roster and runtime transaction. */
-final class CohortStagingClaimV1<T> {
+final class CohortStagingClaimV1<T extends CohortStagingClaimV1.Reservation> {
+    /** The issuance bit belongs to the reservation, not a particular claim.
+     * Never clear it: a consumed or discarded handle cannot be reissued. */
+    static class Reservation {
+        private final long episode;
+        private final AtomicBoolean issued = new AtomicBoolean();
+        Reservation(long episode) {
+            if (episode <= 0) throw new IllegalArgumentException("invalid reservation episode");
+            this.episode = episode;
+        }
+        private boolean issue(long expected) {
+            return expected == episode && issued.compareAndSet(false, true);
+        }
+    }
     enum Phase { UNCLAIMED, RESERVING, STAGED, DISCARDING, CLOSED }
     private final long episode;
     private Phase phase = Phase.UNCLAIMED;
@@ -28,7 +42,9 @@ final class CohortStagingClaimV1<T> {
 
     synchronized void finishReservation(T owned) {
         if (phase != Phase.RESERVING) throw new IllegalStateException("no reservation claim");
-        reservation = Objects.requireNonNull(owned, "reservation");
+        Reservation candidate = Objects.requireNonNull(owned, "reservation");
+        if (!candidate.issue(episode)) throw new IllegalStateException("foreign or already issued reservation");
+        reservation = owned;
         phase = Phase.STAGED;
     }
 
