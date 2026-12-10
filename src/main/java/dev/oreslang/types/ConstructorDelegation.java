@@ -45,7 +45,11 @@ public final class ConstructorDelegation {
             return;
         }
         Map<Integer, Integer> edges = new HashMap<>();
+        Set<Integer> arities = new HashSet<>();
         for (Ast.ConstructorDecl ctor : klass.constructors()) {
+            if (!arities.add(ctor.arity())) {
+                throw new IllegalArgumentException("duplicate constructor arity in " + klass.name());
+            }
             Ast.ConstructorDelegateStmt delegation = first(ctor);
             List<Ast.Stmt> body = ctor.body();
             for (int i = delegation == null ? 0 : 1; i < body.size(); i++) {
@@ -68,24 +72,11 @@ public final class ConstructorDelegation {
             }
             edges.put(ctor.arity(), targetArity);
         }
-        // Iterative DFS, so long constructor chains cannot overflow the Java
-        // resolver stack. 'done' also avoids quadratic repeated traversals.
-        Set<Integer> done = new HashSet<>();
-        for (Ast.ConstructorDecl ctor : klass.constructors()) {
-            if (done.contains(ctor.arity())) continue;
-            Set<Integer> visiting = new HashSet<>();
-            int current = ctor.arity();
-            while (!done.contains(current)) {
-                if (!visiting.add(current)) {
-                    throw new IllegalArgumentException(
-                            "constructor delegation cycle in " + klass.name()
-                                    + " at arity " + current);
-                }
-                Integer next = edges.get(current);
-                if (next == null) break;
-                current = next;
-            }
-            done.addAll(visiting);
+        try {
+            ConstructorDelegationRanks.certify(arities, edges);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("constructor delegation in " + klass.name()
+                    + ": " + invalid.getMessage(), invalid);
         }
     }
 

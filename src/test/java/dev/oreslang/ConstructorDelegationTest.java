@@ -21,7 +21,7 @@ final class ConstructorDelegationTest {
         assertEquals("42|11|42|10|3|0", run("""
                 define class Counter as
                   val int value;
-                  let int steps: 0;
+                  let int steps = 0;
                   constructor(self) {
                     constructor(40);
                     self.steps = self.steps + 1;
@@ -60,7 +60,7 @@ final class ConstructorDelegationTest {
     void fieldInitializersRunOnceWithTerminalConstructorArguments() throws Exception {
         assertEquals("42|42", run("""
                 define class Counter as
-                  val int initial: base;
+                  val int initial = base;
                   val int value;
                   constructor(self) {
                     constructor(42);
@@ -69,13 +69,13 @@ final class ConstructorDelegationTest {
                     self.value = base;
                   }
                   pub get(): int { return self.initial; }
-                  pub value(): int { return self.value; }
+                  pub read_value(): int { return self.value; }
                 end
                 pub routine main(): void {
                   val a = new Counter();
                   stdio.stdout.write(a.get());
                   stdio.stdout.write("|");
-                  stdio.stdout.write(a.value());
+                  stdio.stdout.write(a.read_value());
                   return;
                 }
                 """));
@@ -248,9 +248,9 @@ final class ConstructorDelegationTest {
         expectReject("""
                 define class Broken as
                   constructor(self, (int) => int fn) {
-                    constructor(fn(4));
+                    constructor(fn(4), 0);
                   }
-                  constructor(int n) { return; }
+                  constructor(int n, int unused) { return; }
                 end
                 """, "pure scalar");
         expectReject("""
@@ -303,7 +303,7 @@ final class ConstructorDelegationTest {
         assertEquals("42|1", run("""
                 define class Counter as
                   val int value;
-                  let int outerRan: 0;
+                  let int outerRan = 0;
                   constructor(self) {
                     constructor(40);
                     self.outerRan = 1;
