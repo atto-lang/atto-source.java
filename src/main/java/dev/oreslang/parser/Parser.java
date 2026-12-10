@@ -10326,13 +10326,19 @@ public final class Parser {
     }
 
     private boolean looksLikeTypedTaskBlock() {
+        return looksLikeTypedTaskSuffix(false);
+    }
+
+    private boolean looksLikeTypedTaskSuffix(boolean scheduling) {
         if (!checkNext(LT)) return false;
         int depth = 0;
         for (int i = current + 1; i < tokens.size() && i - current <= 256; i++) {
             Token.Type type = tokens.get(i).type();
             if (type == LT) depth++;
             else if (type == GT && --depth == 0)
-                return i + 1 < tokens.size() && tokens.get(i + 1).type() == LBRACE;
+                return i + 1 < tokens.size() && (scheduling
+                        ? tokens.get(i + 1).lexeme().equals("with")
+                        : tokens.get(i + 1).type() == LBRACE);
             else if (type == SEMICOLON || type == LBRACE || type == RBRACE || type == EOF)
                 return false;
         }
@@ -10454,6 +10460,12 @@ public final class Parser {
             return new Ast.AwaitExpr(operand);
         }
 
+        // The contextual scheduling clause cannot become an ordinary task.
+        if (check(IDENT) && peek().lexeme().equals("task")
+                && ((current + 1 < tokens.size() && tokens.get(current + 1).lexeme().equals("with"))
+                    || looksLikeTypedTaskSuffix(true))) {
+            throw error(peek(), "E_TASK_OPTIONS_UNSUPPORTED: task scheduling requires typed runtime admission");
+        }
         // Forward-port the typed task expression from #1781. Contextual
         // names and generic calls remain distinct from task<T> { ... }.
         if (check(IDENT) && peek().lexeme().equals("task") && (checkNext(LBRACE) || looksLikeTypedTaskBlock())) {
@@ -11651,6 +11663,9 @@ public final class Parser {
             consume(LPAREN, "expected '(' after actor type");
             List<Ast.Expr> args = parseArgumentsUntil(RPAREN);
             consume(RPAREN, "expected ')' after actor spawn arguments");
+            if (isContextualIdentifier("with") && !checkNext(LBRACE)) {
+                throw error(peek(), "E_SPAWN_OPTIONS_UNSUPPORTED: typed scheduling policy requires runtime admission");
+            }
             // Grouped spawn options bind to spawn, not immutable with-update.
             // The empty profile has no requests or expressions to evaluate.
             // Preserve ordinary spawn defaults and all ordinary type/runtime checks.
