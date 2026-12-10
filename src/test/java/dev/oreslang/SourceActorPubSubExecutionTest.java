@@ -134,6 +134,17 @@ final class SourceActorPubSubExecutionTest {
     }
 
     @Test
+    @Timeout(30)
+    void typedTryPublishAfterSubscriberRetirementPreservesSequence() throws Exception {
+        // Observe exact admission counts before suspension and after the
+        // subscriber has finished and its group membership has been removed.
+        assertEquals("subscribed|one|p-1|1|2|zero",
+                run(pinnedFixture("actor-pubsub-try-publish-retired-subscriber.atto",
+                        "f97363f67cd777621599af7e0b8e8ff8b35195f5"),
+                        "actor-pubsub-try-publish-retired-subscriber.atto"));
+    }
+
+    @Test
     void typedTryPublishRefusesLossyPolicyInActualGuest() throws Exception {
         PolyglotException denied = assertThrows(PolyglotException.class,
                 () -> run(pinnedFixture("actor-pubsub-try-publish-policy-denied.atto",

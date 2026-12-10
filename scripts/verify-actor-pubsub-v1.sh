@@ -28,6 +28,7 @@ test "$(git hash-object --no-filters contracts/v1/fixtures/actor-pubsub-reject-u
 test "$(git hash-object --no-filters contracts/v1/fixtures/actor-pubsub-try-publish-v1.atto)" = "e064fa733693aa5fbd4a7d98edbe495202f2b844"
 test "$(git hash-object --no-filters contracts/v1/fixtures/actor-pubsub-try-publish-policy-denied.atto)" = "5f3d79ba763a98ff6a1daf5b85d9d6ae0cec6a41"
 test "$(git hash-object --no-filters contracts/v1/fixtures/actor-pubsub-try-publish-full-rollback.atto)" = "fc5d1e47966c92efe04322947ae6657e8ade47f3"
+test "$(git hash-object --no-filters contracts/v1/fixtures/actor-pubsub-try-publish-retired-subscriber.atto)" = "f97363f67cd777621599af7e0b8e8ff8b35195f5"
 
 # Clean before execution: a stale Surefire report from an earlier PR head must
 # never satisfy exact-method admission for this commit.
@@ -101,6 +102,7 @@ expected = {
         "directTryPublishCallWithoutShareProofCannotCompile",
         "typedTryPublishRefusesLossyPolicyInActualGuest",
         "typedTryPublishFullRollsBackGuestDeliveryAndSequence",
+        "typedTryPublishAfterSubscriberRetirementPreservesSequence",
         "attoMultiGroupGuestPreservesOtherGroupAfterLeave",
         "attoPubSubTypeAndAuthorityNegativesStayFailClosed",
     },
@@ -154,4 +156,5 @@ PY
 # exact on-disk hash alongside the executed JUnit methods in CI logs.
 sha256sum contracts/v1/fixtures/actor-pubsub-legacy-fanout-two.atto
 sha256sum contracts/v1/fixtures/actor-pubsub-formal-suspends-v1.atto
+sha256sum contracts/v1/fixtures/actor-pubsub-try-publish-retired-subscriber.atto
 echo "ACTOR_PUBSUB_EXACT_HEAD_PASS sha=$actual executed_tests=$total"

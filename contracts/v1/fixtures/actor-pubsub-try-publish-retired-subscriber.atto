@@ -1,0 +1,66 @@
+define actor Subscriber as
+  suspends receive(ActorMail<String> mail): void {
+    val group = actor.group("payments");
+    val topic = group.topic<String>("payment.completed");
+    val subscription = topic.subscribe();
+
+    self.send("subscribed");
+    val value = await subscription.next();
+    self.send(value);
+
+    subscription.close();
+    self.end();
+    return;
+  }
+end
+
+pub suspends fnc main(): void {
+  val group = actor.group("payments");
+  val topic = group.topic<String>(
+    "payment.completed",
+    "reliable",
+    4
+  );
+
+  val subscriber = spawn Subscriber();
+  await subscriber.get_ready();
+  group.join(subscriber);
+
+  subscriber.send("start");
+
+  val ready = (await subscriber.outputs.next()).value.unwrap();
+  stdio.stdout.write(ready.value);
+  stdio.stdout.write("|");
+
+  val String event = "p-1";
+  val Result<PublishReceipt, PublishError> receipt = topic.try_publish(share! event);
+  // Snapshot just the immutable unsigned sequence before the next await;
+  // an actor-affine receipt need not live across the task suspension.
+  val PublishReceipt admitted = receipt.unwrap();
+  const String sequence = admitted.sequence;
+  if admitted.subscribers eq 1 then
+    if admitted.accepted eq 1 then
+      stdio.stdout.write("one|");
+    fi
+  fi
+
+  val received = (await subscriber.outputs.next()).value.unwrap();
+  stdio.stdout.write(received.value);
+  stdio.stdout.write("|");
+  stdio.stdout.write(sequence);
+
+  await subscriber.get_done();
+  group.leave(subscriber);
+  val String after_leave = "after-leave";
+  val Result<PublishReceipt, PublishError> empty_receipt = topic.try_publish(share! after_leave);
+  stdio.stdout.write("|");
+  val PublishReceipt empty_admitted = empty_receipt.unwrap();
+  stdio.stdout.write(empty_admitted.sequence);
+  if empty_admitted.subscribers eq 0 then
+    if empty_admitted.accepted eq 0 then
+      stdio.stdout.write("|zero");
+    fi
+  fi
+  group.close();
+  return;
+}
