@@ -11,6 +11,11 @@ on:
       - 'verification/CheckedI32ReassociationValidatorReplay.java'
       - 'verification/CheckedI32MultiplyRewriteValidatorReplay.java'
       - 'verification/CheckedI32RewriteLedgerReplay.java'
+      - 'verification/CheckedI32ScalarRewriteReplay.java'
+      - 'formal/checked-i32-scalar-strength-reduction.smt2'
+      - 'formal/checked-i32-strength-reduction-exact-guard.smt2'
+      - 'formal/checked-i32-signed-scale-exact-guard.smt2'
+      - 'formal/checked-i64-signed-scale-exact-guard.smt2'
       - 'formal/checked-i32-rewrite-context-ledger.smt2'
       - 'formal/checked-i32-multiply-rewrite-validator.smt2'
       - 'formal/checked-i32-rewrite-interval-validator.smt2'
@@ -117,6 +122,14 @@ jobs:
           javac -d "$RUNNER_TEMP/rewrite-ledger" src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java src/main/java/dev/oreslang/compiler/CheckedI32MultiplyRewriteValidator.java src/main/java/dev/oreslang/compiler/CheckedI32RewriteLedger.java verification/CheckedI32RewriteLedgerReplay.java
           java -cp "$RUNNER_TEMP/rewrite-ledger" dev.oreslang.compiler.CheckedI32RewriteLedgerReplay | tee "$RUNNER_TEMP/rewrite-ledger.log"
           grep -Fx 'CHECKED_I32_REWRITE_LEDGER_PASS histories=46656 observations=279936 controls=2' "$RUNNER_TEMP/rewrite-ledger.log"
+      - name: Execute checked scalar rewrite replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ScalarRewrite.java)" = cf47965904c1ce8bd730044f9580ab8e5940676f
+          test "$(git hash-object verification/CheckedI32ScalarRewriteReplay.java)" = ae2ba24e4fee78beb11008124eb651ffc6c707c9
+          javac -d "$RUNNER_TEMP/scalar-rewrite" src/main/java/dev/oreslang/compiler/CheckedI32ScalarRewrite.java verification/CheckedI32ScalarRewriteReplay.java
+          java -cp "$RUNNER_TEMP/scalar-rewrite" dev.oreslang.compiler.CheckedI32ScalarRewriteReplay | tee "$RUNNER_TEMP/scalar-rewrite.log"
+          grep -Fx 'CHECKED_I32_SCALAR_REWRITE_PASS folds=347283 intervals=71111 accepted=19009 witnesses=193789 controls=11' "$RUNNER_TEMP/scalar-rewrite.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -165,4 +178,23 @@ jobs:
           test "$(git hash-object formal/checked-i32-rewrite-context-ledger.smt2)" = 269c7a32c994fb839a9b54f7a5fa8572ce1bca04
           timeout 60s z3 formal/checked-i32-rewrite-context-ledger.smt2 > "$RUNNER_TEMP/rewrite-ledger-proof.log"
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/rewrite-ledger-proof.log"
+          test "$(git hash-object formal/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
+          timeout 60s z3 formal/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/scalar-shift-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scalar-shift-proof.log"
+          test "$(git hash-object formal/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 formal/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/exact-guard.log" 2> "$RUNNER_TEMP/exact-guard.err"
+          test ! -s "$RUNNER_TEMP/exact-guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/exact-guard.log"
+          echo 'ABSTRACT_I32_EXACT_GUARD_ONLY 34 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i32-signed-scale-exact-guard.smt2)" = 91495a20fe567b08449c166bb984aa22b32c8ab4
+          timeout 60s z3 formal/checked-i32-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-32.log" 2> "$RUNNER_TEMP/signed-scale-32.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-32.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-32.log"
+          echo 'ABSTRACT_I32_SIGNED_SCALE_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i64-signed-scale-exact-guard.smt2)" = fea14ed651c9805cb8c54a0dc0e3ed3ec0fba53f
+          timeout 60s z3 formal/checked-i64-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-64.log" 2> "$RUNNER_TEMP/signed-scale-64.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-64.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-64.log"
+          echo 'ABSTRACT_I64_SIGNED_SCALE_ONLY 130 outcomes; NOT_BACKEND_CERTIFIED'
           git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
