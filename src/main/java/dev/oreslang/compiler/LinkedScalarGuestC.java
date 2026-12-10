@@ -63,6 +63,15 @@ public final class LinkedScalarGuestC {
         return emit(sources,entry,function,arity,true,2);
     }
 
+    /** Opt-in scalar wrapper retargeting; all actual producer instructions remain eager.
+     * Closed executable only; not a general Java/Graal call optimizer.
+     */
+    public static String emitProjectedWrapperFunction(Map<String,String> sources,String entry,
+                                                      String function,int arity) {
+        if(function==null || arity<0 || arity>8) throw deny("entry ABI");
+        return emit(sources,entry,function,arity,true,3);
+    }
+
     private static String emit(Map<String,String> sources, String entry,
                                String function, int arity, boolean library, int stack) {
         if (sources == null || sources.isEmpty() || sources.size() > 32 || entry == null)
@@ -182,6 +191,14 @@ public final class LinkedScalarGuestC {
                             new LinkedScalarMir.Branch(compare,left,right,yes,no)));
                 } else throw deny("terminal return or two-way returning branch required");
             }
+        }
+        if (stack == 3) {
+            var privateSingleReturn=new HashSet<Integer>();
+            for(Unit unit:units.values()) for(Function f:unit.functions.values())
+                if(f.decl.visibility()==Ast.Visibility.PRIVATE && f.decl.body().size()==1 &&
+                        f.decl.body().getFirst() instanceof Ast.ReturnStmt) privateSingleReturn.add(f.id);
+            var optimized=ScalarProjectedWrapperElision.elide(bodies,start.id,arity,privateSingleReturn);
+            return LinkedScalarMir.emitVerified(optimized.bodies(),start.id,arity,library);
         }
         if (stack != 0) {
             LinkedScalarMir.verify(bodies,start.id,arity);
