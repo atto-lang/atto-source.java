@@ -1,0 +1,91 @@
+package dev.oreslang.runtime;
+
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Fixed-roster publication primitive. A reader captures one immutable view.
+ * Does not authenticate runtime resources or commit the restart circuit.
+ * All preparation allocations precede the single reference CAS. */
+final class CohortPublicationV1 {
+    record Entry(long generation, Object actor, Object control, Object output) {
+        Entry {
+            if (generation <= 0) throw new IllegalArgumentException("invalid generation");
+            boolean absent = actor == null && control == null && output == null;
+            boolean present = actor != null && control != null && output != null;
+            if (!absent && !present) throw new IllegalArgumentException("partial binding");
+        }
+        boolean retired() { return actor == null; }
+    }
+
+    record View(List<Entry> entries) {
+        View { entries = List.copyOf(entries); }
+    }
+
+    static final class Prepared {
+        private final CohortPublicationV1 owner;
+        private final long episode;
+        private final View before;
+        private final View after;
+        private Prepared(CohortPublicationV1 owner, long episode, View before, View after) {
+            this.owner = owner;
+            this.episode = episode;
+            this.before = before;
+            this.after = after;
+        }
+    }
+
+    private final AtomicReference<View> current;
+    CohortPublicationV1(List<Entry> initial) {
+        View view = new View(initial);
+        if (view.entries().isEmpty() || view.entries().size() > 4096)
+            throw new IllegalArgumentException("invalid roster width");
+        requireDistinctBindings(view.entries());
+        current = new AtomicReference<>(view);
+    }
+
+    View snapshot() { return current.get(); }
+
+    Prepared prepare(long episode, int first, long[] oldGenerations, List<Entry> replacements) {
+        if (episode <= 0) throw new IllegalArgumentException("invalid episode");
+        long[] old = Objects.requireNonNull(oldGenerations).clone();
+        List<Entry> next = List.copyOf(replacements);
+        View before = current.get();
+        int size = before.entries().size();
+        if (first < 0 || first >= size || old.length == 0 || old.length > size - first
+                || next.size() != old.length)
+            throw new IllegalArgumentException("invalid publication span");
+        var entries = new java.util.ArrayList<>(before.entries());
+        for (int i = 0; i < old.length; ++i) {
+            Entry previous = entries.get(first + i);
+            Entry replacement = next.get(i);
+            if (!previous.retired() || previous.generation() != old[i]
+                    || replacement.retired() || replacement.generation() <= old[i])
+                throw new IllegalStateException("invalid replacement generation or binding");
+            entries.set(first + i, replacement);
+        }
+        requireDistinctBindings(entries);
+        return new Prepared(this, episode, before, new View(entries));
+    }
+
+    // Identity comparison prevents a foreign or stale prepared view from
+    // replacing current bindings. No fallible allocation or callback here.
+    boolean commit(Prepared prepared, long episode) {
+        return prepared != null && prepared.owner == this && prepared.episode == episode
+                && current.compareAndSet(prepared.before, prepared.after);
+    }
+
+    private static void requireDistinctBindings(List<Entry> entries) {
+        var actors = new IdentityHashMap<Object, Boolean>();
+        var controls = new IdentityHashMap<Object, Boolean>();
+        var outputs = new IdentityHashMap<Object, Boolean>();
+        for (Entry entry : entries) {
+            if (entry.retired()) continue;
+            if (actors.put(entry.actor(), Boolean.TRUE) != null
+                    || controls.put(entry.control(), Boolean.TRUE) != null
+                    || outputs.put(entry.output(), Boolean.TRUE) != null)
+                throw new IllegalArgumentException("duplicate live binding identity");
+        }
+    }
+}
