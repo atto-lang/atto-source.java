@@ -7,6 +7,7 @@ on:
       - 'src/test/java/dev/oreslang/compiler/CheckedI32IntervalMeetDifferential.java'
       - 'src/test/java/dev/oreslang/compiler/CheckedI32IntervalCompositionDifferential.java'
       - 'src/test/java/dev/oreslang/compiler/CheckedI32IntervalJoinDifferential.java'
+      - 'src/test/java/dev/oreslang/compiler/CheckedI32WideningDifferential.java'
       - '.github/workflows/checked-i32-interval-meet-java.yml'
 permissions:
   contents: read
@@ -30,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32IntervalMeet.java)" = 9e852f83e8c6abb17ef3032a9dc5f8e997c1e08f
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32IntervalMeet.java)" = 69e133226bdf3fefab77aed4e50e15d1b688b369
           test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32IntervalMeetDifferential.java)" = 152dc3e4706ce8cb4dc118fdbb72925f98a57129
           mkdir -p "$RUNNER_TEMP/meet-classes"
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/meet-classes" src/main/java/dev/oreslang/compiler/CheckedI32IntervalMeet.java src/test/java/dev/oreslang/compiler/CheckedI32IntervalMeetDifferential.java
@@ -44,5 +45,9 @@ jobs:
           javac -Xlint:all -Werror -cp "$RUNNER_TEMP/meet-classes" -d "$RUNNER_TEMP/meet-classes" src/test/java/dev/oreslang/compiler/CheckedI32IntervalJoinDifferential.java
           java -cp "$RUNNER_TEMP/meet-classes" dev.oreslang.compiler.CheckedI32IntervalJoinDifferential | tee "$RUNNER_TEMP/join.log"
           grep -Fx 'JAVA_I32_JOIN_LATTICE_PASS configurations=97336' "$RUNNER_TEMP/join.log"
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32WideningDifferential.java)" = fd3114d891a49b6dff6823ac53fd4b1cdbb8ab2c
+          javac -Xlint:all -Werror -cp "$RUNNER_TEMP/meet-classes" -d "$RUNNER_TEMP/meet-classes" src/test/java/dev/oreslang/compiler/CheckedI32WideningDifferential.java
+          java -cp "$RUNNER_TEMP/meet-classes" dev.oreslang.compiler.CheckedI32WideningDifferential | tee "$RUNNER_TEMP/widen.log"
+          grep -Fx 'JAVA_I32_WIDENING_PASS pairs=4232 triples=194672 strict=3150' "$RUNNER_TEMP/widen.log"
           git diff --exit-code HEAD --
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
