@@ -156,6 +156,8 @@ public final class ActorNativeArena implements AutoCloseable {
     private boolean closed;
     /** Lazy per-actor byte-addressed guest heap; no other actor can access it. */
     private ActorLinearMemory linearMemory;
+    /** Optional host-only diagnostic; no per-access JVM allocation. */
+    private ActorArenaAccessEvidence accessEvidence;
 
     ActorNativeArena(long limit, Runnable checkOwner, Budget budget) {
         if (limit <= 0) throw new IllegalArgumentException("native arena limit must be positive");
@@ -571,6 +573,25 @@ public final class ActorNativeArena implements AutoCloseable {
     public synchronized boolean closed() { return closed; }
 
     synchronized void assertOwner() { checkAccess(); }
+
+    /** Host-only opt-in before the first native allocation. */
+    synchronized void enableAccessEvidence(int capacity) {
+        checkAccess();
+        if (accessEvidence != null || allocated != 0 || committed != 0 || nextActorOffset != 0) {
+            throw new IllegalStateException("native access evidence must be enabled before allocation");
+        }
+        accessEvidence = new ActorArenaAccessEvidence(capacity);
+    }
+
+    synchronized ActorArenaAccessEvidence.Snapshot accessEvidenceSnapshot() {
+        checkAccess();
+        if (accessEvidence == null) throw new IllegalStateException("native access recorder not enabled");
+        return accessEvidence.snapshot();
+    }
+
+    private void recordNativeAccess(long base, long relative, int width, boolean write) {
+        if (accessEvidence != null) accessEvidence.record(Math.addExact(base, relative), width, write);
+    }
 
     /**
      * Exactly one growable linear guest address space per actor arena.
@@ -1007,25 +1028,46 @@ public final class ActorNativeArena implements AutoCloseable {
             return memory;
         }
         public byte readByte(int offset) {
-            synchronized (ActorNativeArena.this) { return checked().get(offset); }
+            synchronized (ActorNativeArena.this) {
+                byte value = checked().get(offset);
+                recordNativeAccess(baseOffset, offset, Byte.BYTES, false);
+                return value;
+            }
         }
         public void writeByte(int offset, byte value) {
-            synchronized (ActorNativeArena.this) { requireWritable().put(offset, value); }
+            synchronized (ActorNativeArena.this) {
+                requireWritable().put(offset, value);
+                recordNativeAccess(baseOffset, offset, Byte.BYTES, true);
+            }
         }
         void assertWritable() {
             synchronized (ActorNativeArena.this) { requireWritable(); }
         }
         public long readLong(int offset) {
-            synchronized (ActorNativeArena.this) { return checked().getLong(offset); }
+            synchronized (ActorNativeArena.this) {
+                long value = checked().getLong(offset);
+                recordNativeAccess(baseOffset, offset, Long.BYTES, false);
+                return value;
+            }
         }
         public void writeLong(int offset, long value) {
-            synchronized (ActorNativeArena.this) { requireWritable().putLong(offset, value); }
+            synchronized (ActorNativeArena.this) {
+                requireWritable().putLong(offset, value);
+                recordNativeAccess(baseOffset, offset, Long.BYTES, true);
+            }
         }
         public double readDouble(int offset) {
-            synchronized (ActorNativeArena.this) { return checked().getDouble(offset); }
+            synchronized (ActorNativeArena.this) {
+                double value = checked().getDouble(offset);
+                recordNativeAccess(baseOffset, offset, Double.BYTES, false);
+                return value;
+            }
         }
         public void writeDouble(int offset, double value) {
-            synchronized (ActorNativeArena.this) { requireWritable().putDouble(offset, value); }
+            synchronized (ActorNativeArena.this) {
+                requireWritable().putDouble(offset, value);
+                recordNativeAccess(baseOffset, offset, Double.BYTES, true);
+            }
         }
 
         /**
@@ -1166,7 +1208,9 @@ public final class ActorNativeArena implements AutoCloseable {
              */
             public byte readByte(int relative) {
                 synchronized (ActorNativeArena.this) {
-                    return readChecked(relative, Byte.BYTES).get(base + relative);
+                    byte value = readChecked(relative, Byte.BYTES).get(base + relative);
+                    recordNativeAccess(baseOffset, base + (long) relative, Byte.BYTES, false);
+                    return value;
                 }
             }
 
@@ -1176,13 +1220,17 @@ public final class ActorNativeArena implements AutoCloseable {
 
             public long readLong(int relative) {
                 synchronized (ActorNativeArena.this) {
-                    return readChecked(relative, Long.BYTES).getLong(base + relative);
+                    long value = readChecked(relative, Long.BYTES).getLong(base + relative);
+                    recordNativeAccess(baseOffset, base + (long) relative, Long.BYTES, false);
+                    return value;
                 }
             }
 
             public double readDouble(int relative) {
                 synchronized (ActorNativeArena.this) {
-                    return readChecked(relative, Double.BYTES).getDouble(base + relative);
+                    double value = readChecked(relative, Double.BYTES).getDouble(base + relative);
+                    recordNativeAccess(baseOffset, base + (long) relative, Double.BYTES, false);
+                    return value;
                 }
             }
 
@@ -1329,13 +1377,16 @@ public final class ActorNativeArena implements AutoCloseable {
     private long read(long address, int relative) {
         int index = slabIndex(address);
         int local = Math.toIntExact(address - slabBases.get(index));
-        return slabs.get(index).getLong(Math.addExact(local, relative));
+        long value = slabs.get(index).getLong(Math.addExact(local, relative));
+        recordNativeAccess(address, relative, Long.BYTES, false);
+        return value;
     }
 
     private void write(long address, int relative, long value) {
         int index = slabIndex(address);
         int local = Math.toIntExact(address - slabBases.get(index));
         slabs.get(index).putLong(Math.addExact(local, relative), value);
+        recordNativeAccess(address, relative, Long.BYTES, true);
     }
 
     private long storeText(String value) {
@@ -1349,6 +1400,7 @@ public final class ActorNativeArena implements AutoCloseable {
         ByteBuffer data = slabs.get(index);
         int start = Math.toIntExact(address - slabBases.get(index));
         for (int i = 0; i < value.length(); i++) data.putChar(start + i * 2, value.charAt(i));
+        if (!value.isEmpty()) recordNativeAccess(address, 0, Math.multiplyExact(value.length(), Character.BYTES), true);
     }
 
     private static boolean isTextTag(long tag) {
@@ -1378,6 +1430,7 @@ public final class ActorNativeArena implements AutoCloseable {
         ByteBuffer source = slabs.get(index);
         int start = Math.toIntExact(address - slabBases.get(index));
         for (int i = 0; i < length; i++) data[i] = source.getChar(start + i * 2);
+        if (length != 0) recordNativeAccess(address, 0, Math.multiplyExact(length, Character.BYTES), false);
         return new String(data);
     }
 
@@ -1670,6 +1723,10 @@ public final class ActorNativeArena implements AutoCloseable {
         capabilityIds.clear();
         issuedNativeCapabilities.clear();
         issuedNativeOffsets.clear();
+        if (accessEvidence != null) {
+            accessEvidence.clear();
+            accessEvidence = null;
+        }
         committed = 0;
     }
 
