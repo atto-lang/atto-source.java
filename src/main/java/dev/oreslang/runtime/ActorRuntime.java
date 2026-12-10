@@ -5356,6 +5356,10 @@ public final class ActorRuntime implements AutoCloseable {
      * cleanup is sticky: never treat a retry of a partially closed slice as
      * proof of physical release, or refund the retained reservation. */
     private void discardDormantRestartCohortLocked(DormantRestartCohort cohort) {
+        // Fence publication before touching any dormant resource. The
+        // runtime lifecycle lock separately serializes physical cleanup.
+        if (!cohort.fenceCleanup())
+            throw new IllegalStateException("published cohort cannot be discarded as dormant");
         if (cohort.cleanupFault != null)
             throw new IllegalStateException("dormant cleanup remains unverified", cohort.cleanupFault);
         while (cohort.retained != 0) {
