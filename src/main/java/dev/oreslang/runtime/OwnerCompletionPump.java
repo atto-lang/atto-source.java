@@ -77,6 +77,11 @@ final class OwnerCompletionPump {
         } finally {lock.unlock();}
     }
     void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
+    // Owner-only advisory query, not an execution lease.
+    boolean canDispatchHere(){
+        if(Thread.currentThread()!=owner)return false;
+        lock.lock();try{return !active;}finally{lock.unlock();}
+    }
     Result runOne(long timeoutMillis,LongConsumer consumer)throws InterruptedException{
         if(Thread.currentThread()!=owner)return Result.FOREIGN;
         if(timeoutMillis<0)throw new IllegalArgumentException("timeout");
