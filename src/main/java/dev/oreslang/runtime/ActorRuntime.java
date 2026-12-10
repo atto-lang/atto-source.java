@@ -7936,7 +7936,7 @@ public final class ActorRuntime implements AutoCloseable {
                     || scheduled.get()
                     || carrierActive
                     || !children.isEmpty()) return;
-            if (!reclamation.begin()) return;
+            if (!reclamation.beginAfterDrain()) return;
             try {
                 OresScheduler scheduler = sourceScheduler;
                 if (scheduler != null) {
@@ -8562,57 +8562,71 @@ public final class ActorRuntime implements AutoCloseable {
             List<ActorCell<?>> descendants;
             List<OresFuture<?>> pending;
             List<DrainWaiter> failedDrainWaiters;
+            boolean claimed = false;
+            try {
+                synchronized (lifecycleLock) {
+                    if (finalized || reclamation.quarantined()) return;
+                    if (recordCause && cause != null) {
+                        ref.terminationCause.compareAndSet(null, cause);
+                    }
+                    if (!reclamation.claimDrain()) return;
+                    claimed = true;
+                    // The ledger monitor orders precommit termination against publication.
+                    var member = ref.restartActivation;
+                    if (member != null) member.fenceTermination();
+                    stopped.set(true);
+                    sealing = true;
+                    Throwable terminalCause = ref.terminationCause.get();
+                    SupervisorEscrowBinding escrowBinding =
+                            supervisorEscrowBindings.get(ref.id());
+                    if (escrowBinding != null && terminalCause != null
+                            && !(terminalCause instanceof CancellationException)) {
+                        escrowBinding.bridge().failedFromRuntime(escrowBinding.nodeId());
+                    }
+                    failedDrainWaiters = List.copyOf(pendingDrains);
+                    pendingDrains.clear();
+                    if (cause == null) mailbox.close();
+                    else mailbox.close(cause);
+                    continuationMailbox.close(cause);
+                    drainMailboxReservations();
+                    descendants = List.copyOf(children);
+                    pending = List.copyOf(pendingOperations);
+                    // Keep pending references until cancellation attempts return.
+                    lifecycleLock.notifyAll();
+                }
+
+                // Runtime Future callbacks may acquire other actor locks.
+                // The drain claim prevents finalization during these attempts.
+                Throwable drainFailure = cause == null ? terminated(ref) : cause;
+                for (DrainWaiter waiter : failedDrainWaiters) {
+                    waiter.completion().failFromRuntime(drainFailure);
+                }
+                for (OresFuture<?> future : pending) future.cancel(false);
+                for (ActorCell<?> child : descendants) {
+                    child.cancel(new ActorCancelledException(
+                            child.ref.id(),
+                            "parent actor " + ref.id() + " terminated"));
+                }
+            } catch (RuntimeException | Error failure) {
+                if (!claimed) throw failure;
+                synchronized (lifecycleLock) {
+                    stopped.set(true);
+                    sealing = true;
+                    reclamation.quarantineDrain(failure);
+                    activeReclamationQuarantineCount.incrementAndGet();
+                    lifecycleLock.notifyAll();
+                }
+                if (failure instanceof VirtualMachineError fatal) throw fatal;
+                if (failure instanceof ThreadDeath fatal) throw fatal;
+                if (failure instanceof LinkageError fatal) throw fatal;
+                return;
+            }
+
             synchronized (lifecycleLock) {
-                if (finalized || reclamation.quarantined()) return;
-                // The ledger monitor orders precommit termination against publication.
-                // A commit that already won is not undone here; normal terminal handling follows.
-                var member = ref.restartActivation;
-                if (member != null) member.fenceTermination();
-                if (recordCause && cause != null) {
-                    ref.terminationCause.compareAndSet(null, cause);
-                }
-                stopped.set(true);
-                sealing = true;
-                // This is the first authoritative terminal-failure fence.
-                // Do not invoke policy guest callbacks or runtime/group locks.
-                Throwable terminalCause = ref.terminationCause.get();
-                SupervisorEscrowBinding escrowBinding =
-                        supervisorEscrowBindings.get(ref.id());
-                if (escrowBinding != null && terminalCause != null
-                        && !(terminalCause instanceof CancellationException)) {
-                    escrowBinding.bridge().failedFromRuntime(escrowBinding.nodeId());
-                }
-                // Detach pending observers under the actor monitor. Settling an
-                // OresFuture invokes runtime callbacks inline, so never settle
-                // one while holding lifecycleLock.
-                failedDrainWaiters = List.copyOf(pendingDrains);
-                pendingDrains.clear();
-                if (cause == null) mailbox.close();
-                else mailbox.close(cause);
-                continuationMailbox.close(cause);
-                drainMailboxReservations();
-                descendants = List.copyOf(children);
-                pending = List.copyOf(pendingOperations);
-                pendingOperations.clear();
+                pendingOperations.removeAll(pending);
+                reclamation.finishDrain();
                 finalizeStopLocked();
                 lifecycleLock.notifyAll();
-            }
-
-            // Runtime Future callbacks can take other actor/lifecycle locks.
-            // Publish failure only after teardown has released lifecycleLock.
-            Throwable drainFailure = cause == null ? terminated(ref) : cause;
-            for (DrainWaiter waiter : failedDrainWaiters) {
-                waiter.completion().failFromRuntime(drainFailure);
-            }
-
-            // Cancellation removes channel/select waiter registrations before
-            // any future channel activity can revive work for this dead actor.
-            for (OresFuture<?> future : pending) future.cancel(false);
-
-            for (ActorCell<?> child : descendants) {
-                child.cancel(new ActorCancelledException(
-                        child.ref.id(),
-                        "parent actor " + ref.id() + " terminated"));
             }
         }
     }

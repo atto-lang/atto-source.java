@@ -395,4 +395,85 @@ final class SupervisorEscrowInheritedChildRaceIntegrationTest {
         }
     }
 
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Set<OresFuture<?>> pendingOperationsForTest(
+            ActorRuntime runtime, ActorRuntime.ActorRef<?> actor) throws Exception {
+        var cellsField = ActorRuntime.class.getDeclaredField("actors");
+        cellsField.setAccessible(true);
+        Object cell = ((java.util.Map<?, ?>) cellsField.get(runtime)).get(actor.id());
+        assertNotNull(cell);
+        var pendingField = cell.getClass().getDeclaredField("pendingOperations");
+        pendingField.setAccessible(true);
+        return (java.util.Set<OresFuture<?>>) pendingField.get(cell);
+    }
+
+    @Test
+    void terminalDrainRetainsSlotUntilPendingCancellationReturns() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var host = Executors.newSingleThreadExecutor()) {
+            ActorRuntime.ActorRef<String> actor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            actor.getReady().get(5, TimeUnit.SECONDS);
+            var entered = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var pending = new OresFuture<Void>(() -> {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS))
+                        throw new AssertionError("terminal drain gate timed out");
+                    return true;
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+            }, () -> { });
+            pendingOperationsForTest(runtime, actor).add(pending);
+            var cancel = host.submit(() -> runtime.cancel(actor));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertFalse(actor.done().isDone());
+                assertEquals(1, runtime.actorCount());
+                assertFalse(actor.awaitTermination(0, TimeUnit.NANOSECONDS));
+                release.countDown();
+                assertTrue(cancel.get(5, TimeUnit.SECONDS));
+                assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
+                assertTrue(pending.isCancelled());
+                assertEquals(0, runtime.actorCount());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void terminalDrainExceptionQuarantinesWithoutRefund() throws Exception {
+        ActorRuntime runtime = new ActorRuntime();
+        boolean injected = false;
+        try {
+            ActorRuntime.ActorRef<String> actor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            actor.getReady().get(5, TimeUnit.SECONDS);
+            var pending = new OresFuture<Void>(() -> {
+                throw new IllegalStateException("injected cancellation admission fault");
+            }, () -> { });
+            var operations = pendingOperationsForTest(runtime, actor);
+            operations.add(pending);
+            injected = true;
+            assertTrue(runtime.cancel(actor));
+            assertFalse(actor.awaitTermination(5, TimeUnit.SECONDS));
+            assertFalse(actor.done().isDone());
+            assertTrue(operations.contains(pending));
+            assertEquals(1, runtime.quarantinedActiveActorCount());
+            assertEquals(1, runtime.actorCount());
+        } finally {
+            if (injected) {
+                assertThrows(IllegalStateException.class, runtime::close);
+                assertEquals(1, runtime.actorCount());
+            } else {
+                runtime.close();
+            }
+        }
+    }
+
 }
