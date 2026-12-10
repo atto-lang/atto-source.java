@@ -4181,8 +4181,10 @@ public final class OresEvalRootNode extends RootNode {
                     task,
                     branch.condition(),
                     conditionEnv,
-                    (t, condition) -> {
-                        if (condition.matched()) {
+                    (t, condition, failure) -> {
+                        if (failure != null) {
+                            continuation.accept(t, SourceFlow.throwing(failure));
+                        } else if (condition.matched()) {
                             Env branchEnv = new Env(conditionEnv);
                             condition.bindings().forEach(
                                     (name, value) ->
@@ -5042,20 +5044,25 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
+        @FunctionalInterface
+        private interface SourceConditionCont {
+            void accept(SourceTask task, ConditionResult condition, Throwable failure);
+        }
+
         private void evalSuspendableCondition(
                 SourceTask task,
                 Ast.Expr condition,
                 Env env,
-                java.util.function.BiConsumer<SourceTask, ConditionResult> continuation) {
+                SourceConditionCont continuation) {
             if (condition instanceof Ast.BinaryExpr binary
                     && binary.operator().equals("&&")) {
                 evalSuspendableCondition(
                         task,
                         binary.left(),
                         env,
-                        (t, left) -> {
-                            if (!left.matched()) {
-                                continuation.accept(t, left);
+                        (t, left, failure) -> {
+                            if (failure != null || !left.matched()) {
+                                continuation.accept(t, left, failure);
                                 return;
                             }
                             // The right operand sees bindings established by the
@@ -5067,12 +5074,14 @@ public final class OresEvalRootNode extends RootNode {
                                     t,
                                     binary.right(),
                                     rightEnv,
-                                    (t2, right) ->
-                                            continuation.accept(
-                                                    t2,
-                                                    mergeConditionBindings(
-                                                            left,
-                                                            right)));
+                                    (t2, right, rightFailure) -> {
+                                        if (rightFailure != null) {
+                                            continuation.accept(t2, null, rightFailure);
+                                        } else {
+                                            continuation.accept(t2,
+                                                    mergeConditionBindings(left, right), null);
+                                        }
+                                    });
                         });
                 return;
             }
@@ -5084,7 +5093,8 @@ public final class OresEvalRootNode extends RootNode {
                         env,
                         (t, value, failure) -> {
                             if (failure != null) {
-                                throw sourceFailure(failure);
+                                continuation.accept(t, null, failure);
+                                return;
                             }
                             boolean matched =
                                     oresTypeMatches(
@@ -5095,13 +5105,15 @@ public final class OresEvalRootNode extends RootNode {
                                         t,
                                         new ConditionResult(
                                                 true,
-                                                java.util.Collections.singletonMap(test.binding(), value)));
+                                                java.util.Collections.singletonMap(test.binding(), value)),
+                                        null);
                             } else {
                                 continuation.accept(
                                         t,
                                         matched
                                                 ? ConditionResult.match()
-                                                : ConditionResult.noMatch());
+                                                : ConditionResult.noMatch(),
+                                        null);
                             }
                         });
                 return;
@@ -5114,7 +5126,8 @@ public final class OresEvalRootNode extends RootNode {
                         env,
                         (t, value, failure) -> {
                             if (failure != null) {
-                                throw sourceFailure(failure);
+                                continuation.accept(t, null, failure);
+                                return;
                             }
                             LinkedHashMap<String, Object> bindings =
                                     new LinkedHashMap<>();
@@ -5129,7 +5142,8 @@ public final class OresEvalRootNode extends RootNode {
                                             ? new ConditionResult(
                                                     true,
                                                     immutableBindings(bindings))
-                                            : ConditionResult.noMatch());
+                                            : ConditionResult.noMatch(),
+                                    null);
                         });
                 return;
             }
@@ -5140,13 +5154,15 @@ public final class OresEvalRootNode extends RootNode {
                     env,
                     (t, value, failure) -> {
                         if (failure != null) {
-                            throw sourceFailure(failure);
+                            continuation.accept(t, null, failure);
+                            return;
                         }
                         continuation.accept(
                                 t,
                                 truth(value)
                                         ? ConditionResult.match()
-                                        : ConditionResult.noMatch());
+                                        : ConditionResult.noMatch(),
+                                null);
                     });
         }
 

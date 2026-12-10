@@ -811,4 +811,30 @@ final class TrapResultSemanticsTest {
         assertEquals("DCF11", run(source));
     }
 
+    @Test
+    void suspendedIfConditionFailureRunsCatchAndFinallyOnce() throws Exception {
+        String source = """
+                susp fnc fails(): bool {
+                  rt cooperate;
+                  val Option<bool> absent = None;
+                  return absent.unwrap();
+                }
+                pub susp fnc main(): void {
+                  try {
+                    defer stdio.stdout.write("D");
+                    if true && !fails(); then
+                      stdio.stdout.write("unreachable");
+                    fi
+                  } catch (err) {
+                    stdio.stdout.write("C");
+                  } finally {
+                    stdio.stdout.write("F");
+                  }
+                  stdio.stdout.write("after");
+                  return;
+                }
+                """;
+        assertEquals("DCFafter", run(source));
+    }
+
 }
