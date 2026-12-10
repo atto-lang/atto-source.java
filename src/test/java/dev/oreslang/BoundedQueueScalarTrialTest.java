@@ -28,7 +28,7 @@ final class BoundedQueueScalarTrialTest {
     }
     @Test void rejectsNonScalarAndAsyncCapabilityTransfer() {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
-            fnc bad(): void { val BoundedQueue<String> q = BoundedQueue.new<String>(1); return; }
+            fnc bad(): void { val BoundedQueue<List<int>> q = BoundedQueue.new<List<int>>(1); return; }
             """));
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
             pub actor fnc leak(BoundedQueue<int> q): void { return; }
@@ -92,7 +92,7 @@ final class BoundedQueueScalarTrialTest {
 
     @Test void rejectsUnverifiedCapabilitiesWithSpecificDiagnostics() {
         reject("BOUNDED_QUEUE_SCALAR_TRIAL", """
-            fnc bad(): void { val BoundedQueue<String> q = BoundedQueue.new<String>(1); return; }
+            fnc bad(): void { val BoundedQueue<List<int>> q = BoundedQueue.new<List<int>>(1); return; }
             """);
         reject("across an actor boundary", """
             pub actor fnc leak(BoundedQueue<int> q): void { return; }
@@ -103,5 +103,53 @@ final class BoundedQueueScalarTrialTest {
         reject("unknown BoundedQueue member", """
             fnc bad(): void { val BoundedQueue<int> q = BoundedQueue.new<int>(1); q.pop_async(); return; }
             """);
+    }
+
+    @Test void actualGuestBooleanAndStringQueues() throws Exception {
+        assertEquals("false|true|#full|two|one|#closed_drained",
+            SelectNestedReturnContractTest.run("""
+                pub fnc main(): void {
+                  val BoundedQueue<bool> b = BoundedQueue.new<bool>(1);
+                  val QueueTicket bt = b.new_ticket();
+                  val QueuePush<bool> bp = b.try_push(false, bt);
+                  val QueuePop<bool> br = b.try_pop();
+                  stdio.stdout.write(br.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  val QueueTicket bt2 = b.new_ticket();
+                  val QueuePush<bool> bp2 = b.try_push(true, bt2);
+                  val QueuePop<bool> br2 = b.try_pop();
+                  stdio.stdout.write(br2.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  val BoundedQueue<string> q = BoundedQueue.new<string>(1);
+                  val QueueTicket a = q.new_ticket();
+                  val QueuePush<string> first = q.try_push("one", a);
+                  val QueueTicket c = q.new_ticket();
+                  val QueuePush<string> full = q.try_push("two", c);
+                  stdio.stdout.write(full.status);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(full.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  q.close();
+                  val QueuePop<string> item = q.try_pop();
+                  stdio.stdout.write(item.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  val QueuePop<string> terminal = q.try_pop();
+                  stdio.stdout.write(terminal.status);
+                  return;
+                }
+                """));
+    }
+
+    @Test void rejectsMixedScalarPayloadAndQueueIdentity() {
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
+            fnc bad(): void { val BoundedQueue<bool> q = BoundedQueue.new<bool>(1);
+              val QueueTicket t = q.new_ticket(); q.try_push(1,t); return; }
+            """));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
+            fnc bad(): void { val BoundedQueue<int> q = BoundedQueue.new<string>(1); return; }
+            """));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
+            fnc bad(): void { val BoundedQueue<float> q = BoundedQueue.new<float>(1); return; }
+            """));
     }
 }

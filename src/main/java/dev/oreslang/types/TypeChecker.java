@@ -5679,9 +5679,7 @@ public final class TypeChecker {
                             "BoundedQueue.new<T> requires one positional concrete payload type");
                 }
                 Type element = resolve(queueArgument, generics, self);
-                if (!queueArgument.name().equals("int") || element != Primitive.INT || !queueArgument.arguments().isEmpty() || queueArgument.inferArguments()) {
-                    throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: only explicit int payloads");
-                }
+                requireLocalQueueScalar(queueArgument, element);
                 for (String queueName : List.of("BoundedQueue", "QueueTicket", "QueuePush", "QueuePop")) {
                     if (findClass(queueName) != null || findTypeAlias(queueName) != null)
                         throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: shadowed queue identity " + queueName);
@@ -8646,6 +8644,18 @@ public final class TypeChecker {
         }
         throw new IllegalArgumentException(
                 where + " requires Channel<T>; got " + channel);
+    }
+
+    private static void requireLocalQueueScalar(Ast.TypeRef ref, Type resolved) {
+        boolean admitted = !ref.isBorrow() && !ref.inferArguments() && ref.arguments().isEmpty()
+                && switch (ref.name()) {
+                    case "int" -> resolved == Primitive.INT;
+                    case "bool" -> resolved == Primitive.BOOL;
+                    case "string", "String" -> resolved == Primitive.STRING;
+                    default -> false;
+                };
+        if (!admitted) throw new IllegalArgumentException(
+                "BOUNDED_QUEUE_SCALAR_TRIAL: only explicit int, bool or string payloads");
     }
 
     private void validateChannelPayloadType(Type element, String where) {
@@ -16153,13 +16163,12 @@ public final class TypeChecker {
                 if (ref.inferArguments() || !ref.arguments().isEmpty()) throw new IllegalArgumentException("QueueTicket requires no type arguments");
                 return new Named("QueueTicket", List.of());
             }
-            if (ref.inferArguments() || ref.arguments().size() != 1
-                    || !ref.arguments().getFirst().name().equals("int")
-                    || !ref.arguments().getFirst().arguments().isEmpty()
-                    || ref.arguments().getFirst().inferArguments()
-                    || resolve(ref.arguments().getFirst(), generics, self) != Primitive.INT)
-                throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: only explicit int payloads");
-            return new Named(ref.name(), List.of(Primitive.INT));
+            if (ref.inferArguments() || ref.arguments().size() != 1)
+                throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: one explicit scalar payload required");
+            Ast.TypeRef payload = ref.arguments().getFirst();
+            Type element = resolve(payload, generics, self);
+            requireLocalQueueScalar(payload, element);
+            return new Named(ref.name(), List.of(element));
         }
 
         return switch (ref.name()) {
