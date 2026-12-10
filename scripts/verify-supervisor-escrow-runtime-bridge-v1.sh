@@ -39,6 +39,7 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRac
 
 verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 23609ff81fd1b8880c9c52cd037639421fc727ee
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java d5db2b872527c3c25a97458b3048304358956097
+verify_blob src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java b227105b791f3809988bcafc03dec7d59b28e789
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 0b7a5a1f01e6c116a2fcaa0890f431d116762c8b
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java ad765c38bc63dc5c07edd69a300c0c09f0e9c33f
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java f964986439a57bbcf11ebc1ee5d030c452910155
@@ -56,6 +57,9 @@ java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.CohortStagingClaimV1Standalone | tee "$work/cohort-staging.txt"
 grep -Fxq 'PASS COHORT_STAGING rounds=256 claims=2048 denied=3968' "$work/cohort-staging.txt"
+javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java
+java -cp "$work" dev.oreslang.runtime.CohortStagingTraceCheck | tee "$work/cohort-staging-traces.txt"
+grep -Fxq 'PASS COHORT_STAGING_TRACES histories=32768 transitions=163840 accepted=23417 denied=140423' "$work/cohort-staging-traces.txt"
 
 # Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
 # Remove only the required report files so stale results cannot satisfy this run.
