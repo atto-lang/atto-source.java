@@ -326,4 +326,31 @@ final class SupervisorEscrowInheritedChildRaceIntegrationTest {
             assertEquals(2, bridge.snapshot().size());
         }
     }
+
+    @Test
+    void privateSliceAccountingFailureRetainsLocalChargeAndRejectsRepeatedClose() throws Exception {
+        // Deliberate isolated accounting-fault injection, not guest-visible authority.
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ctor = ActorRuntime.ActorMemorySlice.class.getDeclaredConstructor(
+                    ActorRuntime.class, ActorId.class, long.class);
+            ctor.setAccessible(true);
+            var slice = ctor.newInstance(runtime, ActorId.create(), 64L);
+            var reserve = ActorRuntime.ActorMemorySlice.class.getDeclaredMethod(
+                    "reserve", long.class, String.class);
+            reserve.setAccessible(true);
+            reserve.invoke(slice, 32L, "fault injection");
+            assertEquals(32L, slice.usedBytes());
+            assertEquals(32L, runtime.privateMemoryBytes());
+            var counter = ActorRuntime.class.getDeclaredField("privateMemoryBytes");
+            counter.setAccessible(true);
+            ((java.util.concurrent.atomic.AtomicLong) counter.get(runtime)).set(0);
+            var failure = assertThrows(IllegalStateException.class, slice::close);
+            assertTrue(slice.closed());
+            assertEquals(32L, slice.usedBytes());
+            assertSame(failure, assertThrows(IllegalStateException.class, slice::close));
+            assertEquals(32L, slice.usedBytes());
+            assertEquals(0L, runtime.privateMemoryBytes());
+        }
+    }
+
 }

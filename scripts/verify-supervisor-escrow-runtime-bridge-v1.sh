@@ -24,7 +24,7 @@ verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java de
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java fb9b2a44a5616e63454dddf860a425ae4c4c2af1
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
-verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java b1c648b54aa39511473dbacdb7bfb4f56c2c283f
+verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java c02237f48bad462a337f823dbf10a6410b2a4882
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java 9c82f57b13c0313ad21048566be1cb158a1f3213
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java 99f5f33752cdaca86602d2fef4d3dd4750abdec6
@@ -34,11 +34,11 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowAdmissionLineariz
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java 600bdd6e7b6fac7a3de29041fcdc210317bc29f3
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java 05d729d8d51c39a61c3fdd576d02ad0267065dd7
 
-verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java f5bf9b5fe31e8510e89f52f274c8928cfff89e97
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 37347eee25fadb9f6acf4faa19c3336a6abd6a8a
 
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 3f057fab01179f7f733ad403b213f5e77258681b
 
-verify_blob contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md e28003839169ed9ddecb213562e37d2aefae5e1c
+verify_blob contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md b8fcbfedad6cef34eec0d69a02e02c076b4af9d6
 verify_blob src/main/java/dev/oreslang/runtime/ActorRestartActivation.java 4e3c37890be488a0a03ed29692c377ffe5f901c0
 verify_blob src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java f865f56318a5a9389778f0c60021ecd53aa4a8a6
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java 927ce0b417a9249ac5740dd74c72759d4a4c3d1f
@@ -58,6 +58,9 @@ verify_blob src/test/java/dev/oreslang/runtime/RestartTerminationFenceSmoke.java
 verify_blob src/test/java/dev/oreslang/runtime/RestartDeferredCommitSmoke.java 2b69f47eb8f3ee9684afa344c97ae456d4573c70
 
 verify_blob src/test/java/dev/oreslang/runtime/ActorUnpublishedQuarantineSmoke.java 390b4fa729b0aa915f07bacd322786c5a821257b
+
+verify_blob formal/director/MemoryReleaseModel.java 4926cffcff01390354a3ebccd49b6e5c3b99413a
+verify_blob formal/director/memory_release_model.c 649547559eb176c82a94ff9c08f4f9b72cdaa1af
 
 # The existing dependency-free saturated-allocation host lane remains mandatory.
 bash scripts/verify-supervisor-failure-escrow-v1.sh
@@ -101,10 +104,18 @@ javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorUnpu
 java -cp "$work" dev.oreslang.runtime.ActorUnpublishedQuarantineSmoke | tee "$work/unpublished-quarantine.txt"
 grep -Fxq 'PASS UNPUBLISHED_QUARANTINE cases=62 checks=641 attempts=196 quarantined=57 refunded=5' "$work/unpublished-quarantine.txt"
 
+javac -Xlint:all -Werror -d "$work" formal/director/MemoryReleaseModel.java
+java -cp "$work" MemoryReleaseModel > "$work/memory-java.txt"
+cc -std=c17 -Wall -Wextra -Werror -O2 formal/director/memory_release_model.c -o "$work/memory-native"
+"$work/memory-native" > "$work/memory-native.txt"
+cmp "$work/memory-java.txt" "$work/memory-native.txt"
+test "$(wc -l < "$work/memory-java.txt")" -eq 8450
+printf '%s  %s\n' 5cc51f9f3f62eb64bd8f13120f2f8cfca5bae76a3ab542ec98ea84cdc6280c1f "$work/memory-java.txt" | sha256sum -c -
+
 # Compile the actual full ActorRuntime source tree and run real JUnit tests.
 mvn -B -q -Dtest=SupervisorFailureEscrowRuntimeIntegrationTest,SupervisorEscrowSubtreeRecoveryIntegrationTest,SupervisorEscrowAdmissionLinearizationIntegrationTest,SupervisorEscrowInheritedChildRaceIntegrationTest,ActorSupervisorRestartCircuitTest,ActorSupervisorRestartSignedWrapTest -DfailIfNoTests=true test
 
-for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:20' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:7' 'ActorSupervisorRestartCircuitTest:21' 'ActorSupervisorRestartSignedWrapTest:6'; do
+for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:20' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:8' 'ActorSupervisorRestartCircuitTest:21' 'ActorSupervisorRestartSignedWrapTest:6'; do
   suite="${spec%%:*}"
   count="${spec##*:}"
   report="target/surefire-reports/TEST-dev.oreslang.runtime.${suite}.xml"
@@ -113,7 +124,7 @@ for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowS
     grep -Fq "$metric" "$report" || { echo "BAD_SUREFIRE_METRIC: $suite $metric" >&2; exit 4; }
   done
 done
-echo 'PASS exact-source supervisor runtime bridge: 39 real ActorRuntime plus 27 restart-circuit JUnit tests, 0 failed/errored/skipped'
+echo 'PASS exact-source supervisor runtime bridge: 40 real ActorRuntime plus 27 restart-circuit JUnit tests, 0 failed/errored/skipped'
 test "$(git rev-parse HEAD)" = "$actual_head" || {
   echo 'GIT_HEAD_CHANGED_DURING_TEST' >&2; exit 6;
 }
