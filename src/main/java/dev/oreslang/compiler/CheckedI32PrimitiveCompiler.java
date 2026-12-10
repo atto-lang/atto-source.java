@@ -45,7 +45,10 @@ public final class CheckedI32PrimitiveCompiler {
             return new Range(lo, hi);
         }
         Range union(Range other) {
-            return new Range(Math.min(lo, other.lo), Math.max(hi, other.hi));
+            var bounds = CheckedI32IntervalMeet.hull(
+                    new CheckedI32IntervalMeet.Bounds(lo, hi),
+                    new CheckedI32IntervalMeet.Bounds(other.lo, other.hi));
+            return new Range(bounds.lo(), bounds.hi());
         }
     }
 

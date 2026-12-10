@@ -31,4 +31,13 @@ final class CheckedI32IntervalMeet {
         }
         return lo > hi ? Optional.empty() : Optional.of(new Bounds(lo, hi));
     }
+    static Bounds hull(Bounds a, Bounds b) {
+        return new Bounds(Math.min(a.lo(), b.lo()), Math.max(a.hi(), b.hi()));
+    }
+
+    static Optional<Bounds> join(Optional<Bounds> a, Optional<Bounds> b) {
+        if (a.isEmpty()) return b;
+        if (b.isEmpty()) return a;
+        return Optional.of(hull(a.get(), b.get()));
+    }
 }
