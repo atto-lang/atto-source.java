@@ -179,6 +179,21 @@ final class ActorCriticalStateSyntaxV2Test {
     }
 
     @Test
+    void canonicalStopEqualityAliasesLowerToSameOrderedMir() throws Exception {
+        var build = physicalBuild();
+        var original = build.auditCriticalStateMirV3();
+        var receive = root.resolve("src/counter/receive.atto");
+        String source = Files.readString(receive);
+        String alias = source.replace("mail.value == 4", "mail.value eq 4");
+        assertNotEquals(source, alias);
+        Files.writeString(receive, alias);
+        var alternate = build.auditCriticalStateMirV3();
+        assertEquals(original.stopValue(), alternate.stopValue());
+        assertEquals(original.instructions(), alternate.instructions());
+        assertEquals(original.loans(), alternate.loans());
+    }
+
+    @Test
     void typedMirRejectsUnverifiedEffectsAndStopControlFlow() throws Exception {
         var build = physicalBuild();
         var receive = root.resolve("src/counter/receive.atto");
