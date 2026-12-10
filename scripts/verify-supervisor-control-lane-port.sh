@@ -19,7 +19,7 @@ class Verify {
     var expected = Set.of("missingSecondRootReservationRejectsWholeTransferWithoutPartialMove",
       "staleOrOccupiedRootReservationNeverConsumesParentNotice", "transferredInFlightNoticeCannotBeDroppedByParentAck",
       "opposingTransfersDoNotDeadlockAndRetainEveryNotice", "staleAndForeignSettlementLeasesCannotAckANewerDelivery",
-      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "failedReceiptConstructionPreservesPendingNotice");
+      "localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter", "strictInvocationIdentitySurvivesRetainedObservationReoffers", "typedDecisionAdmissionIsStrictAndCannotResolvePriorInvocation", "competingAckAndRestartDecisionsHaveExactlyOneWinner", "admittedParentEscalationTransfersExactTypedIdentityAndRejectsLegacySettlement", "failedReceiptConstructionPreservesPendingNotice");
     for (String test : args) {
       Path p = Path.of("target/surefire-reports/TEST-dev.oreslang.runtime." + test + ".xml");
       if (!Files.isRegularFile(p) || Files.isSymbolicLink(p)) throw new AssertionError("missing report: " + test);
@@ -35,6 +35,12 @@ class Verify {
         var names = new HashSet<String>();
         for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
         if (cases.getLength()!=expected.size() || !names.equals(expected)) throw new AssertionError("wrong regression set");
+      }
+      if (test.equals("ActorSupervisorControlV2Test")) {
+        var names = new HashSet<String>();
+        for (int i=0;i<cases.getLength();i++) names.add(((org.w3c.dom.Element)cases.item(i)).getAttribute("name"));
+        var expectedV2 = Set.of("laneIsBoundedGenerationFencedAndObservable", "failedTopLevelActorConsumesReservedRootSlotUntilObserved", "strictRootLeaseRetainsUncertainEffectAcrossCloseAndRejectsLegacyPoll", "strictRootReofferRetainsCapacityAndRetiresExactInvocationOnNegativeEvidence", "typedRootDecisionDoesNotExecuteOrSettleAnEffect", "stopCannotPublishActiveParentCallbackToRootBeforeLocalReturn", "stoppedParentThrowTransfersUnknownInvocationOnlyAfterCallbackExit", "typedParentDecisionAcknowledgesWithoutInvokingLegacyCallback", "typedParentEscalationRetainsTypedInvocationAtRoot", "parentStopWinningBeforeTypedDecisionReturnCannotAdmitEscalation", "rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence", "childFailureControlOutranksAlreadyQueuedUserMailWithoutBorrowingMailbox", "defaultChildFailurePolicyEscalatesWithoutRawChildThrowable", "lifecycleObserversNeverExportRawTerminalThrowableGraphs", "startupFailureReadyFutureIsCauseFreeButHostDiagnosticRemainsRaw", "failureStormGetsPriorityButCannotStarveHealthyMailForever", "cancellationNoticeIsClassifiedWithoutThrowableTransport");
+        if (cases.getLength()!=expectedV2.size() || !names.equals(expectedV2)) throw new AssertionError("wrong runtime regression set");
       }
       System.out.println("SUPERVISOR_CONTROL_JUNIT_PASS " + test + " tests=" + cases.getLength());
     }
