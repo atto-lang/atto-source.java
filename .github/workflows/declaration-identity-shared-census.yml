@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java'
       - 'src/test/java/dev/oreslang/compiler/DeclarationIdentityCensus.java'
+      - 'src/test/java/dev/oreslang/compiler/DeclarationIdentityUnicodeCensus.java'
       - 'src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdSelfTest.java'
       - '.github/workflows/declaration-identity-shared-census.yml'
 permissions:
@@ -33,9 +34,12 @@ jobs:
           "$java_home/bin/javac" --release 21 -encoding UTF-8 -Xlint:all -Werror -d "$classes" \
             src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java \
             src/test/java/dev/oreslang/compiler/IncrementalDeclarationIdSelfTest.java \
-            src/test/java/dev/oreslang/compiler/DeclarationIdentityCensus.java
+            src/test/java/dev/oreslang/compiler/DeclarationIdentityCensus.java \
+            src/test/java/dev/oreslang/compiler/DeclarationIdentityUnicodeCensus.java
           "$java_home/bin/java" -cp "$classes" dev.oreslang.compiler.IncrementalDeclarationIdSelfTest
           "$java_home/bin/java" -cp "$classes" dev.oreslang.compiler.DeclarationIdentityCensus | tee "$classes/result"
           grep -Fx 'vectors=6720 bytes=894304 sha256=1ef719c495e56107c7d0179c7b9cb530d566a7feca1d4ac1850cb227addf19ff' "$classes/result"
+          "$java_home/bin/java" -Xmx256m -cp "$classes" dev.oreslang.compiler.DeclarationIdentityUnicodeCensus | tee "$classes/unicode-result"
+          grep -Fx 'accepted=1112031 rejected=2081 bytes=101129256 sha256=48d3ca9725519d0ec772e9551257892cf12bfd3c75e4b9114b124a42abb82c8c' "$classes/unicode-result"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
