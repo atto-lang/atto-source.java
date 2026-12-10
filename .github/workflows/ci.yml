@@ -45,6 +45,15 @@ jobs:
         run: |
           java --version
           native-image --version
+      - name: Verify pinned library sources and run JVM library guests
+        run: |
+          set -euo pipefail
+          python3 tools/shared-stdlib.py check
+          mvn -B -ntp -Dmaven.test.skip=true compile dependency:build-classpath \
+            -Dmdep.outputFile=target/shared-stdlib-classpath
+          cmp library/core/cmp.atto target/classes/dev/oreslang/lib/core/cmp.atto
+          python3 tests/atto_libraries_v1.py --backend java \
+            --launcher "java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false -cp $PWD/target/classes:$(cat target/shared-stdlib-classpath) dev.oreslang.launcher.OresMain"
       - name: Verify JIT/JVM profile
         run: mvn -B -ntp -Dores.runtime.carriers=native verify
       - name: Execute linked core ownership guest tests on exact Java head
