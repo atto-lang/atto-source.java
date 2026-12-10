@@ -55,6 +55,7 @@ final class CohortStagingClaimV1Standalone {
                     check(claim.takeForDiscard(episode) == token);
                     reject(() -> claim.takeForDiscard(episode));
                     reject(() -> claim.begin(episode));
+                    token.confirmCleanupReleased();
                     claim.finishDiscard();
                     rejected += 3;
                 } else claim.failReservation();

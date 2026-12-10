@@ -49,6 +49,7 @@ final class UniqueReservationCheck {
                 } else {
                     check(winner.takeForDiscard(EPISODE) == token);
                     var discarding = begin(EPISODE); check(!issue(discarding, token)); discarding.failReservation();
+                    token.confirmCleanupReleased();
                     winner.finishDiscard();
                 }
                 var after = begin(EPISODE); check(!issue(after, token)); after.failReservation();

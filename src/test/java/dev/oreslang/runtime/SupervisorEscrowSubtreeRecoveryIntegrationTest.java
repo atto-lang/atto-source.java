@@ -1048,6 +1048,14 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             retry.begin(42);
             assertThrows(IllegalStateException.class, () -> retry.finishReservation(reservation));
             retry.failReservation();
+            assertTrue(reservation.cleanupReleased());
+            assertFalse(claim.reconcileReleased(43));
+            assertTrue(claim.reconcileReleased(42));
+            assertFalse(claim.reconcileReleased(42));
+            assertEquals(CohortStagingClaimV1.Phase.CLOSED, claim.phase());
+            runtime.discardClaimedDormantRestartCohort(reservation, 42);
+            assertThrows(IllegalStateException.class,
+                    () -> foreign.discardClaimedDormantRestartCohort(reservation, 42));
             assertEquals(1, runtime.actorCount());
             assertEquals(1, runtime.publishedActorCountForSupervisor());
             assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());

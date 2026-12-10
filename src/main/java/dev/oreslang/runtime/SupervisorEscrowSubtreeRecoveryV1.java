@@ -539,16 +539,20 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                     || retirement.budgetPlan.decisionSequence() != episode
                     || retirement.stagingClaim == null)
                 throw new IllegalStateException("no matching staged cohort");
+            // Close may already have physically released the staged handle.
+            // Never steal an in-flight DISCARDING operation's completion.
+            if (retirement.stagingClaim.phase() == CohortStagingClaimV1.Phase.STAGED
+                    && retirement.stagingClaim.reconcileReleased(episode)) return;
             reservation = retirement.stagingClaim.takeForDiscard(episode);
         }
         try {
-            runtime.discardDormantRestartCohort(reservation, episode);
+            runtime.discardClaimedDormantRestartCohort(reservation, episode);
         } catch (RuntimeException | Error failure) {
+            // Preserve the retained claim and sticky fault, not a false receipt.
             controlFault.compareAndSet(null, failure);
             throw failure;
-        } finally {
-            synchronized (lock) { retirement.stagingClaim.finishDiscard(); }
         }
+        synchronized (lock) { retirement.stagingClaim.finishDiscard(); }
     }
 
     /** Detached budget evidence; never a replacement permit. */

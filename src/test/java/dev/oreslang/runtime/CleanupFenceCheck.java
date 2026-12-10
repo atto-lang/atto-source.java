@@ -74,6 +74,7 @@ final class CleanupFenceCheck {
                     check(token.fenceCleanup());
                     check(!registry.commitStaged(prepared, EPISODE, claim));
                     check(registry.snapshot()==before);
+                    token.confirmCleanupReleased();
                     claim.finishDiscard();
                 }
             }

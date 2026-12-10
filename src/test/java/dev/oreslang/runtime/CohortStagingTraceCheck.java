@@ -28,7 +28,12 @@ final class CohortStagingTraceCheck {
                             if (claim.takeForDiscard(17) != token) throw new AssertionError("lost ownership");
                         }
                         case 6 -> claim.takeForDiscard(18);
-                        case 7 -> claim.finishDiscard();
+                        case 7 -> {
+                            // This oracle operation includes successful physical cleanup.
+                            if (claim.phase() == CohortStagingClaimV1.Phase.DISCARDING)
+                                token.confirmCleanupReleased();
+                            claim.finishDiscard();
+                        }
                         default -> throw new AssertionError("invalid opcode");
                     }
                 } catch (IllegalStateException | NullPointerException expected) { ok = false; }

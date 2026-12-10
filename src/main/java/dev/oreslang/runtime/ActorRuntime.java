@@ -5241,6 +5241,7 @@ public final class ActorRuntime implements AutoCloseable {
      * The caller must separately authenticate the supervisor plan and receipts.
      */
     final class DormantRestartCohort extends CohortStagingClaimV1.Reservation {
+        private final ActorRuntime owner = ActorRuntime.this;
         private final long episode;
         private final long[] oldGenerations;
         private final ActorCell<?>[] cells;
@@ -5346,6 +5347,19 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /** Coordinator discard may race runtime close. Accept an already released
+     * exact owned handle, never a foreign handle or merely fenced cleanup. */
+    void discardClaimedDormantRestartCohort(DormantRestartCohort cohort, long episode) {
+        requireSupervisorShutdownAuthority("discard claimed dormant restart cohort");
+        synchronized (runtimeLifecycleLock) {
+            if (cohort == null || cohort.owner != this || cohort.episode != episode)
+                throw new IllegalStateException("foreign or stale dormant reservation");
+            if (cohort.cleanupReleased()) return;
+            requireDormantRestartCohortLocked(cohort, episode);
+            discardDormantRestartCohortLocked(cohort);
+        }
+    }
+
     private void requireDormantRestartCohortLocked(DormantRestartCohort cohort, long episode) {
         if (cohort == null || !dormantRestartCohorts.contains(cohort)
                 || cohort.episode != episode || cohort.cleanupFault != null)
@@ -5375,6 +5389,7 @@ public final class ActorRuntime implements AutoCloseable {
             actorCount.decrementAndGet();
         }
         dormantRestartCohorts.remove(cohort);
+        cohort.confirmCleanupReleased();
     }
 
     private void reserveActorSlot() {

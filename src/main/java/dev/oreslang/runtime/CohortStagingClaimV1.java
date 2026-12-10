@@ -11,7 +11,7 @@ final class CohortStagingClaimV1<T extends CohortStagingClaimV1.Reservation> {
      * The reservation monitor never acquires a claim or runtime lifecycle lock. */
     static class Reservation {
         private final long episode;
-        private enum State { FRESH, STAGED, CLEANUP, PUBLISHED }
+        private enum State { FRESH, STAGED, CLEANUP, RELEASED, PUBLISHED }
         private State state = State.FRESH;
         Reservation(long episode) {
             if (episode <= 0) throw new IllegalArgumentException("invalid reservation episode");
@@ -33,9 +33,15 @@ final class CohortStagingClaimV1<T extends CohortStagingClaimV1.Reservation> {
          * separately serialized by the runtime lifecycle lock. */
         final synchronized boolean fenceCleanup() {
             if (state == State.PUBLISHED) return false;
-            state = State.CLEANUP;
+            if (state != State.RELEASED) state = State.CLEANUP;
             return true;
         }
+        /** Called by the runtime only after physical cleanup and accounting release. */
+        final synchronized void confirmCleanupReleased() {
+            if (state != State.CLEANUP) throw new IllegalStateException("cleanup not pending");
+            state = State.RELEASED;
+        }
+        final synchronized boolean cleanupReleased() { return state == State.RELEASED; }
         private synchronized <V> boolean publish(AtomicReference<V> current, V before, V after) {
             if (state != State.STAGED || !current.compareAndSet(before, after)) return false;
             state = State.PUBLISHED;
@@ -80,14 +86,24 @@ final class CohortStagingClaimV1<T extends CohortStagingClaimV1.Reservation> {
         T owned = reservation;
         Reservation candidate = owned;
         if (!candidate.claimDiscard()) throw new IllegalStateException("reservation no longer staged");
-        reservation = null;
+        // Retain the exact handle until physical release is confirmed.
         phase = Phase.DISCARDING;
         return owned;
     }
 
     synchronized void finishDiscard() {
-        if (phase != Phase.DISCARDING) throw new IllegalStateException("no discard claim");
+        if (phase != Phase.DISCARDING || !reconcileReleased(episode))
+            throw new IllegalStateException("no confirmed discard release");
+    }
+
+    /** Runtime close may release a staged handle without a coordinator discard.
+     * A cleanup fence or fault alone is not a receipt. No runtime lock is taken. */
+    synchronized boolean reconcileReleased(long expected) {
+        if (expected != episode || (phase != Phase.STAGED && phase != Phase.DISCARDING)
+                || reservation == null || !reservation.cleanupReleased()) return false;
+        reservation = null;
         phase = Phase.CLOSED;
+        return true;
     }
 
     // Identity, not equals(), identifies the retained reservation. The

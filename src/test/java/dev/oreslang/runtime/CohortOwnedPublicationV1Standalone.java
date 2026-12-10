@@ -63,7 +63,11 @@ final class CohortOwnedPublicationV1Standalone {
                     } else {
                         expected = phases[slot] == 3;
                         if (expected) phases[slot] = 4;
-                        try { claim.finishDiscard(); actual = true; }
+                        try {
+                            if (claim.phase() == CohortStagingClaimV1.Phase.DISCARDING)
+                                (slot == 0 ? ta : tb).confirmCleanupReleased();
+                            claim.finishDiscard(); actual = true;
+                        }
                         catch (IllegalStateException rejected) { actual = false; }
                     }
                 } else if (op == 6) actual = registry.commitStaged(pa, ea, b);
@@ -122,6 +126,7 @@ final class CohortOwnedPublicationV1Standalone {
         check(!claim.commitPublication(17, token, view, before, null));
         check(view.get() == before && claim.ownsStaged(17, token));
         check(claim.takeForDiscard(17) == token);
+        token.confirmCleanupReleased();
         claim.finishDiscard();
         System.out.println("PASS SHARED_CLAIM_PUBLICATION races=128 denied_transitions=5");
     }
@@ -155,6 +160,7 @@ final class CohortOwnedPublicationV1Standalone {
                 } else if (round % 3 == 1) {
                     check(claim.takeForDiscard(17) == token);
                     check(!registry.commitStaged(prepared, 17, claim));
+                    token.confirmCleanupReleased();
                     claim.finishDiscard();
                     published = false;
                 } else {
@@ -166,6 +172,7 @@ final class CohortOwnedPublicationV1Standalone {
                         try { owned = claim.takeForDiscard(17); }
                         catch (IllegalStateException denied) { return false; }
                         check(owned == token);
+                        token.confirmCleanupReleased();
                         claim.finishDiscard();
                         return true;
                     });
@@ -190,6 +197,7 @@ final class CohortOwnedPublicationV1Standalone {
                 check(!staleRegistry.commitStaged(lost, 21, loser));
                 check(loser.ownsStaged(21, losingToken));
                 check(loser.takeForDiscard(21) == losingToken);
+                losingToken.confirmCleanupReleased();
                 loser.finishDiscard();
             }
         } finally { pool.shutdownNow(); }
