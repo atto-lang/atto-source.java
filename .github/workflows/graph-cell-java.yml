@@ -1,0 +1,35 @@
+name: Fixed binary graph actual Java linked guest
+on:
+  pull_request:
+    paths:
+      - 'fixtures/graph-cell/**'
+      - 'src/**'
+      - 'pom.xml'
+      - '.github/workflows/graph-cell-java.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Execute exact-source linked compiler and full numerical guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object fixtures/graph-cell/graph-cell.atto)" = 90cd680609dc5f4551a54f3cca4dec4aa0b4837e
+          test "$(git hash-object fixtures/graph-cell/driver.atto)" = 81dc88d0e8c89a2316d50b7a4833f6a9a3e4b640
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -Dtest=GraphCellLinkedGuestTest -DfailIfNoTests=true test | tee "$RUNNER_TEMP/graph-java.log"
+          grep -Fx 'JAVA_ATTO_GRAPH_GUEST_PASS inputs=65536 cells=2097152 rejected=16 profile=serverJit' "$RUNNER_TEMP/graph-java.log"

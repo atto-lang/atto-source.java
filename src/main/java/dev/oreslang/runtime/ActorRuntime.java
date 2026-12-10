@@ -230,6 +230,27 @@ public final class ActorRuntime implements AutoCloseable {
         return actor != null ? actor : OresScheduler.currentExecutionContext();
     }
 
+    /** Trusted host/compiler bridge; does not mint authority outside a physical actor turn. */
+    static ActorFrameArena currentActorFrameArena() {
+        ActorExecutionContext current = CURRENT_ACTOR_EXECUTION.get();
+        if (current == null || current.kind() == ActorKind.UNTRUSTED) return null;
+        ActorCell<?> cell = current.runtime().currentActor.get();
+        if (cell == null || !cell.ref.id().equals(current.actorId())
+                || cell.ref.generation() != current.actorGeneration()
+                || cell.executionDomain != current.executionDomain()) return null;
+        synchronized (cell.lifecycleLock) {
+            if (cell.finalized || cell.forceKillFenced || cell.activeTurns != 1
+                    || !cell.carrierActive || cell.carrierOwnerThread != Thread.currentThread()
+                    || !cell.scheduled.get()) return null;
+            // Cleanup may access an existing arena after STOP; never create a new one.
+            if (cell.frameArena == null && !cell.stopped.get() && !current.runtime().closed.get()) {
+                cell.frameArena = new ActorFrameArena(current.logical().allocationDomain(),
+                        ActorFrameArena.DEFAULT_MAX_FRAMES, ActorFrameArena.DEFAULT_MAX_BYTES);
+            }
+            return cell.frameArena;
+        }
+    }
+
     public static Object currentExecutionDomain() {
         ActorExecutionContext current = CURRENT_ACTOR_EXECUTION.get();
         return current == null ? Thread.currentThread() : current.executionDomain();
@@ -736,6 +757,48 @@ public final class ActorRuntime implements AutoCloseable {
             Objects.requireNonNull(parent, "parent");
             Objects.requireNonNull(lifecycle, "lifecycle");
             Objects.requireNonNull(supervisorControl, "supervisorControl");
+        }
+    }
+
+    /**
+     * Host-only per-actor memory accounting. Private heap values are absent for
+     * SHARED actors, whose memory is represented by the separate mailbox/output
+     * and shard counters. These are charged runtime bytes, not an estimate of
+     * JVM object headers, stacks, carrier stacks, or un-attributable native state.
+     */
+    public record ActorMemoryDiagnostics(
+            ActorId actorId,
+            long generation,
+            OptionalLong privateHeapUsedBytes,
+            OptionalLong privateHeapLimitBytes,
+            long shardReservedBytes,
+            long sharedMailboxBytes,
+            long outputBytes) {
+        public ActorMemoryDiagnostics {
+            Objects.requireNonNull(actorId, "actorId");
+            Objects.requireNonNull(privateHeapUsedBytes, "privateHeapUsedBytes");
+            Objects.requireNonNull(privateHeapLimitBytes, "privateHeapLimitBytes");
+            if (privateHeapUsedBytes.isPresent() != privateHeapLimitBytes.isPresent()) {
+                throw new IllegalArgumentException("private heap usage and limit availability must agree");
+            }
+            if (privateHeapUsedBytes.isPresent()
+                    && (privateHeapUsedBytes.getAsLong() < 0
+                            || privateHeapLimitBytes.getAsLong() < privateHeapUsedBytes.getAsLong())) {
+                throw new IllegalArgumentException("invalid private heap accounting");
+            }
+            if (shardReservedBytes < 0 || sharedMailboxBytes < 0 || outputBytes < 0) {
+                throw new IllegalArgumentException("actor memory accounting cannot be negative");
+            }
+        }
+
+        /**
+         * Canonical v1 metrics only, not a process/actor observation envelope.
+         * The trusted host must separately bind process identity and sample time.
+         * No aggregate, allocation ledger, or shard split is inferred.
+         */
+        public java.util.Map<String, java.util.Map<String, String>> canonicalMetricsV1() {
+            return ActorMemoryMetricsV1.fromCharges(privateHeapUsedBytes, privateHeapLimitBytes,
+                    shardReservedBytes, sharedMailboxBytes, outputBytes);
         }
     }
 
@@ -1534,6 +1597,39 @@ public final class ActorRuntime implements AutoCloseable {
                     controlStats(
                             cell.childControl.snapshot(),
                             cell.supervisorFairnessYields.get()));
+        }
+    }
+
+    /**
+     * Inspect charged memory for one exact actor incarnation. This method is
+     * host/supervisor-only and exposes counters only; it never returns heap
+     * handles, payloads, actor state, mailbox values, or native addresses.
+     */
+    public ActorMemoryDiagnostics actorMemoryDiagnostics(ActorRef<?> ref) {
+        requireSupervisorContext("inspect actor memory diagnostics");
+        Objects.requireNonNull(ref, "ref");
+        if (!ref.ownedBy(this)) {
+            throw new ActorInvalidReferenceException(
+                    "ActorRef belongs to a different ActorRuntime");
+        }
+        ActorCell<?> cell = actors.get(ref.id());
+        if (cell == null || cell.ref != ref) throw terminated(ref);
+
+        synchronized (cell.lifecycleLock) {
+            // A lookup before acquiring this lock may race physical retirement.
+            // Do not return counters from a finalized or replaced actor cell.
+            if (cell.finalized || actors.get(ref.id()) != cell || cell.ref != ref) {
+                throw terminated(ref);
+            }
+            ActorMemorySlice slice = cell.memorySlice;
+            return new ActorMemoryDiagnostics(
+                    ref.id(),
+                    ref.generation(),
+                    slice == null ? OptionalLong.empty() : OptionalLong.of(slice.usedBytes()),
+                    slice == null ? OptionalLong.empty() : OptionalLong.of(slice.limitBytes()),
+                    cell.shardReservedBytes,
+                    cell.sharedMailboxBytes.get(),
+                    cell.outputBytes.get());
         }
     }
 
@@ -9580,7 +9676,7 @@ public final class ActorRuntime implements AutoCloseable {
             IdentityHashMap<Object, Boolean> visiting,
             int depth) {
         requireGraphDepth(depth);
-        if (value instanceof OresEnumSymbol) {
+        if (value instanceof OresEnumSymbol || value instanceof NominalEnumValue) {
             // A nominal declaration is data, not tenant-scoped export authority.
             throw new SecurityException("enum Symbol has no untrusted export authorization");
         }
@@ -10228,6 +10324,7 @@ public final class ActorRuntime implements AutoCloseable {
         if (value instanceof String string) return 40L + (long) string.length() * 2L;
         if (value instanceof OresSymbol symbol) return 56L + symbol.name().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         if (value instanceof OresEnumSymbol symbol) return enumSymbolLogicalBytes(symbol);
+        if (value instanceof NominalEnumValue nominal) return nominal.transportLogicalBytes();
         if (value instanceof UUID || value instanceof ActorId || value instanceof ActorGroupId) return 40L;
         if (value instanceof Enum<?>) return 24L;
         return -1L;
@@ -10288,6 +10385,7 @@ public final class ActorRuntime implements AutoCloseable {
         if (value instanceof String string) return 40L + (long) string.length() * 2L;
         if (value instanceof OresSymbol symbol) return 56L + symbol.name().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         if (value instanceof OresEnumSymbol symbol) return enumSymbolLogicalBytes(symbol);
+        if (value instanceof NominalEnumValue nominal) return nominal.transportLogicalBytes();
         if (value instanceof UUID || value instanceof ActorId) return 40L;
         if (value instanceof Enum<?>) return 24L;
         if (value instanceof ActorRuntime.ActorRef<?>) return 48L;
@@ -10338,6 +10436,7 @@ public final class ActorRuntime implements AutoCloseable {
     private static boolean isScalar(Object value) {
         return value == null || value instanceof String || value instanceof OresSymbol
                 || value instanceof OresEnumSymbol
+                || value instanceof NominalEnumValue nominal && nominal.isTrustedLocalActorScalar()
                 || value instanceof Boolean || value instanceof Character
                 || value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long
                 || value instanceof Float || value instanceof Double || value instanceof BigInteger || value instanceof BigDecimal
@@ -10750,6 +10849,8 @@ public final class ActorRuntime implements AutoCloseable {
                 new ActorPhysicalHotRouteIngressFence();
         /** Minted by this runtime, not supplied by a WAL frame or guest DATA. */
         private final long storageActorOrdinal;
+        /** Lazily allocated trusted frame storage; guarded by lifecycleLock. */
+        private ActorFrameArena frameArena;
         private final ActorKind kind;
         /** Home lane; under demand growth it follows the lane a busy turn moved to. */
         private volatile int dispatchLane;
@@ -11775,6 +11876,12 @@ public final class ActorRuntime implements AutoCloseable {
             // Cleanup failures quarantine the logical identity, not guest data.
             boolean virtualPhysicalCleanupComplete = true;
             sourceScheduler = null;
+            // All physical turns, scheduler retirement, native loans and continuation
+            // receipts have quiesced above. STOP alone is never a reclamation receipt.
+            if (frameArena != null) {
+                frameArena.retireQuiesced();
+                frameArena = null;
+            }
             staticSelectCursors.clear();
             // STOP has already joined physical SourceTask cleanup at this
             // finalization point. Only now retire the outstanding receive

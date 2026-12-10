@@ -605,6 +605,35 @@ public final class ChannelRuntime {
             return mapSelection(selected, ignored -> null);
         }
 
+        /** Single-write registration with notifications drained by the caller after unlocking. */
+        OresFuture<Void> writeAsyncDeferred(T value, DeferredCommit publication) {
+            requireValue(value);
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred write requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(write(this, value)), SelectPolicy.PRIORITY);
+            // A single write has no Future arms to attach. Do not set deferredCommit:
+            // that immediate-only receipt belongs to the synchronous probe path.
+            registration.commitStart(false, publication.completions);
+            return mapSelection(registration.future, ignored -> null);
+        }
+
+        /** Close and commit drainage before caller-owned notification publication. */
+        void closeDeferred(DeferredCommit publication) {
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred close requires select channel");
+            publication.begin();
+            COORDINATOR.lock();
+            try {
+                if (closed) return;
+                closed = true;
+                pumpLocked(publication.completions);
+            } finally {
+                COORDINATOR.unlock();
+            }
+        }
+
         private void requireValue(T value) {
             Objects.requireNonNull(
                     value,
@@ -2017,16 +2046,53 @@ public final class ChannelRuntime {
      * the original exception as primary rather than masking it with a later
      * listener, cleanup, or notification failure.
      */
-    private static void runAfterPreservingFailure(
+    static void runAfterPreservingFailure(
             Throwable primaryFailure, Runnable requiredAction) {
         try {
             requiredAction.run();
         } catch (RuntimeException | Error laterFailure) {
-            if (primaryFailure == null) throw laterFailure;
-            if (primaryFailure != laterFailure) {
-                primaryFailure.addSuppressed(laterFailure);
+            Throwable merged = mergeCompletionFailure(primaryFailure, laterFailure);
+            if (primaryFailure == null || merged != primaryFailure) {
+                throwUnchecked(merged);
             }
         }
+    }
+
+    private static boolean isVmFatalCompletionFailure(Throwable failure) {
+        return failure instanceof VirtualMachineError
+                || failure instanceof ThreadDeath
+                || failure instanceof LinkageError;
+    }
+
+    /** Select a VM-fatal failure over an ordinary earlier notification failure. */
+    private static Throwable mergeCompletionFailure(Throwable current, Throwable next) {
+        Objects.requireNonNull(next, "next");
+        if (current == null || current == next) return current == null ? next : current;
+        if (isVmFatalCompletionFailure(next) && !isVmFatalCompletionFailure(current)) {
+            if (!hasSuppressedIdentity(next, current)
+                    && !hasSuppressedIdentity(current, next)) {
+                next.addSuppressed(current);
+            }
+            return next;
+        }
+        if (!hasSuppressedIdentity(current, next)
+                && !hasSuppressedIdentity(next, current)) {
+            current.addSuppressed(next);
+        }
+        return current;
+    }
+
+    private static boolean hasSuppressedIdentity(Throwable parent, Throwable candidate) {
+        for (Throwable suppressed : parent.getSuppressed()) {
+            if (suppressed == candidate) return true;
+        }
+        return false;
+    }
+
+    private static void throwUnchecked(Throwable failure) {
+        if (failure instanceof Error error) throw error;
+        if (failure instanceof RuntimeException runtime) throw runtime;
+        throw new IllegalStateException("unexpected checked completion failure", failure);
     }
 
     /**
@@ -2039,17 +2105,15 @@ public final class ChannelRuntime {
      * original failure after running all remaining callbacks, rather than
      * silently treating a broken internal completion hook as success.</p>
      */
-    private static void runCompletions(List<Runnable> completions) {
+    static void runCompletions(List<Runnable> completions) {
         Throwable firstFailure = null;
         for (Runnable completion : completions) {
             try {
                 completion.run();
             } catch (RuntimeException | Error failure) {
-                if (firstFailure == null) firstFailure = failure;
-                else if (firstFailure != failure) firstFailure.addSuppressed(failure);
+                firstFailure = mergeCompletionFailure(firstFailure, failure);
             }
         }
-        if (firstFailure instanceof RuntimeException failure) throw failure;
-        if (firstFailure instanceof Error failure) throw failure;
+        if (firstFailure != null) throwUnchecked(firstFailure);
     }
 }

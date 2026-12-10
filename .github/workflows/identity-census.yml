@@ -1,0 +1,49 @@
+name: Shared declaration identity census
+on:
+  push:
+    branches: ['test/decl-id-shared-digest-20261207','formal/decl-id-wire-framing-20261208']
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java','src/test/java/dev/oreslang/compiler/IdentityCensus.java','src/test/java/dev/oreslang/compiler/IdentityNegativeCensus.java','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/identity-census.yml']
+permissions:
+  contents: read
+jobs:
+  census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - name: Execute real encoder census and negative controls
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK21 missing from runner}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          javac --release 21 -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/compiler/IncrementalDeclarationId.java src/test/java/dev/oreslang/compiler/IdentityCensus.java src/test/java/dev/oreslang/compiler/IdentityNegativeCensus.java
+          java -cp "$work" dev.oreslang.compiler.IdentityCensus
+          java -cp "$work" dev.oreslang.compiler.IdentityNegativeCensus
+      - name: Install pinned Ubuntu solver and check wire proof
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3=4.8.12-3.1build1
+          test "$(git hash-object verification/formal/run-identity-wire-framing.sh)" = 0ecbb79c4c2e03d619acfb99cde91e0080dc617a
+          bash verification/formal/run-identity-wire-framing.sh
+      - name: Verify immutable source
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
