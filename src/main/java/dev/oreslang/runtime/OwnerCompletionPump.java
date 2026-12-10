@@ -24,32 +24,41 @@ final class OwnerCompletionPump {
     private final Condition changed=lock.newCondition();
     private final byte[] phases;
     private final long[] generations, values;
-    private final int[] ready;
+    private final int[] ready, free;
+    private int freeCount;
     private int head, tail, count, live;
     private boolean sealed, active;
-    OwnerCompletionPump(int capacity) {
+    OwnerCompletionPump(int capacity) { this(capacity,0); }
+    // Package-local seeded constructor for deterministic exhaustion qualification.
+    OwnerCompletionPump(int capacity,long initialGeneration) {
         if(capacity<1 || capacity>65536)throw new IllegalArgumentException("capacity");
         phases=new byte[capacity]; generations=new long[capacity];
-        values=new long[capacity]; ready=new int[capacity];
+        values=new long[capacity]; ready=new int[capacity]; free=new int[capacity];
+        for(int i=0;i<capacity;i++){
+            generations[i]=initialGeneration;
+            if(initialGeneration!=-1L)free[freeCount++]=capacity-1-i;
+        }
     }
     private int advance(int i){return i+1==phases.length?0:i+1;}
     private boolean valid(Ticket t){
         return t!=null && t.identity==identity && t.slot>=0 && t.slot<phases.length
             && generations[t.slot]==t.generation;
     }
-    private void release(int i){phases[i]=FREE; values[i]=0; --live;}
-    // Null is backpressure or sealed/exhausted. Signed generation never wraps.
+    private void release(int i){
+        phases[i]=FREE; values[i]=0; --live;
+        if(generations[i]!=-1L)free[freeCount++]=i;
+    }
+    // Null is backpressure or sealed/exhausted. Unsigned generation never wraps.
     // The ticket object allocates; this is not a zero-GC implementation.
     Ticket reserve(){
         lock.lock();
         try {
-            if(sealed)return null;
-            for(int i=0;i<phases.length;i++)if(phases[i]==FREE && generations[i]!=Long.MAX_VALUE){
-                // Allocate before mutating the ledger, including on OOME.
-                Ticket t=new Ticket(identity,i,generations[i]+1);
-                generations[i]=t.generation; phases[i]=RESERVED; ++live; return t;
-            }
-            return null;
+            if(sealed||freeCount==0)return null;
+            int i=free[freeCount-1];
+            // Allocate before mutating the ledger, including on OOME.
+            Ticket t=new Ticket(identity,i,generations[i]+1);
+            --freeCount; generations[i]=t.generation; phases[i]=RESERVED; ++live;
+            return t;
         } finally {lock.unlock();}
     }
     boolean complete(Ticket t,long value){
@@ -68,6 +77,11 @@ final class OwnerCompletionPump {
         } finally {lock.unlock();}
     }
     void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
+    // Owner-only advisory query, not an execution lease.
+    boolean canDispatchHere(){
+        if(Thread.currentThread()!=owner)return false;
+        lock.lock();try{return !active;}finally{lock.unlock();}
+    }
     Result runOne(long timeoutMillis,LongConsumer consumer)throws InterruptedException{
         if(Thread.currentThread()!=owner)return Result.FOREIGN;
         if(timeoutMillis<0)throw new IllegalArgumentException("timeout");
