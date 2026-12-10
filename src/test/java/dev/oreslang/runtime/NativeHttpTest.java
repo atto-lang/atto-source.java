@@ -85,6 +85,9 @@ class NativeHttpTest {
                   stdio.println(handler.created);
                   stdio.println(handler.reused);
                   stdio.println(server.active);
+                  if server.pooled_created eq handler.created && server.pooled_reused eq handler.reused; then
+                    stdio.println("listener-pool-counts-match");
+                  fi
                   return;
                 }
                 """.formatted(kind), port -> {
@@ -97,6 +100,7 @@ class NativeHttpTest {
             assertFalse(output.contains("ACCEPTED"), output);
             assertEquals(7, output.split("stale-rejected", -1).length - 1, output);
             assertEquals(8, output.split("closed-rejected", -1).length - 1, output);
+            assertTrue(output.contains("listener-pool-counts-match"), output);
             // Supervisor counters may interleave with post-response diagnostics.
             var numbers = output.lines().filter(line -> line.matches("[0-9]+")).toList();
             assertEquals(4, numbers.size(), output); // port plus three counters

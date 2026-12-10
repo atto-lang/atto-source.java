@@ -409,7 +409,7 @@ public final class NativeHttp implements AutoCloseable {
             synchronized (this) {
                 for (int index = 0; index < workers.length; index++) {
                     // worker() round-robins through each slot, reusing healthy ones.
-                    prepared.add(worker());
+                    prepared.add(worker(null));
                 }
             }
             OresFuture<Void> receipt = new OresFuture<>();
@@ -470,7 +470,7 @@ public final class NativeHttp implements AutoCloseable {
                 throw new IllegalStateException("HTTP handler dispatch sequence exhausted");
             return ++dispatchSequence;
         }
-        private synchronized Worker worker() {
+        private synchronized Worker worker(Server listener) {
             if (poolDiscarded || NativeHttp.this.closed)
                 throw new RejectedExecutionException("HTTP worker pool discarded or transport closed");
             int slot = cursor;
@@ -479,11 +479,13 @@ public final class NativeHttp implements AutoCloseable {
             if (worker != null && !worker.actor.done().isDone()) {
                 if (!actors().isAlive(worker.actor)) throw new RejectedExecutionException("HTTP worker is stopping");
                 reused++;
+                if (listener != null) listener.pooledReused.incrementAndGet();
                 return worker;
             }
             worker = new Worker(actors().spawnCodeActor(kind, code, type));
             workers[slot] = worker;
             created++;
+            if (listener != null) listener.pooledCreated.incrementAndGet();
             Worker attached = worker;
             worker.actor.done().whenCompleteRuntime((ignored, failure) -> {
                 for (State state : List.copyOf(attached.requests)) state.abort(500);
@@ -508,7 +510,7 @@ public final class NativeHttp implements AutoCloseable {
             synchronized (exchange.state) { exchange.checkOwner(); exchange.state.spawnNanos = System.nanoTime(); }
             if (workers != null) {
                 try {
-                    Worker worker = worker();
+                    Worker worker = worker(exchange.state.server);
                     synchronized (exchange.state) {
                         exchange.state.poolWorker = worker;
                         worker.requests.add(exchange.state);
@@ -605,6 +607,9 @@ public final class NativeHttp implements AutoCloseable {
         private boolean stopped, transportStopped;
         private OresFuture<Object> drained;
         private final AtomicLong accepted = new AtomicLong(), rejected = new AtomicLong(), completed = new AtomicLong();
+        // Attribute pooled worker selection to the listener that admitted
+        // the exchange. Pool warmup has no listener and stays handler-local.
+        private final AtomicLong pooledCreated = new AtomicLong(), pooledReused = new AtomicLong();
 
         private Server(HttpServer transport, int capacity, int bodyLimit, int deadlineMillis) {
             this.transport = transport; this.admission = new Semaphore(capacity);
@@ -638,6 +643,8 @@ public final class NativeHttp implements AutoCloseable {
         public long accepted() { supervisor(); return accepted.get(); }
         public long rejected() { supervisor(); return rejected.get(); }
         public long completed() { supervisor(); return completed.get(); }
+        public long pooledCreated() { supervisor(); return pooledCreated.get(); }
+        public long pooledReused() { supervisor(); return pooledReused.get(); }
         public int active() { supervisor(); return active.size(); }
 
         /** A rolling dispatcher exclusively owns this listener's accept lane. */
