@@ -152,4 +152,40 @@ final class BoundedQueueScalarTrialTest {
             fnc bad(): void { val BoundedQueue<float> q = BoundedQueue.new<float>(1); return; }
             """));
     }
+
+    @Test void actualGuestFifoWrapAndClosedDrain() throws Exception {
+        assertEquals("#full|third|first|#admitted|second|third|#closed_drained",
+            SelectNestedReturnContractTest.run("""
+                pub fnc main(): void {
+                  val BoundedQueue<string> q = BoundedQueue.new<string>(2);
+                  val QueueTicket a = q.new_ticket();
+                  val QueuePush<string> first = q.try_push("first", a);
+                  val QueueTicket b = q.new_ticket();
+                  val QueuePush<string> second = q.try_push("second", b);
+                  val QueueTicket c = q.new_ticket();
+                  val QueuePush<string> full = q.try_push("third", c);
+                  stdio.stdout.write(full.status);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(full.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  val QueuePop<string> one = q.try_pop();
+                  stdio.stdout.write(one.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  val QueueTicket d = q.new_ticket();
+                  val QueuePush<string> again = q.try_push("third", d);
+                  stdio.stdout.write(again.status);
+                  stdio.stdout.write("|");
+                  q.close();
+                  val QueuePop<string> two = q.try_pop();
+                  stdio.stdout.write(two.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  val QueuePop<string> three = q.try_pop();
+                  stdio.stdout.write(three.take_value().unwrap());
+                  stdio.stdout.write("|");
+                  val QueuePop<string> terminal = q.try_pop();
+                  stdio.stdout.write(terminal.status);
+                  return;
+                }
+                """));
+    }
 }

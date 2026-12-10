@@ -32,4 +32,6 @@ jobs:
           trap 'rm -f "$receipt"' EXIT
           z3 -smt2 formal/BoundedQueueImmediate.smt2 > "$receipt"
           diff -u formal/BoundedQueueImmediate.expected "$receipt"
+          z3 -smt2 formal/TypedQueueFifo.smt2 > "$receipt"
+          diff -u formal/TypedQueueFifo.expected "$receipt"
           git diff --exit-code HEAD

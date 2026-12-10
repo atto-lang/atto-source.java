@@ -6,4 +6,8 @@ BoundedQueueImmediate.smt2 is an independent serialized model with one distingui
 
 ## Scalar payload extension
 
-The local scalar trial now admits explicit int, bool and string only. The evaluator retains construction type in a local queue wrapper and checks the exact runtime payload category before admission; factory construction requires direct explicit type arguments in both invocation paths. Mixed types and unsupported payloads remain rejected. Generic, move-only, async and task transfer support remain out of scope. Expanded hosted qualification pending.
+The local scalar trial now admits explicit int, bool and string only. The evaluator retains construction type in a local queue wrapper and checks the exact runtime payload category before admission; factory construction requires direct explicit type arguments in both invocation paths. Mixed types and unsupported payloads remain rejected. Generic, move-only, async and task transfer support remain out of scope. Exact scalar-extension head c3483c9f0701f49468965e9872a00a5d8a0374c4 passed 28/28 selected JVM tests on carrier run 48625731760, no skips.
+
+## Typed FIFO refinement target
+
+TypedQueueFifo.smt2 (capacity two, arbitrary mathematical payload identities, int/bool/string tags) locally executed: 11 UNSAT obligations, six SAT controls, exact model blob f56224598f7ef3260796b3683ba2b8152e8597a8. It establishes abstract FIFO append/pop and close-preservation, not general capacity, runtime refinement or memory/concurrency safety. Authorization is abstracted from the prior immediate ticket model. Added an actual string guest with capacity two, full rejection, head removal, renewed admission and closed drain. Main integration preserves all current main changes; full exact-head qualification pending.
