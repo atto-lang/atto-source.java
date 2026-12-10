@@ -28,11 +28,16 @@ final class CohortPublicationV1 {
         private final long episode;
         private final View before;
         private final View after;
-        private Prepared(CohortPublicationV1 owner, long episode, View before, View after) {
+        private final CohortStagingClaimV1<?> claim;
+        private final Object reservation;
+        private Prepared(CohortPublicationV1 owner, long episode, View before, View after,
+                CohortStagingClaimV1<?> claim, Object reservation) {
             this.owner = owner;
             this.episode = episode;
             this.before = before;
             this.after = after;
+            this.claim = claim;
+            this.reservation = reservation;
         }
     }
 
@@ -48,6 +53,24 @@ final class CohortPublicationV1 {
     View snapshot() { return current.get(); }
 
     Prepared prepare(long episode, int first, long[] oldGenerations, List<Entry> replacements) {
+        return prepareInternal(episode, first, oldGenerations, replacements, null, null);
+    }
+
+    /** Trusted caller supplies the actual roster for its retained reservation.
+     * Bind the preparation to that exact claim and handle, not just a number.
+     * This does not independently authenticate actor/CONTROL/output objects. */
+    Prepared prepareStaged(long episode, int first, long[] oldGenerations, List<Entry> replacements,
+            CohortStagingClaimV1<?> claim, Object reservation) {
+        Objects.requireNonNull(claim, "claim");
+        synchronized (claim) {
+            if (!claim.ownsStaged(episode, reservation))
+                throw new IllegalStateException("no matching staged ownership");
+            return prepareInternal(episode, first, oldGenerations, replacements, claim, reservation);
+        }
+    }
+
+    private Prepared prepareInternal(long episode, int first, long[] oldGenerations,
+            List<Entry> replacements, CohortStagingClaimV1<?> claim, Object reservation) {
         if (episode <= 0) throw new IllegalArgumentException("invalid episode");
         long[] old = Objects.requireNonNull(oldGenerations).clone();
         List<Entry> next = List.copyOf(replacements);
@@ -66,14 +89,29 @@ final class CohortPublicationV1 {
             entries.set(first + i, replacement);
         }
         requireDistinctBindings(entries);
-        return new Prepared(this, episode, before, new View(entries));
+        return new Prepared(this, episode, before, new View(entries), claim, reservation);
     }
 
     // Identity comparison prevents a foreign or stale prepared view from
     // replacing current bindings. No fallible allocation or callback here.
     boolean commit(Prepared prepared, long episode) {
-        return prepared != null && prepared.owner == this && prepared.episode == episode
-                && current.compareAndSet(prepared.before, prepared.after);
+        return prepared != null && prepared.claim == null && prepared.owner == this
+                && prepared.episode == episode && current.compareAndSet(prepared.before, prepared.after);
+    }
+
+    /** Dispose and commit compete on the same claim monitor. A failed CAS
+     * leaves the reservation staged for cleanup. A successful CAS consumes
+     * its claim before another ownership operation can acquire the monitor.
+     * Registry readers use immutable views; no guest callback runs here. */
+    boolean commitStaged(Prepared prepared, long episode, CohortStagingClaimV1<?> claim) {
+        if (prepared == null || claim == null || prepared.claim != claim
+                || prepared.owner != this || prepared.episode != episode) return false;
+        synchronized (claim) {
+            if (!claim.ownsStaged(episode, prepared.reservation)) return false;
+            if (!current.compareAndSet(prepared.before, prepared.after)) return false;
+            claim.finishPublished();
+            return true;
+        }
     }
 
     private static void requireDistinctBindings(List<Entry> entries) {
