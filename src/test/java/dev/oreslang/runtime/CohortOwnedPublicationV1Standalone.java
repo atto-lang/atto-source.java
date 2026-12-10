@@ -26,6 +26,59 @@ final class CohortOwnedPublicationV1Standalone {
         claim.finishReservation(token);
         return claim;
     }
+    private static void verifyTraces() {
+        int accepted = 0, denied = 0;
+        for (int history = 0; history < 32768; ++history) {
+            var registry = new CohortPublicationV1(List.of(retired(1), retired(2)));
+            var before = registry.snapshot();
+            long ea = 9007199254740993L, eb = 9007199254740994L;
+            Object ta = new Object(), tb = new Object();
+            var a = staged(ea, ta);
+            var b = staged(eb, tb);
+            var va = List.of(live(3), live(4));
+            var vb = List.of(live(5), live(6));
+            var pa = registry.prepareStaged(ea, 0, new long[]{1, 2}, va, a, ta);
+            var pb = registry.prepareStaged(eb, 0, new long[]{1, 2}, vb, b, tb);
+            int[] phases = {2, 2};
+            int winner = -1, encoded = history;
+            for (int step = 0; step < 5; ++step) {
+                int op = encoded & 7; encoded >>>= 3;
+                boolean actual, expected = false;
+                if (op < 6) {
+                    int slot = op / 3, action = op % 3;
+                    var claim = slot == 0 ? a : b;
+                    long episode = slot == 0 ? ea : eb;
+                    if (action == 0) {
+                        expected = phases[slot] == 2 && winner == -1;
+                        if (expected) { phases[slot] = 4; winner = slot; }
+                        actual = registry.commitStaged(slot == 0 ? pa : pb, episode, claim);
+                    } else if (action == 1) {
+                        expected = phases[slot] == 2;
+                        if (expected) phases[slot] = 3;
+                        try {
+                            check(claim.takeForDiscard(episode) == (slot == 0 ? ta : tb));
+                            actual = true;
+                        } catch (IllegalStateException rejected) { actual = false; }
+                    } else {
+                        expected = phases[slot] == 3;
+                        if (expected) phases[slot] = 4;
+                        try { claim.finishDiscard(); actual = true; }
+                        catch (IllegalStateException rejected) { actual = false; }
+                    }
+                } else if (op == 6) actual = registry.commitStaged(pa, ea, b);
+                else actual = registry.commitStaged(pa, eb, a);
+                check(actual == expected);
+                if (actual) ++accepted; else ++denied;
+                check(a.phase().ordinal() == phases[0] && b.phase().ordinal() == phases[1]);
+                check(winner == -1 ? registry.snapshot() == before
+                        : registry.snapshot().entries().equals(winner == 0 ? va : vb));
+                check(before.entries().get(0).retired() && before.entries().get(1).retired());
+            }
+        }
+        check(accepted == 53208 && denied == 110632);
+        System.out.printf("PASS OWNED_PUBLICATION_TRACES histories=32768 transitions=163840 accepted=%d denied=%d%n",
+                accepted, denied);
+    }
     public static void main(String[] args) throws Exception {
         int rounds = 256;
         var pool = Executors.newFixedThreadPool(2);
@@ -94,5 +147,6 @@ final class CohortOwnedPublicationV1Standalone {
         } finally { pool.shutdownNow(); }
         System.out.printf("PASS OWNED_COHORT_PUBLICATION rounds=%d ownership_races=%d stale_cleanup=%d%n",
                 rounds, rounds / 3, rounds);
+        verifyTraces();
     }
 }
