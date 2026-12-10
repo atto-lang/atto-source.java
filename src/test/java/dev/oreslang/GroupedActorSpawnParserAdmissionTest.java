@@ -52,6 +52,27 @@ final class GroupedActorSpawnParserAdmissionTest {
         reject(expr.append("overflow = 1; } }").toString(), "E_SPAWN_OPTION_LIMIT");
     }
 
+    @Test void schedulingRequestsDoNotBecomeUnconfiguredExecution() {
+        for (String expr : new String[] {
+            "spawn Worker() with policy",
+            "spawn Worker() with (policy)",
+            "spawn Worker() with schedule(max_parallelism = 1)",
+            "spawn Worker() /* comment */ with policy",
+            "spawn Worker() with"
+        }) reject(expr, "E_SPAWN_OPTIONS_UNSUPPORTED");
+        for (String expr : new String[] {
+            "task with policy { return 42; }",
+            "task with (policy) { return 42; }",
+            "task with { telemetry: true } { return 42; }",
+            "task<int> with policy { return 42; }",
+            "task<int> with { telemetry: true } { return 42; }",
+            "task<Future<int>> with policy { return 42; }"
+        }) reject(expr, "E_TASK_OPTIONS_UNSUPPORTED");
+        assertDoesNotThrow(() -> Parser.parse(program("task { return 42; }")));
+        assertDoesNotThrow(() -> Parser.parse(program("task<int> { return 42; }")));
+        assertDoesNotThrow(() -> Parser.parse(program("task(42)")));
+    }
+
     @Test void unrelatedSyntaxIsNotCaptured() {
         assertDoesNotThrow(() -> Parser.parse(program("spawn Worker()")));
         assertDoesNotThrow(() -> Parser.parse(program("p with { x => 2 }")));
