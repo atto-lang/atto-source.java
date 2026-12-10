@@ -1037,7 +1037,17 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertThrows(IllegalStateException.class,
                     () -> runtime.discardDormantRestartCohort(reservation, 43));
             assertEquals(3, runtime.actorCount());
+            var claim = new CohortStagingClaimV1<ActorRuntime.DormantRestartCohort>(42);
+            claim.begin(42);
+            claim.finishReservation(reservation);
+            assertTrue(claim.ownsStaged(42, reservation));
             runtime.discardDormantRestartCohort(reservation, 42);
+            assertFalse(claim.ownsStaged(42, reservation), "runtime disposal invalidates staged authority");
+            assertThrows(IllegalStateException.class, () -> claim.takeForDiscard(42));
+            var retry = new CohortStagingClaimV1<ActorRuntime.DormantRestartCohort>(42);
+            retry.begin(42);
+            assertThrows(IllegalStateException.class, () -> retry.finishReservation(reservation));
+            retry.failReservation();
             assertEquals(1, runtime.actorCount());
             assertEquals(1, runtime.publishedActorCountForSupervisor());
             assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());
