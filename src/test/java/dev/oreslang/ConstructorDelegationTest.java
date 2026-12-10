@@ -69,13 +69,13 @@ final class ConstructorDelegationTest {
                     self.value = base;
                   }
                   pub get(): int { return self.initial; }
-                  pub value(): int { return self.value; }
+                  pub read_value(): int { return self.value; }
                 end
                 pub routine main(): void {
                   val a = new Counter();
                   stdio.stdout.write(a.get());
                   stdio.stdout.write("|");
-                  stdio.stdout.write(a.value());
+                  stdio.stdout.write(a.read_value());
                   return;
                 }
                 """));

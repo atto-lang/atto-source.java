@@ -283,6 +283,12 @@ public final class ConstructorValInitialization {
                 throw error(klass, field,
                         "must be assigned directly in a constructor statement, not through a nested expression or callback");
             }
+            // Non-initializing assignments still need both sides inspected.
+            // Keep the guard above before visiting; no nested assignment may
+            // establish initialization or bypass receiver/escape restrictions.
+            scan(assignment.target(), state, required, klass, immediate);
+            scan(assignment.value(), state, required, klass, immediate);
+            return;
         }
         if (node instanceof Ast.MemberExpr member
                 && member.receiver() instanceof Ast.NameExpr receiver
