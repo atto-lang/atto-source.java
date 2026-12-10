@@ -748,6 +748,9 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(selectedCount, recovery.cohortBudgetSnapshot(nodes.get(1)).acceptedReplacementRestarts());
             assertEquals(0, recovery.cohortBudgetSnapshot(nodes.get(1)).quiescedPendingReplacements());
             assertEquals(selectedCount, recovery.cohortQuiescenceRemaining(nodes.get(1)));
+            var factories = java.util.Collections.nCopies(selectedCount, dormantFactory());
+            assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
+                    nodes.get(1), budget.decisionSequence(), factories));
             assertFalse(recovery.acknowledgeRetiredCohortMember(
                     nodes.get(1), nodes.get(1), anchor.generation()), "wrong receipt order");
             assertFalse(recovery.acknowledgeRetiredCohortMember(
@@ -788,6 +791,28 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(selectedCount, finalBudget.quiescedPendingReplacements());
             assertEquals(selectedCount, finalBudget.acceptedReplacementRestarts());
             assertEquals(budget, recovery.cohortBudgetPlan(nodes.get(1)));
+            int beforeStaging = runtime.actorCount();
+            assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
+                    nodes.get(1), budget.decisionSequence() + 1, factories));
+            assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
+                    nodes.get(1), budget.decisionSequence(), java.util.List.of(dormantFactory())));
+            assertEquals(beforeStaging, runtime.actorCount());
+            long[] staged = recovery.stageRetiredCohort(
+                    nodes.get(1), budget.decisionSequence(), factories);
+            assertEquals(selectedCount, staged.length);
+            assertEquals(beforeStaging + selectedCount, runtime.actorCount());
+            for (int i = 1; i < staged.length; i++) assertTrue(staged[i] > staged[i - 1]);
+            assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
+                    nodes.get(1), budget.decisionSequence(), factories));
+            assertThrows(IllegalStateException.class, () -> recovery.discardStagedCohort(
+                    nodes.get(1), budget.decisionSequence() + 1));
+            recovery.discardStagedCohort(nodes.get(1), budget.decisionSequence());
+            assertEquals(beforeStaging, runtime.actorCount());
+            assertThrows(IllegalStateException.class, () -> recovery.discardStagedCohort(
+                    nodes.get(1), budget.decisionSequence()));
+            assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
+                    nodes.get(1), budget.decisionSequence(), factories));
+            assertEquals(selectedCount, recovery.cohortBudgetSnapshot(nodes.get(1)).acceptedReplacementRestarts());
             for (long node : nodes) {
                 assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.COHORT_RETIREMENT_ONLY,
                         recovery.restartBlocker(node));
@@ -975,6 +1000,8 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(0, budget.pendingReplacements());
             assertEquals(0, budget.quiescedPendingReplacements());
             assertEquals(1, budget.escalations());
+            assertThrows(IllegalStateException.class, () -> recovery.stageRetiredCohort(
+                    nodes.get(0), plan.decisionSequence(), java.util.List.of(dormantFactory(), dormantFactory())));
             assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(0)));
             assertNull(recovery.controlFault());
         }
