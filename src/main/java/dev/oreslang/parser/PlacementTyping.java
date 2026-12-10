@@ -8,8 +8,15 @@ import java.util.function.Function;
 public final class PlacementTyping {
     private PlacementTyping() {}
     public enum Kind { AFFINITY, BOOL, PARALLELISM, TASK_POLICY, ACTOR_POLICY, OTHER }
-    public record Typed<T>(PlacementSyntax.Target target, PlacementSyntax<T> syntax) {
-        public Typed { Objects.requireNonNull(target); Objects.requireNonNull(syntax); }
+    public static final class Typed<T> {
+        private final PlacementSyntax.Target target;
+        private final PlacementSyntax<T> syntax;
+        private Typed(PlacementSyntax.Target target, PlacementSyntax<T> syntax) {
+            this.target = target;
+            this.syntax = syntax;
+        }
+        public PlacementSyntax.Target target() { return target; }
+        public PlacementSyntax<T> syntax() { return syntax; }
     }
     public static <T> Typed<T> check(PlacementSyntax.Target target,
             PlacementSyntax<T> syntax, Function<T, Kind> resolve) {
