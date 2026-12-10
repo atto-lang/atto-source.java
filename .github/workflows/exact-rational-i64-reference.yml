@@ -1,0 +1,51 @@
+name: Exact rational JVM reference (HOST_REFERENCE_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/ExactRationalI64Reference.java'
+      - '.github/workflows/exact-rational-i64-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require same repository head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify exact source and execute independent BigInteger comparison
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/ExactRationalI64Reference.java)" = 0b70cd1daab5d518cfe76da0a0ae15986a144ba7
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" verification/ExactRationalI64Reference.java
+          java -Xmx128m -cp "$RUNNER_TEMP/classes" ExactRationalI64Reference | tee "$RUNNER_TEMP/result"
+          grep -Fx 'JAVA_RATIONAL_I64_PASS cases=547897 ok=141631 inexact=306091 range=100058 invalid=117 digest=433a8c9067357e93' "$RUNNER_TEMP/result"
+      - name: Require three compiled negative controls
+        run: |
+          set -euo pipefail
+          for m in MUT_TRUNCATE MUT_REJECT_MIN MUT_WRAP; do
+            dir="$RUNNER_TEMP/$m"
+            mkdir -p "$dir"
+            sed "s/$m = false/$m = true/" verification/ExactRationalI64Reference.java > "$dir/ExactRationalI64Reference.java"
+            javac -Xlint:all -Werror "$dir/ExactRationalI64Reference.java"
+            status=0
+            java -cp "$dir" ExactRationalI64Reference > "$dir/result" 2>&1 || status=$?
+            test "$status" -eq 1
+            grep -E '^Exception.*MISMATCH' "$dir/result"
+          done
+          git diff --exit-code HEAD --
