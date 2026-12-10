@@ -493,4 +493,68 @@ final class DerivedCopyPlanGuestTest {
                 DerivedCopyPlanV1.deriveShallow(nested, name -> null));
     }
 
+    @Test
+    void flatShallowCopySlotsRemainIndependentInBothDirections() throws Exception {
+        assertEquals("31|42", run("""
+                define class Person as
+                  pub let int age = 10;
+                end
+                pub fnc main(): void {
+                  let mut Person a = new Person();
+                  let mut Person b = copy! a;
+                  a.age = 31;
+                  b.age = 42;
+                  stdio.stdout.write(a.age);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(b.age);
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void deepCopyShellAndWholeClassFieldReplacementRetainIndependentSlots() throws Exception {
+        assertEquals("20|22", run("""
+                define class Scores implements DeepCopyable<Scores> as
+                  pub let int n = 10;
+                end
+                define class Person implements DeepCopyable<Person> as
+                  pub let mut Scores scores = new Scores();
+                end
+                pub fnc main(): void {
+                  let mut Person a = new Person();
+                  let mut Person b = copy!! a;
+                  a.scores = new Scores();
+                  b.scores = new Scores();
+                  a.scores.n = 20;
+                  b.scores.n = 22;
+                  stdio.stdout.write(a.scores.n);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(b.scores.n);
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void compilerPublishesModeSpecificClassPlansOnlyForExactCheckedProgram() {
+        String source = """
+                define class Cell implements DeepCopyable<Cell> as pub let int value = 42; end
+                fnc shallow(Cell source): Cell { return copy! source; }
+                fnc deep(Cell source): Cell { return copy!! source; }
+                """;
+        var program = OresCompiler.parseAndTypeCheck(source);
+        var seeds = dev.oreslang.types.CheckedCopyPlanSeeds.forProgram(
+                program, Ast.CheckedTaskCaptures.requireProgramEpoch(program));
+        assertEquals(2, seeds.size());
+        assertTrue(seeds.stream().anyMatch(s -> s.shallow()));
+        assertTrue(seeds.stream().anyMatch(s -> !s.shallow()));
+        assertSame(seeds.get(0).root(), seeds.get(1).root());
+        assertTrue(seeds.stream().allMatch(s -> s.matches(name ->
+                name.equals("Cell") ? s.root() : null)));
+        assertTrue(seeds.stream().noneMatch(s -> s.matches(name -> null)));
+        var reparsed = Parser.parse(source);
+        assertTrue(dev.oreslang.types.CheckedCopyPlanSeeds.forProgram(reparsed, 1).isEmpty());
+        assertTrue(dev.oreslang.types.CheckedCopyPlanSeeds.forProgram(program, 0).isEmpty());
+    }
 }
