@@ -16,6 +16,117 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NativeHttpTest {
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void dispatchLanesOverlapWithOneExclusiveAcceptOwner() throws Exception {
+        CountDownLatch entered = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var actors = new ActorRuntime();
+             var http = new NativeHttp(actors);
+             var scheduler = new OresScheduler(2);
+             var client = HttpClient.newHttpClient()) {
+            var server = http.listen("127.0.0.1", 0, 4, 1024, 10_000);
+            var served = server.serveOn(scheduler, 2, exchange -> {
+                entered.countDown();
+                try {
+                    if (!release.await(8, TimeUnit.SECONDS))
+                        throw new IllegalStateException("dispatch lanes failed to overlap");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                return exchange.respond(200, "text/plain", exchange.target());
+            });
+            try {
+                assertThrows(IllegalStateException.class, server::accept);
+                assertThrows(IllegalStateException.class,
+                        () -> server.serveOn(scheduler, 1, exchange -> OresFuture.completed(null)));
+                var left = client.sendAsync(HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + server.port() + "/left")).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                var right = client.sendAsync(HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + server.port() + "/right")).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertTrue(entered.await(6, TimeUnit.SECONDS), "both lanes must enter before either finishes");
+                assertEquals(2, server.peakActive());
+                assertFalse(served.isDone());
+                release.countDown();
+                assertEquals("/left", left.get(5, TimeUnit.SECONDS).body());
+                assertEquals("/right", right.get(5, TimeUnit.SECONDS).body());
+                server.shutdown(1000).get(5, TimeUnit.SECONDS);
+                served.get(5, TimeUnit.SECONDS);
+                assertEquals(2, server.accepted());
+                assertEquals(2, server.completed());
+                assertEquals(0, server.active());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test void guestDispatchSharesAReadonlyConfigurationSnapshot() throws Exception {
+        run("""
+            pub define class Dispatcher as
+              val HttpServer server;
+              val Array<String> responses;
+              pub constructor(HttpServer server) {
+                self.server = server;
+                self.responses = arr["original"];
+              }
+              pub dispatch(self, take! HttpExchange mut request) -> void {
+                if request.target == "/stop" do
+                  request.respond(200, "text/plain", "stop");
+                  self.server.shutdown(1000);
+                  return;
+                fi
+                request.respond(200, "text/plain", self.responses.get(0));
+                return;
+              }
+              pub update(mut self) -> void { self.responses.set(0, "changed"); return; }
+              pub start(self) -> Future<void> { return self.server.serve(self, "dispatch", 2); }
+              pub port(self) -> int { return self.server.port; }
+              pub drain(self) -> Future<void> { return self.server.shutdown(1000); }
+            end
+            pub susp fnc main() -> void {
+              val server = http.listen("127.0.0.1", 0, 4, 1024, 5000);
+              let mut Dispatcher dispatcher = new Dispatcher(server);
+              val serving = dispatcher.start();
+              dispatcher.update();
+              stdio.println(dispatcher.port());
+              await serving;
+              await dispatcher.drain();
+              return;
+            }
+            """, port -> {
+                assertEquals("original", request(port, "GET", "/", "").body());
+                assertEquals("stop", request(port, "GET", "/stop", "").body());
+            });
+    }
+
+    @Test void guestServeRejectsUncheckedDispatcherMethods() {
+        String template = """
+            pub define class Dispatcher as
+              pub callback(%s) -> void { return; }
+            end
+            pub susp fnc main() -> void {
+              val server = http.listen("127.0.0.1", 0, 4, 1024, 5000);
+              val dispatcher = new Dispatcher();
+              await server.serve(dispatcher, "callback", 2);
+              return;
+            }
+            """;
+        for (String signature : List.of(
+                "mut self, take! HttpExchange request",
+                "self, HttpExchange request",
+                "self, borrow HttpExchange request")) {
+            Exception failure = assertThrows(Exception.class,
+                    () -> OresCompiler.parseAndTypeCheck(template.formatted(signature)));
+            assertTrue(failure.getMessage().contains("readonly self and take! HttpExchange"), failure.toString());
+        }
+        assertDoesNotThrow(() ->
+                OresCompiler.parseAndTypeCheck(template.formatted("self, take! HttpExchange request")));
+    }
+
     @Test void acceptTimingSeparatesWaitingConsumerFromQueuedRequest() throws Exception {
         String output = run("""
             pub susp fnc main(): void {

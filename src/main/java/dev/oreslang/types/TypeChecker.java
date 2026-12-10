@@ -5864,6 +5864,10 @@ public final class TypeChecker {
                 Type receiver = deref(typeOf(member.receiver(), env, generics, self));
                 Type receiverValueType = receiver;
                 receiver = receiverDispatchType(receiver);
+                if (member.member().equals("serve") && receiver instanceof Named server
+                        && server.name().equals("HttpServer") && findClass("HttpServer") == null) {
+                    return checkHttpServe(call, env, generics, self);
+                }
                 if (receiver instanceof Named enumReceiver && nominalEnums != null
                         && nominalEnums.enums().containsKey(enumReceiver.name())) {
                     // Enum body methods are lowered to `Enum$method(Enum self, ...)`.
@@ -10193,6 +10197,39 @@ public final class TypeChecker {
         return new Function(parameters, new Named("Future", List.of(result)));
     }
 
+    private Type checkHttpServe(Ast.CallExpr call, Env env, Set<String> generics, Type self) {
+        if (call.typeArgumentsPresent() || call.arguments().size() != 3
+                || !(call.arguments().get(1) instanceof Ast.LiteralExpr literal)
+                || !(literal.value() instanceof String methodName)) {
+            throw new IllegalArgumentException(
+                    "HttpServer.serve requires a dispatcher, literal method name and lane count");
+        }
+        Type target = receiverDispatchType(deref(typeOf(call.arguments().getFirst(), env, generics, self)));
+        if (!(target instanceof Named nominal))
+            throw new IllegalArgumentException("HttpServer.serve requires a concrete dispatcher class");
+        Ast.ClassDecl klass = findClass(nominal.name());
+        ResolvedMethod callback = klass == null || klass.actorKind() != Ast.ActorKind.NONE ? null
+                : findMethodTarget(klass, nominal, methodName, 1, new LinkedHashSet<>());
+        if (callback == null || !isHttpDispatchMethod(callback.method()))
+            throw new IllegalArgumentException(
+                    "HTTP dispatcher requires a public synchronous method with readonly self and take! HttpExchange returning void");
+        requireAssignable(typeOf(call.arguments().getLast(), env, generics, self),
+                Primitive.INT, "HTTP dispatch lane count");
+        return new Named("Future", List.of(Primitive.VOID));
+    }
+
+    /** The evaluator repeats this check for the method on the actual receiver. */
+    public static boolean isHttpDispatchMethod(Ast.MethodDecl method) {
+        return !method.isStatic() && !method.isAbstract() && !method.async() && !method.suspends()
+                && method.visibility() == Ast.Visibility.PUBLIC && method.genericParameters().isEmpty()
+                && (method.explicitReceiverType() == null || !method.explicitReceiverType().mutableBorrow())
+                && method.annotations().stream().anyMatch(a -> a.name().equals("$ReadonlySelf"))
+                && method.parameters().size() == 1
+                && method.parameters().getFirst().consuming() && !method.parameters().getFirst().structural()
+                && method.parameters().getFirst().type().equals(Ast.TypeRef.simple("HttpExchange"))
+                && method.returnType().equals(Ast.TypeRef.simple("void"));
+    }
+
     private static Type builtinHttpMember(Type receiver, String name) {
         if (!(receiver instanceof Named named)) return null;
         Type exchange = new Named("HttpExchange", List.of());
@@ -10218,9 +10255,11 @@ public final class TypeChecker {
                 default -> throw new IllegalArgumentException("unknown HTTP handler member " + name);
             };
             case "HttpServer" -> switch (name) {
-                case "port", "active", "accepted", "rejected", "completed",
+                case "port", "active", "peak_active", "accepted", "rejected", "completed",
                      "pooled_created", "pooled_reused" -> Primitive.INT;
                 case "accept" -> new Function(List.of(), new Named("Future", List.of(exchange)));
+                case "serve" -> throw new IllegalArgumentException(
+                        "HttpServer.serve must be called directly with a literal method name");
                 case "shutdown" -> new Function(List.of(Primitive.INT), voidFuture);
                 default -> throw new IllegalArgumentException("unknown HTTP server member " + name);
             };

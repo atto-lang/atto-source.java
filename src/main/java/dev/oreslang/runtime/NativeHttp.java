@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 /** HTTP/1.1 transport. Guest code sees revocable exchange capabilities, never sockets. */
 public final class NativeHttp implements AutoCloseable {
@@ -596,16 +597,21 @@ public final class NativeHttp implements AutoCloseable {
 
     public final class Server implements AutoCloseable {
         NativeHttp ownerHttp() { return NativeHttp.this; }
+        public boolean ownedBy(NativeHttp http) { return http == NativeHttp.this; }
+        public boolean ownsHandler(Handler handler) { return handler.ownerHttp() == NativeHttp.this; }
+        private static final int MAX_DISPATCH_LANES = 16;
         private final HttpServer transport;
         private final Semaphore admission;
         private final HttpResponseBodyOpenGate bodyOpenGate;
         private final int bodyLimit, deadlineMillis;
         private final ArrayDeque<Exchange> pending = new ArrayDeque<>();
         private final Set<State> active = ConcurrentHashMap.newKeySet();
-        private OresFuture<Object> waiter;
+        private final ArrayDeque<OresFuture<Object>> acceptWaiters = new ArrayDeque<>();
         private NativeHttpRollingDispatcher rollingOwner;
+        private boolean dispatchOwned;
         private boolean stopped, transportStopped;
         private OresFuture<Object> drained;
+        private int peakActive;
         private final AtomicLong accepted = new AtomicLong(), rejected = new AtomicLong(), completed = new AtomicLong();
         // Attribute pooled worker selection to the listener that admitted
         // the exchange. Pool warmup has no listener and stays handler-local.
@@ -646,12 +652,14 @@ public final class NativeHttp implements AutoCloseable {
         public long pooledCreated() { supervisor(); return pooledCreated.get(); }
         public long pooledReused() { supervisor(); return pooledReused.get(); }
         public int active() { supervisor(); return active.size(); }
+        public synchronized int peakActive() { supervisor(); return peakActive; }
 
         /** A rolling dispatcher exclusively owns this listener's accept lane. */
         synchronized void claimRollingDispatcher(NativeHttpRollingDispatcher owner) {
             supervisor();
             Objects.requireNonNull(owner);
-            if (stopped || rollingOwner != null || waiter != null || !pending.isEmpty() || !active.isEmpty())
+            if (stopped || rollingOwner != null || dispatchOwned
+                    || !acceptWaiters.isEmpty() || !pending.isEmpty() || !active.isEmpty())
                 throw new IllegalStateException("HTTP accept lane already owned or closed");
             rollingOwner = owner;
         }
@@ -659,19 +667,23 @@ public final class NativeHttp implements AutoCloseable {
             if (rollingOwner == owner) rollingOwner = null;
         }
         synchronized OresFuture<Object> acceptForRolling(NativeHttpRollingDispatcher owner) {
-            if (rollingOwner != owner)
+            if (owner == null || rollingOwner != owner)
                 throw new SecurityException("unowned HTTP rolling accept");
-            return acceptOwned();
+            return acceptSingle();
         }
         public synchronized OresFuture<Object> accept() {
             supervisor();
-            if (rollingOwner != null)
-                throw new IllegalStateException("HTTP accept lane reserved by rolling dispatcher");
+            if (rollingOwner != null || dispatchOwned)
+                throw new IllegalStateException("HTTP accept lane reserved by dispatcher");
+            return acceptSingle();
+        }
+        private OresFuture<Object> acceptSingle() {
+            if (!acceptWaiters.isEmpty())
+                throw new IllegalStateException("only one pending HTTP accept is permitted");
             return acceptOwned();
         }
         private OresFuture<Object> acceptOwned() {
-            if (stopped) return OresFuture.failed(new IllegalStateException("HTTP server closed"));
-            if (waiter != null) throw new IllegalStateException("only one pending HTTP accept is permitted");
+            if (stopped) return OresFuture.failed(new ListenerClosed());
             Exchange exchange = pending.poll();
             while (exchange != null && exchange.state.terminal) exchange = pending.poll();
             if (exchange != null) {
@@ -680,9 +692,91 @@ public final class NativeHttp implements AutoCloseable {
                         exchange.state.acceptReadyNanos);
                 return OresFuture.completed(exchange);
             }
-            waiter = new OresFuture<>(() -> false, () -> { });
+            OresFuture<Object> waiter = new OresFuture<>(() -> false, () -> { });
+            acceptWaiters.addLast(waiter);
             return waiter;
         }
+
+        /** A trusted supervisor owns all dispatch lanes until listener shutdown. */
+        public OresFuture<Object> serve(int lanes, Function<Exchange, OresFuture<Object>> dispatch) {
+            supervisor();
+            if (context == null || context.isolatePolicy().adversarial())
+                throw new SecurityException("HTTP dispatch requires a trusted server context");
+            return serveOn(context.vm().rootScheduler(), lanes, dispatch);
+        }
+
+        OresFuture<Object> serveOn(OresScheduler scheduler, int lanes,
+                Function<Exchange, OresFuture<Object>> dispatch) {
+            supervisor();
+            Objects.requireNonNull(dispatch, "dispatch");
+            if (lanes < 1 || lanes > MAX_DISPATCH_LANES)
+                throw new IllegalArgumentException("HTTP dispatch lanes must be 1..16");
+            TaskScope scope = scheduler.newTaskScope();
+            synchronized (this) {
+                if (stopped || rollingOwner != null || dispatchOwned || !acceptWaiters.isEmpty())
+                    throw new IllegalStateException("HTTP accept lane already owned or closed");
+                dispatchOwned = true;
+            }
+            OresFuture<Object> served = new OresFuture<>(() -> false, () -> { });
+            Throwable startFailure = null;
+            try {
+                for (int lane = 0; lane < lanes; lane++) {
+                    TaskHandle<Object> task = scope.startTask(new DispatchLane(dispatch));
+                    task.result().whenCompleteRuntime((ignored, failure) -> {
+                        if (failure != null) shutdown(0);
+                    });
+                }
+            } catch (RuntimeException | Error failure) {
+                startFailure = failure;
+                shutdown(0);
+            } finally {
+                scope.seal();
+            }
+            Throwable admissionFailure = startFailure;
+            scope.getDone().whenCompleteRuntime((ignored, cleanupFailure) -> {
+                if (cleanupFailure != null) served.failFromRuntime(cleanupFailure);
+                else if (admissionFailure != null) served.failFromRuntime(admissionFailure);
+                else if (scope.firstNonSuccessOutcome() instanceof TaskHandle.Failed<?> failed)
+                    served.failFromRuntime(failed.failure());
+                else if (scope.firstNonSuccessOutcome() instanceof TaskHandle.Cancelled<?> cancelled)
+                    served.failFromRuntime(new CancellationException(cancelled.reason()));
+                else served.completeFromRuntime(null);
+            });
+            return served;
+        }
+
+        private final class DispatchLane implements OresScheduler.Task<Object> {
+            private final Function<Exchange, OresFuture<Object>> dispatch;
+            private Exchange request;
+
+            private DispatchLane(Function<Exchange, OresFuture<Object>> dispatch) {
+                this.dispatch = dispatch;
+            }
+
+            @Override
+            public OresScheduler.Step<Object> resume(OresScheduler.Resume resume) {
+                if (resume.failure() != null) {
+                    if (request != null) request.state.abort(500);
+                    else if (resume.failure() instanceof ListenerClosed) return OresScheduler.done(null);
+                    throw new CompletionException(resume.failure());
+                }
+                if (!resume.initial() && request == null) {
+                    Exchange accepted = (Exchange) resume.value();
+                    if (!accepted.state.terminal) {
+                        request = accepted;
+                        try {
+                            return OresScheduler.await(dispatch.apply(accepted));
+                        } catch (RuntimeException | Error failure) {
+                            accepted.state.abort(500);
+                            throw failure;
+                        }
+                    }
+                }
+                request = null;
+                synchronized (Server.this) { return OresScheduler.await(acceptOwned()); }
+            }
+        }
+
         private void receive(HttpExchange raw) {
             long perf = CorePerf.start();
             try {
@@ -694,18 +788,18 @@ public final class NativeHttp implements AutoCloseable {
                 synchronized (this) {
                     if (stopped) { admission.release(); reject(raw, 503); return; }
                     active.add(state); accepted.incrementAndGet();
+                    peakActive = Math.max(peakActive, active.size());
                     State timed = state;
                     long schedulePerf = CorePerf.start();
                     state.deadline = timers.schedule(() -> timed.abort(504), deadlineMillis, TimeUnit.MILLISECONDS);
                     CorePerf.end(CorePerf.HTTP_TIMER_SCHEDULE, schedulePerf);
                     Exchange exchange = new Exchange(state, hostOwner, 0);
                     state.queuedNanos = System.nanoTime();
-                    if (waiter == null) pending.add(exchange);
+                    OresFuture<Object> next = acceptWaiters.pollFirst();
+                    if (next == null) pending.add(exchange);
                     else {
                         state.acceptReadyNanos = state.queuedNanos;
                         CorePerf.elapsed(CorePerf.HTTP_ACCEPT_QUEUE, state.queuedNanos, state.acceptReadyNanos);
-                        OresFuture<Object> next = waiter;
-                        waiter = null;
                         next.completeFromRuntime(exchange);
                     }
                 }
@@ -751,7 +845,8 @@ public final class NativeHttp implements AutoCloseable {
         }
         private synchronized void stopAccepting() {
             stopped = true;
-            if (waiter != null) { waiter.failFromRuntime(new IllegalStateException("HTTP server closed")); waiter = null; }
+            OresFuture<Object> waiter;
+            while ((waiter = acceptWaiters.pollFirst()) != null) waiter.failFromRuntime(new ListenerClosed());
             pending.clear();
         }
         @Override public void close() {
@@ -760,6 +855,10 @@ public final class NativeHttp implements AutoCloseable {
             for (State state : active) state.abort(503);
             servers.remove(this); completeDrain();
         }
+    }
+
+    private static final class ListenerClosed extends IllegalStateException {
+        private ListenerClosed() { super("HTTP server closed"); }
     }
 
     /**
@@ -906,7 +1005,15 @@ public final class NativeHttp implements AutoCloseable {
                 dispatchReceipt = null;
                 if (deadline != null) deadline.cancel(false);
             }
-            if (server.active.remove(this)) {
+            boolean retired;
+            synchronized (server) {
+                retired = server.active.remove(this);
+                if (retired) {
+                    server.pending.removeIf(exchange -> exchange.state == this);
+                    server.completed.incrementAndGet();
+                }
+            }
+            if (retired) {
                 // Logical SERVER completion is the physical HTTP exchange
                 // retirement, not the initial request dispatch or Future
                 // allocation. Terminal racing paths funnel through this
@@ -919,8 +1026,8 @@ public final class NativeHttp implements AutoCloseable {
                 if (CorePerf.enabled()) {
                     CorePerf.elapsed(CorePerf.HTTP_LIFETIME, admittedNanos, System.nanoTime());
                 }
-                synchronized (server) { server.pending.removeIf(exchange -> exchange.state == this); }
-                server.admission.release(); server.completed.incrementAndGet(); server.completeDrain();
+                server.admission.release();
+                server.completeDrain();
                 completion.completeFromRuntime((long) responseStatus);
             }
         }
