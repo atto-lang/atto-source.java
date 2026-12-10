@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** % and single ^ remain reserved; ^^ is boolean XOR, not integer XOR. */
+/** % and single ^ remain reserved; ^^ is canonical integer XOR. */
 final class ReservedOperatorTest {
     private static void reserved(String source, String operator, String replacement) {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,

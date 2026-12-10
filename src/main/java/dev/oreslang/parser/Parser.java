@@ -10205,7 +10205,7 @@ public final class Parser {
         Ast.Expr expr = parseWithUpdate();
         while (!compoundAssignmentAhead() && match(STAR, SLASH, PERCENT)) {
             if (previous().type() == PERCENT) {
-                throw error(previous(), "noncanonical '%' source operator; use named Integer.rem/mod");
+                throw error(previous(), "noncanonical '%' source operator: '%' is reserved; use named Integer.rem or Integer.mod");
             }
             if (previous().type() == PERCENT) throw error(previous(),
                     "'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)");
