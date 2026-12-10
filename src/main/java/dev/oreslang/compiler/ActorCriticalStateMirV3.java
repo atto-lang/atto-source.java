@@ -208,7 +208,8 @@ public final class ActorCriticalStateMirV3 {
             throw reject("STOP must have one exact conditional shutdown branch");
         var condition = stop.branches().getFirst().condition();
         if (!(condition instanceof Ast.BinaryExpr equals)
-                || !equals.operator().equals("==")
+                // Parser.parseEquality canonicalizes both eq and == to eq.
+                || !equals.operator().equals("eq")
                 || !(equals.left() instanceof Ast.MemberExpr mailValue)
                 || !mailValue.member().equals("value")
                 || !(mailValue.receiver() instanceof Ast.NameExpr owner)
