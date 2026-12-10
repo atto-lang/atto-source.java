@@ -35,7 +35,8 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/tools/formal-standalone/VerifyNominalRefusalOrigin.java" \
   "$root/tools/formal-standalone/VerifyNominalEmergencyContainment.java" \
   "$root/tools/formal-standalone/VerifyNominalHeapFailure.java" \
-  "$root/tools/formal-standalone/ProbeEmergencyAllocations.java"
+  "$root/tools/formal-standalone/ProbeEmergencyAllocations.java" \
+  "$root/tools/formal-standalone/VerifyNominalSupervisorHandoff.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -86,3 +87,6 @@ grep -Fx 'PASS JVM heap allocation failure at prepublication seam; STRUCTURAL_ON
 
 java -Xint -Xmx128m -cp "$tmp" dev.oreslang.compiler.ProbeEmergencyAllocations | tee "$tmp/nominal-emergency-allocations.log"
 grep -Fx 'PASS 40000 measured emergency invocations; zero allocated bytes' "$tmp/nominal-emergency-allocations.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalSupervisorHandoff | tee "$tmp/nominal-supervisor-handoff.log"
+grep -Fx 'PASS 2000 four-contender supervisor handoffs; STRUCTURAL_ONLY' "$tmp/nominal-supervisor-handoff.log"
