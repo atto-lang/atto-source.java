@@ -6,7 +6,7 @@ import static dev.oreslang.runtime.ActorAdtDataWireV1.*;
 
 public final class ActorAdtLogicalMailboxV1Smoke {
     static void check(boolean b, String why) { if (!b) throw new AssertionError(why); }
-    static void deny(Runnable r) { try { r.run(); } catch (IllegalArgumentException | IllegalStateException e) { return; } throw new AssertionError("expected denial"); }
+    static void deny(Runnable r) { try { r.run(); } catch (IllegalArgumentException | IllegalStateException | NullPointerException e) { return; } throw new AssertionError("expected denial"); }
     public static void main(String[] args) throws Exception {
         try (var m = new ActorAdtLogicalMailboxV1(3, 265)) {
             Value a = new SomeOk(42), b = new SomeErr("é"), c = new None();
@@ -21,8 +21,10 @@ public final class ActorAdtLogicalMailboxV1Smoke {
             m.complete(x.sequence());m.complete(z.sequence());
             check(m.snapshot().retainedBytes()==0,"byte credit");
             var clean=m.snapshot();
-            deny(()->m.admitTurnAtomic(new Value[]{a,new SomeErr("x".repeat(257))}));
+            deny(()->m.admitTurnAtomic(new Value[]{a,null}));
             check(clean.equals(m.snapshot()),"invalid batch published prefix");
+            deny(()->m.admitTurnAtomic(new Value[]{a,new SomeErr("x".repeat(256))}));
+            check(clean.equals(m.snapshot()),"over-budget batch published prefix");
             m.admit(new SomeErr("x".repeat(256)));
             var full=m.snapshot();deny(()->m.admit(c));check(full.equals(m.snapshot()),"byte cap");
         }

@@ -10,11 +10,11 @@ public final class ActorAdtLogicalMailboxV1 implements AutoCloseable {
     private final int slots;
     private final int bytes;
     public ActorAdtLogicalMailboxV1(int slots, int bytes) {
-        if (slots < 1 || slots > 4096 || bytes < 265 || bytes > 4096 * 265)
+        if (slots < 1 || slots > 4096 || bytes < 7 || bytes > 4096 * 265)
             throw new IllegalArgumentException("ADT mailbox budget");
         this.slots = slots;
         this.bytes = bytes;
-        mailbox = new LogicalActorProxyMailboxV1(slots, 265, bytes);
+        mailbox = new LogicalActorProxyMailboxV1(slots, Math.min(265, bytes), bytes);
     }
     public long admit(ActorAdtDataWireV1.Value value) {
         return mailbox.admit(ActorAdtDataWireV1.encode(value)).messageSequence();
@@ -36,12 +36,17 @@ public final class ActorAdtLogicalMailboxV1 implements AutoCloseable {
         mailbox.admitTurnAtomic(frames);
     }
     record Dispatch(long sequence, ActorAdtDataWireV1.Value value) { }
-    Dispatch pollDispatch() {
+    synchronized Dispatch pollDispatch() {
         var envelope = mailbox.pollDispatch();
-        return envelope == null ? null : new Dispatch(envelope.messageSequence(),
-                ActorAdtDataWireV1.decode(envelope.payload()));
+        if (envelope == null) return null;
+        try {
+            return new Dispatch(envelope.messageSequence(), ActorAdtDataWireV1.decode(envelope.payload()));
+        } catch (RuntimeException | Error failure) {
+            mailbox.requeueProvenUnsent(envelope.messageSequence());
+            throw failure;
+        }
     }
-    void complete(long sequence) { mailbox.complete(sequence); }
+    synchronized void complete(long sequence) { mailbox.complete(sequence); }
     LogicalActorProxyMailboxV1.Snapshot snapshot() { return mailbox.snapshot(); }
-    @Override public void close() { mailbox.close(); }
+    @Override public synchronized void close() { mailbox.close(); }
 }
