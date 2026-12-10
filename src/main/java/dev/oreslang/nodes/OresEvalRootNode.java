@@ -5475,7 +5475,7 @@ public final class OresEvalRootNode extends RootNode {
                     }
 
 
-                    // Unlike && and ||, bool XOR is eager. The two operands
+                    // Unlike && and ||, integer XOR is eager. The two operands
                     // can each suspend, so preserve actor-task continuation
                     // order and complete the continuation exactly once.
                     if (binary.operator().equals("^^")) {
@@ -5493,9 +5493,9 @@ public final class OresEvalRootNode extends RootNode {
                                                     continuation.accept(t2, null, failure2);
                                                     return;
                                                 }
-                                                final boolean result;
+                                                final long result;
                                                 try {
-                                                    result = truth(left) ^ truth(right);
+                                                    result = integralLong(left) ^ integralLong(right);
                                                 } catch (RuntimeException | Error evaluationFailure) {
                                                     continuation.accept(t2, null, evaluationFailure);
                                                     return;
@@ -10350,9 +10350,6 @@ public final class OresEvalRootNode extends RootNode {
                     Object left = eval(binary.left(), env);
                     return truth(left) || truth(eval(binary.right(), env));
                 }
-                if (binary.operator().equals("^^")) {
-                    return truth(eval(binary.left(), env)) ^ truth(eval(binary.right(), env));
-                }
                 Object left = eval(binary.left(), env);
                 Object right = eval(binary.right(), env);
                 if (binary.operator().equals("|") && left instanceof Boolean lb && right instanceof Boolean rb) {
@@ -14388,7 +14385,7 @@ public final class OresEvalRootNode extends RootNode {
                 case "<", "<=", ">", ">=" -> orderedCompare(left, right, op);
                 case "&" -> integralLong(left) & integralLong(right);
                 case "|" -> integralLong(left) | integralLong(right);
-                case "^" -> integralLong(left) ^ integralLong(right);
+                case "^^" -> integralLong(left) ^ integralLong(right);
                 case "<<<" -> integralLong(left) << shiftDistance(right);
                 case ">>>" -> integralLong(left) >>> shiftDistance(right);
                 case "ashr" -> integralLong(left) >> shiftDistance(right);

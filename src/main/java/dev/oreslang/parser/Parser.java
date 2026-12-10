@@ -5781,7 +5781,8 @@ public final class Parser {
         if (operand instanceof Ast.BinaryExpr binary) {
             return switch (binary.operator()) {
                 case "+", "-", "*" -> "int";
-                case "eq", "neq", "<", "<=", ">", ">=", "&&", "||", "^^" -> "bool";
+                case "eq", "neq", "<", "<=", ">", ">=", "&&", "||" -> "bool";
+                case "^^" -> "int";
                 default -> null;
             };
         }
@@ -10028,15 +10029,7 @@ public final class Parser {
                 && adjacent(tokens.get(current), tokens.get(current + 1));
     }
 
-    private Ast.Expr parseLogicalXor() {
-        Ast.Expr expr = parseLogicalAnd();
-        // Canonical boolean XOR: both operands are evaluated once, left to right.
-        // Only an adjacent double caret is recognized; single '^' stays reserved.
-        while (matchAdjacentPair(CARET)) {
-            expr = new Ast.BinaryExpr("^^", expr, parseLogicalAnd());
-        }
-        return expr;
-    }
+    private Ast.Expr parseLogicalXor() { return parseLogicalAnd(); }
 
     private Ast.Expr parseLogicalAnd() {
         Ast.Expr expr = parseBitwiseOr();
@@ -10069,8 +10062,9 @@ public final class Parser {
 
     private Ast.Expr parseBitwiseXor() {
         Ast.Expr expr = parseBitwiseAnd();
+        while (matchAdjacentPair(CARET)) expr = new Ast.BinaryExpr("^^", expr, parseBitwiseAnd());
         if (matchSingleOperator(CARET)) throw error(previous(),
-                "'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)");
+                "E_OPERATOR_CARET: '^' is reserved; use ^^ or Integer.bitXor(a, b)");
         return expr;
     }
 
