@@ -27,7 +27,14 @@ public final class MultiPoolConcurrentHistory {
         }
         return false;
     }
+    private static void orderingControls() {
+        long[] cap={1,1}, peer={1,1}, token={1,0}, observed={1,1};
+        long[][] req={{1,1},{1,1}};
+        need(!matches(cap,peer,req,token,new int[]{1,3,5},new int[]{2,4,6},observed));
+        need(matches(cap,peer,req,token,new int[]{3,5,1},new int[]{4,6,2},observed));
+    }
     public static void main(String[] args) throws Exception {
+        orderingControls();
         int histories=0,stale=0,duplicate=0;
         ExecutorService pool=Executors.newFixedThreadPool(3);
         try {

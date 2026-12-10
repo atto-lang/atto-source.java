@@ -24,7 +24,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           src=src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java
           test "$(git hash-object "$src")" = 316cf61e29f7dc42355d9d99633d376d560cac5c
-          test "$(git hash-object verification/MultiPoolConcurrentHistory.java)" = a61fd6b86b0d52795bcd8bd14420310ef6b2a9da
+          test "$(git hash-object verification/MultiPoolConcurrentHistory.java)" = 7cd6e44916b17347f980e4556e0388a90afed978
           mkdir -p "$RUNNER_TEMP/classes"
           javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" "$src" verification/MultiPoolConcurrentHistory.java
           for mode in default interpreted; do
