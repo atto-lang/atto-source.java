@@ -26,7 +26,7 @@ verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBri
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
 verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java 810f10ba3d27067a1c5c621ca1d4dec30ca28f95
-verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java c427411a53eb85d6d35ebecc2a785e86bf42133e
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java 65df312c3873607a99a34c0803e611f2dfc84ec0
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java 517f5f849480901f34ffe5af06046e2cd56416f3
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowDataAdmissionRaceStandalone.java 0d8e5a4eba9eff407b4c610ce09f1e2a1cd827d0
@@ -37,6 +37,8 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalo
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
 
+verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 23609ff81fd1b8880c9c52cd037639421fc727ee
+verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java d5db2b872527c3c25a97458b3048304358956097
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 0b7a5a1f01e6c116a2fcaa0890f431d116762c8b
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java ad765c38bc63dc5c07edd69a300c0c09f0e9c33f
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java f964986439a57bbcf11ebc1ee5d030c452910155
@@ -50,6 +52,10 @@ java -cp "$work" dev.oreslang.runtime.SupervisorControlIdentityV1Standalone | te
 grep -Fxq "PASS CONTROL_IDENTITY rounds=32 attempts=32768 admitted=4064 rejected=28704 invalid=500 post_exhaustion=32" "$work/control-id.txt"
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
+
+javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java
+java -cp "$work" dev.oreslang.runtime.CohortStagingClaimV1Standalone | tee "$work/cohort-staging.txt"
+grep -Fxq 'PASS COHORT_STAGING rounds=256 claims=2048 denied=3968' "$work/cohort-staging.txt"
 
 # Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
 # Remove only the required report files so stale results cannot satisfy this run.
