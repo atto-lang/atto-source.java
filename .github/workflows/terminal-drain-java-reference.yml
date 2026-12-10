@@ -23,6 +23,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 is required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
           java -version
+          javac -version
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP" verification/terminal-drain/TerminalDrainReference.java verification/terminal-drain/TerminalDrainReferenceTest.java
           java -cp "$RUNNER_TEMP" TerminalDrainReferenceTest
