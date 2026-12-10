@@ -812,6 +812,18 @@ public final class ActorRuntime implements AutoCloseable {
 
     public int actorCount() { return actorCount.get(); }
 
+    /** Package-scoped diagnostic: reservations count against capacity, but
+     * must not be present in either externally observable live registry. */
+    int publishedActorCountForSupervisor() {
+        requireSupervisorShutdownAuthority("inspect published actor count");
+        return actors.size();
+    }
+
+    int publishedOutputStreamCountForSupervisor() {
+        requireSupervisorShutdownAuthority("inspect published actor output count");
+        return actorOutputStreams.size();
+    }
+
     /**
      * Compiler/runtime hook for fair static-select sites.
      *
@@ -4811,7 +4823,7 @@ public final class ActorRuntime implements AutoCloseable {
                         codeImage,
                         codeExecutor,
                         codeActorType,
-                        parent);
+                        parent, true);
 
                 if (parent != null) {
                     synchronized (parent.lifecycleLock) {
@@ -5303,7 +5315,7 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalStateException("dormant generation must increase");
             var ref = new ActorRef<M>(ActorId.create(), ActorKind.PRIVATE, generation);
             var cell = new ActorCell<M>(ref, ActorKind.PRIVATE, policy, factory, false,
-                    null, null, null, null);
+                    null, null, null, null, false);
             // Preallocated array: no fallible registry insertion after construction.
             cohort.cells[slot] = cell;
             cohort.retained++;
@@ -7638,7 +7650,8 @@ public final class ActorRuntime implements AutoCloseable {
                 SharedCodeImageStore.CodeImage codeImage,
                 ActorCodeExecutor codeExecutor,
                 String codeActorType,
-                ActorCell<?> parent) {
+                ActorCell<?> parent,
+                boolean registerOutputStream) {
             this.ref = ref;
             this.kind = kind;
             this.dispatchLane = dispatcherFor(kind) instanceof ActorAffinityDispatcher lanes
@@ -7660,12 +7673,15 @@ public final class ActorRuntime implements AutoCloseable {
             this.outputStream = new ActorOutputStream<>(
                     ref.id(), outputChannel);
             ref.outputStream = outputStream;
-            actorOutputStreams.add(outputStream);
             ActorMemorySlice preparedSlice;
             try {
                 preparedSlice = isPrivateKind(kind)
                         ? new ActorMemorySlice(ref.id(), policy.maxHeapBytes())
                         : null;
+                // Dormant cells have no entry in ANY live actor/output registry.
+                // A future publication transaction must explicitly register their
+                // streams together with the actor and supervisor CONTROL binding.
+                if (registerOutputStream) actorOutputStreams.add(outputStream);
             } catch (RuntimeException | Error constructionFailure) {
                 // ActorCell never reached the caller: do not strand the output
                 // stream registry if the final owned-memory construction fails.
