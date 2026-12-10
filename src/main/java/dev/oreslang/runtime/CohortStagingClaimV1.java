@@ -50,5 +50,19 @@ final class CohortStagingClaimV1<T> {
         phase = Phase.CLOSED;
     }
 
+    // Identity, not equals(), identifies the retained reservation. The
+    // publication primitive holds this monitor through CAS and ownership transfer.
+    synchronized boolean ownsStaged(long expected, Object owned) {
+        return expected == episode && phase == Phase.STAGED
+                && owned != null && reservation == owned;
+    }
+
+    /** Internal trusted publication transition. The caller has already
+     * verified ownership and committed its view under this same monitor. */
+    synchronized void finishPublished() {
+        reservation = null;
+        phase = Phase.CLOSED;
+    }
+
     synchronized Phase phase() { return phase; }
 }
