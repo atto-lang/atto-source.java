@@ -53,7 +53,7 @@ jobs:
           assert (r.get('tests'), r.get('failures'), r.get('errors'), r.get('skipped')) == ('3','0','0','0')
           assert {x.get('name') for x in r.findall('testcase')} == {'ordinaryTrap','bangTrap','panicRemainsTerminal'}
           m = ET.parse('target/surefire-reports/TEST-dev.oreslang.tool.ToolManifestV1Test.xml').getroot()
-          assert (m.get('tests'),m.get('failures'),m.get('errors'),m.get('skipped')) == ('5','0','0','0')
+          assert (m.get('tests'),m.get('failures'),m.get('errors'),m.get('skipped')) == ('6','0','0','0')
           assert 'rejectsMalformedUnicodeAndInvalidParameterIdentifiers' in {x.get('name') for x in m.findall('testcase')}
           PY
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
