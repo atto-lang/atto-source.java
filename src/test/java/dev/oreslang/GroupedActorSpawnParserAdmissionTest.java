@@ -73,6 +73,21 @@ final class GroupedActorSpawnParserAdmissionTest {
         assertDoesNotThrow(() -> Parser.parse(program("task(42)")));
     }
 
+    @Test void emptyTaskOptionsPreserveExistingAst() {
+        for (String prefix : new String[]{"task", "task<int>"}) {
+            String body = " { return 42; }";
+            assertEquals(Parser.parse(program(prefix + body)),
+                    Parser.parse(program(prefix + " with {}" + body)));
+            assertEquals(Parser.parse(program(prefix + body)),
+                    Parser.parse(program(prefix + " with { /* empty */ }" + body)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> Parser.parse(program(prefix + " with {}")));
+            reject(prefix + " with {,}" + body, "E_TASK_OPTIONS_UNSUPPORTED");
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> Parser.parse(program("task<Future<int>> with {} { return 42; }")));
+    }
+
     @Test void unrelatedSyntaxIsNotCaptured() {
         assertDoesNotThrow(() -> Parser.parse(program("spawn Worker()")));
         assertDoesNotThrow(() -> Parser.parse(program("p with { x => 2 }")));
