@@ -1,2 +1,10 @@
+/library/alloc/arena.atto text eol=lf
 /library/core/cmp.atto text eol=lf
+/library/core/mem.atto text eol=lf
+/library/core/num.atto text eol=lf
+/library/core/option.atto text eol=lf
+/library/core/result.atto text eol=lf
+/library/std/io.atto text eol=lf
+/library/std/path_posix.atto text eol=lf
+/library/std/path_windows.atto text eol=lf
 /vendor/atto-stdlib/** text eol=lf

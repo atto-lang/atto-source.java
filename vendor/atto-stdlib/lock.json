@@ -1,10 +1,18 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "ed0843e53922c4d7e46b52f2045d69b29e196516",
-    "tree": "5ca436ea32b2cccfad5801903dbec78d463d847c"
+    "commit": "1fc6ececd738482e89a21f5dcda261dff7cd6fac",
+    "tree": "c3087d8a13a130086fb0f7f11e0485dce50d93db"
   },
   "units": [
+    {
+      "source": "stdlib/alloc/arena.atto",
+      "output": "library/alloc/arena.atto",
+      "source_sha256": "13f7fd67252dc907e3c14c7f4f43f9ad71d932ac64680f6563e0118fd9445f6b",
+      "extension": "vendor/atto-stdlib/extensions/alloc/arena.atto.inc",
+      "extension_sha256": "9238c22f0da0098c7b27ced67caa593be0cab63e50dce61a49fc0d97994c2edf",
+      "output_sha256": "c1f3dc84f0feeca0c949b542a28a606f9ccafb9ec331437dbfcc1f4e4ad14b45"
+    },
     {
       "source": "stdlib/core/cmp.atto",
       "output": "library/core/cmp.atto",
@@ -12,6 +20,54 @@
       "extension": "vendor/atto-stdlib/extensions/core/cmp.atto.inc",
       "extension_sha256": "61dc50441b09d95a63e3fa9598c27fae9a9fe0e223a9d80709d20ad0080fe5da",
       "output_sha256": "b54376f42d4d26ae91ac4b9d6f8a708fbd64521f2b628536d22c7370cf897b04"
+    },
+    {
+      "source": "stdlib/core/mem.atto",
+      "output": "library/core/mem.atto",
+      "source_sha256": "3a0e56c7c47f2d132f355d6a8786b332f0adcd5c3d6e4eef89d63b81094c9ca1",
+      "extension": "vendor/atto-stdlib/extensions/core/mem.atto.inc",
+      "extension_sha256": "025b8a4b8b140034e6dbe8c5c59b48207e57e192a800ed5bde9c6d97edc99826",
+      "output_sha256": "6175297be0491dba31d877076385cfc57a533b12562a4ec83909007b11101723"
+    },
+    {
+      "source": "stdlib/core/num.atto",
+      "output": "library/core/num.atto",
+      "source_sha256": "7ba35ae26b60358530250eeee73a21b5be9613b169bfd1c9eaf35bc69ca51b8f",
+      "extension": "vendor/atto-stdlib/extensions/core/num.atto.inc",
+      "extension_sha256": "9ed357c77e433768f7e6bf05e2fdf7b752cf301baecc7bcc96981b1fec39c71f",
+      "output_sha256": "689027486d281bf3d32568687f2929e29ff700734e541309dce71562d18658f6"
+    },
+    {
+      "source": "stdlib/core/option.atto",
+      "output": "library/core/option.atto",
+      "source_sha256": "f607fab48abbb18ad4f23a154805aca1f79cd0a3948e69fffb77b13f63392b56",
+      "output_sha256": "f607fab48abbb18ad4f23a154805aca1f79cd0a3948e69fffb77b13f63392b56"
+    },
+    {
+      "source": "stdlib/core/result.atto",
+      "output": "library/core/result.atto",
+      "source_sha256": "fd395b47907817ebcab47c82f124c5e074af6dd5ea2cc3511cc60fd484557fb7",
+      "output_sha256": "fd395b47907817ebcab47c82f124c5e074af6dd5ea2cc3511cc60fd484557fb7"
+    },
+    {
+      "source": "stdlib/std/io.atto",
+      "output": "library/std/io.atto",
+      "source_sha256": "a655a4d0680ad6fa5921f27de5fccb0703f790c6ab693512484fd5c624bf9ca1",
+      "output_sha256": "a655a4d0680ad6fa5921f27de5fccb0703f790c6ab693512484fd5c624bf9ca1"
+    },
+    {
+      "source": "stdlib/std/path_posix.atto",
+      "output": "library/std/path_posix.atto",
+      "source_sha256": "4692658567e59a0347ca9a61426264e5bd25b7ec320788f2c64278a7019de222",
+      "variant_reason": "Java preserves empty path components as identity for existing callers.",
+      "output_sha256": "a0be9ce88e8111b7e229400754edc3086f1d02bcd7571786f3af1f6b37cf3d31"
+    },
+    {
+      "source": "stdlib/std/path_windows.atto",
+      "output": "library/std/path_windows.atto",
+      "source_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47",
+      "variant_reason": "Java preserves empty path components as identity for existing callers.",
+      "output_sha256": "798aa86bbc53ecd86e1730ba6fcb24cbbff90a7b5ba274a8527d5368786f16e2"
     }
   ]
 }
