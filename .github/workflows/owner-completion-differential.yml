@@ -28,7 +28,7 @@ jobs:
             if test "$mode" = interpreted; then flags=(-Xint); fi
             for suite in PumpHost FreeIndex Differential; do
               timeout 90 java "${flags[@]}" -cp "$RUNNER_TEMP/pump" "dev.oreslang.runtime.OwnerCompletion${suite}Test" | tee "$RUNNER_TEMP/result"
-              if test "$suite" = Differential; then grep -Fx 'JAVA_OWNER_DIFFERENTIAL_PASS decisions=65536 scenarios=128' "$RUNNER_TEMP/result"; fi
+              if test "$suite" = Differential; then grep -Fx 'JAVA_OWNER_DIFFERENTIAL_PASS decisions=65536 scenarios=128' "$RUNNER_TEMP/result"; grep -Fx 'ATTO_OWNER_TRACE_V1_PASS decisions=65536 digest=58e4eb32c7fc0937' "$RUNNER_TEMP/result"; fi
             done
           done
           git diff --exit-code HEAD --
