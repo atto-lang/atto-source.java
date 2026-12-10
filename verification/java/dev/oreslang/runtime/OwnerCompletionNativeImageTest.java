@@ -5,6 +5,7 @@ public final class OwnerCompletionNativeImageTest {
         OwnerCompletionPumpHostTest.main(args);
         OwnerCompletionFreeIndexTest.main(args);
         OwnerCompletionDifferentialTest.main(args);
-        System.out.println("JAVA_OWNER_NATIVE_IMAGE_PASS suites=3");
+        OwnerCompletionScalarTest.main(args);
+        System.out.println("JAVA_OWNER_NATIVE_IMAGE_PASS suites=4");
     }
 }
