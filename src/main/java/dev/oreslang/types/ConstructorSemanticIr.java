@@ -77,6 +77,14 @@ public final class ConstructorSemanticIr {
             }
         }
 
+        /** Derive receiver metadata from the parser, never guess it at a callsite. */
+        public static ConstructorDecl of(String owner, Ast.ConstructorDecl source) {
+            Objects.requireNonNull(source, "source constructor");
+            return of(owner,
+                    source.bindsSelf() ? ReceiverBinding.EXPLICIT_SELF : ReceiverBinding.IMPLICIT,
+                    source);
+        }
+
         public static ConstructorDecl of(
                 String owner,
                 ReceiverBinding receiverBinding,
@@ -282,6 +290,31 @@ public final class ConstructorSemanticIr {
          * source spelling, is the authority for the actor-turn reborrow rule.
          */
         CANONICAL_ACTOR_SELF
+    }
+
+    public record CaptureBinding(
+            String bindingId,
+            CaptureOrigin origin,
+            boolean write) {
+        public CaptureBinding {
+            if (bindingId == null || bindingId.isBlank()) {
+                throw new IllegalArgumentException("capture binding id cannot be blank");
+            }
+            Objects.requireNonNull(origin, "capture origin");
+            if (origin == CaptureOrigin.RECURSIVE_SELF && write) {
+                throw new IllegalArgumentException(
+                        "recursive callable self slot cannot be classified as an outer mutable capture");
+            }
+        }
+
+        public boolean participatesInExternalOwnership() {
+            return origin == CaptureOrigin.EXTERNAL_BINDING;
+        }
+
+        /** Executable capture cells never authorize actor/network DATA. */
+        public boolean actorDataAdmissible() {
+            return false;
+        }
     }
 
     /** Stable lexical identity after name resolution; spelling alone is never identity. */
