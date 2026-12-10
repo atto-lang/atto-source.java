@@ -39,6 +39,15 @@ final class CohortPublicationV1 {
             this.claim = claim;
             this.reservation = reservation;
         }
+        boolean matches(CohortPublicationV1 registry, long expected,
+                CohortStagingClaimV1<?> claimant, Object owned) {
+            return owner == registry && episode == expected && claim == claimant
+                    && reservation == owned && owned != null;
+        }
+        /** Only the claim ledger can mint the non-escaping authority. */
+        boolean apply(CohortStagingClaimV1.CommitPermit permit) {
+            return permit != null && owner.current.compareAndSet(before, after);
+        }
     }
 
     private final AtomicReference<View> current;
@@ -51,10 +60,6 @@ final class CohortPublicationV1 {
     }
 
     View snapshot() { return current.get(); }
-
-    Prepared prepare(long episode, int first, long[] oldGenerations, List<Entry> replacements) {
-        return prepareInternal(episode, first, oldGenerations, replacements, null, null);
-    }
 
     /** Host-reference reservation with immutable predecessor and replacement rosters.
      * Actual runtime cells must supply authenticated CONTROL bindings before they
@@ -114,22 +119,12 @@ final class CohortPublicationV1 {
         return new Prepared(this, episode, before, new View(entries), claim, reservation);
     }
 
-    // Identity comparison prevents a foreign or stale prepared view from
-    // replacing current bindings. No fallible allocation or callback here.
-    boolean commit(Prepared prepared, long episode) {
-        return prepared != null && prepared.claim == null && prepared.owner == this
-                && prepared.episode == episode && current.compareAndSet(prepared.before, prepared.after);
-    }
-
     /** Dispose and commit compete on the same claim monitor. A failed CAS
      * leaves the reservation staged for cleanup. A successful CAS consumes
      * its claim before another ownership operation can acquire the monitor.
      * Registry readers use immutable views; no guest callback runs here. */
     boolean commitStaged(Prepared prepared, long episode, CohortStagingClaimV1<?> claim) {
-        if (prepared == null || claim == null || prepared.claim != claim
-                || prepared.owner != this || prepared.episode != episode) return false;
-        return claim.commitPublication(episode, prepared.reservation,
-                current, prepared.before, prepared.after);
+        return claim != null && claim.commitPublication(episode, prepared, this);
     }
 
     private static void requireDistinctBindings(List<Entry> entries) {

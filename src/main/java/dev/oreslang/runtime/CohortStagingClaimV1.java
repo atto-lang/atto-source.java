@@ -1,12 +1,15 @@
 package dev.oreslang.runtime;
 
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
 
 /** One-shot ownership transfer for an independently authorized dormant cohort.
  * This ledger does not authenticate physical receipts or publish actor refs.
  * The recovery coordinator owns the wider roster and runtime transaction. */
 final class CohortStagingClaimV1<T extends CohortStagingClaimV1.Reservation> {
+    // The only permit is private and never returned or stored in a ticket.
+    // Package peers cannot construct it through ordinary Java access.
+    static final class CommitPermit { private CommitPermit() {} }
+    private static final CommitPermit COMMIT_PERMIT = new CommitPermit();
     /** Reservation-local fence shared by issuance, publication and runtime cleanup.
      * The reservation monitor never acquires a claim or runtime lifecycle lock. */
     static class Reservation {
@@ -42,8 +45,8 @@ final class CohortStagingClaimV1<T extends CohortStagingClaimV1.Reservation> {
             state = State.RELEASED;
         }
         final synchronized boolean cleanupReleased() { return state == State.RELEASED; }
-        private synchronized <V> boolean publish(AtomicReference<V> current, V before, V after) {
-            if (state != State.STAGED || !current.compareAndSet(before, after)) return false;
+        private synchronized boolean publish(CohortPublicationV1.Prepared prepared) {
+            if (state != State.STAGED || !prepared.apply(COMMIT_PERMIT)) return false;
             state = State.PUBLISHED;
             return true;
         }
@@ -113,14 +116,14 @@ final class CohortStagingClaimV1<T extends CohortStagingClaimV1.Reservation> {
                 && owned != null && reservation == owned && ((Reservation) reservation).staged();
     }
 
-    /** Package-trusted registry CAS and ownership consumption are one operation.
-     * No caller callback, allocation, or separate completion transition.
-     * A failed CAS leaves the exact reservation available for disposal. */
-    synchronized <V> boolean commitPublication(long expected, Object owned,
-            AtomicReference<V> current, V before, V after) {
-        if (!ownsStaged(expected, owned) || current == null || before == null
-                || after == null || before == after || !((Reservation) reservation).publish(current, before, after))
-            return false;
+    /** A real immutable prepared ticket is the only publication path.
+     * No caller-supplied atomic reference or replacement view. Failed CAS
+     * leaves the reservation available for disposal. */
+    synchronized boolean commitPublication(long expected, CohortPublicationV1.Prepared prepared,
+            CohortPublicationV1 registry) {
+        if (prepared == null || registry == null || !ownsStaged(expected, reservation)
+                || !prepared.matches(registry, expected, this, reservation)
+                || !((Reservation) reservation).publish(prepared)) return false;
         reservation = null;
         phase = Phase.CLOSED;
         return true;

@@ -114,17 +114,20 @@ final class CohortOwnedPublicationV1Standalone {
             }
         } finally { pool.shutdownNow(); }
 
-        // A no-op, stale CAS, or mismatched reservation cannot consume a claim.
-        var token = new CohortStagingClaimV1.Reservation(17);
-        Object before = new Object(), after = new Object();
+        // No direct CAS authority; invalid tickets cannot consume a claim.
+        var token = new CohortPublicationV1.BoundReservation(17, 0, new long[]{1,2}, List.of(live(3),live(4)));
         var claim = staged(17, token);
-        var view = new java.util.concurrent.atomic.AtomicReference<>(before);
-        check(!claim.commitPublication(18, token, view, before, after));
-        check(!claim.commitPublication(17, new Object(), view, before, after));
-        check(!claim.commitPublication(17, token, view, before, before));
-        check(!claim.commitPublication(17, token, view, after, before));
-        check(!claim.commitPublication(17, token, view, before, null));
-        check(view.get() == before && claim.ownsStaged(17, token));
+        var registry = new CohortPublicationV1(List.of(retired(1), retired(2)));
+        var before = registry.snapshot();
+        var p = registry.prepareStaged(17, claim, token);
+        var other = new CohortPublicationV1(List.of(retired(1), retired(2)));
+        var wrong = staged(17, new CohortStagingClaimV1.Reservation(17));
+        check(!p.apply(null));
+        check(!claim.commitPublication(18, p, registry));
+        check(!claim.commitPublication(17, null, registry));
+        check(!claim.commitPublication(17, p, other));
+        check(!wrong.commitPublication(17, p, registry));
+        check(registry.snapshot() == before && claim.ownsStaged(17, token));
         check(claim.takeForDiscard(17) == token);
         token.confirmCleanupReleased();
         claim.finishDiscard();
@@ -146,7 +149,7 @@ final class CohortOwnedPublicationV1Standalone {
                 reject(() -> registry.prepareStaged(17, claim, new Object()));
                 reject(() -> registry.prepareStaged(18, claim, token));
                 var prepared = registry.prepareStaged(17, claim, token);
-                check(!registry.commit(prepared, 17));
+                check(!prepared.apply(null));
                 check(!registry.commitStaged(prepared, 17, wrongClaim));
                 check(!registry.commitStaged(prepared, 18, claim));
                 check(!other.commitStaged(prepared, 17, claim));
@@ -192,8 +195,10 @@ final class CohortOwnedPublicationV1Standalone {
                 var losingToken = new CohortPublicationV1.BoundReservation(21, 0, new long[]{1, 2}, next);
                 var loser = staged(21, losingToken);
                 var lost = staleRegistry.prepareStaged(21, loser, losingToken);
-                var won = staleRegistry.prepare(22, 0, new long[]{1, 2}, List.of(live(5), live(6)));
-                check(staleRegistry.commit(won, 22));
+                var winningToken = new CohortPublicationV1.BoundReservation(22, 0, new long[]{1, 2}, List.of(live(5), live(6)));
+                var winner = staged(22, winningToken);
+                var won = staleRegistry.prepareStaged(22, winner, winningToken);
+                check(staleRegistry.commitStaged(won, 22, winner));
                 check(!staleRegistry.commitStaged(lost, 21, loser));
                 check(loser.ownsStaged(21, losingToken));
                 check(loser.takeForDiscard(21) == losingToken);

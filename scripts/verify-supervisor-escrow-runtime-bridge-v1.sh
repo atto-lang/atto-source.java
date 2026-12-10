@@ -37,13 +37,14 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalo
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
 
-verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java ee8fa1d74d228e13e8324d522ad7881177aa896b
-verify_blob src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java fd97206af00d6ee40ec0e9e41355645a1e0ba402
-verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java ef6e1a34986fead12765fdc08118e7a008e8333f
-verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 9594a05db378ae0b1ef9ed1520f87436d3af2f4b
+verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java 3d7a7c1e68f43a80c87a07ac35885e603befee71
+verify_blob src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java 5fc7ef802f3d0ee3b621ac4432d9001c5eb37e7c
+verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java cf8dda9d786e03d6c138cb74c346ec0458e77f8f
+verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java da8ee01dbaf66c3f8ce2d365a2a7be511adc8a5b
 verify_blob src/test/java/dev/oreslang/runtime/CleanupFenceCheck.java ec5e1191538d25c7b7f425d949d3fea19cea724b
 verify_blob src/test/java/dev/oreslang/runtime/ReleaseReceiptCheck.java d0682a70b6a2fe2b0bdd78af2d3ed31d27528305
 verify_blob src/test/java/dev/oreslang/runtime/BoundRosterCheck.java 5c0867fdb51664ef79c215af63a4f3ede1ca02de
+verify_blob src/test/java/dev/oreslang/runtime/PreparedAuthorityCheck.java aaeb810a7d2554507ddc395c81dcd60ee3687b5f
 verify_blob src/test/java/dev/oreslang/runtime/UniqueReservationCheck.java 5580bf2e8713a1f1afec5f67a5edb99c24759cc0
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java ae385289e3462bc1be9f954018d1f452b80ff28e
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java b5da8f2aae71837f50c10a241488b77d6eba3934
@@ -61,7 +62,7 @@ grep -Fxq "PASS CONTROL_IDENTITY rounds=32 attempts=32768 admitted=4064 rejected
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 
-javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java
+javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java src/main/java/dev/oreslang/runtime/CohortPublicationV1.java src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.CohortStagingClaimV1Standalone | tee "$work/cohort-staging.txt"
 grep -Fxq 'PASS COHORT_STAGING rounds=256 claims=2048 denied=3968' "$work/cohort-staging.txt"
 javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java
@@ -88,6 +89,9 @@ grep -Fxq 'PASS RELEASE_RECEIPT reconciliation_races=256 foreign_receipts=256 un
 javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/BoundRosterCheck.java
 java -cp "$work" dev.oreslang.runtime.BoundRosterCheck | tee "$work/bound-roster.txt"
 grep -Fxq 'PASS BOUND_ROSTER rounds=256 unbound_denials=256 foreign_token_denials=256 wrong_episode_denials=256 foreign_claim_denials=256' "$work/bound-roster.txt"
+javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/PreparedAuthorityCheck.java
+java -cp "$work" dev.oreslang.runtime.PreparedAuthorityCheck | tee "$work/prepared-authority.txt"
+grep -Fxq 'PASS PREPARED_AUTHORITY races=256 null_permit=256 null_ticket=256 wrong_episode=256 foreign_claim=256 foreign_registry=256 stale_cleanup=256' "$work/prepared-authority.txt"
 
 # Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
 # Remove only the required report files so stale results cannot satisfy this run.
