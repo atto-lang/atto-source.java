@@ -10471,10 +10471,6 @@ public final class Parser {
             if (match(LT)) {
                 payload = parseTypeRef();
                 consume(GT, "expected '>' after task payload");
-                // This incremental slice is deliberately primitive-only.
-                if (!payload.arguments().isEmpty() || payload.inferArguments()
-                        || !java.util.Set.of("int", "bool", "string", "String", "void").contains(payload.name()))
-                    throw error(previous(), "E_UNSUPPORTED: explicit task payload requires checked primitive lowering");
             }
             if (isContextualIdentifier("with")) {
                 Token site = advance();
@@ -10482,6 +10478,10 @@ public final class Parser {
                     throw error(site, "E_TASK_OPTIONS_UNSUPPORTED: nonempty task scheduling requires typed runtime admission");
                 }
             }
+            // Empty options never widen the existing primitive-only payload profile.
+            if (payload != null && (!payload.arguments().isEmpty() || payload.inferArguments()
+                    || !java.util.Set.of("int", "bool", "string", "String", "void").contains(payload.name())))
+                throw error(previous(), "E_UNSUPPORTED: explicit task payload requires checked primitive lowering");
             return new Ast.TaskExpr(Ast.ExecutionDomain.CPU, parseBlock(), false,
                     false, false, null, null, List.of(), payload);
         }
