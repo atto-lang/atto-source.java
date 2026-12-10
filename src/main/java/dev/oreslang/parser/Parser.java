@@ -4918,6 +4918,16 @@ public final class Parser {
             }
             boolean structural = matchContextualKeyword("structural") || match(TILDE);
 
+            // `mut Foo f`: an exclusive (writable) loan formal, the same as `borrow mut Foo f`.
+            if (!structural && check(MUT) && current + 2 < tokens.size()
+                    && tokens.get(current + 1).type() == IDENT && tokens.get(current + 2).type() == IDENT) {
+                advance();
+                Ast.TypeRef type = parseTypeRef();
+                String name = consume(IDENT, "expected parameter name after mut type").lexeme();
+                params.add(new Ast.Param(Ast.TypeRef.borrowed(type, true), name, false, false));
+                continue;
+            }
+
             // Explicit consuming formal `take! Foo f` (implicit-argument-borrow-v1).
             if (!structural && matchTakeBang()) {
                 Ast.TypeRef type = parseTypeRef();
