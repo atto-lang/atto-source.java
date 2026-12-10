@@ -13229,6 +13229,45 @@ public final class Parser {
         return new Ast.ObjectExpr(fields, Ast.ObjectKind.RECORD, List.of());
     }
 
+    /** Parse a standalone scheduling clause for compiler analysis only.
+     * No task/spawn node is constructed; expression typing and lowering are separate. */
+    public static PlacementSyntax<Ast.Expr> parsePlacementPreview(
+            String source, PlacementSyntax.Target target) {
+        Parser parser = new Parser(new Lexer(source).scan());
+        PlacementSyntax<Ast.Expr> result = parser.parsePlacementClause(target);
+        parser.consume(EOF, "expected end of placement clause");
+        return result;
+    }
+
+    private PlacementSyntax<Ast.Expr> parsePlacementClause(PlacementSyntax.Target target) {
+        if (!isContextualIdentifier("with"))
+            throw error(peek(), "E_PLACEMENT_SYNTAX: expected with");
+        advance();
+        if (match(LBRACE)) {
+            var builder = new PlacementSyntax.Builder<Ast.Expr>(target);
+            if (!check(RBRACE)) {
+                do {
+                    if (check(RBRACE)) break; // optional trailing comma
+                    Token key = consume(IDENT, "expected scheduling field");
+                    PlacementSyntax.Field field;
+                    try { field = builder.field(key.lexeme()); }
+                    catch (IllegalArgumentException failure) { throw error(key, failure.getMessage()); }
+                    consume(COLON, "expected ':' after scheduling field");
+                    builder.add(field, parseExpression());
+                } while (match(COMMA));
+            }
+            consume(RBRACE, "expected '}' after scheduling fields");
+            return builder.finish();
+        }
+        if (match(LPAREN)) {
+            Ast.Expr policy = parseExpression();
+            consume(RPAREN, "expected ')' after scheduling policy");
+            return PlacementSyntax.named(policy);
+        }
+        return PlacementSyntax.named(new Ast.NameExpr(
+                consume(IDENT, "expected typed scheduling policy").lexeme()));
+    }
+
     // Closed syntax-only shape: cannot enter executable Ast.Expr visitors.
     private GroupedSpawnOptions<Ast.Expr> parseGroupedSpawnOptions() {
         advance();
