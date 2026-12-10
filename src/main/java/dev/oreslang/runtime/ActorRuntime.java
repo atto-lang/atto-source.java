@@ -7675,13 +7675,13 @@ public final class ActorRuntime implements AutoCloseable {
             ref.outputStream = outputStream;
             ActorMemorySlice preparedSlice;
             try {
+                // Preserve ordinary spawn ordering: a failed registry insertion
+                // must not strand a successfully constructed memory slice.
+                // Dormant cells do not register output before publication.
+                if (registerOutputStream) actorOutputStreams.add(outputStream);
                 preparedSlice = isPrivateKind(kind)
                         ? new ActorMemorySlice(ref.id(), policy.maxHeapBytes())
                         : null;
-                // Dormant cells have no entry in ANY live actor/output registry.
-                // A future publication transaction must explicitly register their
-                // streams together with the actor and supervisor CONTROL binding.
-                if (registerOutputStream) actorOutputStreams.add(outputStream);
             } catch (RuntimeException | Error constructionFailure) {
                 // ActorCell never reached the caller: do not strand the output
                 // stream registry if the final owned-memory construction fails.
