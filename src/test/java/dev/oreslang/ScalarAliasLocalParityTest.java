@@ -50,7 +50,7 @@ final class ScalarAliasLocalParityTest {
                 + "pub fnc main(): int { const item: LocalScalar = true; return 1; } end")))));
         tests.add(DynamicTest.dynamicTest("reject refinement instead of erasure", () ->
             assertThrows(IllegalArgumentException.class, () -> Parser.parse(
-                "declare type LocalScalar = int with min 0;")))));
+                "declare type LocalScalar = int with min 0;"))));
         assertEquals(20, tests.size());
         return tests;
     }
