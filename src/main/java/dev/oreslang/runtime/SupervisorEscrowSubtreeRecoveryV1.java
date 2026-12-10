@@ -100,9 +100,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         boolean verifying;
         // One staging attempt per admitted episode. Retain ownership until
         // explicit discard or runtime close. Never expose the raw handle.
-        boolean stagingAttempted;
-        boolean stagingBusy;
-        ActorRuntime.DormantRestartCohort staged;
+        CohortStagingClaimV1<ActorRuntime.DormantRestartCohort> stagingClaim;
         CohortRetirement(long anchorId, int firstSlot, RootRestartGroup group,
                 SupervisorFailureEscrowV1.RestartMember[] selected) {
             this.anchorId = anchorId;
@@ -359,6 +357,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                         group.clock.getAsLong());
                 retirement.budgetPlan = plan;
                 if (plan.kind() == ActorSupervisorRestartCircuit.DecisionKind.RESTART) {
+                    retirement.stagingClaim = new CohortStagingClaimV1<>(plan.decisionSequence());
                     if (plan.firstChild() != retirement.firstSlot
                             || plan.width() != selected.length
                             || plan.chargedRestarts() != selected.length)
@@ -482,7 +481,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             if (controlFault.get() != null || retirement == null
                     || retirement.anchorId != anchorNode
                     || !retirement.acceptingReceipts || retirement.verifying
-                    || retirement.remaining != 0 || retirement.stagingAttempted
+                    || retirement.remaining != 0 || retirement.stagingClaim == null
+                    || !retirement.stagingClaim.canBegin(episode)
                     || retirement.budgetPlan == null
                     || retirement.budgetPlan.kind() != ActorSupervisorRestartCircuit.DecisionKind.RESTART
                     || retirement.budgetPlan.decisionSequence() != episode
@@ -498,8 +498,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                         || !retirement.group.circuit.restartQuiesced(slot))
                     throw new IllegalStateException("cohort circuit receipt mismatch");
             }
-            retirement.stagingAttempted = true;
-            retirement.stagingBusy = true;
+            retirement.stagingClaim.begin(episode);
         }
         ActorRuntime.DormantRestartCohort reservation = null;
         try {
@@ -509,7 +508,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             synchronized (lock) {
                 if (controlFault.get() != null)
                     throw new IllegalStateException("CONTROL fault during cohort staging");
-                retirement.staged = reservation;
+                retirement.stagingClaim.finishReservation(reservation);
             }
             return staged;
         } catch (RuntimeException | Error failure) {
@@ -521,9 +520,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                     controlFault.compareAndSet(null, cleanup);
                 }
             }
+            synchronized (lock) { retirement.stagingClaim.failReservation(); }
             throw failure;
-        } finally {
-            synchronized (lock) { retirement.stagingBusy = false; }
         }
     }
 
@@ -539,11 +537,9 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             if (retirement == null || retirement.anchorId != anchorNode
                     || retirement.budgetPlan == null
                     || retirement.budgetPlan.decisionSequence() != episode
-                    || retirement.stagingBusy || retirement.staged == null)
+                    || retirement.stagingClaim == null)
                 throw new IllegalStateException("no matching staged cohort");
-            retirement.stagingBusy = true;
-            reservation = retirement.staged;
-            retirement.staged = null;
+            reservation = retirement.stagingClaim.takeForDiscard(episode);
         }
         try {
             runtime.discardDormantRestartCohort(reservation, episode);
@@ -551,7 +547,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             controlFault.compareAndSet(null, failure);
             throw failure;
         } finally {
-            synchronized (lock) { retirement.stagingBusy = false; }
+            synchronized (lock) { retirement.stagingClaim.finishDiscard(); }
         }
     }
 
