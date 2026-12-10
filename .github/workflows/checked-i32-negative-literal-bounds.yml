@@ -8,6 +8,7 @@ on:
       - 'formal/CheckedI32IntervalDomain.smt2'
       - 'formal/CheckedI32IntervalMonotonicity.smt2'
       - 'formal/CheckedI32JoinLattice.smt2'
+      - 'formal/CheckedI32WideningRank.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
       - 'formal/CheckedI32IntervalReachability.smt2'
@@ -66,6 +67,10 @@ jobs:
           timeout 60s z3 formal/CheckedI32JoinLattice.smt2 > "$RUNNER_TEMP/join-lattice.log" 2> "$RUNNER_TEMP/join-lattice.err"
           test ! -s "$RUNNER_TEMP/join-lattice.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/join-lattice.log"
+          test "$(git hash-object formal/CheckedI32WideningRank.smt2)" = 3c08ee3495433ea864bb73f77a5db8642a1d96ae
+          timeout 60s z3 formal/CheckedI32WideningRank.smt2 > "$RUNNER_TEMP/widening-rank.log" 2> "$RUNNER_TEMP/widening-rank.err"
+          test ! -s "$RUNNER_TEMP/widening-rank.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/widening-rank.log"
           git diff --exit-code HEAD --
       - name: Execute bottom-aware interval domain differential replay
         run: |
