@@ -11606,6 +11606,8 @@ public final class OresEvalRootNode extends RootNode {
                     case "move_to_claim_ns" -> exchange.transferNanos();
                     case "request_id" -> exchange.requestId();
                     case "admitted_ns" -> exchange.admittedNanos();
+                    case "http_queued_ns" -> exchange.queuedNanos();
+                    case "accept_ready_ns" -> exchange.acceptReadyNanos();
                     case "dispatch_handler" -> exchange.dispatchHandler();
                     case "dispatch_binding" -> exchange.dispatchBinding();
                     case "dispatch_authority_class" -> exchange.dispatchAuthorityClass();
