@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters formal/receipt-horizon.smt2)" = a2af74bff131df3b6a12fbe0872b997837fe537f
+          test "$(git hash-object --no-filters formal/receipt-horizon.smt2)" = 167954d92b39d26344cc71ea1f1530fb0b8258ca
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 -smt2 formal/receipt-horizon.smt2 | tee "$RUNNER_TEMP/horizon.log"
