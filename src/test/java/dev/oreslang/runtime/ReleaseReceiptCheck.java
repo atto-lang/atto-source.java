@@ -47,10 +47,11 @@ final class ReleaseReceiptCheck {
                 reject(() -> staged(token));
             }
             for (int i=0; i<256; ++i) {
-                var token = new CohortStagingClaimV1.Reservation(E);
+                var token = new CohortPublicationV1.BoundReservation(E,0,new long[]{1},
+                        List.of(new CohortPublicationV1.Entry(2,new Object(),new Object(),new Object())));
                 var c = staged(token);
                 var r = new CohortPublicationV1(List.of(new CohortPublicationV1.Entry(1,null,null,null)));
-                var p = r.prepareStaged(E,0,new long[]{1},List.of(new CohortPublicationV1.Entry(2,new Object(),new Object(),new Object())),c,token);
+                var p = r.prepareStaged(E,c,token);
                 check(r.commitStaged(p,E,c));
                 check(!token.fenceCleanup() && !token.cleanupReleased() && !c.reconcileReleased(E));
                 reject(token::confirmCleanupReleased);

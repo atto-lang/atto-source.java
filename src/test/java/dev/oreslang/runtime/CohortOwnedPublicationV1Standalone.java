@@ -32,14 +32,14 @@ final class CohortOwnedPublicationV1Standalone {
             var registry = new CohortPublicationV1(List.of(retired(1), retired(2)));
             var before = registry.snapshot();
             long ea = 9007199254740993L, eb = 9007199254740994L;
-            var ta = new CohortStagingClaimV1.Reservation(ea);
-            var tb = new CohortStagingClaimV1.Reservation(eb);
-            var a = staged(ea, ta);
-            var b = staged(eb, tb);
             var va = List.of(live(3), live(4));
             var vb = List.of(live(5), live(6));
-            var pa = registry.prepareStaged(ea, 0, new long[]{1, 2}, va, a, ta);
-            var pb = registry.prepareStaged(eb, 0, new long[]{1, 2}, vb, b, tb);
+            var ta = new CohortPublicationV1.BoundReservation(ea, 0, new long[]{1, 2}, va);
+            var tb = new CohortPublicationV1.BoundReservation(eb, 0, new long[]{1, 2}, vb);
+            var a = staged(ea, ta);
+            var b = staged(eb, tb);
+            var pa = registry.prepareStaged(ea, a, ta);
+            var pb = registry.prepareStaged(eb, b, tb);
             int[] phases = {2, 2};
             int winner = -1, encoded = history;
             for (int step = 0; step < 5; ++step) {
@@ -95,11 +95,11 @@ final class CohortOwnedPublicationV1Standalone {
                 var l0 = left.snapshot();
                 var r0 = right.snapshot();
                 var entries = List.of(live(3), live(4));
-                var token = new CohortStagingClaimV1.Reservation(17);
+                var token = new CohortPublicationV1.BoundReservation(17, 0, new long[]{1, 2}, entries);
                 var claim = staged(17, token);
-                var a = left.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
-                var b = right.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
-                var retry = left.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
+                var a = left.prepareStaged(17, claim, token);
+                var b = right.prepareStaged(17, claim, token);
+                var retry = left.prepareStaged(17, claim, token);
                 var start = new CountDownLatch(1);
                 var x = pool.submit(() -> { start.await(); return left.commitStaged(a, 17, claim); });
                 var y = pool.submit(() -> { start.await(); return right.commitStaged(b, 17, claim); });
@@ -140,12 +140,12 @@ final class CohortOwnedPublicationV1Standalone {
                 var other = new CohortPublicationV1(List.of(retired(1), retired(2)));
                 var before = registry.snapshot();
                 var next = List.of(live(3), live(4));
-                var token = new CohortStagingClaimV1.Reservation(17);
+                var token = new CohortPublicationV1.BoundReservation(17, 0, new long[]{1, 2}, next);
                 var claim = staged(17, token);
                 var wrongClaim = staged(17, new CohortStagingClaimV1.Reservation(17));
-                reject(() -> registry.prepareStaged(17, 0, new long[]{1, 2}, next, claim, new Object()));
-                reject(() -> registry.prepareStaged(18, 0, new long[]{1, 2}, next, claim, token));
-                var prepared = registry.prepareStaged(17, 0, new long[]{1, 2}, next, claim, token);
+                reject(() -> registry.prepareStaged(17, claim, new Object()));
+                reject(() -> registry.prepareStaged(18, claim, token));
+                var prepared = registry.prepareStaged(17, claim, token);
                 check(!registry.commit(prepared, 17));
                 check(!registry.commitStaged(prepared, 17, wrongClaim));
                 check(!registry.commitStaged(prepared, 18, claim));
@@ -189,9 +189,9 @@ final class CohortOwnedPublicationV1Standalone {
                 // A competing claim changes the baseline; losing CAS must
                 // not consume its reservation or falsely report cleanup.
                 var staleRegistry = new CohortPublicationV1(List.of(retired(1), retired(2)));
-                var losingToken = new CohortStagingClaimV1.Reservation(21);
+                var losingToken = new CohortPublicationV1.BoundReservation(21, 0, new long[]{1, 2}, next);
                 var loser = staged(21, losingToken);
-                var lost = staleRegistry.prepareStaged(21, 0, new long[]{1, 2}, next, loser, losingToken);
+                var lost = staleRegistry.prepareStaged(21, loser, losingToken);
                 var won = staleRegistry.prepare(22, 0, new long[]{1, 2}, List.of(live(5), live(6)));
                 check(staleRegistry.commit(won, 22));
                 check(!staleRegistry.commitStaged(lost, 21, loser));

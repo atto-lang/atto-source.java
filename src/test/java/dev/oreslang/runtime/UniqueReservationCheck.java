@@ -21,7 +21,8 @@ final class UniqueReservationCheck {
         var pool = Executors.newFixedThreadPool(8);
         try {
             for (int round = 0; round < 256; ++round) {
-                var token = new CohortStagingClaimV1.Reservation(EPISODE);
+                var token = new CohortPublicationV1.BoundReservation(EPISODE, 0, new long[]{1},
+                        List.of(new CohortPublicationV1.Entry(2,new Object(),new Object(),new Object())));
                 var wrong = begin(EPISODE + 1);
                 check(!issue(wrong, token));
                 wrong.failReservation();
@@ -43,8 +44,7 @@ final class UniqueReservationCheck {
                 var during = begin(EPISODE); check(!issue(during, token)); during.failReservation();
                 if ((round & 1) == 0) {
                     var registry = new CohortPublicationV1(List.of(new CohortPublicationV1.Entry(1,null,null,null)));
-                    var p = registry.prepareStaged(EPISODE, 0, new long[]{1},
-                        List.of(new CohortPublicationV1.Entry(2,new Object(),new Object(),new Object())), winner, token);
+                    var p = registry.prepareStaged(EPISODE, winner, token);
                     check(registry.commitStaged(p, EPISODE, winner));
                 } else {
                     check(winner.takeForDiscard(EPISODE) == token);

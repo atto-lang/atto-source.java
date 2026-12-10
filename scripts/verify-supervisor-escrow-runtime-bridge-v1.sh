@@ -37,13 +37,14 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalo
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
 
-verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java bef88ad4cbc9657b4dab0f620e36e1e2485eeb4d
+verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java ee8fa1d74d228e13e8324d522ad7881177aa896b
 verify_blob src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java fd97206af00d6ee40ec0e9e41355645a1e0ba402
-verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java 6d5a22afb674c62bc910088ecb0bef22e79c5198
+verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java ef6e1a34986fead12765fdc08118e7a008e8333f
 verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 9594a05db378ae0b1ef9ed1520f87436d3af2f4b
-verify_blob src/test/java/dev/oreslang/runtime/CleanupFenceCheck.java 8eb49e70279edd0942b06d62114cc66346ed19d3
-verify_blob src/test/java/dev/oreslang/runtime/ReleaseReceiptCheck.java 00de55ae925a917af9ec8136d95906d72871a076
-verify_blob src/test/java/dev/oreslang/runtime/UniqueReservationCheck.java 7725c4885ecc206931d77b23991765424b4c8fe4
+verify_blob src/test/java/dev/oreslang/runtime/CleanupFenceCheck.java ec5e1191538d25c7b7f425d949d3fea19cea724b
+verify_blob src/test/java/dev/oreslang/runtime/ReleaseReceiptCheck.java d0682a70b6a2fe2b0bdd78af2d3ed31d27528305
+verify_blob src/test/java/dev/oreslang/runtime/BoundRosterCheck.java 5c0867fdb51664ef79c215af63a4f3ede1ca02de
+verify_blob src/test/java/dev/oreslang/runtime/UniqueReservationCheck.java 5580bf2e8713a1f1afec5f67a5edb99c24759cc0
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java ae385289e3462bc1be9f954018d1f452b80ff28e
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java b5da8f2aae71837f50c10a241488b77d6eba3934
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 0b7a5a1f01e6c116a2fcaa0890f431d116762c8b
@@ -84,6 +85,9 @@ grep -Fxq 'PASS CLEANUP_FENCE publish_cleanup_races=256 issue_cleanup_races=256 
 javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/ReleaseReceiptCheck.java
 java -cp "$work" dev.oreslang.runtime.ReleaseReceiptCheck | tee "$work/release-receipt.txt"
 grep -Fxq 'PASS RELEASE_RECEIPT reconciliation_races=256 foreign_receipts=256 unconfirmed_rejections=256 published_rejections=256' "$work/release-receipt.txt"
+javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/BoundRosterCheck.java
+java -cp "$work" dev.oreslang.runtime.BoundRosterCheck | tee "$work/bound-roster.txt"
+grep -Fxq 'PASS BOUND_ROSTER rounds=256 unbound_denials=256 foreign_token_denials=256 wrong_episode_denials=256 foreign_claim_denials=256' "$work/bound-roster.txt"
 
 # Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
 # Remove only the required report files so stale results cannot satisfy this run.

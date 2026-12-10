@@ -28,10 +28,10 @@ final class CleanupFenceCheck {
         var pool = Executors.newFixedThreadPool(2);
         try {
             for (int i=0; i<256; ++i) {
-                var token = new CohortStagingClaimV1.Reservation(EPISODE);
+                var token = new CohortPublicationV1.BoundReservation(EPISODE, 0, new long[]{1}, replacement());
                 var claim = begin(); claim.finishReservation(token);
                 var registry = registry(); var before = registry.snapshot();
-                var prepared = registry.prepareStaged(EPISODE, 0, new long[]{1}, replacement(), claim, token);
+                var prepared = registry.prepareStaged(EPISODE, claim, token);
                 var start = new CountDownLatch(1);
                 var publish = pool.submit(() -> { start.await(); return registry.commitStaged(prepared, EPISODE, claim); });
                 var cleanup = pool.submit(() -> { start.await(); return token.fenceCleanup(); });
@@ -46,7 +46,7 @@ final class CleanupFenceCheck {
                 check(token.fenceCleanup() != published);
             }
             for (int i=0; i<256; ++i) {
-                var token = new CohortStagingClaimV1.Reservation(EPISODE);
+                var token = new CohortPublicationV1.BoundReservation(EPISODE, 0, new long[]{1}, replacement());
                 var claim = begin();
                 var start = new CountDownLatch(1);
                 var issue = pool.submit(() -> {
@@ -58,14 +58,14 @@ final class CleanupFenceCheck {
                 start.countDown();
                 issue.get(5, TimeUnit.SECONDS); check(cleanup.get(5, TimeUnit.SECONDS));
                 check(!claim.ownsStaged(EPISODE, token));
-                reject(() -> registry().prepareStaged(EPISODE, 0, new long[]{1}, replacement(), claim, token));
+                reject(() -> registry().prepareStaged(EPISODE, claim, token));
                 reject(() -> begin().finishReservation(token));
             }
             for (int i=0; i<256; ++i) {
-                var token = new CohortStagingClaimV1.Reservation(EPISODE);
+                var token = new CohortPublicationV1.BoundReservation(EPISODE, 0, new long[]{1}, replacement());
                 var claim = begin(); claim.finishReservation(token);
                 var registry = registry(); var before = registry.snapshot();
-                var prepared = registry.prepareStaged(EPISODE, 0, new long[]{1}, replacement(), claim, token);
+                var prepared = registry.prepareStaged(EPISODE, claim, token);
                 if ((i&1)==0) {
                     check(registry.commitStaged(prepared, EPISODE, claim));
                     check(!token.fenceCleanup());

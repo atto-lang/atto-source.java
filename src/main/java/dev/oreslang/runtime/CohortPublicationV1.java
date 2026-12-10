@@ -56,16 +56,38 @@ final class CohortPublicationV1 {
         return prepareInternal(episode, first, oldGenerations, replacements, null, null);
     }
 
-    /** Trusted caller supplies the actual roster for its retained reservation.
-     * Bind the preparation to that exact claim and handle, not just a number.
-     * This does not independently authenticate actor/CONTROL/output objects. */
-    Prepared prepareStaged(long episode, int first, long[] oldGenerations, List<Entry> replacements,
-            CohortStagingClaimV1<?> claim, Object reservation) {
+    /** Host-reference reservation with immutable predecessor and replacement rosters.
+     * Actual runtime cells must supply authenticated CONTROL bindings before they
+     * can participate in this publication primitive. */
+    static final class BoundReservation extends CohortStagingClaimV1.Reservation {
+        private final int first;
+        private final long[] old;
+        private final List<Entry> replacements;
+        BoundReservation(long episode, int first, long[] old, List<Entry> replacements) {
+            super(episode);
+            this.first = first;
+            this.old = Objects.requireNonNull(old).clone();
+            this.replacements = List.copyOf(replacements);
+            if (first < 0 || this.old.length == 0 || this.old.length > 4096
+                    || this.old.length != this.replacements.size())
+                throw new IllegalArgumentException("invalid bound roster");
+            for (int i = 0; i < this.old.length; ++i) {
+                Entry e = this.replacements.get(i);
+                if (this.old[i] <= 0 || e.retired() || e.generation() <= this.old[i])
+                    throw new IllegalArgumentException("invalid bound generation");
+            }
+            requireDistinctBindings(this.replacements);
+        }
+    }
+
+    /** No caller-provided replacement roster or predecessor span at preparation. */
+    Prepared prepareStaged(long episode, CohortStagingClaimV1<?> claim, Object reservation) {
         Objects.requireNonNull(claim, "claim");
         synchronized (claim) {
-            if (!claim.ownsStaged(episode, reservation))
-                throw new IllegalStateException("no matching staged ownership");
-            return prepareInternal(episode, first, oldGenerations, replacements, claim, reservation);
+            if (!(reservation instanceof BoundReservation bound)
+                    || !claim.ownsStaged(episode, reservation))
+                throw new IllegalStateException("no matching bound staged ownership");
+            return prepareInternal(episode, bound.first, bound.old, bound.replacements, claim, reservation);
         }
     }
 
