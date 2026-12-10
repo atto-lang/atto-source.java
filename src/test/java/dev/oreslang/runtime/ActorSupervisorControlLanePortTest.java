@@ -207,35 +207,44 @@ final class ActorSupervisorControlLanePortTest {
     }
 
     @Test
-    void deliveryTicketOverflowDoesNotDequeueOrLoseTheControlNotice()
-            throws Exception {
+    void localDeliveryIdentityDoesNotDependOnAnExhaustibleCounter() {
         var lane = new ActorSupervisorControlLane(1);
         var child = ActorRuntime.ActorId.create();
         lane.reserve(child, 47);
-        assertTrue(lane.publish(notice(child, 47, 100)));
-
-        // Force an exceptional poll attempt before the delivery lease is
-        // allocated. Ticket overflow must leave the notice in the original
-        // queue; the same rule applies to failed receipt allocation.
-        var ticketField = ActorSupervisorControlLane.class
-                .getDeclaredField("nextDeliveryTicket");
-        ticketField.setAccessible(true);
-        ticketField.setLong(lane, Long.MAX_VALUE);
-
-        var before = lane.snapshot();
-        assertThrows(ArithmeticException.class, lane::poll);
-        var after = lane.snapshot();
-        assertEquals(before.pending(), after.pending());
-        assertEquals(before.reserved(), after.reserved());
-        assertEquals(before.inFlight(), after.inFlight());
-        assertEquals(before.published(), after.published());
-
-        ticketField.setLong(lane, 0L);
-        var delivery = lane.poll().orElseThrow();
-        assertEquals(child, delivery.notice().actor());
-        assertEquals(100, delivery.notice().sequence());
-        lane.ack(delivery);
+        var original = notice(child, 47, 100);
+        assertTrue(lane.publish(original));
+        var retired = new java.util.ArrayList<ActorSupervisorControlLane.Delivery>();
+        for (int i = 0; i < 1024; i++) {
+            var current = lane.poll().orElseThrow();
+            assertSame(original, current.notice());
+            for (var previous : retired) {
+                assertNotSame(previous, current);
+            }
+            if (!retired.isEmpty()) {
+                var previous = retired.get(retired.size() - 1);
+                assertThrows(IllegalStateException.class, () -> lane.ack(previous));
+                assertThrows(IllegalStateException.class, () -> lane.retry(previous));
+            }
+            lane.retry(current);
+            retired.add(current);
+            assertEquals(1, lane.snapshot().pending());
+            assertEquals(1, lane.snapshot().reserved());
+        }
+        var last = lane.poll().orElseThrow();
+        lane.ack(last);
         assertEquals(0, lane.snapshot().reserved());
+        lane.reserve(child, 47);
+        assertTrue(lane.publish(original));
+        var replacement = lane.poll().orElseThrow();
+        for (var previous : retired) {
+            assertThrows(IllegalStateException.class, () -> lane.ack(previous));
+            assertThrows(IllegalStateException.class, () -> lane.retry(previous));
+        }
+        assertThrows(IllegalStateException.class, () -> lane.ack(last));
+        assertEquals(1, lane.snapshot().inFlight());
+        lane.ack(replacement);
+        assertEquals(0, lane.snapshot().reserved());
+        assertEquals(2, lane.snapshot().acknowledged());
     }
 
     @Test
