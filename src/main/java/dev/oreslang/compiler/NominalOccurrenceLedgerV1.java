@@ -109,20 +109,9 @@ public final class NominalOccurrenceLedgerV1 {
         emergencyPrimary = cleanup ? primary : null;
         reserved = true;
         try {
-            Admission result = cleanup
+            return cleanup
                 ? cleanupInternal(expectedPath, primary, origin, checkpoint)
                 : issueInternal(expectedPath, origin, null, checkpoint);
-            if (result instanceof Unadmitted denied) {
-                if (denied.reason() == Refusal.CAPACITY) {
-                    emergencyReason = EmergencyReason.CAPACITY;
-                    return CONTAINED;
-                }
-                if (denied.reason() == Refusal.SEQUENCE_EXHAUSTED) {
-                    emergencyReason = EmergencyReason.SEQUENCE_EXHAUSTED;
-                    return CONTAINED;
-                }
-            }
-            return result;
         } catch (OutOfMemoryError failure) {
             // Only pre-publication allocation sites can throw here.
             // Preinitialized result and existing references; no allocation in this branch.
@@ -141,19 +130,21 @@ public final class NominalOccurrenceLedgerV1 {
     }
 
     private boolean validOrigin(Origin origin) {
-        if (origin == null || !snapshot.digest().equals(origin.payload().snapshot())) return false;
-        try {
-            return snapshot.key(origin.payload().ordinal()).equals(origin.payload());
-        } catch (IllegalArgumentException ex) {
-            return false;
+        return origin != null && snapshot.local(origin.payload());
+    }
+    private Admission exhausted(Refusal reason, EmergencyReason emergency, Origin origin) {
+        if (reserved) {
+            emergencyReason = emergency;
+            return CONTAINED;
         }
+        return new Unadmitted(reason, origin);
     }
     private Admission issueInternal(String expectedPath, Origin origin, Token primary,
                                     java.util.function.IntConsumer hook) {
         checkpoint(hook, 0);
         if (!path.equals(expectedPath)) return new Unadmitted(Refusal.INVALID_PATH, origin);
         if (!validOrigin(origin)) return new Unadmitted(Refusal.INVALID_ORIGIN, origin);
-        if (issued == sequenceLimit) return new Unadmitted(Refusal.SEQUENCE_EXHAUSTED, origin);
+        if (issued == sequenceLimit) return exhausted(Refusal.SEQUENCE_EXHAUSTED, EmergencyReason.SEQUENCE_EXHAUSTED, origin);
         for (int i = 0; i < entries.length; i++) {
             if (entries[i] != null) continue;
             long next = issued + 1; // issued < sequenceLimit <= Long.MAX_VALUE
@@ -172,7 +163,7 @@ public final class NominalOccurrenceLedgerV1 {
             issued = next;
             return accepted;
         }
-        return new Unadmitted(Refusal.CAPACITY, origin);
+        return exhausted(Refusal.CAPACITY, EmergencyReason.CAPACITY, origin);
     }
     private Entry resolve(String expectedPath, Token token) {
         if (!path.equals(expectedPath) || token == null || token.slot < 0 || token.slot >= entries.length) return null;
