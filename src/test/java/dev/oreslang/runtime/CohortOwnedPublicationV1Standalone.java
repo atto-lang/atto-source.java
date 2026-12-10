@@ -79,6 +79,51 @@ final class CohortOwnedPublicationV1Standalone {
         System.out.printf("PASS OWNED_PUBLICATION_TRACES histories=32768 transitions=163840 accepted=%d denied=%d%n",
                 accepted, denied);
     }
+    // The same exact reservation may have multiple preparations, but only
+    // one registry may consume it, even when both CAS baselines are current.
+    private static void verifySharedClaim() throws Exception {
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 128; ++round) {
+                var left = new CohortPublicationV1(List.of(retired(1), retired(2)));
+                var right = new CohortPublicationV1(List.of(retired(1), retired(2)));
+                var l0 = left.snapshot();
+                var r0 = right.snapshot();
+                var entries = List.of(live(3), live(4));
+                Object token = new Object();
+                var claim = staged(17, token);
+                var a = left.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
+                var b = right.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
+                var retry = left.prepareStaged(17, 0, new long[]{1, 2}, entries, claim, token);
+                var start = new CountDownLatch(1);
+                var x = pool.submit(() -> { start.await(); return left.commitStaged(a, 17, claim); });
+                var y = pool.submit(() -> { start.await(); return right.commitStaged(b, 17, claim); });
+                start.countDown();
+                boolean wonLeft = x.get(5, TimeUnit.SECONDS);
+                check(wonLeft != y.get(5, TimeUnit.SECONDS));
+                check(wonLeft ? left.snapshot().entries().equals(entries) && right.snapshot() == r0
+                        : right.snapshot().entries().equals(entries) && left.snapshot() == l0);
+                check(!left.commitStaged(retry, 17, claim));
+                reject(() -> claim.takeForDiscard(17));
+                check(claim.phase() == CohortStagingClaimV1.Phase.CLOSED);
+            }
+        } finally { pool.shutdownNow(); }
+
+        // A no-op, stale CAS, or mismatched reservation cannot consume a claim.
+        Object token = new Object(), before = new Object(), after = new Object();
+        var claim = staged(17, token);
+        var view = new java.util.concurrent.atomic.AtomicReference<>(before);
+        check(!claim.commitPublication(18, token, view, before, after));
+        check(!claim.commitPublication(17, new Object(), view, before, after));
+        check(!claim.commitPublication(17, token, view, before, before));
+        check(!claim.commitPublication(17, token, view, after, before));
+        check(!claim.commitPublication(17, token, view, before, null));
+        check(view.get() == before && claim.ownsStaged(17, token));
+        check(claim.takeForDiscard(17) == token);
+        claim.finishDiscard();
+        System.out.println("PASS SHARED_CLAIM_PUBLICATION races=128 denied_transitions=5");
+    }
+
     public static void main(String[] args) throws Exception {
         int rounds = 256;
         var pool = Executors.newFixedThreadPool(2);
@@ -148,5 +193,6 @@ final class CohortOwnedPublicationV1Standalone {
         System.out.printf("PASS OWNED_COHORT_PUBLICATION rounds=%d ownership_races=%d stale_cleanup=%d%n",
                 rounds, rounds / 3, rounds);
         verifyTraces();
+        verifySharedClaim();
     }
 }

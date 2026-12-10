@@ -37,10 +37,10 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalo
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
 
-verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java 81aa25a09c2cafae6ac3922f0fcd7eb0acdf78a2
+verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java bef88ad4cbc9657b4dab0f620e36e1e2485eeb4d
 verify_blob src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java fd97206af00d6ee40ec0e9e41355645a1e0ba402
-verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java e5eb77d24b71a9ba3dfc8a584225462984c9dfbc
-verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 7ffe943e8961128617678d3d08dc6f5cd363aeb2
+verify_blob src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java 5b58e1410a928770272d0c68c287149b5a4bb9ab
+verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 8d3b8171e6b6e7df5c80da129f286a6ab2e3d6cd
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java d5db2b872527c3c25a97458b3048304358956097
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java b227105b791f3809988bcafc03dec7d59b28e789
 verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 0b7a5a1f01e6c116a2fcaa0890f431d116762c8b
@@ -71,6 +71,7 @@ grep -Fxq 'PASS COHORT_PUBLICATION rounds=256 competing_commits=512 reader_snaps
 java -cp "$work" dev.oreslang.runtime.CohortOwnedPublicationV1Standalone | tee "$work/owned-publication.txt"
 grep -Fxq 'PASS OWNED_COHORT_PUBLICATION rounds=256 ownership_races=85 stale_cleanup=256' "$work/owned-publication.txt"
 grep -Fxq 'PASS OWNED_PUBLICATION_TRACES histories=32768 transitions=163840 accepted=53208 denied=110632' "$work/owned-publication.txt"
+grep -Fxq 'PASS SHARED_CLAIM_PUBLICATION races=128 denied_transitions=5' "$work/owned-publication.txt"
 
 # Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
 # Remove only the required report files so stale results cannot satisfy this run.

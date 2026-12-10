@@ -1,6 +1,7 @@
 package dev.oreslang.runtime;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** One-shot ownership transfer for an independently authorized dormant cohort.
  * This ledger does not authenticate physical receipts or publish actor refs.
@@ -57,11 +58,17 @@ final class CohortStagingClaimV1<T> {
                 && owned != null && reservation == owned;
     }
 
-    /** Internal trusted publication transition. The caller has already
-     * verified ownership and committed its view under this same monitor. */
-    synchronized void finishPublished() {
+    /** Package-trusted registry CAS and ownership consumption are one operation.
+     * No caller callback, allocation, or separate completion transition.
+     * A failed CAS leaves the exact reservation available for disposal. */
+    synchronized <V> boolean commitPublication(long expected, Object owned,
+            AtomicReference<V> current, V before, V after) {
+        if (!ownsStaged(expected, owned) || current == null || before == null
+                || after == null || before == after || !current.compareAndSet(before, after))
+            return false;
         reservation = null;
         phase = Phase.CLOSED;
+        return true;
     }
 
     synchronized Phase phase() { return phase; }

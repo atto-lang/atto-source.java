@@ -106,12 +106,8 @@ final class CohortPublicationV1 {
     boolean commitStaged(Prepared prepared, long episode, CohortStagingClaimV1<?> claim) {
         if (prepared == null || claim == null || prepared.claim != claim
                 || prepared.owner != this || prepared.episode != episode) return false;
-        synchronized (claim) {
-            if (!claim.ownsStaged(episode, prepared.reservation)) return false;
-            if (!current.compareAndSet(prepared.before, prepared.after)) return false;
-            claim.finishPublished();
-            return true;
-        }
+        return claim.commitPublication(episode, prepared.reservation,
+                current, prepared.before, prepared.after);
     }
 
     private static void requireDistinctBindings(List<Entry> entries) {
