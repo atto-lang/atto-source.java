@@ -34,7 +34,8 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/tools/formal-standalone/VerifyNominalCleanupOccurrence.java" \
   "$root/tools/formal-standalone/VerifyNominalRefusalOrigin.java" \
   "$root/tools/formal-standalone/VerifyNominalEmergencyContainment.java" \
-  "$root/tools/formal-standalone/VerifyNominalHeapFailure.java"
+  "$root/tools/formal-standalone/VerifyNominalHeapFailure.java" \
+  "$root/tools/formal-standalone/ProbeEmergencyAllocations.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -82,3 +83,6 @@ grep -Fx 'PASS 1200 injected OOM cases; capacity, sequence, reentry and success 
 
 java -Xmx16m -cp "$tmp" dev.oreslang.compiler.VerifyNominalHeapFailure | tee "$tmp/nominal-heap-failure.log"
 grep -Fx 'PASS JVM heap allocation failure at prepublication seam; STRUCTURAL_ONLY' "$tmp/nominal-heap-failure.log"
+
+java -Xint -Xmx128m -cp "$tmp" dev.oreslang.compiler.ProbeEmergencyAllocations | tee "$tmp/nominal-emergency-allocations.log"
+grep -Fx 'PASS 40000 measured emergency invocations; zero allocated bytes' "$tmp/nominal-emergency-allocations.log"
