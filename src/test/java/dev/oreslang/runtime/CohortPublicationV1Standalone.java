@@ -36,7 +36,7 @@ final class CohortPublicationV1Standalone {
                 var d = live(13);
                 reject(() -> new CohortPublicationV1.Entry(1, new Object(), null, null));
                 reject(() -> registry.prepare(1, 0, new long[]{7}, List.of(a)));
-                reject(() -> registry.prepare(1, 1, new long[]{8, 99}, List.of(a, b)));
+                reject(() -> registry.prepare(1, 1, new long[]{8, 7}, List.of(a, b)));
                 reject(() -> registry.prepare(1, 1, new long[]{8, 9}, List.of(a, retired(11))));
                 reject(() -> registry.prepare(1, 1, new long[]{8, 9}, List.of(a, live(9))));
                 reject(() -> registry.prepare(1, 1, new long[]{8, 9}, List.of(a, a)));
