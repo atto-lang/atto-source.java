@@ -1,0 +1,30 @@
+name: Receipt admission horizon
+on:
+  pull_request:
+    paths: ['formal/receipt-horizon.smt2','.github/workflows/receipt-horizon.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay conditional admission equivalence
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters formal/receipt-horizon.smt2)" = a2af74bff131df3b6a12fbe0872b997837fe537f
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -smt2 formal/receipt-horizon.smt2 | tee "$RUNNER_TEMP/horizon.log"
+          { for i in {1..6}; do echo unsat; done; for i in {1..4}; do echo sat; done; } | diff - "$RUNNER_TEMP/horizon.log"
+          echo 'RECEIPT_HORIZON_PASS unsat=6 sat=4'
+          git diff --exit-code HEAD --

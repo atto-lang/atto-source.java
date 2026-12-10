@@ -1,0 +1,35 @@
+name: Java vector ledger concurrent histories
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java'
+      - 'verification/MultiPoolConcurrentHistory.java'
+      - '.github/workflows/multi-pool-concurrent-history.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and exercise JVM profiles
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          src=src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java
+          test "$(git hash-object "$src")" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object verification/MultiPoolConcurrentHistory.java)" = a61fd6b86b0d52795bcd8bd14420310ef6b2a9da
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" "$src" verification/MultiPoolConcurrentHistory.java
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/classes" MultiPoolConcurrentHistory | grep -Fx 'JAVA_LEDGER_HISTORY_PASS histories=1296 stale=2592 duplicate_races=1296'
+          done
+          git diff --exit-code HEAD --
