@@ -10460,15 +10460,12 @@ public final class Parser {
             return new Ast.AwaitExpr(operand);
         }
 
-        // The contextual scheduling clause cannot become an ordinary task.
+        // Contextual names and generic calls remain distinct from task<T>.
+        // Only an exactly empty scheduling profile can use the existing AST.
         if (check(IDENT) && peek().lexeme().equals("task")
-                && ((current + 1 < tokens.size() && tokens.get(current + 1).lexeme().equals("with"))
+                && (checkNext(LBRACE) || looksLikeTypedTaskBlock()
+                    || (current + 1 < tokens.size() && tokens.get(current + 1).lexeme().equals("with"))
                     || looksLikeTypedTaskSuffix(true))) {
-            throw error(peek(), "E_TASK_OPTIONS_UNSUPPORTED: task scheduling requires typed runtime admission");
-        }
-        // Forward-port the typed task expression from #1781. Contextual
-        // names and generic calls remain distinct from task<T> { ... }.
-        if (check(IDENT) && peek().lexeme().equals("task") && (checkNext(LBRACE) || looksLikeTypedTaskBlock())) {
             advance();
             Ast.TypeRef payload = null;
             if (match(LT)) {
@@ -10478,6 +10475,12 @@ public final class Parser {
                 if (!payload.arguments().isEmpty() || payload.inferArguments()
                         || !java.util.Set.of("int", "bool", "string", "String", "void").contains(payload.name()))
                     throw error(previous(), "E_UNSUPPORTED: explicit task payload requires checked primitive lowering");
+            }
+            if (isContextualIdentifier("with")) {
+                Token site = advance();
+                if (!match(LBRACE) || !match(RBRACE)) {
+                    throw error(site, "E_TASK_OPTIONS_UNSUPPORTED: nonempty task scheduling requires typed runtime admission");
+                }
             }
             return new Ast.TaskExpr(Ast.ExecutionDomain.CPU, parseBlock(), false,
                     false, false, null, null, List.of(), payload);
