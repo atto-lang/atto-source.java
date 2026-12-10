@@ -140,7 +140,7 @@ final class SourceActorPubSubExecutionTest {
         // subscriber has finished and its group membership has been removed.
         assertEquals("subscribed|one|p-1|1|2|zero",
                 run(pinnedFixture("actor-pubsub-try-publish-retired-subscriber.atto",
-                        "4c287dcca5e89b34f6a2da5a8b3a4922741b7ca5"),
+                        "f97363f67cd777621599af7e0b8e8ff8b35195f5"),
                         "actor-pubsub-try-publish-retired-subscriber.atto"));
     }
 

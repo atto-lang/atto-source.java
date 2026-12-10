@@ -36,9 +36,10 @@ pub suspends fnc main(): void {
   val Result<PublishReceipt, PublishError> receipt = topic.try_publish(share! event);
   // Snapshot just the immutable unsigned sequence before the next await;
   // an actor-affine receipt need not live across the task suspension.
-  const String sequence = receipt.unwrap().sequence;
-  if receipt.unwrap().subscribers eq 1 then
-    if receipt.unwrap().accepted eq 1 then
+  val PublishReceipt admitted = receipt.unwrap();
+  const String sequence = admitted.sequence;
+  if admitted.subscribers eq 1 then
+    if admitted.accepted eq 1 then
       stdio.stdout.write("one|");
     fi
   fi
@@ -53,9 +54,10 @@ pub suspends fnc main(): void {
   val String after_leave = "after-leave";
   val Result<PublishReceipt, PublishError> empty_receipt = topic.try_publish(share! after_leave);
   stdio.stdout.write("|");
-  stdio.stdout.write(empty_receipt.unwrap().sequence);
-  if empty_receipt.unwrap().subscribers eq 0 then
-    if empty_receipt.unwrap().accepted eq 0 then
+  val PublishReceipt empty_admitted = empty_receipt.unwrap();
+  stdio.stdout.write(empty_admitted.sequence);
+  if empty_admitted.subscribers eq 0 then
+    if empty_admitted.accepted eq 0 then
       stdio.stdout.write("|zero");
     fi
   fi
