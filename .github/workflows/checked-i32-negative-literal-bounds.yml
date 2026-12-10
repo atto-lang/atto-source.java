@@ -7,6 +7,7 @@ on:
       - 'verification/CheckedI32IntervalDomainReplay.java'
       - 'formal/CheckedI32IntervalDomain.smt2'
       - 'formal/CheckedI32IntervalMonotonicity.smt2'
+      - 'formal/CheckedI32JoinLattice.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
       - 'formal/CheckedI32IntervalReachability.smt2'
@@ -61,6 +62,10 @@ jobs:
           timeout 60s z3 formal/CheckedI32IntervalMonotonicity.smt2 > "$RUNNER_TEMP/monotonicity.log" 2> "$RUNNER_TEMP/monotonicity.err"
           test ! -s "$RUNNER_TEMP/monotonicity.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/monotonicity.log"
+          test "$(git hash-object formal/CheckedI32JoinLattice.smt2)" = c512a1a952d2105f0339964feee0537831db07bb
+          timeout 60s z3 formal/CheckedI32JoinLattice.smt2 > "$RUNNER_TEMP/join-lattice.log" 2> "$RUNNER_TEMP/join-lattice.err"
+          test ! -s "$RUNNER_TEMP/join-lattice.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/join-lattice.log"
           git diff --exit-code HEAD --
       - name: Execute bottom-aware interval domain differential replay
         run: |
