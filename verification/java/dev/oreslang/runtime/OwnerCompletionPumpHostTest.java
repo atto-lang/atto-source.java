@@ -12,14 +12,20 @@ public final class OwnerCompletionPumpHostTest {
     }
     public static void main(String[] args)throws Exception{
         var p=new OwnerCompletionPump(1);var q=new OwnerCompletionPump(1);
-        var a=p.reserve();check(a!=null&&p.reserve()==null);check(!q.complete(a,1)&&!q.cancel(a));check(p.cancel(a));
+        var a=p.reserve();check(a!=null&&p.reserve()==null);
+        var foreignTicket=q.reserve();check(foreignTicket!=null);
+        check(!q.complete(a,1)&&!q.cancel(a));
+        check(!p.complete(foreignTicket,1)&&!p.cancel(foreignTicket));
+        check(q.complete(foreignTicket,19));
+        check(q.runOne(0,v->check(v==19))==OwnerCompletionPump.Result.RAN);
+        check(p.cancel(a));
         var b=p.reserve();check(b!=null&&!p.complete(a,1)&&!p.cancel(a));check(p.complete(b,42));check(!p.complete(b,43)&&!p.cancel(b));
         var foreign=new FutureTask<>(()->p.runOne(0,v->{throw new AssertionError();}));new Thread(foreign).start();check(foreign.get()==OwnerCompletionPump.Result.FOREIGN);
         check(p.runOne(0,v->{check(v==42&&p.reserve()==null);try{check(p.runOne(0,w->{throw new AssertionError();})==OwnerCompletionPump.Result.BUSY);}catch(InterruptedException e){throw new AssertionError(e);}})==OwnerCompletionPump.Result.RAN);
         var c=p.reserve();check(c!=null&&p.complete(c,7));
         try{p.runOne(0,v->{throw new IllegalStateException("callback");});throw new AssertionError();}catch(IllegalStateException expected){check(expected.getMessage().equals("callback"));}
         var d=p.reserve();check(d!=null);p.seal();check(p.reserve()==null);check(p.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.TIMEOUT);
-        check(p.complete(d,9));check(p.runOne(0,v->check(v==9))==OwnerCompletionPump.Result.RAN);check(p.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);
+        check(p.complete(d,9));check(p.runOne(0,v->check(v==9))==OwnerCompletionPump.Result.RAN);check(p.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);check(p.reserve()==null);
         var interrupt=new OwnerCompletionPump(1);Thread.currentThread().interrupt();
         try{interrupt.runOne(0,v->{throw new AssertionError();});throw new AssertionError();}catch(InterruptedException expected){check(!Thread.currentThread().isInterrupted());}
         var e=interrupt.reserve();check(e!=null);interrupt.seal();var canceller=start(()->check(interrupt.cancel(e)));check(interrupt.runOne(2000,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);canceller.get();
