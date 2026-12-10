@@ -1024,7 +1024,7 @@ public final class TypeChecker {
                 "stdio", "std", "process", "actor", "fs", "File", "network", "net", "http", "env",
                 "print", "Some", "None", "Ok", "Err", "task_context", "task_cancel_requested", "And", "Or", "Xor", "BooleanOps",
                 "Box", "Arc", "Weak", "Rc", "RefCell", "Mutex", "RwLock", "ByteBuffer",
-                "SharedMutex", "Atomic", "Channel", "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
+                "SharedMutex", "Atomic", "Channel", "BoundedQueue", "QueueTicket", "QueuePush", "QueuePop", "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
                 "Object", "List", "Option", "Result", "Future",
                 "HttpServer", "HttpExchange", "HttpHandler", "HttpResponse", "TcpConnection",
                 "HttpClientResponse", "HttpClientBody",
@@ -5646,6 +5646,49 @@ public final class TypeChecker {
                 return new Named("Channel", List.of(element));
             }
 
+            if (call.callee() instanceof Ast.MemberExpr queueCall
+                    && queueCall.receiver() instanceof Ast.NameExpr factory
+                    && factory.name().equals("BoundedQueue")
+                    && env.lookup("BoundedQueue") == null
+                    && findClass("BoundedQueue") == null && findTypeAlias("BoundedQueue") == null
+                    && queueCall.member().equals("new")) {
+                if (!call.typeArgumentsPresent() || call.typeArguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "BoundedQueue.new<T>(capacity[, max_pending]) requires exactly one explicit element type");
+                }
+                if (call.arguments().size() < 1 || call.arguments().size() > 2) {
+                    throw new IllegalArgumentException(
+                            "BoundedQueue.new<T> expects capacity and optional max_pending");
+                }
+                requireAssignable(
+                        typeOf(call.arguments().getFirst(), env, generics, self),
+                        Primitive.INT,
+                        "BoundedQueue.new capacity");
+                if (call.arguments().size() == 2) {
+                    requireAssignable(
+                            typeOf(call.arguments().get(1), env, generics, self),
+                            Primitive.INT,
+                            "BoundedQueue.new max_pending");
+                }
+                Ast.TypeRef queueArgument = call.typeArguments().getFirst();
+                if (queueArgument.isNamedParameter()
+                        || (queueArgument.name().equals("_")
+                                && queueArgument.arguments().isEmpty()
+                                && !queueArgument.inferArguments())) {
+                    throw new IllegalArgumentException(
+                            "BoundedQueue.new<T> requires one positional concrete payload type");
+                }
+                Type element = resolve(queueArgument, generics, self);
+                if (!queueArgument.name().equals("int") || element != Primitive.INT || !queueArgument.arguments().isEmpty() || queueArgument.inferArguments()) {
+                    throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: only explicit int payloads");
+                }
+                for (String queueName : List.of("BoundedQueue", "QueueTicket", "QueuePush", "QueuePop")) {
+                    if (findClass(queueName) != null || findTypeAlias(queueName) != null)
+                        throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: shadowed queue identity " + queueName);
+                }
+                return new Named("BoundedQueue", List.of(element));
+            }
+
             if (call.callee() instanceof Ast.MemberExpr selectCaseCall
                     && selectCaseCall.receiver() instanceof Ast.NameExpr factory
                     && factory.name().equals("SelectCase")) {
@@ -7089,6 +7132,66 @@ public final class TypeChecker {
                     case "is_closed" -> new Function(List.of(), Primitive.BOOL);
                     default -> throw new IllegalArgumentException(
                             "unknown Channel member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named queueType
+                    && queueType.name().equals("BoundedQueue")
+                    && findClass("BoundedQueue") == null && findTypeAlias("BoundedQueue") == null
+                    && queueType.arguments().size() == 1) {
+                Type element = queueType.arguments().getFirst();
+                Type ticket = new Named("QueueTicket", List.of());
+                Type push = new Named("QueuePush", List.of(element));
+                Type pop = new Named("QueuePop", List.of(element));
+                return switch (member.member()) {
+                    case "new_ticket" -> new Function(List.of(), ticket);
+                    case "try_push" -> new Function(
+                            List.of(element, ticket), push);
+                    case "try_pop" -> new Function(List.of(), pop);
+                    case "close" -> new Function(List.of(), Primitive.BOOL);
+                    case "is_closed" -> new Function(List.of(), Primitive.BOOL);
+                    case "capacity", "generation", "pending_registrations" ->
+                            new Function(List.of(), Primitive.INT);
+                    default -> throw new IllegalArgumentException(
+                            "unknown BoundedQueue member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named ticketType
+                    && ticketType.name().equals("QueueTicket")
+                    && findClass("QueueTicket") == null && findTypeAlias("QueueTicket") == null
+                    && ticketType.arguments().isEmpty()) {
+                return switch (member.member()) {
+                    case "cancel", "is_cancelled", "is_settled" ->
+                            new Function(List.of(), Primitive.BOOL);
+                    case "generation", "id" ->
+                            new Function(List.of(), Primitive.INT);
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueueTicket member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named pushType
+                    && pushType.name().equals("QueuePush")
+                    && findClass("QueuePush") == null && findTypeAlias("QueuePush") == null
+                    && pushType.arguments().size() == 1) {
+                return switch (member.member()) {
+                    case "status" -> new Named("$builtin$Symbol", List.of());
+                    case "take_value" -> new Function(
+                            List.of(),
+                            new Named("Option", List.of(pushType.arguments().getFirst())));
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePush member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named popType
+                    && popType.name().equals("QueuePop")
+                    && findClass("QueuePop") == null && findTypeAlias("QueuePop") == null
+                    && popType.arguments().size() == 1) {
+                return switch (member.member()) {
+                    case "status" -> new Named("$builtin$Symbol", List.of());
+                    case "take_value" -> new Function(
+                            List.of(),
+                            new Named("Option", List.of(popType.arguments().getFirst())));
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePop member '" + member.member() + "'");
                 };
             }
             Type ioMember = builtinIoMember(sumReceiver, member.member());
@@ -10447,6 +10550,7 @@ public final class TypeChecker {
                 || named.name().equals("ActorStream") || named.name().equals("StreamOperator")
                 || named.name().equals("ActorGroup") || named.name().equals("Topic")
                 || named.name().equals("Subscription")
+                || Set.of("BoundedQueue", "QueueTicket", "QueuePush", "QueuePop").contains(named.name())
                 || named.name().equals("Channel") || named.name().equals("SelectCase")
                 || named.name().equals("SelectSet") || named.name().equals("SelectPlan")
                 || named.name().equals("DynamicSelectPlan")
@@ -10636,7 +10740,7 @@ public final class TypeChecker {
                 "Box", "Arc", "Weak", "Rc", "RefCell", "RwLock",
                 "Mutex", "MutexGuard", "SharedMutex",
                 "Future", "Iterator", "AsyncIterator", "ActorStream", "StreamOperator",
-                "Channel", "SelectCase", "SelectSet", "SelectPlan",
+                "Channel", "BoundedQueue", "QueueTicket", "QueuePush", "QueuePop", "SelectCase", "SelectSet", "SelectPlan",
                 "DynamicSelectPlan", "SelectResult")
                 .contains(named.name())) {
             return false;
@@ -16042,6 +16146,20 @@ public final class TypeChecker {
                 && (ref.inferArguments() || !ref.arguments().isEmpty())) {
             throw new IllegalArgumentException(
                     "non-generic built-in type '" + ref.name() + "' cannot accept type arguments");
+        }
+
+        if (Set.of("BoundedQueue", "QueueTicket", "QueuePush", "QueuePop").contains(ref.name()) && findClass(ref.name()) == null) {
+            if (ref.name().equals("QueueTicket")) {
+                if (ref.inferArguments() || !ref.arguments().isEmpty()) throw new IllegalArgumentException("QueueTicket requires no type arguments");
+                return new Named("QueueTicket", List.of());
+            }
+            if (ref.inferArguments() || ref.arguments().size() != 1
+                    || !ref.arguments().getFirst().name().equals("int")
+                    || !ref.arguments().getFirst().arguments().isEmpty()
+                    || ref.arguments().getFirst().inferArguments()
+                    || resolve(ref.arguments().getFirst(), generics, self) != Primitive.INT)
+                throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: only explicit int payloads");
+            return new Named(ref.name(), List.of(Primitive.INT));
         }
 
         return switch (ref.name()) {
