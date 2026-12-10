@@ -44,6 +44,23 @@ final class GroupedActorSpawnParserAdmissionTest {
         }) reject(expr, "E_SPAWN_OPTION_KEY");
     }
 
+    @Test void typedPoliciesCannotBecomeUnconfiguredSpawnOrTask() {
+        for (String expr : new String[] {
+            "spawn Worker() with policy",
+            "spawn Worker() with (policy)",
+            "spawn Worker() with schedule(max_parallelism = 1)",
+            "spawn Worker() /* comment */ with policy",
+            "spawn Worker() with"
+        }) reject(expr, "E_SPAWN_OPTIONS_UNSUPPORTED");
+        for (String expr : new String[] {
+            "task with policy { return 42; }",
+            "task with (policy) { return 42; }",
+            "task with { telemetry: true } { return 42; }"
+        }) reject(expr, "E_TASK_OPTIONS_UNSUPPORTED");
+        assertDoesNotThrow(() -> Parser.parse(program("task { return 42; }")));
+        assertDoesNotThrow(() -> Parser.parse(program("task(42)")));
+    }
+
     @Test void unrelatedSyntaxIsNotCaptured() {
         assertDoesNotThrow(() -> Parser.parse(program("spawn Worker()")));
         assertDoesNotThrow(() -> Parser.parse(program("spawn Worker() with { resources { heap_size = 16 * 1024 * 1024; } }")));
