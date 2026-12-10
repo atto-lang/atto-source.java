@@ -25,7 +25,7 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRestartCohortFenceStand
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java 60bf5607d8d17f472fe257a0e2a3bd2836d954b4
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
-verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java 4a28aff197c56617d07ba18ad9af026f37ddb4a2
+verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java 70d6ca5ef4d0494a193e0d23307e6c5a0aea5561
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java 65df312c3873607a99a34c0803e611f2dfc84ec0
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java 41fb42c42dbb6ffac67597c26524413234355833
@@ -37,6 +37,8 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalo
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
 
+verify_blob src/main/java/dev/oreslang/runtime/CohortPublicationV1.java fea2c16b3c8db85f8f7ea85a29b8ccb4e9f0105e
+verify_blob src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java fd97206af00d6ee40ec0e9e41355645a1e0ba402
 verify_blob src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java 23609ff81fd1b8880c9c52cd037639421fc727ee
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java d5db2b872527c3c25a97458b3048304358956097
 verify_blob src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java b227105b791f3809988bcafc03dec7d59b28e789
@@ -60,6 +62,10 @@ grep -Fxq 'PASS COHORT_STAGING rounds=256 claims=2048 denied=3968' "$work/cohort
 javac -Xlint:all -Werror -cp "$work" -d "$work" src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java
 java -cp "$work" dev.oreslang.runtime.CohortStagingTraceCheck | tee "$work/cohort-staging-traces.txt"
 grep -Fxq 'PASS COHORT_STAGING_TRACES histories=32768 transitions=163840 accepted=23417 denied=140423' "$work/cohort-staging-traces.txt"
+
+javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/CohortPublicationV1.java src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java
+java -cp "$work" dev.oreslang.runtime.CohortPublicationV1Standalone | tee "$work/cohort-publication.txt"
+grep -Fxq 'PASS COHORT_PUBLICATION rounds=256 competing_commits=512 reader_snapshots=262144 denied_preparations=1792' "$work/cohort-publication.txt"
 
 # Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
 # Remove only the required report files so stale results cannot satisfy this run.
