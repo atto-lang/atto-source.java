@@ -1,0 +1,59 @@
+name: Exact Java cancellation link retirement
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/TaskCancellation*.java'
+      - 'tests/native/TaskCancellation*Litmus.java'
+      - 'verification/TaskCancellationLinkReceiptTest.java'
+      - 'verification/ChildLifetimeBarrierModel.java'
+      - '.github/workflows/task-cancellation-link-receipt.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  link-receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and actual JVM execution
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          for p in src/main/java/dev/oreslang/runtime/TaskCancellation{,Batch,Dispatch}.java verification/TaskCancellationLinkReceiptTest.java tests/native/TaskCancellation{Batch,Dispatch,Runtime}Litmus.java; do
+            test -f "$p" && test ! -L "$p"
+            test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
+            git ls-tree HEAD "$p"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          jdk="${JAVA_HOME_21_X64:?JDK 21 required for virtual-thread litmus}"
+          "$jdk/bin/java" -version
+          "$jdk/bin/javac" -version
+          "$jdk/bin/javac" --release 21 -Xlint:all,-removal -Werror -d "$RUNNER_TEMP/link-classes" src/main/java/dev/oreslang/runtime/TaskCancellation{,Batch,Dispatch}.java verification/TaskCancellationLinkReceiptTest.java tests/native/TaskCancellation{Batch,Dispatch,Runtime}Litmus.java
+          timeout 120s "$jdk/bin/java" -cp "$RUNNER_TEMP/link-classes" dev.oreslang.runtime.TaskCancellationLinkReceiptTest | tee "$RUNNER_TEMP/link-result"
+          grep -E '^JAVA_LINK_RECEIPT_PASS closed=10000 immediate=1000 races=1536 delivered=[0-9]+ barrier=1$' "$RUNNER_TEMP/link-result"
+          for kind in Batch Dispatch Runtime; do
+            timeout 120s "$jdk/bin/java" -cp "$RUNNER_TEMP/link-classes" "dev.oreslang.runtime.TaskCancellation${kind}Litmus" | tee "$RUNNER_TEMP/litmus-$kind"
+            grep -E '^TASK_CANCELLATION_(BATCH|DISPATCH|RUNTIME)_LITMUS_PASS ' "$RUNNER_TEMP/litmus-$kind"
+          done
+          git diff --exit-code HEAD --
+      - name: Exhaustive abstract child lifetime barrier (not runtime parity)
+        run: |
+          set -euo pipefail
+          jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
+          p=verification/ChildLifetimeBarrierModel.java
+          test -f "$p" && test ! -L "$p"
+          test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
+          "$jdk/bin/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/lifetime-model" "$p"
+          for mode in default interpreted; do
+            args=()
+            if [ "$mode" = interpreted ]; then args=(-Xint); fi
+            "$jdk/bin/java" "${args[@]}" -cp "$RUNNER_TEMP/lifetime-model" dev.oreslang.runtime.ChildLifetimeBarrierModel | tee "$RUNNER_TEMP/lifetime-$mode"
+            grep -Fx 'CHILD_LIFETIME_MODEL_PASS states=124 edges=294 delivered=16 omitCancelled=19 lateAdmission=48' "$RUNNER_TEMP/lifetime-$mode"
+          done
