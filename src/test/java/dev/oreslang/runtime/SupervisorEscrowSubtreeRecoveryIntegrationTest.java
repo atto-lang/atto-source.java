@@ -1018,8 +1018,12 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             var predecessor = runtime.spawnPrivate(dormantFactory());
             long old = predecessor.generation();
             var factories = java.util.List.of(dormantFactory(), dormantFactory());
+            assertEquals(1, runtime.publishedActorCountForSupervisor());
+            assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());
             var reservation = runtime.reserveDormantRestartCohort(42, new long[]{old, old}, factories);
             assertEquals(3, runtime.actorCount());
+            assertEquals(1, runtime.publishedActorCountForSupervisor(), "staged cells are not published");
+            assertEquals(1, runtime.publishedOutputStreamCountForSupervisor(), "staged output is not published");
             long[] generations = runtime.dormantRestartGenerations(reservation, 42);
             assertEquals(2, generations.length);
             assertTrue(generations[0] > old);
@@ -1035,6 +1039,8 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(3, runtime.actorCount());
             runtime.discardDormantRestartCohort(reservation, 42);
             assertEquals(1, runtime.actorCount());
+            assertEquals(1, runtime.publishedActorCountForSupervisor());
+            assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());
             assertThrows(IllegalStateException.class,
                     () -> runtime.discardDormantRestartCohort(reservation, 42));
             assertThrows(IllegalStateException.class,
@@ -1052,6 +1058,8 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertThrows(IllegalStateException.class,
                     () -> runtime.reserveDormantRestartCohort(1, new long[]{old, old, old}, three));
             assertEquals(1, runtime.actorCount(), "partial reservation must roll back");
+            assertEquals(1, runtime.publishedActorCountForSupervisor());
+            assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());
             var two = java.util.List.of(dormantFactory(), dormantFactory());
             var next = runtime.reserveDormantRestartCohort(2, new long[]{old, old}, two);
             assertEquals(3, runtime.actorCount());
@@ -1060,6 +1068,8 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertThrows(IllegalStateException.class,
                     () -> runtime.reserveDormantRestartCohort(3, new long[]{old, Long.MAX_VALUE - 1}, two));
             assertEquals(1, runtime.actorCount(), "stale generation failure must roll back prefix");
+            assertEquals(1, runtime.publishedActorCountForSupervisor());
+            assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());
         }
     }
 
@@ -1074,8 +1084,12 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             var second = runtime.reserveDormantRestartCohort(2, new long[]{old, old},
                     java.util.List.of(dormantFactory(), dormantFactory()));
             assertEquals(4, runtime.actorCount());
+            assertEquals(1, runtime.publishedActorCountForSupervisor());
+            assertEquals(1, runtime.publishedOutputStreamCountForSupervisor());
             runtime.close();
             assertEquals(0, runtime.actorCount());
+            assertEquals(0, runtime.publishedActorCountForSupervisor());
+            assertEquals(0, runtime.publishedOutputStreamCountForSupervisor());
             assertThrows(IllegalStateException.class, () -> runtime.dormantRestartGenerations(first, 1));
             assertThrows(IllegalStateException.class, () -> runtime.discardDormantRestartCohort(second, 2));
             assertThrows(IllegalStateException.class, () -> runtime.reserveDormantRestartCohort(3,
