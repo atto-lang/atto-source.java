@@ -884,6 +884,9 @@ public final class ActorRuntime implements AutoCloseable {
         private final long limitBytes;
         private final AtomicLong usedBytes = new AtomicLong();
         private final AtomicBoolean sliceClosed = new AtomicBoolean();
+        // Guarded by this slice's monitor. Closed admission is not release evidence.
+        private boolean releaseConfirmed;
+        private Throwable closeFailure;
         private final Set<PrivateMemoryBlock> blocks = ConcurrentHashMap.newKeySet();
 
         private ActorMemorySlice(ActorId owner, long limitBytes) {
@@ -978,11 +981,24 @@ public final class ActorRuntime implements AutoCloseable {
 
         @Override
         public synchronized void close() {
-            if (!sliceClosed.compareAndSet(false, true)) return;
-            for (PrivateMemoryBlock block : List.copyOf(blocks)) block.invalidateFromSlice();
-            blocks.clear();
-            long bytes = usedBytes.getAndSet(0);
-            if (bytes != 0) releasePrivateRuntimeBytes(bytes, owner);
+            if (releaseConfirmed) return;
+            // Never interpret a prior failed close as a physical receipt.
+            if (closeFailure instanceof RuntimeException failure) throw failure;
+            if (closeFailure instanceof Error failure) throw failure;
+            sliceClosed.set(true);
+            try {
+                for (PrivateMemoryBlock block : List.copyOf(blocks)) block.invalidateFromSlice();
+                long bytes = usedBytes.get();
+                // Validate and release the aggregate charge before zeroing the
+                // local charge. No automatic retry after ambiguous failure.
+                if (bytes != 0) releasePrivateRuntimeBytes(bytes, owner);
+                usedBytes.set(0);
+                blocks.clear();
+                releaseConfirmed = true;
+            } catch (RuntimeException | Error failure) {
+                closeFailure = failure;
+                throw failure;
+            }
         }
 
         private void unregister(PrivateMemoryBlock block) {
@@ -1091,7 +1107,9 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private void invalidateFromSlice() {
-            if (!blockClosed.compareAndSet(false, true)) return;
+            // A prior owner-close may have set blockClosed before wiping
+            // failed. A non-null backing must not be skipped as reclaimed.
+            blockClosed.set(true);
             zeroAndDetachMemory();
         }
 
