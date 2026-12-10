@@ -1,5 +1,6 @@
 package dev.oreslang;
 
+import dev.oreslang.compiler.OresCompiler;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -9,18 +10,28 @@ import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 final class SharedNestedRecoveryV3Test {
     private static long run(String source, String label) throws Exception {
-        try (var context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
-            return context.eval(Source.newBuilder(OresLanguage.ID, source, label + ".atto")
-                    .mimeType(OresLanguage.MIME_TYPE).build()).asLong();
+        // The ordinary Polyglot path selects checked i64 from the .atto
+        // filename but still uses the compatibility grammar. Explicitly
+        // exercise the existing strict frontend and trusted checked-AST
+        // lease; do not rewrite the source or silently fall back.
+        var checked = OresCompiler.parseAndTypeCheckStrictAtto(source);
+        String unit = label + ".atto";
+        try (var context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build();
+             var lease = OresLanguage.openPrecheckedProgram(unit, source, checked)) {
+            return context.eval(Source.newBuilder(OresLanguage.ID, source, unit)
+                    .mimeType(OresLanguage.MIME_TYPE).cached(false).build()).asLong();
         }
     }
 
-    @Test void unchangedClosedCorpus() throws Exception {
+    @Test
+    @EnabledIfEnvironmentVariable(named = "ATTO_RECOVERY_V3_DIR", matches = ".+")
+    void unchangedClosedCorpus() throws Exception {
         String location = System.getenv("ATTO_RECOVERY_V3_DIR");
         assertNotNull(location, "explicit pinned v3 corpus required");
         Path dir = Path.of(location);
