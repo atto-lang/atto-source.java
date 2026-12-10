@@ -11,6 +11,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java'
       - 'src/main/java/dev/oreslang/runtime/CohortPublicationV1.java'
       - 'src/test/java/dev/oreslang/runtime/CohortPublicationV1Standalone.java'
+      - 'src/test/java/dev/oreslang/runtime/CohortOwnedPublicationV1Standalone.java'
       - 'src/main/java/dev/oreslang/runtime/CohortStagingClaimV1.java'
       - 'src/test/java/dev/oreslang/runtime/CohortStagingClaimV1Standalone.java'
       - 'src/test/java/dev/oreslang/runtime/CohortStagingTraceCheck.java'
