@@ -106,7 +106,9 @@ public final class GuestClassSlots {
                 if (store.domain != domain) throw new IllegalArgumentException("E_COPY_DOMAIN: foreign class slot store");
                 store.checkRetain();
                 ordered.add(store);
-                edges = enqueueChildren(store, pending, edges, maxEdges);
+                // The root was already scanned before traversal. A cycle may
+                // retain it, but must not charge its slots a second time.
+                if (store != this) edges = enqueueChildren(store, pending, edges, maxEdges);
             }
             // Allocate every piece of the token before modifying any counters.
             GraphLease lease = new GraphLease(domain, List.copyOf(ordered));

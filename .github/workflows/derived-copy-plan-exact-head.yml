@@ -12,6 +12,7 @@ on:
       - 'src/main/java/dev/oreslang/types/GuestClassSlots.java'
       - 'src/test/java/dev/oreslang/GuestClassGraphLeaseTest.java'
       - 'tests/graph-topology-host/GuestClassSlotsHarness.java'
+      - 'tests/graph-topology-host/GraphLeaseBudgetHarness.java'
       - 'tests/graph-topology-host/SlotHarness.java'
       - 'src/main/java/dev/oreslang/types/CheckedCopyPlanSeeds.java'
       - 'src/test/java/dev/oreslang/CopyPlanCacheTest.java'
@@ -94,6 +95,18 @@ jobs:
             tests/graph-topology-host/GuestClassSlotsHarness.java
           java -Xss256k -cp "$RUNNER_TEMP/guest-slots" GuestClassSlotsHarness
           echo 'GUEST_SLOT_SCOPE=HOST_COMPONENT_ONLY'
+      - name: Verify exact graph lease budget and failure atomicity
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/types/GuestClassSlots.java)" = f03d3324c9e16e87678eb08f763bafaa9ebcfd17
+          test "$(git hash-object src/main/java/dev/oreslang/types/CopyScalarAdmission.java)" = 018269219d18e0f2517787179651712e049372f5
+          test "$(git hash-object tests/graph-topology-host/GraphLeaseBudgetHarness.java)" = c236faca2a5e0f57a83ed8b619c4e1f9563dad43
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/graph-lease-budget" \
+            src/main/java/dev/oreslang/types/GuestClassSlots.java \
+            src/main/java/dev/oreslang/types/CopyScalarAdmission.java \
+            tests/graph-topology-host/GraphLeaseBudgetHarness.java
+          java -Xss256k -cp "$RUNNER_TEMP/graph-lease-budget" GraphLeaseBudgetHarness
+          echo 'GRAPH_LEASE_BUDGET_SCOPE=HOST_COMPONENT_ONLY'
       - name: Run actual type-checker and GraalVM guest-copy JUnit
         shell: bash
         run: |
