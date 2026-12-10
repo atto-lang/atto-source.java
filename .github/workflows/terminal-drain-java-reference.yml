@@ -1,0 +1,28 @@
+name: Java terminal drain standalone reference
+on:
+  pull_request:
+    paths:
+      - 'verification/terminal-drain/**'
+      - '.github/workflows/terminal-drain-java-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute standalone protocol reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP" verification/terminal-drain/TerminalDrainReference.java verification/terminal-drain/TerminalDrainReferenceTest.java
+          java -cp "$RUNNER_TEMP" TerminalDrainReferenceTest
