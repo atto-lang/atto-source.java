@@ -8686,7 +8686,9 @@ public final class Parser {
                 if (marked) {
                     if (!match(COLON, EQUAL))
                         throw error(peek(), "E_RECORD_FIELD: expected ':' or '=' after normalized Record field");
-                } else consume(COLON, "expected ':' after quoted Record field name");
+                } else if (!match(COLON, EQUAL)) {
+                    throw error(peek(), "expected ':' or '=' after quoted Record field name");
+                }
                 value = parseRecordFieldValue();
             }
             if (!names.add(name))
