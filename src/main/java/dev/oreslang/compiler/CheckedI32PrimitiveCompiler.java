@@ -291,6 +291,11 @@ public final class CheckedI32PrimitiveCompiler {
                     || lit.value() instanceof Integer || lit.value() instanceof Long)) {
             long v = ((Number)lit.value()).longValue();
             bound = Range.checked(v,v);
+        } else if (right instanceof Ast.UnaryExpr unary && unary.operator().equals("-")
+                && unary.operand() instanceof Ast.LiteralExpr literal) {
+            Long value = CheckedI32LiteralBounds.negatedMagnitude(literal.value());
+            if (value == null) return result;
+            bound = Range.checked(value,value);
         } else return result;
         if (bound == null || bound.lo != bound.hi) return result;
         if (!truth) op = switch(op) {
