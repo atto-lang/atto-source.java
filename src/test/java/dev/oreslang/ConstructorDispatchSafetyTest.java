@@ -59,7 +59,7 @@ final class ConstructorDispatchSafetyTest {
     void constructorCannotInvokeMethodBeforeAnyBlankFieldIsRequired() {
         rejected("""
                 define class Foo as
-                    val int value: 42;
+                    val int value = 42;
                     constructor(self) {
                         self.inspect();
                     }
@@ -72,7 +72,7 @@ final class ConstructorDispatchSafetyTest {
     void constructorCannotTakeBoundMethodReference() {
         rejected("""
                 define class Foo as
-                    val int value: 42;
+                    val int value = 42;
                     constructor(self) {
                         val callback = self.inspect;
                     }
@@ -85,7 +85,7 @@ final class ConstructorDispatchSafetyTest {
     void constructorCannotHideDispatchInsideCallback() {
         rejected("""
                 define class Foo as
-                    val int value: 42;
+                    val int value = 42;
                     constructor(self) {
                         val callback = || -> {
                             self.inspect();
@@ -138,7 +138,7 @@ final class ConstructorDispatchSafetyTest {
     void knownInitializedFieldProjectionRemainsValid() {
         String source = """
                 define class Foo as
-                    val int value: 42;
+                    val int value = 42;
                     constructor(self) {
                         val int observed = self.value;
                         return;
