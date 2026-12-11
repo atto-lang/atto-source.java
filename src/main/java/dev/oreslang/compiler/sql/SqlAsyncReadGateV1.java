@@ -44,12 +44,17 @@ public final class SqlAsyncReadGateV1 {
     }
     /** Admit one terminal cleanup operation only after the outstanding read is consumed. */
     synchronized Ticket submitClose(Object token, long epoch, Work cleanup) {
+        Ticket ticket = trySubmitClose(token, epoch, cleanup);
+        if (ticket == null) throw new IllegalStateException("E_SQL_ASYNC_BACKPRESSURE");
+        return ticket;
+    }
+    synchronized Ticket trySubmitClose(Object token, long epoch, Work cleanup) {
         authorize(token, epoch);
         Objects.requireNonNull(cleanup);
         if (pending != null) throw new IllegalStateException("E_SQL_ASYNC_BUSY");
         if (closed) throw new IllegalStateException("E_SQL_ASYNC_CLOSED");
         Ticket ticket = new Ticket(generation, Long.MAX_VALUE);
-        if (!budget.acquire(true)) throw new IllegalStateException("E_SQL_ASYNC_BACKPRESSURE");
+        if (!budget.acquire(true)) return null;
         retired = true;
         closing = true;
         pending = ticket;
