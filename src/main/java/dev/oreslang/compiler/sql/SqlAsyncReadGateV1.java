@@ -13,7 +13,7 @@ public final class SqlAsyncReadGateV1 {
     private final long generation;
     private long serial;
     private Ticket pending;
-    private boolean cancelled, finished, retired;
+    private boolean cancelled, finished, retired, closing, closed;
     private Completion completion;
 
     public SqlAsyncReadGateV1(Object owner, long generation) {
@@ -27,12 +27,26 @@ public final class SqlAsyncReadGateV1 {
     synchronized Ticket submit(Object token, long epoch, Work work) {
         authorize(token, epoch);
         Objects.requireNonNull(work);
-        if (retired || serial == Long.MAX_VALUE) throw new IllegalStateException("E_SQL_ASYNC_RETIRED");
+        if (retired || serial >= Long.MAX_VALUE - 1) throw new IllegalStateException("E_SQL_ASYNC_RETIRED");
         if (pending != null) throw new IllegalStateException("E_SQL_ASYNC_BUSY");
         Ticket ticket = new Ticket(generation, ++serial);
         pending = ticket;
         try { Thread.startVirtualThread(() -> execute(ticket, work)); }
         catch (RuntimeException | Error failure) { pending = null; retired = true; throw failure; }
+        return ticket;
+    }
+    /** Admit one terminal cleanup operation only after the outstanding read is consumed. */
+    synchronized Ticket submitClose(Object token, long epoch, Work cleanup) {
+        authorize(token, epoch);
+        Objects.requireNonNull(cleanup);
+        if (pending != null) throw new IllegalStateException("E_SQL_ASYNC_BUSY");
+        if (closed) throw new IllegalStateException("E_SQL_ASYNC_CLOSED");
+        retired = true;
+        closing = true;
+        Ticket ticket = new Ticket(generation, Long.MAX_VALUE);
+        pending = ticket;
+        try { Thread.startVirtualThread(() -> execute(ticket, cleanup)); }
+        catch (RuntimeException | Error failure) { pending = null; closing = false; throw failure; }
         return ticket;
     }
     private void execute(Ticket ticket, Work work) {
@@ -47,13 +61,14 @@ public final class SqlAsyncReadGateV1 {
             if (ticket != pending || finished) throw new IllegalStateException("unexpected completion");
             if (result.status() == Status.FAILED) retired = true;
             completion = cancelled ? new Completion(Status.CANCELLED, List.of()) : result;
+            if (closing) { closed = true; closing = false; }
             finished = true;
         }
     }
     /** Cancellation is logical, not interruption or resource release. */
     public synchronized boolean cancel(Object token, long epoch, Ticket ticket) {
         authorize(token, epoch);
-        if (pending == null || pending != ticket || cancelled || finished) return false;
+        if (pending == null || pending != ticket || cancelled || finished || closing) return false;
         cancelled = true;
         return true;
     }
