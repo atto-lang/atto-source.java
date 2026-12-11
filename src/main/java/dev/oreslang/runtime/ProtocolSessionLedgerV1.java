@@ -14,6 +14,7 @@ final class ProtocolSessionLedgerV1 {
     }
     private record Key(String state, String request) { }
     private enum Phase { OWNED, PREPARED, ADMITTED, COMMITTED }
+    enum Cancellation { REJECTED, NOT_ADMITTED, OUTCOME_UNKNOWN, COMMITTED }
     static final class Handle {
         private final long session, generation;
         private final String state;
@@ -82,9 +83,21 @@ final class ProtocolSessionLedgerV1 {
         s.pending = null; s.handle = h; s.phase = Phase.OWNED;
         return Optional.of(h);
     }
-    synchronized boolean cancel(Pending p) {
-        if (live(p) == null) return false;
-        slots.remove(p.session); return true;
+    synchronized Cancellation cancelOutcome(Pending p) {
+        Slot s = live(p);
+        if (s == null) return Cancellation.REJECTED;
+        var outcome = switch (s.phase) {
+            case PREPARED -> Cancellation.NOT_ADMITTED;
+            case ADMITTED -> Cancellation.OUTCOME_UNKNOWN;
+            case COMMITTED -> Cancellation.COMMITTED;
+            case OWNED -> throw new IllegalStateException("pending authority invariant");
+        };
+        slots.remove(p.session); return outcome;
+    }
+    boolean cancel(Pending p) { return cancelOutcome(p) != Cancellation.REJECTED; }
+    synchronized boolean abort(Handle h) {
+        if (live(h) == null) return false;
+        slots.remove(h.session); return true;
     }
     synchronized boolean complete(Handle h) {
         if (live(h) == null || !terminal.equals(h.state)) return false;
