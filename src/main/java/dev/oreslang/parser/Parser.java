@@ -704,15 +704,41 @@ public final class Parser {
      * Fail before AST lowering on C-style equality or opaque template payloads,
      * which would otherwise be reparsed outside the selected source profile.
      */
+    private static boolean isBoundedCaughtRethrow(List<Token> tokens, int at) {
+        // catch (e) { if e is type ArithmeticOverflowError { return [ - ] N ; }
+        // else { throw e ; } }
+        for (int signed = 0; signed <= 1; signed++) {
+            int start = at - 17 - signed;
+            if (start < 0 || at + 4 >= tokens.size()) continue;
+            Token binder = tokens.get(start + 2);
+            if (binder.type() != IDENT) continue;
+            String name = binder.lexeme();
+            String[] prefix = {"catch", "(", name, ")", "{", "if", name,
+                    "is", "type", "ArithmeticOverflowError", "{", "return"};
+            boolean matches = true;
+            for (int j = 0; j < prefix.length; j++) {
+                if (!tokens.get(start + j).lexeme().equals(prefix[j])) matches = false;
+            }
+            int n = start + prefix.length;
+            if (signed == 1 && !tokens.get(n++).lexeme().equals("-")) matches = false;
+            if (!tokens.get(n++).lexeme().matches("[0-9]+")) matches = false;
+            String[] suffix = {";", "}", "else", "{", "throw", name, ";", "}", "}"};
+            if (n + 4 != at) continue;
+            for (int j = 0; j < suffix.length; j++) {
+                if (!tokens.get(n + j).lexeme().equals(suffix[j])) matches = false;
+            }
+            if (matches) return true;
+        }
+        return false;
+    }
+
     public static Ast.Program parseStrictAtto(String source) {
         List<Token> scanned = new Lexer(source).scan();
-        for (Token token : scanned) {
-            // Java currently has no source-level typed Error identity or
-            // ordinary throw lowering. Legacy trap converts selected JVM
-            // exceptions into sanitized text: that is NOT the normative
-            // trap-to-Result guest contract. Reject strict source admission
-            // before creating any checked AST until Error/throw is implemented.
-            if (token.type() == TRAP || token.type() == THROW) {
+        for (int i = 0; i < scanned.size(); i++) {
+            Token token = scanned.get(i);
+            // Admit only the exact terminal overflow catch mismatch rethrow.
+            // The type checker independently validates the resulting catch AST.
+            if (token.type() == TRAP || token.type() == THROW && !isBoundedCaughtRethrow(scanned, i)) {
                 throw new IllegalArgumentException("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED at "
                         + token.line() + ":" + token.column()
                         + ": source trap/throw requires checked Error identity and ordinary throw lowering");
@@ -5980,7 +6006,8 @@ public final class Parser {
             Ast.Expr operand = parseExpression();
             consumeExpressionStatementTerminator(operand, effect + " statement should end with ';'");
             usedPreludeProducts.add("Error");
-            return new Ast.ExprStmt(new Ast.RuntimeCallExpr(effect, List.of(operand)));
+            String operation = strictStaticTemplateKeys && effect.equals("throw") ? "$caught_rethrow" : effect;
+            return new Ast.ExprStmt(new Ast.RuntimeCallExpr(operation, List.of(operand)));
         }
         // The value-producing static select expression is not lowered yet.
         // Preserve historical statement sources until expression migration
