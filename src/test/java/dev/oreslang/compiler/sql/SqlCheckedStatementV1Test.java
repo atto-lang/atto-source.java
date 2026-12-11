@@ -40,6 +40,10 @@ final class SqlCheckedStatementV1Test {
                         assertTrue(rows.getBoolean("active")); assertEquals(9.5d,rows.getDouble("total")); assertFalse(rows.next());
                     }
                     try (var s = select.prepare(db, Map.of("id",8L)); var rows = s.executeQuery()) { assertFalse(rows.next()); }
+                    assertEquals(List.of(java.util.Arrays.asList(7L,"O'Brien ?",null,true,9.5d)),select.read(db,Map.of("id",7L),1,32));
+                    assertEquals(List.of(),select.read(db,Map.of("id",8L),1,0));
+                    assertThrows(SQLException.class,()->select.read(db,Map.of("id",7L),1,0));
+                    assertThrows(IllegalArgumentException.class,()->insert.read(db,values,1,32));
                     var update = SqlCheckedStatementV1.check(checker, "update orders set note = :v where name = :v");
                     var missing = new LinkedHashMap<String,Object>(); missing.put("v",null);
                     assertThrows(IllegalArgumentException.class, () -> update.prepare(db,missing));
