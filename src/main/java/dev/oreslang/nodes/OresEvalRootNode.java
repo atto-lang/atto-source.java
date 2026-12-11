@@ -9986,6 +9986,13 @@ public final class OresEvalRootNode extends RootNode {
 
         private Object applyRuntimeOwnership(String operation, Object value) {
             return switch (operation) {
+                case "$caught_rethrow" -> {
+                    if (value instanceof dev.oreslang.runtime.GuestErrorValue error)
+                        throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(error);
+                    // Do not reconstruct a raw host failure as an ordinary guest Error.
+                    if (value instanceof RuntimeException failure) throw failure;
+                    throw new IllegalStateException("strict rethrow requires an original typed Error");
+                }
                 case "throw" -> throw new GuestThrow(value);
                 case "raise" -> throw new GuestRaise(value);
                 case "panic" -> throw new OresPanic(guestErrorMessage(value));

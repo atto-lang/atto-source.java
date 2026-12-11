@@ -63,6 +63,8 @@ public final class TypeChecker {
 
     /** Strict source-profile flag is local to this checker; never process-global. */
     private boolean strictAttoEquality;
+    private final Set<Ast.RuntimeCallExpr> checkedCaughtRethrows =
+            java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean checkedI64Arithmetic;
     /** Selected lexical prelude profile; defaults to hosted Java for compatibility. */
     private AutomaticPrelude.Profile preludeProfile = AutomaticPrelude.Profile.HOSTED;
@@ -4046,7 +4048,13 @@ public final class TypeChecker {
             if (attempted.hasCatch()) {
                 Env caught = new Env(env);
                 caught.define(attempted.errorName(), Unknown.INSTANCE, Ast.BindingKind.VAL);
-                checkBlock(attempted.catchBody(), caught, generics, expectedReturn, self);
+                Ast.RuntimeCallExpr rethrow = boundedCaughtRethrow(attempted);
+                if (rethrow != null) checkedCaughtRethrows.add(rethrow);
+                try {
+                    checkBlock(attempted.catchBody(), caught, generics, expectedReturn, self);
+                } finally {
+                    if (rethrow != null) checkedCaughtRethrows.remove(rethrow);
+                }
                 caughtExit = env.initializationSnapshot();
             }
 
@@ -5009,6 +5017,12 @@ public final class TypeChecker {
                 if (runtime.arguments().size() != 1) throw new IllegalArgumentException("typeof expects one operand");
                 typeOf(runtime.arguments().getFirst(), env, generics, self);
                 return new Named("TypeInfo", List.of());
+            }
+            if (runtime.operation().equals("$caught_rethrow")) {
+                if (!checkedCaughtRethrows.contains(runtime) || runtime.arguments().size() != 1
+                        || typeOf(runtime.arguments().getFirst(), env, generics, self) != Unknown.INSTANCE)
+                    throw new IllegalArgumentException("strict rethrow requires the original checked catch binding");
+                return Primitive.VOID;
             }
             if (isExceptionalEffect(runtime) || runtime.operation().equals("recover")) {
                 if (runtime.arguments().size() != 1) {
@@ -16756,9 +16770,32 @@ public final class TypeChecker {
         return false;
     }
 
+    private static Ast.RuntimeCallExpr boundedCaughtRethrow(Ast.TryStmt attempted) {
+        if (attempted.catchBody().size() != 1
+                || !(attempted.catchBody().getFirst() instanceof Ast.IfStmt branch)
+                || branch.branches().size() != 1 || branch.elseBody().size() != 1)
+            return null;
+        Ast.IfBranch matched = branch.branches().getFirst();
+        if (!(matched.condition() instanceof Ast.TypeTestExpr test)
+                || !(test.value() instanceof Ast.NameExpr tested)
+                || !tested.name().equals(attempted.errorName())
+                || !test.targetType().name().equals("ArithmeticOverflowError")
+                || !test.targetType().arguments().isEmpty() || test.binding() != null
+                || matched.body().size() != 1
+                || !(matched.body().getFirst() instanceof Ast.ReturnStmt)
+                || !(branch.elseBody().getFirst() instanceof Ast.ExprStmt other)
+                || !(other.expression() instanceof Ast.RuntimeCallExpr runtime)
+                || !runtime.operation().equals("$caught_rethrow")
+                || runtime.arguments().size() != 1
+                || !(runtime.arguments().getFirst() instanceof Ast.NameExpr rethrown)
+                || !rethrown.name().equals(attempted.errorName()))
+            return null;
+        return runtime;
+    }
+
     static boolean isExceptionalEffect(Ast.RuntimeCallExpr runtime) {
         String op = runtime.operation();
-        return op.equals("throw") || op.equals("raise") || op.equals("panic");
+        return op.equals("throw") || op.equals("raise") || op.equals("panic") || op.equals("$caught_rethrow");
     }
 
     /**
