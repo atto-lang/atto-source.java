@@ -134,9 +134,7 @@ final class ActorProtocolTypestateV1Test {
     private static String explicitSource() {
         return SOURCE.replace("define protocol ConnectionProtocol as",
                 "define protocol ConnectionProtocol sends Connect, Close, Query, Subscribe receives ConnectedAck, ClosedAck, QueryReply, DataEvent as")
-                .replace("state Disconnected as", "define state Disconnected as")
-                .replace("state Connected as", "define state Connected as")
-                .replace("terminal state Closed", "define state Closed as terminal end");
+                .replace("terminal state Closed", "state Closed as terminal end");
     }
 
     @Test void explicitStatesAndInventoryNormalizeToLegacyCatalog() {
@@ -149,6 +147,9 @@ final class ActorProtocolTypestateV1Test {
 
     @Test void explicitStateInventoryAndTerminalNegatives() {
         String source = explicitSource();
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("state Disconnected as", "define state Disconnected as")))
+                .getMessage().contains("E_PROTOCOL_SYNTAX"));
         for (String bad : List.of(
                 source.replace("sends Connect, Close", "sends Connect"),
                 source.replace("receives ConnectedAck, ClosedAck", "receives WrongAck, ClosedAck"))) {
