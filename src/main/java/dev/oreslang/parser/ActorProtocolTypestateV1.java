@@ -346,7 +346,6 @@ public final class ActorProtocolTypestateV1 {
                 terminal.add(state);
                 continue;
             }
-            // define introduces a file declaration, not a protocol-local state.
             c.requireWord("state");
             String state = c.ident();
             if (!seen.add(state)) throw error("E_PROTOCOL_DUPLICATE", "duplicate state " + state);

@@ -130,7 +130,6 @@ final class ActorProtocolTypestateV1Test {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Parser.parse(SOURCE));
         assertTrue(ex.getMessage().contains("E_UNSUPPORTED_PROTOCOL_LOWERING"));
     }
-
     private static String explicitSource() {
         return SOURCE.replace("define protocol ConnectionProtocol as",
                 "define protocol ConnectionProtocol sends Connect, Close, Query, Subscribe receives ConnectedAck, ClosedAck, QueryReply, DataEvent as")

@@ -11064,6 +11064,9 @@ public final class ActorRuntime implements AutoCloseable {
         private volatile long codeGeneration = 1;
         /** Guarded by lifecycleLock: a requested upgrade waiting for generation N to drain. */
         private PendingUpgrade<M> pendingUpgrade;
+        // Reserved from scheduler selection through migration and publication.
+        // Guarded by lifecycleLock, including host admission and finalization.
+        private PendingUpgrade<M> runningUpgrade;
         /** Guarded by lifecycleLock: a committed upgrade still filtering mail queued under N. */
         private PendingUpgrade<M> filteringUpgrade;
         private long upgradeFilterRemaining;
@@ -11262,7 +11265,7 @@ public final class ActorRuntime implements AutoCloseable {
             PendingUpgrade<M> pending = new PendingUpgrade<>(plan);
             synchronized (lifecycleLock) {
                 if (stopped.get() || finalized) throw terminated(ref);
-                if (pendingUpgrade != null || filteringUpgrade != null) {
+                if (pendingUpgrade != null || runningUpgrade != null || filteringUpgrade != null) {
                     throw new IllegalStateException("actor " + ref.id() + " already has an upgrade in progress");
                 }
                 pendingUpgrade = pending;
@@ -11324,14 +11327,23 @@ public final class ActorRuntime implements AutoCloseable {
             } catch (Throwable failure) {
                 // Copy-then-switch: generation N and its heap were never touched.
                 retireQuietly(fresh);
-                pending.settle(ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
-                        failure.getClass().getName());
+                boolean terminated;
+                synchronized (lifecycleLock) {
+                    terminated = stopped.get() || finalized;
+                    runningUpgrade = null;
+                }
+                pending.settle(terminated ? ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED
+                        : ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
+                        terminated ? "" : failure.getClass().getName());
                 schedule();
                 return;
             }
             ActorNativeArena retired = null;
-            boolean settleNow;
+            boolean settleNow = false;
+            boolean terminated;
             synchronized (lifecycleLock) {
+                terminated = stopped.get() || finalized;
+                if (!terminated) {
                 // Behavior, heap and generation are published together.
                 behavior = next;
                 if (fresh != null) {
@@ -11348,6 +11360,13 @@ public final class ActorRuntime implements AutoCloseable {
                 upgradeFilterRemaining = queued;
                 settleNow = queued == 0;
                 filteringUpgrade = settleNow ? null : pending;
+                }
+                runningUpgrade = null;
+            }
+            if (terminated) {
+                retireQuietly(fresh);
+                pending.settle(ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, codeGeneration, false, "");
+                return;
             }
             // Generation N is drained, so nothing can still hold the old heap.
             retireQuietly(retired);
@@ -11378,12 +11397,19 @@ public final class ActorRuntime implements AutoCloseable {
         private void abortUpgradesLocked() {
             PendingUpgrade<M> waiting = pendingUpgrade;
             PendingUpgrade<M> filtering = filteringUpgrade;
+            PendingUpgrade<M> running = runningUpgrade;
             pendingUpgrade = null;
+            runningUpgrade = null;
             filteringUpgrade = null;
             long generation = codeGeneration;
             if (waiting != null) {
                 if (waiting.deadline != null) waiting.deadline.cancel(false);
                 ActorUpgrade.TIMERS.execute(() -> waiting.settle(
+                        ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, generation, false, ""));
+            }
+            if (running != null) {
+                if (running.deadline != null) running.deadline.cancel(false);
+                ActorUpgrade.TIMERS.execute(() -> running.settle(
                         ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, generation, false, ""));
             }
             if (filtering != null) {
@@ -12737,6 +12763,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 if (envelope == null && pendingUpgrade != null
                                         && generationDrainedLocked()) {
                                     upgradeToRun = pendingUpgrade;
+                                    runningUpgrade = upgradeToRun;
                                     pendingUpgrade = null;
                                 }
                                 if (fairnessYield && envelope != null) {
