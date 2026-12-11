@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/ProtocolSessionLedgerV1.java'
       - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Smoke.java'
+      - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Race.java'
       - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Refinement.java'
       - '.github/workflows/par-session-ledger-host-v1.yml'
   workflow_dispatch:
@@ -35,8 +36,10 @@ jobs:
           javac --release 21 -Xlint:all -Werror -d build/par-ledger \
             src/main/java/dev/oreslang/runtime/ProtocolSessionLedgerV1.java \
             src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Smoke.java \
-            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Refinement.java
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Refinement.java \
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Race.java
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Smoke
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Refinement
+          java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Race
           echo 'ATTO_PROTOCOL_LEDGER_HOST_ONLY=PASS'
           echo 'ATTO_PROTOCOL_GUEST_EXECUTION=NOT_EXECUTED'
