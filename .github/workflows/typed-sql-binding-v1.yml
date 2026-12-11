@@ -9,6 +9,7 @@ on:
       - 'verification/SqlMaterializedReadWitness.java'
       - 'verification/SqlOwnedReadSessionWitness.java'
       - 'verification/SqlPhysicalSchemaWitness.java'
+      - 'verification/SqlAsyncReadGateWitness.java'
       - 'src/main/java/dev/oreslang/parser/SqlSourceInspectionV1.java'
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/main/java/dev/oreslang/parser/Lexer.java'
@@ -37,7 +38,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           mkdir -p "$RUNNER_TEMP/sql-bind"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/sql-bind" src/main/java/dev/oreslang/compiler/sql/SqlBindingPlanV1.java verification/SqlBindingPlanWitness.java src/main/java/dev/oreslang/compiler/sql/SqlSchemaIdentityV1.java src/main/java/dev/oreslang/compiler/sql/SqlRowDecoderV1.java verification/SqlSchemaRowWitness.java src/main/java/dev/oreslang/compiler/sql/SqlMaterializedReadV1.java verification/SqlMaterializedReadWitness.java src/main/java/dev/oreslang/compiler/sql/SqlOwnedReadSessionV1.java verification/SqlOwnedReadSessionWitness.java src/main/java/dev/oreslang/compiler/sql/SqlPhysicalSchemaV1.java verification/SqlPhysicalSchemaWitness.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/sql-bind" src/main/java/dev/oreslang/compiler/sql/SqlBindingPlanV1.java verification/SqlBindingPlanWitness.java src/main/java/dev/oreslang/compiler/sql/SqlSchemaIdentityV1.java src/main/java/dev/oreslang/compiler/sql/SqlRowDecoderV1.java verification/SqlSchemaRowWitness.java src/main/java/dev/oreslang/compiler/sql/SqlMaterializedReadV1.java verification/SqlMaterializedReadWitness.java src/main/java/dev/oreslang/compiler/sql/SqlOwnedReadSessionV1.java verification/SqlOwnedReadSessionWitness.java src/main/java/dev/oreslang/compiler/sql/SqlPhysicalSchemaV1.java verification/SqlPhysicalSchemaWitness.java src/main/java/dev/oreslang/compiler/sql/SqlAsyncReadGateV1.java verification/SqlAsyncReadGateWitness.java
           java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlBindingPlanWitness
           java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlBindingPlanWitness
           java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlSchemaRowWitness
@@ -48,5 +49,7 @@ jobs:
           java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlOwnedReadSessionWitness
           java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlPhysicalSchemaWitness
           java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlPhysicalSchemaWitness
+          java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlAsyncReadGateWitness
+          java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlAsyncReadGateWitness
       - name: Actual checker and pinned SQLite JDBC integration
         run: mvn -B -ntp -Dtest=SqlQueryCheckerV1Test,SqlCheckedStatementV1Test,SqlSourceInspectionV1Test,SqlAttestedReadPlanV1Test test
