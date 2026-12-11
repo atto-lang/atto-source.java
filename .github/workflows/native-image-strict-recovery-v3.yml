@@ -33,7 +33,11 @@ jobs:
           test -s target/native-recovery.cp
           cp="target/classes:$(cat target/native-recovery.cp)"
           javac --release 25 --module-path "$cp" --patch-module dev.oreslang=tools/ci -d target/classes tools/ci/NativeRecoveryV3Probe.java
-          native-image -O2 -H:+UseCompressedReferences -Dores.native.ref-mode=compressed32 -p "$cp" -H:+ReportExceptionStackTraces -Dgraalvm.locatorDisabled=true -Dtruffle.UseFallbackRuntime=true --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=aot --no-fallback -m dev.oreslang/dev.oreslang.launcher.NativeRecoveryV3Probe -o "$RUNNER_TEMP/recovery-probe"
+          # Use the exact installed Native Image and aligned runtime module artifacts.
+          graal_version=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')
+          echo "Native Image JDK version: $graal_version"
+          jar --describe-module --file "$(tr ':' '\n' < target/native-recovery.cp | grep '/truffle-api/' | head -1)"
+          native-image --add-modules=ALL-MODULE-PATH -O2 -H:+UseCompressedReferences -Dores.native.ref-mode=compressed32 -p "$cp" -H:+ReportExceptionStackTraces -Dgraalvm.locatorDisabled=true -Dtruffle.UseFallbackRuntime=true --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=aot --no-fallback -m dev.oreslang/dev.oreslang.launcher.NativeRecoveryV3Probe -o "$RUNNER_TEMP/recovery-probe"
           test -x "$RUNNER_TEMP/recovery-probe"
           file "$RUNNER_TEMP/recovery-probe" | grep -F ELF
           sha256sum "$RUNNER_TEMP/recovery-probe"
