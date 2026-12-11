@@ -34,6 +34,19 @@ public final class ProtocolSessionLedgerV1Smoke {
         var tiny = ledger(1); var h = tiny.open().orElseThrow(); var t = tiny.prepare(h, "Open").orElseThrow();
         check(tiny.admit(t)); check(tiny.commit(t)); var h2 = tiny.reply(t, new Opened()).orElseThrow();
         check(tiny.prepare(h2, "Read").isEmpty()); check(tiny.prepare(h2, "Close").isEmpty()); check(tiny.open().isEmpty());
+        var outcomes = ledger(4);
+        var h0 = outcomes.open().orElseThrow(); var p0 = outcomes.prepare(h0, "Open").orElseThrow();
+        check(outcomes.cancelOutcome(p0) == ProtocolSessionLedgerV1.Cancellation.NOT_ADMITTED);
+        check(outcomes.cancelOutcome(p0) == ProtocolSessionLedgerV1.Cancellation.REJECTED);
+        var h1 = outcomes.open().orElseThrow(); var p1 = outcomes.prepare(h1, "Open").orElseThrow();
+        check(outcomes.admit(p1));
+        check(outcomes.cancelOutcome(p1) == ProtocolSessionLedgerV1.Cancellation.OUTCOME_UNKNOWN);
+        var h3 = outcomes.open().orElseThrow(); var p3 = outcomes.prepare(h3, "Open").orElseThrow();
+        check(outcomes.admit(p3) && outcomes.commit(p3));
+        check(outcomes.cancelOutcome(p3) == ProtocolSessionLedgerV1.Cancellation.COMMITTED);
+        check(outcomes.reply(p3, new Opened()).isEmpty());
+        var h4 = outcomes.open().orElseThrow(); check(outcomes.abort(h4) && !outcomes.abort(h4));
+        check(outcomes.restart()); check(outcomes.prepare(h4, "Open").isEmpty());
         for (int i = 0; i < 200; i++) {
             var race = ledger(4); var x = race.prepare(race.open().orElseThrow(), "Open").orElseThrow();
             check(race.admit(x)); check(race.commit(x));
