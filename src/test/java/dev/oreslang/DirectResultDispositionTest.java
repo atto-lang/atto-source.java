@@ -71,4 +71,18 @@ final class DirectResultDispositionTest {
                 }
                 """));
     }
+    @Test void assignmentStoresResultRatherThanDiscardingASecondOccurrence() {
+        assertDoesNotThrow(() -> check("""
+                fnc good(bool flag): int {
+                  let mut Result<int, String> value = fallible();
+                  if flag then
+                    value = Ok(42);
+                  fi
+                  match value over
+                    on Ok(number) -> { return number; }
+                    on Err(message) -> { return 0; }
+                  end
+                }
+                """));
+    }
 }
