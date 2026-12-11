@@ -349,6 +349,36 @@ final class ActorHotUpgradeTest {
         }
     }
 
+    @Test
+    void migrationKeepsExclusiveUpgradeReservationUntilPublication() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(context ->
+                    (message, turn) -> seen.add("v1:" + message));
+            ref.send("first");
+            await(() -> seen.size() == 1, "initial behavior");
+            var first = ref.upgrade(ActorUpgrade.<String>sameSchema((previous, context) -> {
+                entered.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
+                return (message, turn) -> seen.add("v2:" + message);
+            }));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertThrows(IllegalStateException.class, () -> ref.upgrade(
+                        ActorUpgrade.<String>sameSchema((previous, context) -> previous)));
+                ref.send("queued");
+                assertFalse(first.isDone());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(Outcome.COMMITTED, first.get(5, TimeUnit.SECONDS).outcome());
+            await(() -> seen.size() == 2, "successor dispatch");
+            assertEquals(List.of("v1:first", "v2:queued"), seen);
+        }
+    }
+
     /** Versioned behavior for the overlap property: every turn records its version. */
     private static final class Versioned implements ActorRuntime.Behavior<Integer> {
         final int version;
