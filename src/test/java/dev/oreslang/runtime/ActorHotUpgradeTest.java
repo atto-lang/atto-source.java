@@ -349,6 +349,70 @@ final class ActorHotUpgradeTest {
         }
     }
 
+    @Test
+    void migrationKeepsExclusiveUpgradeReservationUntilPublication() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(context ->
+                    (message, turn) -> seen.add("v1:" + message));
+            ref.send("first");
+            await(() -> seen.size() == 1, "initial behavior");
+            var first = ref.upgrade(ActorUpgrade.<String>sameSchema((previous, context) -> {
+                entered.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
+                return (message, turn) -> seen.add("v2:" + message);
+            }));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertThrows(IllegalStateException.class, () -> ref.upgrade(
+                        ActorUpgrade.<String>sameSchema((previous, context) -> previous)));
+                ref.send("queued");
+                assertFalse(first.isDone());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(Outcome.COMMITTED, first.get(5, TimeUnit.SECONDS).outcome());
+            await(() -> seen.size() == 2, "successor dispatch");
+            assertEquals(List.of("v1:first", "v2:queued"), seen);
+        }
+    }
+
+    @Test
+    void stopDuringMigrationAbortsPreparedHeapWithoutPublishing() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var fresh = new AtomicReference<ActorNativeArena>();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> (message, turn) -> {});
+            var plan = ActorUpgrade.<String>migrating((previous, oldHeap, newHeap, context) -> {
+                fresh.set(newHeap);
+                entered.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
+                return (message, turn) -> {};
+            });
+            var result = ref.upgrade(plan);
+            CompletableFuture<Void> stopping;
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                // Host stop waits for finalization. Use a separate host thread
+                // and release migration only after STOP seals admission.
+                stopping = CompletableFuture.runAsync(ref::stop);
+                await(() -> !ref.isAlive(), "STOP seals admission");
+            } finally {
+                release.countDown();
+            }
+            stopping.get(5, TimeUnit.SECONDS);
+            var outcome = result.get(5, TimeUnit.SECONDS);
+            assertEquals(Outcome.ABORTED_ACTOR_TERMINATED, outcome.outcome());
+            assertEquals(1, outcome.codeGeneration());
+            assertFalse(outcome.heapMigrated());
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(fresh.get().closed(), "unpublished prepared heap retired");
+        }
+    }
+
     /** Versioned behavior for the overlap property: every turn records its version. */
     private static final class Versioned implements ActorRuntime.Behavior<Integer> {
         final int version;
