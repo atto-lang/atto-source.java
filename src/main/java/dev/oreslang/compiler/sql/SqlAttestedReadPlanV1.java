@@ -33,6 +33,12 @@ public final class SqlAttestedReadPlanV1 {
         return SqlAsyncOwnedSessionV1.open(owner, generation, fingerprint, connection);
     }
 
+    /** A trusted dispatcher shares one budget across its admitted sessions. */
+    public SqlAsyncOwnedSessionV1 openAsync(Object owner, long generation, java.sql.Connection connection,
+                                            SqlAsyncBudgetV1 budget) {
+        return SqlAsyncOwnedSessionV1.open(owner, generation, fingerprint, connection, budget);
+    }
+
     /** Submit a schema-bound read. No JDBC method executes on the submitting thread. */
     public SqlAsyncReadGateV1.Ticket submitOwned(SqlAsyncOwnedSessionV1 session, Object owner, long generation,
                                                 Map<String, ?> arguments, int maxRows, int maxTextUnits) {
