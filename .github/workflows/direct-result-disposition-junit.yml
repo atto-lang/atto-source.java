@@ -1,0 +1,51 @@
+name: Direct Result disposition exact-head JUnit
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/test/java/dev/oreslang/DirectResultDispositionTest.java'
+      - '.github/workflows/direct-result-disposition-junit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  direct-result:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind candidate
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          version: '25.3'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Run compiler rejection and compatibility suites
+        run: mvn -B -ntp '-P!native-thread-unix' -Dtest=DirectResultDispositionTest,ResultVoidSemanticsTest,TrapResultSemanticsTest,OptionResultSemanticsTest -Dsurefire.failIfNoSpecifiedTests=true clean test
+      - name: Require complete test execution
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          for suite in ('DirectResultDispositionTest','ResultVoidSemanticsTest','TrapResultSemanticsTest','OptionResultSemanticsTest'):
+              root = ET.parse('target/surefire-reports/TEST-dev.oreslang.'+suite+'.xml').getroot()
+              cases = root.findall('testcase')
+              if not cases or any(int(root.get(k, '-1')) != 0 for k in ('failures','errors','skipped')):
+                  raise SystemExit('incomplete suite '+suite)
+              if suite == 'DirectResultDispositionTest' and len(cases) != 7:
+                  raise SystemExit('missing direct disposition tests')
+              if any(x.find(tag) is not None for x in cases for tag in ('failure','error','skipped')):
+                  raise SystemExit('nonpassing testcase')
+              print(suite, len(cases), 'PASS')
+          PY
