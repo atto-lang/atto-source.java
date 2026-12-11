@@ -44,7 +44,7 @@ public final class SqlAsyncReadGateV1 {
             result = new Completion(Status.FAILED, List.of());
         }
         synchronized (this) {
-            if (!ticket.equals(pending) || finished) throw new IllegalStateException("unexpected completion");
+            if (ticket != pending || finished) throw new IllegalStateException("unexpected completion");
             if (result.status() == Status.FAILED) retired = true;
             completion = cancelled ? new Completion(Status.CANCELLED, List.of()) : result;
             finished = true;
@@ -53,14 +53,14 @@ public final class SqlAsyncReadGateV1 {
     /** Cancellation is logical, not interruption or resource release. */
     public synchronized boolean cancel(Object token, long epoch, Ticket ticket) {
         authorize(token, epoch);
-        if (pending == null || !pending.equals(ticket) || cancelled || finished) return false;
+        if (pending == null || pending != ticket || cancelled || finished) return false;
         cancelled = true;
         return true;
     }
-    /** Consume exactly once. Credit is retained through worker termination and observation. */
+    /** Consume exactly once. Credit is retained through work completion and observation. */
     public synchronized Completion poll(Object token, long epoch, Ticket ticket) {
         authorize(token, epoch);
-        if (pending == null || !pending.equals(ticket)) return new Completion(Status.STALE, List.of());
+        if (pending == null || pending != ticket) return new Completion(Status.STALE, List.of());
         if (!finished) return new Completion(Status.PENDING, List.of());
         Completion result = completion;
         pending = null; completion = null; cancelled = false; finished = false;

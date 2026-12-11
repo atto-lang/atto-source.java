@@ -27,6 +27,8 @@ public final class SqlAsyncReadGateWitness {
                 reject(()->g.poll(FOREIGN,1,t),"OWNER");reject(()->g.cancel(OWNER,2,t),"OWNER");
                 eq(g.poll(OWNER,1,new SqlAsyncReadGateV1.Ticket(2,1)).status(),STALE);
                 eq(g.cancel(OWNER,1,new SqlAsyncReadGateV1.Ticket(1,2)),false);
+                var forged=new SqlAsyncReadGateV1.Ticket(1,1);
+                eq(g.poll(OWNER,1,forged).status(),STALE);eq(g.cancel(OWNER,1,forged),false);
                 if(cancel){eq(g.cancel(OWNER,1,t),true);eq(g.cancel(OWNER,1,t),false);eq(g.poll(OWNER,1,t).status(),PENDING);reject(()->g.submit(OWNER,1,()->List.of()),"BUSY");}
             } finally {release.countDown();}
             var r=await(g,t);eq(r.status(),cancel?CANCELLED:fail?FAILED:READY);eq(r.rows(),!cancel&&!fail?List.of(List.of(7L)):List.of());
