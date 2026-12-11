@@ -15,6 +15,7 @@ import java.util.Objects;
  */
 public final class BorrowMirAuditV1 {
     public static final String CONTRACT_VERSION = "atto-borrow-mir-v1-java-shadow";
+    public static final String AFFINE_RETURN_VERSION = "atto-borrow-mir-v2-java-affine-return-shadow";
     public static final String CANONICAL_TARGET = "atto-borrow-mir-v1";
     public static final String MODEL_ONLY = "SHADOW_MODEL_ONLY";
     public static final String UNSUPPORTED = "NOT_PROVEN";
@@ -69,6 +70,11 @@ public final class BorrowMirAuditV1 {
         private long currentFunction;
         private int nextOwnerId;
         private int returns;
+        private final boolean affineReturns;
+
+        Collector() { this(false); }
+        Collector(boolean affineReturns) { this.affineReturns = affineReturns; }
+        boolean affineReturns() { return affineReturns; }
 
         void beginFunction(String name, boolean straightLine) {
             if (currentEvents != null) {
@@ -103,7 +109,7 @@ public final class BorrowMirAuditV1 {
             // Transitive Send is NOT attested by this observer. Never infer
             // Send from Copy or claim this bit is the compiler's Send proof.
             record("INIT", id, isCopy, false);
-            if (!isCopy) {
+            if (!isCopy && !affineReturns) {
                 unsupported("non-Copy parameter requires affine move/loan CFG proof");
             }
         }
@@ -118,6 +124,16 @@ public final class BorrowMirAuditV1 {
                 return;
             }
             record("READ", id, true, false);
+        }
+
+        void moveReturnedParameter(Object checkedOwner) {
+            if (currentEvents == null) return;
+            Integer id = roots.get(checkedOwner);
+            if (!affineReturns || id == null) {
+                unsupported("move has no tracked parameter root");
+                return;
+            }
+            record("MOVE_RETURN", id, false, false);
         }
 
         void returned() {
@@ -157,7 +173,7 @@ public final class BorrowMirAuditV1 {
             String status = unsupportedReason == null ? MODEL_ONLY : UNSUPPORTED;
             functions.add(new FunctionTrace(
                     currentName, currentFunction, status,
-                    unsupportedReason == null ? "restricted Copy-only linear shadow model"
+                    unsupportedReason == null ? (affineReturns ? "restricted direct parameter return shadow model" : "restricted Copy-only linear shadow model")
                             : unsupportedReason,
                     status.equals(MODEL_ONLY) ? currentEvents : List.of()));
             currentEvents = null;
@@ -170,7 +186,7 @@ public final class BorrowMirAuditV1 {
             }
             // The observer never authorizes production code or claims complete
             // compiler/emission inventory, even when every function is model-only.
-            return new Report(CONTRACT_VERSION, false, false, functions);
+            return new Report(affineReturns ? AFFINE_RETURN_VERSION : CONTRACT_VERSION, false, false, functions);
         }
     }
 }

@@ -170,7 +170,7 @@ final class SealedActorStateAdmissionTest {
                 define actor Ledger as
                   critical suspends increment(): void { return; }
                 end
-                """, "expected method name");
+                """, "E_CALLABLE_MODIFIERS");
     }
 
     @Test void criticalCannotSuspendInsideNestedBodies() {
@@ -260,6 +260,11 @@ final class SealedActorStateAdmissionTest {
     }
 
     @Test void directAstCannotForgeCompilerOwnedHandleStateIntrinsic() {
+        for (String alias : java.util.List.of("handle_state", "state_ro", "state_w", "handle_state_ro", "handle_state_w"))
+            assertForgedIntrinsicRejected(alias);
+    }
+
+    private static void assertForgedIntrinsicRejected(String alias) {
         // Parser's reserved-name check is not enough: AST expansion and
         // linked compiler APIs can construct methods without re-parsing.
         var program = Parser.parse("""
@@ -271,7 +276,7 @@ final class SealedActorStateAdmissionTest {
         var actor = (dev.oreslang.ast.Ast.ClassDecl) module.declarations().getFirst();
         var method = actor.methods().getFirst();
         var forged = new dev.oreslang.ast.Ast.MethodDecl(
-                "handle_state", method.visibility(), method.isStatic(),
+                alias, method.visibility(), method.isStatic(),
                 method.isAbstract(), method.async(), method.suspends(),
                 method.structural(), method.explicitReceiverType(),
                 method.genericParameters(), method.parameters(), method.returnType(),
@@ -314,4 +319,55 @@ final class SealedActorStateAdmissionTest {
                 end
                 """));
     }
+    @Test void actorCriticalAstLaneCannotEnableGeneralCriticalModifiers() {
+        rejected("critical fnc f(): void { return; }", "E_CRITICAL_UNSUPPORTED");
+        rejected("define actor Ledger as critical fnc f(): void { return; } end",
+                "E_CRITICAL_UNSUPPORTED");
+        rejected("define actor Ledger as critical-read f(): void { return; } end",
+                "critical");
+        rejected("define actor Ledger as pub critical f(): void { return; } end",
+                "critical actor method cannot have modifiers");
+        rejected("define actor Ledger as critical increment(): void { rt cooperate; return; } end",
+                "critical state loan cannot await or cooperate");
+    }
+
+
+    @Test void sealedScalarBindingSurvivesParsingAndCannotEnableCodegen() {
+        var parsed = Parser.parse("""
+                define actor Ledger as
+                  state { let int count = 0; val bool ready = true; val int seed = 7; }
+                end
+                """);
+        var actor = (dev.oreslang.ast.Ast.ClassDecl) parsed.modules().getFirst()
+                .declarations().getFirst();
+        var fields = actor.sealedStateFields();
+        assertEquals(3, fields.size());
+        assertEquals(dev.oreslang.ast.Ast.BindingKind.LET, fields.get(0).bindingKind());
+        assertTrue(fields.get(0).rebindable());
+        assertEquals(dev.oreslang.ast.Ast.BindingKind.VAL, fields.get(1).bindingKind());
+        assertFalse(fields.get(1).rebindable());
+        assertFalse(fields.get(2).rebindable());
+        assertTrue(actor.fields().isEmpty());
+        var legacy = new dev.oreslang.ast.Ast.ProtectedStateField(
+                fields.get(0).name(), fields.get(0).type(), fields.get(0).initializer());
+        assertEquals(fields.get(0), legacy);
+        assertThrows(IllegalArgumentException.class, () ->
+                new dev.oreslang.ast.Ast.ProtectedStateField(
+                        "x", fields.get(0).type(), fields.get(0).initializer(),
+                        dev.oreslang.ast.Ast.BindingKind.CONST));
+        rejected("define actor Ledger as state { val int x = true; } end",
+                "initializer type must match int");
+        rejected("define actor Ledger as state { val bool x; } end",
+                "needs a literal initializer");
+        rejected("define actor Ledger as state { val int x = 1; let int x = 2; } end",
+                "duplicate sealed actor state field");
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.checkTypesWithDiagnostics(parsed));
+        assertTrue(error.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
+        var linked = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.checkTypesWithLinkedMetadataWithDiagnostics(
+                        parsed, java.util.Map.of(), java.util.Map.of(), java.util.Map.of()));
+        assertTrue(linked.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
+    }
+
 }

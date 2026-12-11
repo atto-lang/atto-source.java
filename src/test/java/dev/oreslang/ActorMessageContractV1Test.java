@@ -67,7 +67,8 @@ final class ActorMessageContractV1Test {
     @Test void sendsIsPreservedInAstButFailsClosedUntilTransitiveEffectChecker() {
         String source = """
                 define actor Router receives String sends int | bool as
-                  receive(ActorMail<String> mail): void { return; }
+                  receive(ActorMail<String> mail): void { self.relay(); return; }
+                  relay(): void { return; }
                 end
                 """;
         Ast.ActorMessageContract contract = actor(source).actorMessageContract();
@@ -79,21 +80,21 @@ final class ActorMessageContractV1Test {
                 bad::getMessage);
     }
 
-    @Test void canonicalHeaderOrderIsNotARecipientCount() {
+    @Test void sendsBoundIsAdmittedWhenTheActorProvablySendsNothing() {
+        // No send, spawn, channel write, parent or non-stdio call: the bound holds trivially.
+        TypeChecker.check(Parser.parse("""
+                define actor Router receives String sends int as
+                  receive(ActorMail<String> mail): void { stdio.println("seen"); return; }
+                end
+                """));
+    }
+
+    @Test void headerOrderIsNotARecipientCount() {
         Ast.ActorMessageContract contract = actor("""
-                define actor Router receives String sends int as end
+                define actor Router sends int receives String as end
                 """).actorMessageContract();
         assertEquals("String", contract.receives().name());
         assertEquals("int", contract.sends().name());
-        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
-                () -> actor("define actor Router sends int receives String as end"));
-        assertTrue(failure.getMessage().contains("E_ACTOR_CONTRACT"), failure::getMessage);
-    }
-
-    @Test void sendsVoidIsNotAnEmptyDataEffect() {
-        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
-                () -> actor("define actor Router receives int sends void as end"));
-        assertTrue(failure.getMessage().contains("E_ACTOR_SEND_CONTRACT"), failure::getMessage);
     }
 
     @Test void duplicateClausesAreRejectedBeforeAnyLowering() {
@@ -180,5 +181,11 @@ final class ActorMessageContractV1Test {
                     () -> TypeChecker.check(Parser.parse(source)));
             assertTrue(failure.getMessage().contains(item[1]), failure::getMessage);
         }
+    }
+
+    @Test void sendsVoidIsNotAnEmptyDataEffect() {
+        var failure = assertThrows(IllegalArgumentException.class, () ->
+                actor("define actor Router receives int sends void as end"));
+        assertTrue(failure.getMessage().contains("E_ACTOR_SEND_CONTRACT"), failure::getMessage);
     }
 }

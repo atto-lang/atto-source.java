@@ -1,0 +1,40 @@
+name: Queue delivery shared scalar guard
+on:
+  pull_request:
+    paths:
+      - 'contracts/queue-delivery-v1/**'
+      - '.github/workflows/queue-delivery-v1.yml'
+      - 'src/test/java/dev/oreslang/QueueDeliveryLeaseGuestTest.java'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source revision
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sha256sum contracts/queue-delivery-v1/lease-guards.atto
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: |
+          set -euo pipefail
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=QueueDeliveryLeaseGuestTest -DfailIfNoTests=true test
+          report=target/surefire-reports/TEST-dev.oreslang.QueueDeliveryLeaseGuestTest.xml
+          test -s "$report"
+          grep -F 'tests="1"' "$report"
+          grep -F 'skipped="0"' "$report"
+          grep -F 'failures="0"' "$report"
+          grep -F 'errors="0"' "$report"
+          echo 'QUEUE_DELIVERY_SCALAR_PASS cases=27 mutants=5'

@@ -60,14 +60,27 @@ public final class Ast {
         public ImportDecl { names = List.copyOf(names); }
     }
 
-    public record ModuleDecl(String name, List<Annotation> annotations, List<TypeRef> contracts, List<Decl> declarations) {
+    public record ModuleDecl(String name, List<Annotation> annotations, List<TypeRef> contracts,
+                             List<Decl> declarations, Visibility visibility) {
         public ModuleDecl {
+            java.util.Objects.requireNonNull(name, "module name");
+            java.util.Objects.requireNonNull(visibility, "module visibility");
             annotations = List.copyOf(annotations);
             contracts = List.copyOf(contracts);
             declarations = List.copyOf(declarations);
         }
-        public ModuleDecl(String name, List<Decl> declarations) { this(name, List.of(), List.of(), declarations); }
-        public ModuleDecl(String name, List<Annotation> annotations, List<Decl> declarations) { this(name, annotations, List.of(), declarations); }
+        // An unmarked module is public (the v1 library form), matching the
+        // parser; `define private module` is the explicit opt-out.
+        public ModuleDecl(String name, List<Annotation> annotations, List<TypeRef> contracts,
+                          List<Decl> declarations) {
+            this(name, annotations, contracts, declarations, Visibility.PUBLIC);
+        }
+        public ModuleDecl(String name, List<Decl> declarations) {
+            this(name, List.of(), List.of(), declarations, Visibility.PUBLIC);
+        }
+        public ModuleDecl(String name, List<Annotation> annotations, List<Decl> declarations) {
+            this(name, annotations, List.of(), declarations, Visibility.PUBLIC);
+        }
     }
 
     /**
@@ -77,14 +90,58 @@ public final class Ast {
      */
     public sealed interface Decl permits FunctionDecl, ClassDecl, InterfaceDecl, FieldDecl,
             TypeAliasDecl, StateContainerDecl, VirtualActorDecl, GpuActorDecl, StandaloneActorDecl,
-            ExternalActorMethodDecl { }
+            ExternalActorMethodDecl, EnumDecl, SingletonDecl, AttachedActorStateDecl { }
 
-    public record ProtectedStateField(String name, TypeRef type, Expr initializer) {
+    /**
+     * Parsed singleton for the opt-in semantic check-only path. No runtime or
+     * backend may lower it until separate identity/publication proof exists.
+     * Field positions are retained for stable safety diagnostics.
+     */
+    public record SingletonField(FieldDecl declaration, int line, int column) {
+        public SingletonField {
+            java.util.Objects.requireNonNull(declaration, "singleton field");
+            if (line < 1 || column < 1) throw new IllegalArgumentException("invalid singleton field source location");
+        }
+    }
+
+    public record SingletonDecl(String name, Visibility visibility,
+                                List<SingletonField> fields, int line, int column)
+            implements Decl {
+        public SingletonDecl {
+            java.util.Objects.requireNonNull(name, "singleton name");
+            java.util.Objects.requireNonNull(visibility, "singleton visibility");
+            fields = List.copyOf(fields);
+            if (name.isBlank() || line < 1 || column < 1) {
+                throw new IllegalArgumentException("invalid singleton declaration");
+            }
+        }
+    }
+
+    /** Check-only file-root attachment, never an ordinary field or actor declaration. */
+    public record AttachedActorStateDecl(String actorName, List<ProtectedStateField> fields) implements Decl {
+        public AttachedActorStateDecl {
+            if (actorName == null || actorName.isBlank()) throw new IllegalArgumentException("attached state actor name");
+            fields = List.copyOf(fields);
+            if (fields.isEmpty() || fields.size() > 64) throw new IllegalArgumentException("attached state field bound");
+        }
+    }
+
+    public record ProtectedStateField(String name, TypeRef type, Expr initializer,
+                                      BindingKind bindingKind) {
+        /** Existing protected containers retain their original mutable scalar slots. */
+        public ProtectedStateField(String name, TypeRef type, Expr initializer) {
+            this(name, type, initializer, BindingKind.LET);
+        }
         public ProtectedStateField {
             java.util.Objects.requireNonNull(name, "state field name");
             java.util.Objects.requireNonNull(type, "state field type");
             java.util.Objects.requireNonNull(initializer, "state field initializer");
+            if (bindingKind != BindingKind.LET && bindingKind != BindingKind.VAL) {
+                throw new IllegalArgumentException("protected state requires let or val binding");
+            }
         }
+        /** Scalar val has no mutable referent and cannot be rebound. */
+        public boolean rebindable() { return bindingKind == BindingKind.LET; }
     }
 
     /**
@@ -145,19 +202,38 @@ public final class Ast {
      * declaration, it must not be turned into an empty actor class.
      */
     public record StandaloneActorDecl(
-            String name, String receiverName, Visibility visibility, ActorKind actorKind)
-            implements Decl {
+            String name, String receiverName, Visibility visibility, ActorKind actorKind,
+            List<TypeRef> implementedContracts) implements Decl {
         public StandaloneActorDecl {
-            if (name == null || name.isBlank() || receiverName == null
-                    || receiverName.isBlank() || name.equals(receiverName)) {
+            // A semicolon-only declaration has no source-level receiver alias.
+            // Receiver authority is never created by an absent alias.
+            if (name == null || name.isBlank()
+                    || (receiverName != null
+                        && (receiverName.isBlank() || name.equals(receiverName)))) {
                 throw new IllegalArgumentException(
-                        "standalone actor requires distinct nominal type and receiver binding names");
+                        "standalone actor requires a nominal type and an optional distinct receiver name");
             }
             java.util.Objects.requireNonNull(visibility, "standalone actor visibility");
             if (actorKind != ActorKind.SHARED) {
                 throw new IllegalArgumentException(
                         "standalone actor AST currently supports only generic shared actors");
             }
+            implementedContracts = List.copyOf(implementedContracts);
+            java.util.Set<String> names = new java.util.HashSet<>();
+            for (TypeRef contract : implementedContracts) {
+                if (contract == null || contract.name() == null || contract.name().isBlank()
+                        || contract.isBorrow() || contract.inferArguments()
+                        || !contract.arguments().isEmpty()
+                        || !names.add(contract.name())) {
+                    throw new IllegalArgumentException(
+                            "standalone actor requires distinct nominal non-generic contract references");
+                }
+            }
+        }
+        /** Compatibility for the earlier 'as receiver;' declaration form. */
+        public StandaloneActorDecl(
+                String name, String receiverName, Visibility visibility, ActorKind actorKind) {
+            this(name, receiverName, visibility, actorKind, List.of());
         }
     }
 
@@ -405,9 +481,17 @@ public final class Ast {
         }
     }
 
-    public record Param(TypeRef type, String name, boolean structural, boolean mutable) {
-        public Param(TypeRef type, String name) { this(type, name, false, false); }
-        public Param(TypeRef type, String name, boolean structural) { this(type, name, structural, false); }
+    /**
+     * {@code consuming} marks an explicit owned formal (`take! Foo f` /
+     * `f: take! Foo`). Without it, an ordinary non-Copy class formal is an
+     * implicit borrow (atto-spec implicit-argument-borrow-v1).
+     */
+    public record Param(TypeRef type, String name, boolean structural, boolean mutable, boolean consuming) {
+        public Param(TypeRef type, String name) { this(type, name, false, false, false); }
+        public Param(TypeRef type, String name, boolean structural) { this(type, name, structural, false, false); }
+        public Param(TypeRef type, String name, boolean structural, boolean mutable) {
+            this(type, name, structural, mutable, false);
+        }
     }
 
     /** A source generic name and its optional compile-time default type. */
@@ -592,9 +676,9 @@ public final class Ast {
     }
 
     /**
-     * Actor application DATA contract. Supervisor CONTROL has a separate runtime
-     * authority; no source declaration may grant it.
-     * Null means absent, never permission to bypass typed mailbox checking.
+     * Explicit actor application-message contracts. Null means the clause was
+     * omitted, NOT that it permits arbitrary messages. Supervisor CONTROL
+     * messages are outside both contracts.
      */
     public record ActorMessageContract(TypeRef receives, TypeRef sends) {
         public static ActorMessageContract unspecified() {
@@ -620,10 +704,10 @@ public final class Ast {
             ActorMessageContract actorMessageContract) implements Decl {
         public ClassDecl {
             actorConcurrency = java.util.Objects.requireNonNull(actorConcurrency);
+            annotations = List.copyOf(annotations);
             actorMessageContract = java.util.Objects.requireNonNull(actorMessageContract);
             if (actorKind == ActorKind.NONE && actorMessageContract.declared())
-                throw new IllegalArgumentException("ordinary class cannot declare actor receives/sends");
-            annotations = List.copyOf(annotations);
+                throw new IllegalArgumentException("ordinary classes cannot declare receives/sends");
             if (actorKind == ActorKind.NONE && actorConcurrency.transport() != ActorTransport.GENERIC)
                 throw new IllegalArgumentException("ordinary classes cannot carry actor transport policy");
             genericParameters = List.copyOf(genericParameters);
@@ -640,17 +724,30 @@ public final class Ast {
             }
         }
 
-        /** Preserve the exact pre-contract canonical constructor ABI for all callers. */
+        /** Annotated call sites (main) default to no receives/sends contract. */
         public ClassDecl(String name, Visibility visibility, boolean isAbstract,
                          ActorKind actorKind, List<String> genericParameters,
                          List<TypeRef> parents, List<TypeRef> interfaces,
                          List<FieldDecl> fields, ConstructorDecl constructor,
                          List<MethodDecl> methods, ActorConcurrency actorConcurrency,
-                         List<ProtectedStateField> sealedStateFields, List<Annotation> annotations) {
+                         List<ProtectedStateField> sealedStateFields,
+                         List<Annotation> annotations) {
             this(name, visibility, isAbstract, actorKind, genericParameters,
                     parents, interfaces, fields, constructor, methods,
-                    actorConcurrency, sealedStateFields, annotations,
-                    ActorMessageContract.unspecified());
+                    actorConcurrency, sealedStateFields, annotations, ActorMessageContract.unspecified());
+        }
+
+        /** Actor headers with receives/sends but no class annotations. */
+        public ClassDecl(String name, Visibility visibility, boolean isAbstract,
+                         ActorKind actorKind, List<String> genericParameters,
+                         List<TypeRef> parents, List<TypeRef> interfaces,
+                         List<FieldDecl> fields, ConstructorDecl constructor,
+                         List<MethodDecl> methods, ActorConcurrency actorConcurrency,
+                         List<ProtectedStateField> sealedStateFields,
+                         ActorMessageContract actorMessageContract) {
+            this(name, visibility, isAbstract, actorKind, genericParameters,
+                    parents, interfaces, fields, constructor, methods,
+                    actorConcurrency, sealedStateFields, List.of(), actorMessageContract);
         }
 
         /** Existing actor concurrency call sites default to no sealed state or annotations. */
@@ -801,7 +898,7 @@ public final class Ast {
     }
 
     /** Lexical protocol identity survives parsing, linking and ABI hashing. */
-    public enum InterfaceKind { INTERFACE, TRAIT, CONTRACT }
+    public enum InterfaceKind { INTERFACE, TRAIT, CONTRACT, ACTOR_CONTRACT }
 
     public record InterfaceDecl(
             String name,
@@ -957,6 +1054,14 @@ public final class Ast {
         }
     }
 
+    /** Closed nominal enum case. The positive tag is declaration identity metadata. */
+    public record EnumCase(String name, TypeRef payload, int tag) { }
+
+    /** Closed nominal enum declaration used by compiler-owned exhaustive matching. */
+    public record EnumDecl(String name, List<EnumCase> cases) implements Decl {
+        public EnumDecl { cases = List.copyOf(cases); }
+    }
+
     public record TypeAliasDecl(
             String name, Visibility visibility, List<String> genericParameters, TypeRef target) implements Decl {
         public TypeAliasDecl { genericParameters = List.copyOf(genericParameters); }
@@ -1047,6 +1152,26 @@ public final class Ast {
         }
     }
 
+    // Syntax-only tree for the recursive capture profile. Not an executable
+    // Stmt: checked path plans must exist before this can be lowered.
+    public enum LocalPatternKind { TUPLE, RECORD, ARRAY }
+    public record LocalBindingPolicy(BindingKind kind, boolean mutableReferent) {
+        public LocalBindingPolicy {
+            java.util.Objects.requireNonNull(kind);
+            if (kind == BindingKind.VAL && !mutableReferent)
+                throw new IllegalArgumentException("val requires mutable referent");
+        }
+    }
+    public sealed interface LocalPattern permits LocalPatternLeaf, LocalPatternGroup {}
+    public record LocalPatternLeaf(String name, LocalBindingPolicy policy, boolean discard)
+            implements LocalPattern {}
+    public record LocalPatternCapture(String name, LocalPatternKind target,
+                                      LocalBindingPolicy policy) {}
+    public record LocalPatternGroup(LocalPatternKind kind, List<LocalPattern> items,
+                                    LocalPatternCapture capture) implements LocalPattern {
+        public LocalPatternGroup { items = List.copyOf(items); }
+    }
+
     public enum DestructureKind { SEQUENCE, OBJECT }
 
     public record DestructureStmt(DestructureKind kind, List<DestructureBinding> bindings, Expr initializer) implements Stmt {
@@ -1070,7 +1195,23 @@ public final class Ast {
         }
     }
     public record ExprStmt(Expr expression) implements Stmt { }
-    public record DeferStmt(Expr expression) implements Stmt { }
+    public record DeferStmt(Expr expression) implements Stmt {
+        /**
+         * Bounded explicit registration factory: (|T x| -> || -> {...})(v).
+         * This is a source shape, not an authorization: the type and ownership
+         * passes must validate it before either execution path admits it.
+         */
+        public CallExpr boundFactory() {
+            if (expression instanceof CallExpr call
+                    && call.origin() == CallOrigin.DIRECT
+                    && call.callee() instanceof LambdaExpr outer
+                    && outer.expressionBody() instanceof LambdaExpr
+                    && !call.typeArgumentsPresent()) {
+                return call;
+            }
+            return null;
+        }
+    }
 
     public record BlockStmt(List<Stmt> body) implements Stmt {
         public BlockStmt { body = List.copyOf(body); }
@@ -1271,10 +1412,30 @@ public final class Ast {
         }
     }
 
-    public record SwitchCase(List<Expr> constants, List<Stmt> body) {
+    public record SwitchCase(List<Expr> constants, List<Stmt> body,
+                             ScalarSwitchMask.Plan scalarMask) {
+        public SwitchCase(List<Expr> constants, List<Stmt> body) {
+            this(constants, body, null);
+        }
+
         public SwitchCase {
             constants = List.copyOf(constants);
             body = List.copyOf(body);
+            // Derived metadata is never caller authority. Rebuild even if
+            // an AST constructor caller supplied a different mask.
+            scalarMask = literalMask(constants);
+        }
+
+        private static ScalarSwitchMask.Plan literalMask(List<Expr> constants) {
+            int size = constants.size();
+            if (size < 8 || size > 64) return null;
+            long[] labels = new long[size];
+            for (int i = 0; i < size; i++) {
+                if (!(constants.get(i) instanceof LiteralExpr literal)
+                        || !(literal.value() instanceof Long value)) return null;
+                labels[i] = value.longValue();
+            }
+            return ScalarSwitchMask.compile(labels);
         }
     }
 
@@ -1455,9 +1616,58 @@ public final class Ast {
         }
     }
 
-    public sealed interface Expr permits LiteralExpr, NameExpr, BinaryExpr, UnaryExpr, AssignExpr, ConditionalExpr, WithExpr,
+
+    /**
+     * Value-producing static select (atto-spec ch. 6):
+     * {@code select { when readch a: val x -> x + 1, ... }} suspends until one
+     * arm commits and evaluates to that arm's value ({@code T});
+     * {@code nb select { ... }} registers the arms and returns a
+     * {@code Future<T>} immediately; {@code try select { ... }} probes once
+     * and yields {@code Option<T>}. The procedural statement form
+     * {@code do select { ... }} produces no value. {@code armValues} is
+     * parallel to {@code select.arms()}; arm bodies are empty.
+     */
+    public record SelectExpr(SelectStmt select, List<Expr> armValues,
+            List<java.util.Optional<TypeRef>> armResultTypes) implements Expr {
+        public SelectExpr {
+            java.util.Objects.requireNonNull(select, "select");
+            armValues = List.copyOf(armValues);
+            armResultTypes = List.copyOf(armResultTypes);
+            if (armValues.size() != select.arms().size()
+                    || armResultTypes.size() != armValues.size()) {
+                throw new IllegalArgumentException("select expression requires one value and result-type slot per arm");
+            }
+            if (select.explicitDo()) {
+                throw new IllegalArgumentException("'do select' is a statement and produces no value");
+            }
+        }
+
+        /** Compatibility constructor for inferred result types. */
+        public SelectExpr(SelectStmt select, List<Expr> armValues) {
+            this(select, armValues, java.util.Collections.nCopies(
+                    armValues.size(), java.util.Optional.empty()));
+        }
+
+        /**
+         * The same select with each arm body {@code [value;]}: the procedural
+         * shape that ownership and capture analyses already understand.
+         */
+        public SelectStmt asStatement() {
+            List<SelectArm> arms = new java.util.ArrayList<>(select.arms().size());
+            for (int i = 0; i < select.arms().size(); i++) {
+                SelectArm arm = select.arms().get(i);
+                arms.add(new SelectArm(arm.operation(), arm.channel(), arm.value(),
+                        arm.bindingKind(), arm.bindingName(),
+                        List.of(new ExprStmt(armValues.get(i))),
+                        arm.mutableReferent(), arm.bindingType()));
+            }
+            return new SelectStmt(select.mode(), select.policy(), arms, false);
+        }
+    }
+
+    public sealed interface Expr permits LiteralExpr, NameExpr, BinaryExpr, UnaryExpr, AssignExpr, ConditionalExpr, WithExpr, ClosedRecurExpr,
             MatchExpr, TypeTestExpr, PatternTestExpr, CastExpr, CaptureExpr, SpreadExpr, NamedArgExpr,
-            CallExpr, RuntimeCallExpr, MemberExpr, IndexExpr, NewExpr, AwaitExpr, TaskExpr, TrapExpr, ChannelOpExpr, DynamicSelectExpr,
+            CallExpr, RuntimeCallExpr, MemberExpr, IndexExpr, NewExpr, AwaitExpr, TaskExpr, TrapExpr, ChannelOpExpr, DynamicSelectExpr, SelectExpr,
             ListExpr, TupleExpr, ObjectExpr, LambdaExpr, LocalAggregateConstructExpr,
             TypedEmptyAggregateExpr, ContextualEmptyMapExpr, MapLiteralExpr { }
 
@@ -1572,6 +1782,9 @@ public final class Ast {
     public record UnaryExpr(String operator, Expr operand) implements Expr { }
     public record AssignExpr(Expr target, Expr value) implements Expr { }
     public record ConditionalExpr(Expr condition, Expr whenTrue, Expr whenFalse) implements Expr { }
+    public record ClosedRecurExpr(ClosedRecurPlan plan) implements Expr {
+        public ClosedRecurExpr { java.util.Objects.requireNonNull(plan); }
+    }
 
     /**
      * Expression-form match arm. Source block arms spell their result as
@@ -1586,7 +1799,8 @@ public final class Ast {
             Pattern pattern,
             Expr guard,
             List<Stmt> prefixStatements,
-            Expr value) {
+            Expr value,
+            TypeRef resultType) {
         public MatchValueArm {
             java.util.Objects.requireNonNull(pattern, "value match pattern");
             prefixStatements = List.copyOf(java.util.Objects.requireNonNull(
@@ -1600,9 +1814,15 @@ public final class Ast {
             }
         }
 
-        /** Compatibility constructor for expression arms. */
+        /** Compatibility constructors for inferred result arms. */
+        public MatchValueArm(Pattern pattern, Expr guard, List<Stmt> prefixStatements, Expr value) {
+            this(pattern, guard, prefixStatements, value, null);
+        }
         public MatchValueArm(Pattern pattern, Expr guard, Expr value) {
-            this(pattern, guard, List.of(), value);
+            this(pattern, guard, List.of(), value, null);
+        }
+        public MatchValueArm withResultType(TypeRef declared) {
+            return new MatchValueArm(pattern, guard, prefixStatements, value, declared);
         }
 
         /**
@@ -1711,7 +1931,7 @@ public final class Ast {
     /** Condition-local capture: bind the value once and yield that same value. */
     public record CaptureExpr(Expr value, String name) implements Expr { }
 
-    public enum CastMode { CHECKED, OPTIONAL }
+    public enum CastMode { CHECKED, OPTIONAL, STATIC_CALLABLE }
 
     /** "value as Type" or "value as? Type". */
     public record CastExpr(Expr value, TypeRef targetType, CastMode mode) implements Expr { }
@@ -2160,10 +2380,68 @@ public final class Ast {
     /** CPU/GPU task expression. Legacy nb spelling is normalized here for diagnostics/formatting only. */
     public enum ExecutionDomain { CPU, GPU }
     public enum TaskCaptureTransfer { COPY, MOVE }
-    public record TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb) implements Expr {
+    // Static type witnesses are deliberately not executable AST children.
+    public record CountedZeroWitness(String name, ChannelOperation operation) {
+        public CountedZeroWitness {
+            if (name == null || name.isBlank() || name.startsWith("$")
+                    || (operation != ChannelOperation.READ && operation != ChannelOperation.AWAIT))
+                throw new IllegalArgumentException("invalid counted zero source witness");
+        }
+    }
+    public record TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb,
+                           boolean typedDefaultSelectI64, boolean typedCountedSelectI64,
+                           String zeroCountSourceName, String dynamicCountName,
+                           List<CountedZeroWitness> zeroCountWitnesses, TypeRef payloadType) implements Expr {
         public TaskExpr {
             java.util.Objects.requireNonNull(domain, "task execution domain");
             body = List.copyOf(body);
+            if (payloadType != null && (typedDefaultSelectI64 || typedCountedSelectI64 || legacyNb || domain != ExecutionDomain.CPU))
+                throw new IllegalArgumentException("explicit task payload cannot be combined with synthetic select or legacy task");
+            if ((typedDefaultSelectI64 || typedCountedSelectI64) && domain != ExecutionDomain.CPU)
+                throw new IllegalArgumentException("typed select requires CPU task authority");
+            if (typedDefaultSelectI64 && typedCountedSelectI64)
+                throw new IllegalArgumentException("inconsistent typed select result");
+            if (zeroCountSourceName != null && (!typedCountedSelectI64 || zeroCountSourceName.isBlank()))
+                throw new IllegalArgumentException("invalid zero-count select type witness");
+            zeroCountWitnesses = List.copyOf(zeroCountWitnesses);
+            if (zeroCountWitnesses.size() > 8 || (!zeroCountWitnesses.isEmpty() && !typedCountedSelectI64)
+                    || (zeroCountSourceName != null && !zeroCountWitnesses.equals(
+                            List.of(new CountedZeroWitness(zeroCountSourceName, ChannelOperation.READ)))))
+                throw new IllegalArgumentException("invalid counted zero witness set");
+            if (dynamicCountName != null && (!typedCountedSelectI64
+                    || !zeroCountWitnesses.isEmpty() || dynamicCountName.isBlank()))
+                throw new IllegalArgumentException("invalid dynamic counted select witness");
+        }
+        public TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb,
+                        boolean typedDefaultSelectI64, boolean typedCountedSelectI64,
+                        String zeroCountSourceName, String dynamicCountName,
+                        List<CountedZeroWitness> zeroCountWitnesses) {
+            this(domain, body, legacyNb, typedDefaultSelectI64, typedCountedSelectI64,
+                    zeroCountSourceName, dynamicCountName, zeroCountWitnesses, null);
+        }
+        public TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb,
+                        boolean typedDefaultSelectI64, boolean typedCountedSelectI64,
+                        String zeroCountSourceName, String dynamicCountName) {
+            this(domain, body, legacyNb, typedDefaultSelectI64, typedCountedSelectI64,
+                    zeroCountSourceName, dynamicCountName, zeroCountSourceName == null ? List.of()
+                        : List.of(new CountedZeroWitness(zeroCountSourceName, ChannelOperation.READ)));
+        }
+        public TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb,
+                        boolean typedDefaultSelectI64, boolean typedCountedSelectI64,
+                        String zeroCountSourceName) {
+            this(domain, body, legacyNb, typedDefaultSelectI64, typedCountedSelectI64,
+                    zeroCountSourceName, null);
+        }
+        public TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb,
+                        boolean typedDefaultSelectI64, boolean typedCountedSelectI64) {
+            this(domain, body, legacyNb, typedDefaultSelectI64, typedCountedSelectI64, null);
+        }
+        public TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb,
+                        boolean typedDefaultSelectI64) {
+            this(domain, body, legacyNb, typedDefaultSelectI64, false);
+        }
+        public TaskExpr(ExecutionDomain domain, List<Stmt> body, boolean legacyNb) {
+            this(domain, body, legacyNb, false, false);
         }
         public TaskExpr(ExecutionDomain domain, List<Stmt> body) {
             this(domain, body, false);
@@ -2467,13 +2745,8 @@ public final class Ast {
         }
     }
 
-    /** Caller-side failure capture. Historical bare trap is Option<T>; canonical
-     *  trap! is a distinct Result<T,Error> target. Preserve this spelling
-     *  distinction all the way to type admission so unsupported Result
-     *  lowering cannot silently execute an Option-producing guest node. */
-    public record TrapExpr(Expr expression, boolean canonicalBangResult) implements Expr {
-        public TrapExpr(Expr expression) { this(expression, false); }
-    }
+    /** Caller-side capture of ordinary failure as a Result. */
+    public record TrapExpr(Expr expression) implements Expr { }
 
     public record ChannelOpExpr(
             ChannelOperation operation,
@@ -2665,16 +2938,18 @@ public final class Ast {
 
     public record LambdaExpr(List<Param> parameters, Expr expressionBody, List<Stmt> blockBody,
                              boolean nonLexical, TypeRef declaredReturnType) implements Expr {
+        /** Standalone `_ : T -> e`: accepts and discards any statically resolved arity. */
+        public static final String DISCARD_REST = "$discard_rest";
+        public boolean discardsRest() {
+            return parameters.size() == 1 && parameters.getFirst().name().equals("$rest")
+                    && parameters.getFirst().type().name().equals(DISCARD_REST);
+        }
         public LambdaExpr {
             parameters = List.copyOf(parameters);
             blockBody = blockBody == null ? null : List.copyOf(blockBody);
             if ((expressionBody == null) == (blockBody == null)) {
                 throw new IllegalArgumentException(
                         "lambda requires exactly one expression body or block body");
-            }
-            if (declaredReturnType != null && blockBody == null) {
-                throw new IllegalArgumentException(
-                        "explicit lambda return types require a braced block body");
             }
         }
         public LambdaExpr(List<Param> parameters, Expr expressionBody, List<Stmt> blockBody,

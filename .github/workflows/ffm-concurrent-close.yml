@@ -1,0 +1,43 @@
+name: Java FFM concurrent close qualification
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/scoped-multi-pool/ScopedAllocationConcurrentCheck.java','.github/workflows/ffm-concurrent-close.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/scoped-multi-pool/ScopedAllocationConcurrentCheck.java','.github/workflows/ffm-concurrent-close.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact FFM source on JDK 21
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters 'verification/scoped-multi-pool/ScopedAllocationConcurrentCheck.java')" = 96ebfaf656776f380937a6f92e42e9c08c36db53
+          for f in 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java' 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java'; do
+            test "$(git hash-object --no-filters "$f")" = "$(git rev-parse "HEAD:$f")"
+            git hash-object --no-filters "$f"
+          done
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP/classes" 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java' 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java' 'verification/scoped-multi-pool/ScopedAllocationConcurrentCheck.java'
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            timeout 60 java --enable-preview --enable-native-access=ALL-UNNAMED "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.atto.runtime.memory.ScopedAllocationConcurrentCheck | tee "$RUNNER_TEMP/ffm-$mode.log"
+            grep -Fx 'FFM_CONCURRENT_PASS cases=64 callbacks=64 denied=256 rollbacks=128 readmitted=64 foreign=128' "$RUNNER_TEMP/ffm-$mode.log"
+          done
+          git diff --exit-code HEAD --

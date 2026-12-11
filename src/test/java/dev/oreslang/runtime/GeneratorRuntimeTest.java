@@ -189,6 +189,21 @@ final class GeneratorRuntimeTest {
     }
 
     @Test
+    void sequentialAsyncPullsNeverRacePreviousSettlementNotification() throws Exception {
+        try (AsyncRuntime runtime = new AsyncRuntime();
+             var generator = GeneratorRuntime.<Integer>asyncGenerator(runtime, emitter -> {
+                 for (int i = 0; i < 2048; i++) emitter.emit(i);
+             })) {
+            for (int i = 0; i < 2048; i++) {
+                var step = generator.nextStep().get(5, TimeUnit.SECONDS);
+                assertFalse(step.done());
+                assertEquals(i, step.value());
+            }
+            assertTrue(generator.nextStep().get(5, TimeUnit.SECONDS).done());
+        }
+    }
+
+    @Test
     void asyncPullsUseOresFutureIncludingTerminalPulls() throws Exception {
         try (AsyncRuntime runtime = new AsyncRuntime();
              var generator = GeneratorRuntime.asyncGenerator(runtime, emitter -> emitter.emit(42))) {

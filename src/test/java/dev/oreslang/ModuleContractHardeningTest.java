@@ -283,6 +283,30 @@ final class ModuleContractHardeningTest {
         IncrementalCompiler compiler = new IncrementalCompiler();
         Map<String, String> sources = new LinkedHashMap<>();
         sources.put("data.ores", """
+                pub define class ContractProofPayload as
+                  pub const int value = 1;
+                end
+                """);
+        sources.put("api.ores", """
+                pub define contract Api as
+                  fnc run(): int;
+                end
+                """);
+        sources.put("worker.ores", """
+                import class ContractProofPayload from "./data.ores";
+                import contract Api as LocalApi from "./api.ores";
+                define module Worker conforms LocalApi as
+                  pub fnc run(): int { return 1; }
+                  pub fnc read(ContractProofPayload box): int { return box.value; }
+                end
+                """);
+        assertDoesNotThrow(() -> compiler.compile(sources));
+    }
+
+    @Test
+    void importedClassCannotShadowBuiltinBoxWhileComposingContractProofs() {
+        Map<String, String> sources = new LinkedHashMap<>();
+        sources.put("data.ores", """
                 pub define class Box as
                   pub const int value = 1;
                 end
@@ -300,6 +324,9 @@ final class ModuleContractHardeningTest {
                   pub fnc read(Box box): int { return box.value; }
                 end
                 """);
-        assertDoesNotThrow(() -> compiler.compile(sources));
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> new IncrementalCompiler().compile(sources));
+        assertTrue(failure.getMessage().contains("imported name 'Box' conflicts with a local or builtin name"),
+                failure::getMessage);
     }
 }

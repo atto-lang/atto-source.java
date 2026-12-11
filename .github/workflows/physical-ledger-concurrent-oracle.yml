@@ -1,0 +1,37 @@
+name: Physical reservation ledger concurrent oracle
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/LedgerConcurrentOracle.java','verification/LedgerU64ConcurrentOracle.java','.github/workflows/physical-ledger-concurrent-oracle.yml']
+  push:
+    branches: [main, 'test/physical-ledger-concurrent-oracle-20261203']
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/LedgerConcurrentOracle.java','verification/LedgerU64ConcurrentOracle.java','.github/workflows/physical-ledger-concurrent-oracle.yml']
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source bounded concurrent history verification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK21 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          git hash-object src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java verification/LedgerConcurrentOracle.java verification/LedgerU64ConcurrentOracle.java
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java verification/LedgerConcurrentOracle.java verification/LedgerU64ConcurrentOracle.java
+          timeout 120 java -cp "$RUNNER_TEMP/classes" LedgerConcurrentOracle | tee "$RUNNER_TEMP/actual"
+          grep -E '^CONCURRENT_LEDGER_PASS histories=1200 events=28800 overlaps=[0-9]+ competing_refund_histories=1200 reserve=[0-9]+ refund=[0-9]+ denied=[0-9]+ reads=7200 impossible_read_mutants=1200$' "$RUNNER_TEMP/actual"
+          timeout 120 java -cp "$RUNNER_TEMP/classes" LedgerU64ConcurrentOracle | tee "$RUNNER_TEMP/u64"
+          grep -E '^U64_CONCURRENT_LEDGER_PASS histories=1800 events=43200 overlaps=[0-9]+ competing_refund_histories=1800 reserve=[0-9]+ refund=[0-9]+ denied=[0-9]+ reads=10800 impossible_read_mutants=1800$' "$RUNNER_TEMP/u64"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

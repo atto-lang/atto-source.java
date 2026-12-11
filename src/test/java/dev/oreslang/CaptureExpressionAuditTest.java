@@ -112,7 +112,7 @@ final class CaptureExpressionAuditTest {
     void consumingTheCapturedOwnerCannotLeaveAReusableAlias() {
         rejectOwnership("""
                 define class Box as end
-                fnc ready(Box value):bool{return true;}
+                fnc ready(take! Box value):bool{return true;}
                 pub fnc main():void {
                   if ready(new Box() as let value) { ready(value); fi
                   return;
@@ -160,7 +160,7 @@ final class CaptureExpressionAuditTest {
         rejectOwnership("""
                 define class Box as end
                 fnc ready(borrow Box value):bool{return true;}
-                fnc consume(Box value):void{return;}
+                fnc consume(take! Box value):void{return;}
                 fnc f():void {
                   val Box owner=new Box();
                   if ready((rt borrow owner) as let view) {consume(owner);fi

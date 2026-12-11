@@ -19,7 +19,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiConsumer;
 
 /**
  * Scheduler affinity for ordinary Oreslang tasks.
@@ -156,7 +155,34 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     /** Result of one resumable task turn. */
-    public sealed interface Step<T> permits Done, Await, Cooperate, Sleep { }
+    public sealed interface Step<T> permits Done, Await, Cooperate, Sleep, StdioAdmission {
+        /**
+         * Potential scheduler boundary, not evidence that a task actually parked.
+         * A settled Future or immediately admitted stdio operation can complete
+         * without an observed wait interval.
+         */
+        default SuspensionReason potentialSuspensionReason() {
+            if (this instanceof Done<?>) return SuspensionReason.NONE;
+            if (this instanceof Await<?>) return SuspensionReason.FUTURE_WAIT;
+            if (this instanceof Sleep<?>) return SuspensionReason.TIMER_WAIT;
+            if (this instanceof StdioAdmission<?>) return SuspensionReason.BACKPRESSURE;
+            if (this instanceof Cooperate<?>) return SuspensionReason.COOPERATIVE_YIELD;
+            throw new IllegalStateException("unclassified scheduler step");
+        }
+    }
+
+    /** Candidate semantic IDs from atto-spec#429, not profiler wire tags.
+     * Explicit IDs rather than enum ordinals preserve schema stability. */
+    public enum SuspensionReason {
+        NONE(0), FUTURE_WAIT(1), CHANNEL_WAIT(2), IO_WAIT(3), TIMER_WAIT(4),
+        ACTOR_WAIT(5), LOCK_WAIT(6), RESOURCE_WAIT(7), BACKPRESSURE(8),
+        COOPERATIVE_YIELD(9), DEBUGGER_PAUSE(10), TASK_JOIN(11),
+        SELECT_WAIT(12), UNKNOWN_WAIT(13);
+
+        private final int id;
+        SuspensionReason(int id) { this.id = id; }
+        public int id() { return id; }
+    }
 
     /** The async task has produced its final value. */
     public record Done<T>(T value) implements Step<T> { }
@@ -194,6 +220,16 @@ public final class OresScheduler implements AutoCloseable {
                 throw new IllegalArgumentException("negative sleep duration");
             }
         }
+    }
+
+    // Runtime-private owned operation. Never expose arbitrary Future cancellation
+    // as a guest or compiler-controlled option on shared Await.
+    private record StdioAdmission<T>(AsyncStdioLogs descriptor, String text) implements Step<T> { }
+
+    static <T> Step<T> stdioAdmission(AsyncStdioLogs descriptor, String text) {
+        requireCurrent();
+        if (currentExecutionContext() == null) throw new IllegalStateException("stdio admission requires an admitted execution");
+        return new StdioAdmission<>(Objects.requireNonNull(descriptor), Objects.requireNonNull(text));
     }
 
     /**
@@ -291,6 +327,44 @@ public final class OresScheduler implements AutoCloseable {
     private final AtomicReference<Throwable> physicalRetirementFailure = new AtomicReference<>();
     private volatile Runnable actorStopQuiescenceListener;
     private final AtomicLong watchdogOverruns = new AtomicLong();
+    // Fixed-size scheduler-local host counters. No callbacks or per-event objects.
+    // Counts are cumulative modulo 2^64; readers must detect wrap independently.
+    private final java.util.concurrent.atomic.AtomicLongArray pendingWaitAttempts =
+            new java.util.concurrent.atomic.AtomicLongArray(14);
+    private final java.util.concurrent.atomic.AtomicLongArray readyWaitFastPaths =
+            new java.util.concurrent.atomic.AtomicLongArray(14);
+    private final AtomicLong admittedCooperativeYields = new AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLongArray pendingAtLeaseRelease =
+            new java.util.concurrent.atomic.AtomicLongArray(14);
+    private final java.util.concurrent.atomic.AtomicLongArray publishedAtLeaseRelease =
+            new java.util.concurrent.atomic.AtomicLongArray(14);
+
+    /** A pending Future was observed immediately before registration was attempted.
+     * Completion or STOP may win before carrier release; this is not park duration. */
+    public long pendingWaitAttempts(SuspensionReason reason) {
+        return pendingWaitAttempts.get(Objects.requireNonNull(reason).id());
+    }
+
+    /** A terminal Future was observed on the no-registration path. */
+    public long readyWaitFastPaths(SuspensionReason reason) {
+        return readyWaitFastPaths.get(Objects.requireNonNull(reason).id());
+    }
+
+    /** Admitted epoch with no scheduler payload at physical lease release.
+     * Not a producer-settlement observation or a complete timing receipt. */
+    public long pendingAtLeaseRelease(SuspensionReason reason) {
+        return pendingAtLeaseRelease.get(Objects.requireNonNull(reason).id());
+    }
+
+    /** An admitted wait already had a scheduler resume payload at lease release. */
+    public long publishedAtLeaseRelease(SuspensionReason reason) {
+        return publishedAtLeaseRelease.get(Objects.requireNonNull(reason).id());
+    }
+
+    /** Successful RUNNING-to-WAITING transition for runnable cooperate handoffs. */
+    public long admittedCooperativeYields() {
+        return admittedCooperativeYields.get();
+    }
     /** Built once: a per-turn lambda here allocated on every dispatch. */
     private final java.util.function.Consumer<ActorTurnWatchdog.Lease> onWatchdogOverrun =
             ignored -> watchdogOverruns.incrementAndGet();
@@ -763,27 +837,46 @@ public final class OresScheduler implements AutoCloseable {
         Objects.requireNonNull(turn, "turn");
         Objects.requireNonNull(afterTurn, "afterTurn");
         ensureOpen();
-        Runnable carrierTurn = () -> {
-            ThreadState state = state();
-            boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
-            OresScheduler previousCarrierScheduler = state.carrierScheduler;
-            state.schedulerCarrier = Boolean.TRUE;
-            state.carrierScheduler = this;
-            try {
-                turnExecutor.execute(() -> runBound(turn));
-            } catch (RuntimeException | Error failure) {
-                // Context admission can fail before runTurn starts. Settle the
-                // owning task instead of leaving the host waiting forever.
-                admissionFailure.accept(failure);
-                if (failure instanceof VirtualMachineError fatal) throw fatal;
-                if (failure instanceof ThreadDeath fatal) throw fatal;
-                if (failure instanceof LinkageError fatal) throw fatal;
-            } finally {
+        LocalityCarrierPool.DiscardableTurn carrierTurn = new LocalityCarrierPool.DiscardableTurn() {
+            private final AtomicBoolean claimed = new AtomicBoolean();
+
+            @Override
+            public void discard() {
+                if (!claimed.compareAndSet(false, true)) return;
+                // No guest/context admission occurred. The removed wrapper
+                // still owns exactly one accepted-dispatch reservation.
                 try {
-                    afterTurn.run();
+                    admissionFailure.accept(new RejectedExecutionException(
+                            "scheduler carrier discarded before admission"));
                 } finally {
-                    state.carrierScheduler = previousCarrierScheduler;
-                    state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    afterTurn.run();
+                }
+            }
+
+            @Override
+            public void run() {
+                if (!claimed.compareAndSet(false, true)) return;
+                ThreadState state = state();
+                boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
+                OresScheduler previousCarrierScheduler = state.carrierScheduler;
+                state.schedulerCarrier = Boolean.TRUE;
+                state.carrierScheduler = OresScheduler.this;
+                try {
+                    turnExecutor.execute(() -> runBound(turn));
+                } catch (RuntimeException | Error failure) {
+                    // Context admission can fail before runTurn starts. Settle the
+                    // owning task instead of leaving the host waiting forever.
+                    admissionFailure.accept(failure);
+                    if (failure instanceof VirtualMachineError fatal) throw fatal;
+                    if (failure instanceof ThreadDeath fatal) throw fatal;
+                    if (failure instanceof LinkageError fatal) throw fatal;
+                } finally {
+                    try {
+                        afterTurn.run();
+                    } finally {
+                        state.carrierScheduler = previousCarrierScheduler;
+                        state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    }
                 }
             }
         };
@@ -854,7 +947,7 @@ public final class OresScheduler implements AutoCloseable {
         }
     }
 
-    private final class TaskRunner<T> implements BiConsumer<Object, Throwable> {
+    private final class TaskRunner<T> implements OresFuture.RuntimeEpochCallback<Object> {
         private static final int NEW = 0;
         private static final int QUEUED = 1;
         private static final int RUNNING = 2;
@@ -881,8 +974,9 @@ public final class OresScheduler implements AutoCloseable {
         private final AtomicBoolean executing = new AtomicBoolean();
         /**
          * Accepted dispatches include queued carrier wrappers that have not
-         * entered the guest context yet. Cancellation cannot publish physical
-         * quiescence while one of those wrappers could still enter it.
+         * entered the guest context yet, plus the bounded cancellation
+         * preparation reservation. Cancellation cannot publish physical
+         * quiescence while a wrapper or captured producer revoker is live.
          */
         private final AtomicInteger acceptedDispatches = new AtomicInteger();
         /**
@@ -896,12 +990,20 @@ public final class OresScheduler implements AutoCloseable {
         private final AtomicInteger cleanupDispatches = new AtomicInteger();
         private final AtomicReference<Resume> pendingResume =
                 new AtomicReference<>(Resume.initialResume());
+        // The existing pendingResume object is the short per-task publication gate.
+        // Wait epoch, payload publication, dependency removal and release decisions
+        // use this monitor; no producer hooks, dispatch, or guest code under it.
+        private long lastWaitEpoch, activeWaitEpoch;
+        private SuspensionReason activeWaitReason;
+        // Guarded by pendingResume. A WAITING cancellation reserves an
+        // accepted-dispatch retirement debt until its producer revocation ends.
+        private boolean cleanupResumePreparing, cleanupResumePrepared;
         private final AtomicReference<TerminalOutcome<T>> terminalOutcome =
                 new AtomicReference<>();
         private final AtomicReference<OresFuture.RuntimeWaiterRegistration<?>>
                 activeAwaitRegistration = new AtomicReference<>();
-        /** Sleep is OWNED by this execution, unlike shared NIO/Future awaits. */
-        private final AtomicReference<OresFuture<Void>> activeOwnedSleep =
+        /** A timer or stdio admission is OWNED by this execution, unlike shared awaits. */
+        private final AtomicReference<OresFuture<Void>> activeOwnedProducer =
                 new AtomicReference<>();
         /** True iff AWAIT_GRAPH holds an edge for completion; written only
          *  under AWAIT_GRAPH_LOCK. Lets turns skip that VM-wide lock. */
@@ -1015,8 +1117,14 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         private void scheduleInitial() {
-            acceptedDispatches.incrementAndGet();
-            if (!phase.compareAndSet(NEW, QUEUED)) {
+            final boolean admitted;
+            synchronized (pendingResume) {
+                if (phase.get() != NEW)
+                    throw new IllegalStateException("scheduler task was already started");
+                acceptedDispatches.incrementAndGet();
+                admitted = phase.compareAndSet(NEW, QUEUED);
+            }
+            if (!admitted) {
                 releaseAcceptedDispatch();
                 throw new IllegalStateException("scheduler task was already started");
             }
@@ -1195,12 +1303,17 @@ public final class OresScheduler implements AutoCloseable {
                 }
 
                 if (step instanceof Await<?> await) {
-                    armAwait(await.future());
+                    armAwait(await.future(), SuspensionReason.FUTURE_WAIT);
                     return;
                 }
 
                 if (step instanceof Sleep<?> sleep) {
                     armSleep(sleep);
+                    return;
+                }
+
+                if (step instanceof StdioAdmission<?> output) {
+                    armStdioAdmission(output);
                     return;
                 }
 
@@ -1238,7 +1351,20 @@ public final class OresScheduler implements AutoCloseable {
             ActorTurnWatchdog.Lease lease = watchdogLease;
             watchdogLease = null;
             if (lease != null) lease.close();
-            executing.set(false);
+            synchronized (pendingResume) {
+                // Classify relative to scheduler payload publication, not the
+                // producer Future's earlier settlement CAS. Revoked epochs
+                // have no observation; neither counter is a duration receipt.
+                if (activeWaitEpoch != 0 && phase.get() == WAITING
+                        && (!(task instanceof CleanupAwareTask<?>)
+                            || completion.deferredCancellationCause() == null
+                            || cleanupCancellationInjected.get())) {
+                    if (pendingResume.get() == null)
+                        pendingAtLeaseRelease.incrementAndGet(activeWaitReason.id());
+                    else publishedAtLeaseRelease.incrementAndGet(activeWaitReason.id());
+                }
+                executing.set(false);
+            }
             if (task instanceof CleanupAwareTask<?>
                     && completion.deferredCancellationCause() != null
                     && !cleanupCancellationInjected.get()) {
@@ -1273,6 +1399,8 @@ public final class OresScheduler implements AutoCloseable {
             }
             if (!phase.compareAndSet(RUNNING, WAITING)) {
                 pendingResume.compareAndSet(resume, null);
+            } else {
+                admittedCooperativeYields.incrementAndGet();
             }
             // afterCarrierTurn() owns requeueing so this dispatch fully
             // unwinds before the continuation becomes runnable again.
@@ -1285,33 +1413,65 @@ public final class OresScheduler implements AutoCloseable {
                 // Future/await. Arming happens while the scheduler still owns
                 // the current logical execution; the clock never enters guest.
                 timer = sleep.timers().sleepNanos(sleep.delayNanos());
-                if (!activeOwnedSleep.compareAndSet(null, timer)) {
+                if (!activeOwnedProducer.compareAndSet(null, timer)) {
                     timer.cancel(false);
                     failTerminal(new IllegalStateException(
                             "previous execution-owned sleep was not retired"));
                     return;
                 }
                 // Cancellation/STOP may have beaten registration, including
-                // before activeOwnedSleep was published. Fail closed; never
+                // before activeOwnedProducer was published. Fail closed; never
                 // leave a timer alive after its execution lost admission.
                 if (phase.get() != RUNNING) {
-                    revokeOwnedSleep();
+                    revokeOwnedProducer();
                     return;
                 }
-                armAwait(timer);
-                if (phase.get() == TERMINAL) revokeOwnedSleep();
+                armAwait(timer, SuspensionReason.TIMER_WAIT);
+                if (phase.get() == TERMINAL) revokeOwnedProducer();
             } catch (RuntimeException | Error failure) {
                 if (timer != null) timer.cancel(false);
                 failTerminal(failure);
             }
         }
 
-        private void revokeOwnedSleep() {
-            OresFuture<Void> owned = activeOwnedSleep.getAndSet(null);
+        private void armStdioAdmission(StdioAdmission<?> output) {
+            OresFuture<Void> admission = null;
+            try {
+                // The trusted scheduler owns this operation. The guest
+                // cannot obtain/cancel another execution's pending producer.
+                if (phase.get() != RUNNING || completion.deferredCancellationCause() != null
+                        && !cleanupCancellationInjected.get()) {
+                    phase.compareAndSet(RUNNING, WAITING);
+                    return;
+                }
+                admission = output.descriptor().admitBuffered(output.text());
+                if (!activeOwnedProducer.compareAndSet(null, admission)) {
+                    admission.cancel(false);
+                    failTerminal(new IllegalStateException("previous execution-owned producer was not retired"));
+                    return;
+                }
+                if (phase.get() != RUNNING || completion.deferredCancellationCause() != null
+                        && !cleanupCancellationInjected.get()) {
+                    revokeOwnedProducer();
+                    // Let afterCarrierTurn inject cleanup cancellation through
+                    // the saved continuation; establish a WAITING boundary.
+                    phase.compareAndSet(RUNNING, WAITING);
+                    return;
+                }
+                armAwait(admission, SuspensionReason.BACKPRESSURE);
+                if (phase.get() == TERMINAL) revokeOwnedProducer();
+            } catch (RuntimeException | Error failure) {
+                if (admission != null) admission.cancel(false);
+                failTerminal(failure);
+            }
+        }
+
+        private void revokeOwnedProducer() {
+            OresFuture<Void> owned = activeOwnedProducer.getAndSet(null);
             if (owned != null) owned.cancel(false);
         }
 
-        private void armAwait(OresFuture<?> awaited) {
+        private void armAwait(OresFuture<?> awaited, SuspensionReason reason) {
             // Awaiting the task's own completion creates an unresolvable
             // dependency (including Future.flatten() cycles). Reject before
             // publishing a waiter, rather than retaining the task forever.
@@ -1320,16 +1480,29 @@ public final class OresScheduler implements AutoCloseable {
                         "scheduler task cannot await its own completion Future"));
                 return;
             }
-            if (!phase.compareAndSet(RUNNING, WAITING)) {
+            final long epoch;
+            synchronized (pendingResume) {
+                if (lastWaitEpoch == Long.MAX_VALUE) epoch = 0;
+                else if (!phase.compareAndSet(RUNNING, WAITING)) return;
+                else {
+                    epoch = ++lastWaitEpoch;
+                    activeWaitEpoch = epoch;
+                    activeWaitReason = reason;
+                }
+            }
+            if (epoch == 0) {
+                failTerminal(new IllegalStateException("wait epoch exhausted"));
                 return;
             }
 
             try {
                 // Settled futures need no dependency edge and cannot take
-                // part in a *pending* cycle. Keep their fast path lock-free.
+                // part in a *pending* cycle. Skip the VM-wide graph lock;
+                // payload and release still use the per-task publication gate.
                 Object alreadyTerminal = awaited.runtimeTerminalStateOrNull();
                 if (alreadyTerminal != null) {
-                    deliverAwaitCompletion(
+                    readyWaitFastPaths.incrementAndGet(reason.id());
+                    deliverAwaitCompletion(epoch,
                             OresFuture.runtimeTerminalValue(alreadyTerminal),
                             OresFuture.runtimeTerminalFailure(alreadyTerminal));
                     return;
@@ -1337,13 +1510,19 @@ public final class OresScheduler implements AutoCloseable {
                 // Register before callback publication. Detect A -> B -> ... -> A
                 // under one lock, including cycles crossing scheduler instances.
                 // No user code executes while the graph lock is held.
-                if (!registerAwaitDependency(this, awaited)) {
+                final boolean registered;
+                synchronized (pendingResume) {
+                    if (activeWaitEpoch != epoch || phase.get() != WAITING) return;
+                    registered = registerAwaitDependency(this, awaited);
+                }
+                if (!registered) {
                     // The producer may have settled while another task
                     // published a dependency. Prefer the terminal outcome
                     // over a now-obsolete await graph.
                     Object terminal = awaited.runtimeTerminalStateOrNull();
                     if (terminal != null) {
-                        deliverAwaitCompletion(
+                        readyWaitFastPaths.incrementAndGet(reason.id());
+                        deliverAwaitCompletion(epoch,
                                 OresFuture.runtimeTerminalValue(terminal),
                                 OresFuture.runtimeTerminalFailure(terminal));
                         return;
@@ -1371,7 +1550,8 @@ public final class OresScheduler implements AutoCloseable {
                 // through a later dispatch after the current stack unwinds.
                 Object terminal = awaited.runtimeTerminalStateOrNull();
                 if (terminal != null) {
-                    deliverAwaitCompletion(
+                    readyWaitFastPaths.incrementAndGet(reason.id());
+                    deliverAwaitCompletion(epoch,
                             OresFuture.runtimeTerminalValue(terminal),
                             OresFuture.runtimeTerminalFailure(terminal));
                     return;
@@ -1381,75 +1561,75 @@ public final class OresScheduler implements AutoCloseable {
                 // target, avoiding a new captured lambda for every await. The
                 // detachable registration remains per suspension so scheduler
                 // close/task cancellation can sever retention safely.
+                pendingWaitAttempts.incrementAndGet(reason.id());
                 OresFuture.RuntimeWaiterRegistration<?> registration =
-                        awaited.whenCompleteRuntimeCancellable(this);
+                        awaited.whenCompleteRuntimeCancellable(epoch, this);
 
-                OresFuture.RuntimeWaiterRegistration<?> previous =
-                        activeAwaitRegistration.getAndSet(registration);
-                if (previous != null) previous.detach();
-
-                // Settlement may race between the terminal observation above
-                // and waiter publication. whenCompleteRuntimeCancellable()
-                // handles that race and may call accept(...) synchronously.
-                // If it did, clear the already-claimed registration now.
-                if (phase.get() != WAITING || pendingResume.get() != null) {
-                    detachActiveAwaitRegistration();
+                OresFuture.RuntimeWaiterRegistration<?> previous = null;
+                boolean installed = false;
+                synchronized (pendingResume) {
+                    // The callback may already have delivered synchronously,
+                    // or cancellation may have revoked this epoch during
+                    // registration. Do not install a stale producer waiter.
+                    if (activeWaitEpoch == epoch && phase.get() == WAITING
+                            && pendingResume.get() == null) {
+                        previous = activeAwaitRegistration.getAndSet(registration);
+                        installed = true;
+                    }
                 }
+                if (previous != null) previous.detach();
+                if (!installed) registration.detach();
             } catch (RuntimeException | Error registrationFailure) {
                 failTerminal(registrationFailure);
             }
         }
 
         @Override
-        public void accept(Object value, Throwable failure) {
-            deliverAwaitCompletion(value, failure);
+        public void accept(long epoch, Object value, Throwable failure) {
+            deliverAwaitCompletion(epoch, value, failure);
         }
 
-        private void deliverAwaitCompletion(Object value, Throwable failure) {
-            if (phase.get() == TERMINAL
-                    || (task instanceof CleanupAwareTask<?>
-                        && completion.deferredCancellationCause() != null
-                        && !cleanupCancellationInjected.get())) {
-                removeAwaitDependency(this);
-                return;
+        private void deliverAwaitCompletion(long epoch, Object value, Throwable failure) {
+            // Throwable.getCause() can be overridden by host code. Normalize
+            // before acquiring the publication gate, then authenticate the epoch
+            // inside it. No user-controlled exception traversal under the gate.
+            Throwable normalized = failure == null ? null : OresFuture.unwrap(failure);
+            boolean duplicate;
+            synchronized (pendingResume) {
+                if (epoch != activeWaitEpoch || phase.get() != WAITING
+                        || (task instanceof CleanupAwareTask<?>
+                            && completion.deferredCancellationCause() != null
+                            && !cleanupCancellationInjected.get())) return;
+                Resume resume = Resume.completed(value, normalized);
+                duplicate = !pendingResume.compareAndSet(null, resume);
+                // No newer epoch can install a graph edge while this gate is held.
+                if (!duplicate) removeAwaitDependency(this);
             }
-
-            Resume resume = Resume.completed(
-                    value,
-                    failure == null ? null : OresFuture.unwrap(failure));
-            if (!pendingResume.compareAndSet(null, resume)) {
-                failTerminal(new IllegalStateException(
-                        "await delivered more than one resume to the same task"));
-                return;
-            }
-
-            // The awaited Future has settled: this is no longer a pending
-            // dependency, even though scheduling the continuation may lag.
-            removeAwaitDependency(this);
-            if (phase.get() == TERMINAL) {
-                pendingResume.compareAndSet(resume, null);
-                return;
-            }
-            scheduleReadyResume();
+            // No arbitrary Future callbacks, failure handling or dispatch under the gate.
+            // Reject repeated payload publication without failing a newer epoch.
+            if (duplicate) return;
+            scheduleReadyResume(epoch);
         }
 
-        /**
-         * Producer completion may happen on any thread. It may only make this
-         * task runnable. The continuation itself executes after the prior turn
-         * released its execution lease and only through this scheduler.
-         */
         private void scheduleReadyResume() {
-            if (executing.get()) return;
-            if (pendingResume.get() == null) return;
-            // The reservation precedes WAITING -> QUEUED, just as initial
-            // admission does. A cancel/close racing the CAS cannot publish
-            // getDone while the accepted turn may still enter Truffle.
-            acceptedDispatches.incrementAndGet();
-            if (!phase.compareAndSet(WAITING, QUEUED)) {
+            scheduleReadyResume(0);
+        }
+
+        /** An epoch-bound producer must not claim a later wait's dispatch. */
+        private void scheduleReadyResume(long epoch) {
+            final boolean admitted;
+            synchronized (pendingResume) {
+                if ((epoch != 0 && epoch != activeWaitEpoch)
+                        || cleanupResumePreparing || executing.get() || pendingResume.get() == null
+                        || phase.get() != WAITING) return;
+                // Preserve the existing reservation-before-claim retirement fence.
+                acceptedDispatches.incrementAndGet();
+                admitted = phase.compareAndSet(WAITING, QUEUED);
+            }
+            if (!admitted) {
                 releaseAcceptedDispatch();
                 return;
             }
-
             try {
                 enqueueTurn();
             } catch (RejectedExecutionException rejected) {
@@ -1458,13 +1638,29 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         private void detachActiveAwaitRegistration() {
-            removeAwaitDependency(this);
-            OresFuture.RuntimeWaiterRegistration<?> registration =
-                    activeAwaitRegistration.getAndSet(null);
-            if (registration != null) registration.detach();
-            // Only sleep owns its awaited producer. NEVER cancel a shared
-            // NIO readiness, channel or caller-supplied Future from here.
-            revokeOwnedSleep();
+            final OresFuture.RuntimeWaiterRegistration<?> registration;
+            final OresFuture<Void> producer;
+            synchronized (pendingResume) {
+                activeWaitEpoch = 0;
+                activeWaitReason = null;
+                removeAwaitDependency(this);
+                if (activeAwaitRegistration.get() == null
+                        && activeOwnedProducer.get() == null) return;
+                // Reserve before making the captured authority invisible to a
+                // competing close/deadline/terminal transition. A cleared
+                // slot does not mean the external revoker has returned.
+                acceptedDispatches.incrementAndGet();
+                registration = activeAwaitRegistration.getAndSet(null);
+                producer = activeOwnedProducer.getAndSet(null);
+            }
+            try {
+                if (registration != null) registration.detach();
+                // Only dedicated execution-owned operations can be revoked.
+                // Shared caller-supplied Futures are never cancelled here.
+                if (producer != null) producer.cancel(false);
+            } finally {
+                releaseAcceptedDispatch();
+            }
         }
 
         private void finish(T value) {
@@ -1478,43 +1674,52 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         /**
-         * A host deadline must not depend on a runnable guest continuation.
-         * Revoke task authority and retire only quiescent resources on the
-         * timer worker; Future subscribers are invoked on a separate virtual
-         * host notifier because they are synchronous and can block forever.
-         * An executing carrier still owns terminal publication after unwind.
+         * The shared timer arbitrates terminal authority only. Neither a
+         * producer revoker nor retirement/notification may run on its workers.
          */
         private void expireFromWallDeadline(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
-            if (task instanceof CleanupAwareTask<?>
-                    && cleanupCancellationInjected.get()) {
-                cleanupIncomplete.set(true);
-                failure = new CleanupIncompleteError(
-                        "deadline terminated in-progress source cleanup; quarantine loans",
-                        failure);
+            boolean won = false;
+            synchronized (pendingResume) {
+                if (phase.get() == TERMINAL) return;
+                // Reserve before arbitration, under the same short gate as
+                // physical retirement. A losing timer cannot resurrect debt
+                // after retirement has already claimed the task.
+                acceptedDispatches.incrementAndGet();
+                int observed;
+                do {
+                    observed = phase.get();
+                    if (observed == TERMINAL) break;
+                    won = phase.compareAndSet(observed, TERMINAL);
+                } while (!won);
             }
-            detachActiveAwaitRegistration();
-            int observed;
-            do {
-                observed = phase.get();
-                if (observed == TERMINAL) return;
-            } while (!phase.compareAndSet(observed, TERMINAL));
-            pendingResume.set(null);
-            terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
-            if (!executing.get()) {
-                // Quiescence retirement can acquire an actor lifecycle lock,
-                // which might be held indefinitely by a stuck host callback.
-                // Keep BOTH resource retirement and Future notification off
-                // the shared timer worker. Global timed admission bounds the
-                // number of virtual host finalizers, including blocked ones.
+            if (won) {
+                if (task instanceof CleanupAwareTask<?>
+                        && cleanupCancellationInjected.get()) {
+                    cleanupIncomplete.set(true);
+                    failure = new CleanupIncompleteError(
+                            "deadline terminated in-progress source cleanup; quarantine loans",
+                            failure);
+                }
+                pendingResume.set(null);
+                terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
+            }
+            final boolean expired = won;
+            try {
+                // Even a losing reservation may be the final physical receipt.
+                // Its release can run arbitrary host retirement/notification.
                 Thread.ofVirtual().name("ores-source-wall-expiry-finalize")
                         .start(() -> {
                             try {
-                                retireWhenQuiescent();
+                                if (expired) detachActiveAwaitRegistration();
                             } finally {
-                                publishTerminalIfReady();
+                                releaseAcceptedDispatch();
                             }
                         });
+            } catch (RuntimeException | Error launchFailure) {
+                // Cannot safely issue a receipt for work we never dispatched.
+                physicalRetirementFailure.compareAndSet(null, launchFailure);
+                throw launchFailure;
             }
         }
 
@@ -1565,9 +1770,15 @@ public final class OresScheduler implements AutoCloseable {
          * hasIncompleteCleanup(), but no longer blocking physical quiescence.
          */
         private void quarantineIfStopped() {
-            if (!cleanupIncomplete.get() || phase.get() != TERMINAL
-                    || executing.get()) return;
-            if (!quarantined.add(this)) return;
+            // Quarantine denies reclamation but is not a physical dispatch
+            // receipt. A queued wrapper or captured revoker can still own
+            // host resources, and a retirement callback can still be active.
+            synchronized (pendingResume) {
+                if (!cleanupIncomplete.get() || phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || quiescenceState.get() == 1) return;
+                if (!quarantined.add(this)) return;
+            }
             Throwable reason = quiescenceFailure.get();
             physicalRetirementFailure.compareAndSet(null, reason != null
                     ? reason : new CleanupIncompleteError(
@@ -1584,10 +1795,15 @@ public final class OresScheduler implements AutoCloseable {
                 quarantineIfStopped();
                 return;
             }
-            if (phase.get() != TERMINAL
-                    || executing.get() || acceptedDispatches.get() != 0
-                    || !quiescenceState.compareAndSet(0, 1))
-                return;
+            synchronized (pendingResume) {
+                if (phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || !quiescenceState.compareAndSet(0, 1))
+                    return;
+            }
+            // Also retire a producer published concurrently with terminal phase
+            // arbitration, after the last physical turn has fully unwound.
+            detachActiveAwaitRegistration();
             cancelWallDeadline();
             try {
                 // Keep the Task registered until the callback has actually
@@ -1697,27 +1913,88 @@ public final class OresScheduler implements AutoCloseable {
         private void requestCleanupCancellation() {
             java.util.concurrent.CancellationException cause =
                     completion.deferredCancellationCause();
-            if (cause == null || cleanupCancellationInjected.get()) return;
-            detachActiveAwaitRegistration();
-            int phaseNow = phase.get();
-            if (phaseNow == TERMINAL) return;
-            if (phaseNow == NEW
-                    || (phaseNow == QUEUED
-                            && pendingResume.get() != null
-                            && pendingResume.get().initial())) {
-                // A cancellation before initial execution has no guest scope.
+            if (cause == null) return;
+            final OresFuture.RuntimeWaiterRegistration<?> registration;
+            final OresFuture<Void> producer;
+            boolean reserved = false;
+            boolean prepare = false;
+            synchronized (pendingResume) {
+                if (cleanupCancellationInjected.get() || cleanupResumePreparing || cleanupResumePrepared) return;
+                // A queued turn already owns a reservation and will revoke its
+                // old registration before selecting the authenticated cleanup
+                // payload. A RUNNING turn must finish; afterCarrierTurn retries.
+                // Do not detach from either: it may already be starting a
+                // shielded cleanup await on a newer epoch.
+                int current = phase.get();
+                if (current != WAITING) {
+                    if (current != NEW) return;
+                    registration = null;
+                    producer = null;
+                } else {
+                    // Reserve BEFORE the second phase observation, like normal
+                    // dispatch admission. A competing terminal transition must
+                    // not retire the actor while an external revoker runs.
+                    acceptedDispatches.incrementAndGet();
+                    reserved = true;
+                    if (phase.get() == WAITING) {
+                        cleanupResumePreparing = true;
+                        prepare = true;
+                        activeWaitEpoch = 0;
+                        activeWaitReason = null;
+                        removeAwaitDependency(this);
+                        registration = activeAwaitRegistration.getAndSet(null);
+                        producer = activeOwnedProducer.getAndSet(null);
+                        pendingResume.set(null);
+                    } else {
+                        registration = null;
+                        producer = null;
+                    }
+                }
+            }
+            if (!reserved) {
+                // No guest frames exist before initial admission.
                 failTerminal(cause);
                 return;
             }
-            if (phaseNow == RUNNING) return; // physical turn must unwind first
-            pendingResume.set(Resume.completed(null, cause));
-            if (phaseNow == WAITING) scheduleReadyResume();
-            // QUEUED already owns its execution slot. No duplicate enqueue.
+            if (!prepare) {
+                releaseAcceptedDispatch();
+                return;
+            }
+            boolean publish = false;
+            try {
+                // Revoke only the captured generation's resources. Neither
+                // user hooks nor producer cancellation may run under the gate.
+                if (registration != null) registration.detach();
+                if (producer != null) producer.cancel(false);
+                synchronized (pendingResume) {
+                    if (phase.get() == WAITING && !cleanupCancellationInjected.get()) {
+                        pendingResume.set(Resume.completed(null, cause));
+                        cleanupResumePrepared = true;
+                        publish = true;
+                    }
+                }
+            } catch (RuntimeException | Error failure) {
+                failTerminal(failure);
+                throw failure;
+            } finally {
+                synchronized (pendingResume) {
+                    cleanupResumePreparing = false;
+                }
+                releaseAcceptedDispatch();
+            }
+            if (publish) scheduleReadyResume();
         }
 
         private void cancelFromFuture() {
             if (task instanceof CleanupAwareTask<?>) {
                 requestCleanupCancellation();
+                // A deferred cancellation can win Future admission after a
+                // terminal publisher sampled the cancellation cause, but before
+                // its ordinary settlement CAS. The latter then fails closed.
+                // Retry publication from the cancellation side as well; the
+                // normal physical retirement and terminal-outcome gates still
+                // apply, and the Future CAS admits only one settlement.
+                publishTerminalIfReady();
                 return;
             }
             detachActiveAwaitRegistration();

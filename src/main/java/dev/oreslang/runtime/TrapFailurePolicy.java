@@ -60,6 +60,7 @@ public final class TrapFailurePolicy {
             // even if an async wrapper or cleanup suppression hides the cause.
             // Checked integer overflow is terminal, not an ordinary throw.
             if (panicType.isInstance(current)
+                    || current instanceof UntrappableTaskFailure
                     || current instanceof Error
                     || current instanceof NullPointerException
                     || current instanceof ClassCastException
@@ -71,7 +72,8 @@ public final class TrapFailurePolicy {
                     || current instanceof LogicalStackOverflowException
                     || current instanceof CancellationException
                     || current instanceof InterruptedException
-                    || current instanceof RejectedExecutionException) {
+                    || current instanceof RejectedExecutionException
+                    || current instanceof RoutineReentryException) {
                 return false;
             }
             if (!explicitGuestCatch

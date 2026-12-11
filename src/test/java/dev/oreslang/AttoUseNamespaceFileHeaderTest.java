@@ -28,7 +28,7 @@ final class AttoUseNamespaceFileHeaderTest {
         var build = new IncrementalCompiler().compile(Map.of(
                 "probe.ores", "use namespace guest;\n" + MAIN));
         assertEquals("guest", build.units().get("probe.ores").namespace());
-        assertEquals("guest", build.units().get("probe.ores").packageId());
+        assertEquals("file:probe.ores", build.units().get("probe.ores").packageId());
     }
 
     @Test void useIsStillAnOrdinaryCallableIdentifier() {
@@ -36,9 +36,9 @@ final class AttoUseNamespaceFileHeaderTest {
                 "pub routine use(): void { return; }\n"));
     }
 
-    @Test void rejectsDottedNamespaceAndMissingSemicolon() {
-        assertThrows(IllegalArgumentException.class,
-                () -> Parser.parse("use namespace guest.other;\n" + MAIN));
+    @Test void acceptsDottedNamespaceAndRejectsMissingSemicolon() {
+        org.junit.jupiter.api.Assertions.assertEquals("guest.other",
+                Parser.parse("use namespace guest.other;\n" + MAIN).namespace());
         assertThrows(IllegalArgumentException.class,
                 () -> Parser.parse("use namespace guest\n" + MAIN));
     }
@@ -94,8 +94,19 @@ final class AttoUseNamespaceFileHeaderTest {
         var built = new IncrementalCompiler().compileStrictAtto(graph);
         assertEquals("library", built.units().get("math.atto").namespace());
         assertEquals("storefront", built.units().get("main.atto").namespace());
-        assertEquals("library", built.units().get("math.atto").packageId());
-        assertEquals("storefront", built.units().get("main.atto").packageId());
+        assertEquals("file:math.atto", built.units().get("math.atto").packageId());
+        assertEquals("file:main.atto", built.units().get("main.atto").packageId());
+    }
+
+    @Test void strictSameNamespaceDoesNotGrantPackageOwnership() {
+        var built = new IncrementalCompiler().compileStrictAtto(Map.of(
+                "a.atto", "use namespace shared_api;\npub fnc one(): int { return 1; }",
+                "b.atto", "use namespace shared_api;\npub fnc two(): int { return 2; }"));
+        assertEquals("shared_api", built.units().get("a.atto").namespace());
+        assertEquals("shared_api", built.units().get("b.atto").namespace());
+        assertEquals("file:a.atto", built.units().get("a.atto").packageId());
+        assertEquals("file:b.atto", built.units().get("b.atto").packageId());
+        assertNotEquals(built.units().get("a.atto").packageId(), built.units().get("b.atto").packageId());
     }
 
     @Test void strictAttoRejectsOpenImportSpellingAndLateNamespaceHeader() {

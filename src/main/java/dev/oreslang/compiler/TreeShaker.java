@@ -333,9 +333,9 @@ public final class TreeShaker {
                             arm.pattern(),
                             substitute(arm.guard(), substitutions, armLocals),
                             List.of(),
-                            substitute(arm.value(), substitutions, armLocals)));
+                            substitute(arm.value(), substitutions, armLocals), arm.resultType()));
                 }
-                return new Ast.MatchExpr(subject, arms, matched.resultType());
+                return new Ast.MatchExpr(subject, arms, matched.resultType(), matched.first());
             }
             if (expression instanceof Ast.TypeTestExpr test) {
                 return new Ast.TypeTestExpr(
@@ -519,16 +519,10 @@ public final class TreeShaker {
         }
 
         private boolean constantEquals(Object left, Object right) {
+            if (left instanceof Number a && right instanceof Number b)
+                return dev.oreslang.types.NumericValueEquality.equals(a, b);
             if (left == right) return true;
             if (left == null || right == null) return false;
-            if (left instanceof Number a && right instanceof Number b) {
-                boolean aIntegral = a instanceof Byte || a instanceof Short
-                        || a instanceof Integer || a instanceof Long;
-                boolean bIntegral = b instanceof Byte || b instanceof Short
-                        || b instanceof Integer || b instanceof Long;
-                if (aIntegral && bIntegral) return a.longValue() == b.longValue();
-                return a.doubleValue() == b.doubleValue();
-            }
             return Objects.equals(left, right);
         }
 
@@ -551,7 +545,9 @@ public final class TreeShaker {
                 if (operand == UNKNOWN) return UNKNOWN;
                 if (unary.operator().equals("!") && operand instanceof Boolean value) return !value;
                 if (unary.operator().equals("+") && operand instanceof Number) return operand;
-                if (unary.operator().equals("-") && operand instanceof Long value) return -value;
+                // Never erase a possible checked overflow; leave it to runtime.
+                if (unary.operator().equals("-") && operand instanceof Long value)
+                    return value == Long.MIN_VALUE ? UNKNOWN : -value;
                 if (unary.operator().equals("-") && operand instanceof Double value) return -value;
                 return UNKNOWN;
             }
@@ -584,7 +580,8 @@ public final class TreeShaker {
 
         private Object compare(Object left, Object right, java.util.function.IntPredicate predicate) {
             if (left instanceof Number l && right instanceof Number r) {
-                return predicate.test(Double.compare(l.doubleValue(), r.doubleValue()));
+                int c = dev.oreslang.types.NumericValueOrdering.compare(l, r);
+                return c != dev.oreslang.types.NumericValueOrdering.UNORDERED && predicate.test(c);
             }
             if (left instanceof String l && right instanceof String r) {
                 return predicate.test(l.compareTo(r));
@@ -691,6 +688,8 @@ public final class TreeShaker {
                         constructor,
                         methods,
                         klass.actorConcurrency(),
+                        // Keep sealed actor state, class markers and the receives/sends
+                        // contract: shaking only prunes unreachable members.
                         klass.sealedStateFields(),
                         klass.annotations(),
                         klass.actorMessageContract());
@@ -934,9 +933,9 @@ public final class TreeShaker {
                             arm.prefixStatements(), module, armLocals);
                     Ast.Expr result = rewriteExpression(arm.value(), module, armLocals);
                     arms.add(new Ast.MatchValueArm(
-                            arm.pattern(), guard, prefix, result));
+                            arm.pattern(), guard, prefix, result, arm.resultType()));
                 }
-                return new Ast.MatchExpr(subject, arms, matched.resultType());
+                return new Ast.MatchExpr(subject, arms, matched.resultType(), matched.first());
             }
             if (expression instanceof Ast.TypeTestExpr test) {
                 return new Ast.TypeTestExpr(
@@ -1055,7 +1054,7 @@ public final class TreeShaker {
                                 task.body(),
                                 module,
                                 new LinkedHashMap<>(locals)),
-                        task.legacyNb());
+                        task.legacyNb(), task.typedDefaultSelectI64(), task.typedCountedSelectI64(), task.zeroCountSourceName(), task.dynamicCountName(), task.zeroCountWitnesses(), task.payloadType());
             }
             if (expression instanceof Ast.ChannelOpExpr operation) {
                 return new Ast.ChannelOpExpr(
@@ -1069,6 +1068,23 @@ public final class TreeShaker {
                         selected.mode(),
                         selected.policy(),
                         rewriteExpression(selected.cases(), module, locals));
+            }
+            if (expression instanceof Ast.SelectExpr selected) {
+                List<Ast.SelectArm> arms = new ArrayList<>();
+                List<Ast.Expr> values = new ArrayList<>();
+                for (int i = 0; i < selected.select().arms().size(); i++) {
+                    Ast.SelectArm arm = selected.select().arms().get(i);
+                    arms.add(new Ast.SelectArm(arm.operation(),
+                            rewriteExpression(arm.channel(), module, locals),
+                            rewriteExpression(arm.value(), module, locals),
+                            arm.bindingKind(), arm.bindingName(), List.of(),
+                            arm.mutableReferent(), arm.bindingType()));
+                    Map<String, Object> armLocals = new java.util.HashMap<>(locals);
+                    if (arm.bindingName() != null) armLocals.put(arm.bindingName(), UNKNOWN);
+                    values.add(rewriteExpression(selected.armValues().get(i), module, armLocals));
+                }
+                return new Ast.SelectExpr(new Ast.SelectStmt(selected.select().mode(),
+                        selected.select().policy(), arms, false), values, selected.armResultTypes());
             }
             if (expression instanceof Ast.ListExpr list) {
                 List<Ast.Expr> elements = new ArrayList<>();
@@ -1453,6 +1469,7 @@ public final class TreeShaker {
                     LinkedHashSet<String> armLocals = new LinkedHashSet<>(locals);
                     addPatternLocalNames(arm.pattern(), armLocals);
                     scanPatternTypes(arm.pattern());
+                    scanType(arm.resultType());
                     scanExpression(module, arm.guard(), armLocals);
                     scanStatements(module, arm.prefixStatements(), armLocals);
                     scanExpression(module, arm.value(), armLocals);
@@ -1511,6 +1528,18 @@ public final class TreeShaker {
                 scanExpression(module, operation.value(), locals);
             } else if (expression instanceof Ast.DynamicSelectExpr selected) {
                 scanExpression(module, selected.cases(), locals);
+            } else if (expression instanceof Ast.SelectExpr selected) {
+                for (Ast.SelectArm arm : selected.select().arms()) {
+                    scanExpression(module, arm.channel(), locals);
+                    scanExpression(module, arm.value(), locals);
+                }
+                for (int i = 0; i < selected.armValues().size(); i++) {
+                    selected.armResultTypes().get(i).ifPresent(this::scanType);
+                    Set<String> armLocals = new java.util.HashSet<>(locals);
+                    String bound = selected.select().arms().get(i).bindingName();
+                    if (bound != null) armLocals.add(bound);
+                    scanExpression(module, selected.armValues().get(i), armLocals);
+                }
             } else if (expression instanceof Ast.ListExpr list) {
                 for (Ast.Expr element : list.elements()) scanExpression(module, element, locals);
             } else if (expression instanceof Ast.TupleExpr tuple) {

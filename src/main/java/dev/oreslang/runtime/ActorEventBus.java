@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Runtime-owned, group-scoped event bus for tightly coupled actor workloads.
@@ -522,25 +523,41 @@ public final class ActorEventBus implements AutoCloseable {
          * This lock is per reduction, not global to the bus, so unrelated topics
          * and reductions remain fully concurrent.
          */
-        synchronized (reduction) {
-            double current = reduction.current();
-            if (!reduction.improves(candidate, current)) {
-                return new DoubleReductionResult(
-                        current,
-                        false,
-                        new PublishReceipt(
-                                topic.subscriptions.size(),
-                                0,
-                                0,
-                                0,
-                                OresFuture.completed(List.of())));
+        // Reduction value and its publication still commit under the same
+        // reduction lock. Stale-subscriber channel/Future completion is
+        // explicitly deferred until AFTER that lock as well.
+        List<Subscription<?>> detached = new ArrayList<>();
+        Throwable publicationFailure = null;
+        try {
+            synchronized (reduction) {
+                double current = reduction.current();
+                if (!reduction.improves(candidate, current)) {
+                    return new DoubleReductionResult(
+                            current,
+                            false,
+                            new PublishReceipt(
+                                    topic.subscriptions.size(),
+                                    0, 0, 0, OresFuture.completed(List.of())));
+                }
+                ActorRuntime.FrozenActorGroupEventPayload frozen =
+                        runtime.freezeActorGroupEventPayload(candidate);
+                PublishReceipt receipt = publishFrozen(
+                        topic, frozen, publisher, () -> reduction.set(candidate),
+                        detached);
+                return new DoubleReductionResult(candidate, true, receipt);
             }
-
-            ActorRuntime.FrozenActorGroupEventPayload frozen =
-                    runtime.freezeActorGroupEventPayload(candidate);
-            PublishReceipt receipt = publishFrozen(
-                    topic, frozen, publisher, () -> reduction.set(candidate));
-            return new DoubleReductionResult(candidate, true, receipt);
+        } catch (RuntimeException | Error failure) {
+            publicationFailure = failure;
+            throw failure;
+        } finally {
+            try {
+                finishDetachedSubscriptions(detached);
+            } catch (RuntimeException | Error cleanupFailure) {
+                if (publicationFailure != null) {
+                    if (publicationFailure != cleanupFailure)
+                        publicationFailure.addSuppressed(cleanupFailure);
+                } else throw cleanupFailure;
+            }
         }
     }
 
@@ -577,7 +594,9 @@ public final class ActorEventBus implements AutoCloseable {
         }
     }
 
-    void removeActor(ActorRuntime.ActorId actorId) {
+    Runnable detachActorSubscriptions(ActorRuntime.ActorId actorId) {
+        Objects.requireNonNull(actorId, "actorId");
+        List<Subscription<?>> detached = new ArrayList<>();
         for (TopicState topic : topics.values()) {
             synchronized (topic.deliveryLock) {
                 for (Map.Entry<SubscriptionKey, Subscription<?>> entry
@@ -586,13 +605,19 @@ public final class ActorEventBus implements AutoCloseable {
                     if (key.subscriber().equals(actorId)
                             || (key.publisher() != null
                                     && key.publisher().actorId().equals(actorId))) {
-                        if (topic.subscriptions.remove(key, entry.getValue())) {
-                            entry.getValue().closeChannelOnly();
+                        Subscription<?> subscription = entry.getValue();
+                        if (topic.subscriptions.remove(key, subscription)
+                                && subscription.markClosedForTeardown()) {
+                            detached.add(subscription);
                         }
                     }
                 }
             }
         }
+        AtomicBoolean claimed = new AtomicBoolean();
+        return () -> {
+            if (claimed.compareAndSet(false, true)) finishDetachedSubscriptions(detached);
+        };
     }
 
     @Override
@@ -603,12 +628,13 @@ public final class ActorEventBus implements AutoCloseable {
 
     void closeFromGroup() {
         if (!closed.compareAndSet(false, true)) return;
+        List<Subscription<?>> detached = new ArrayList<>();
         synchronized (definitionLock) {
             for (TopicState topic : topics.values()) {
                 synchronized (topic.deliveryLock) {
                     for (Subscription<?> subscription
                             : List.copyOf(topic.subscriptions.values())) {
-                        subscription.closeChannelOnly();
+                        if (subscription.markClosedForTeardown()) detached.add(subscription);
                     }
                     topic.subscriptions.clear();
                 }
@@ -616,6 +642,27 @@ public final class ActorEventBus implements AutoCloseable {
             topics.clear();
             doubleReductions.clear();
         }
+        // Never run completion observers under definitionLock/deliveryLock.
+        finishDetachedSubscriptions(detached);
+    }
+
+    private void finishDetachedSubscriptions(List<Subscription<?>> detached) {
+        Throwable first = null;
+        for (Subscription<?> subscription : detached) {
+            try {
+                subscription.finishMarkedClose();
+            } catch (Throwable failure) {
+                if (first == null) first = failure;
+                else if (first != failure) first.addSuppressed(failure);
+            }
+        }
+        if (first != null) rethrowTeardownFailure(first);
+    }
+
+    private static void rethrowTeardownFailure(Throwable failure) {
+        if (failure instanceof RuntimeException problem) throw problem;
+        if (failure instanceof Error problem) throw problem;
+        throw new IllegalStateException("ActorGroup event cleanup failed", failure);
     }
 
     private PublishReceipt publishFrozen(
@@ -630,7 +677,18 @@ public final class ActorEventBus implements AutoCloseable {
             ActorRuntime.FrozenActorGroupEventPayload frozenPayload,
             ActorRuntime.ActorId publisher,
             Runnable commitState) {
+        return publishFrozen(topic, frozenPayload, publisher, commitState, null);
+    }
+
+    private PublishReceipt publishFrozen(
+            TopicState topic,
+            ActorRuntime.FrozenActorGroupEventPayload frozenPayload,
+            ActorRuntime.ActorId publisher,
+            Runnable commitState,
+            List<Subscription<?>> deferredCleanup) {
         Event<Object> event = null;
+        List<Subscription<?>> detached = new ArrayList<>();
+        Throwable publicationFailure = null;
         try {
             synchronized (topic.deliveryLock) {
                 requireOpen();
@@ -660,8 +718,8 @@ public final class ActorEventBus implements AutoCloseable {
                                             subscription.publisherScope.actorId())
                                             || !runtime.isLiveActorAddress(
                                                     subscription.publisherScope)))) {
-                        topic.subscriptions.remove(subscription.key, subscription);
-                        subscription.closeChannelOnly();
+                        if (topic.subscriptions.remove(subscription.key, subscription)
+                                && subscription.markClosedForTeardown()) detached.add(subscription);
                     } else if (subscription.publisherScope == null
                             || subscription.publisherScope.actorId().equals(publisher)) {
                         // Filter before reliable reservation and per-observer
@@ -688,9 +746,8 @@ public final class ActorEventBus implements AutoCloseable {
                             reserved.add(subscription);
                         }
                     } catch (Throwable failure) {
-                        for (Subscription<?> admitted : reserved) {
-                            admitted.releaseReliableEvent();
-                        }
+                        ReliableAdmissionUnwind.releaseFrom(reserved, 0,
+                                Subscription::releaseReliableEvent, failure);
                         throw failure;
                     }
                 }
@@ -715,9 +772,8 @@ public final class ActorEventBus implements AutoCloseable {
                     // If event allocation or the commit hook fails after the
                     // successful preflight, no write has started yet.
                     if (reserved != null) {
-                        for (Subscription<?> admitted : reserved) {
-                            admitted.releaseReliableEvent();
-                        }
+                        ReliableAdmissionUnwind.releaseFrom(reserved, 0,
+                                Subscription::releaseReliableEvent, failure);
                     }
                     throw failure;
                 }
@@ -742,12 +798,11 @@ public final class ActorEventBus implements AutoCloseable {
                                     subscription.writeReliableReserved(event));
                         }
                     } catch (Throwable failure) {
-                        for (OresFuture<Void> write : writes) {
+                        ReliableAdmissionUnwind.releaseFrom(writes, 0, write -> {
                             if (!write.isDone()) write.cancel(false);
-                        }
-                        for (int i = started + 1; i < reserved.size(); i++) {
-                            reserved.get(i).releaseReliableEvent();
-                        }
+                        }, failure);
+                        ReliableAdmissionUnwind.releaseFrom(reserved, started + 1,
+                                Subscription::releaseReliableEvent, failure);
                         throw failure;
                     }
 
@@ -801,46 +856,161 @@ public final class ActorEventBus implements AutoCloseable {
                         OresFuture.completed(List.of()),
                         sequence);
             }
+        } catch (RuntimeException | Error failure) {
+            publicationFailure = failure;
+            throw failure;
         } finally {
-            if (event == null) {
-                frozenPayload.reservation().close();
-            } else {
-                // Drop the publisher's temporary hold. Queued subscribers
-                // retain their own references until read/coalesce/close.
-                event.releaseDelivery();
+            Throwable cleanupFailure = null;
+            try {
+                if (event == null) frozenPayload.reservation().close();
+                else event.releaseDelivery();
+            } catch (Throwable failure) { cleanupFailure = failure; }
+            try {
+                if (deferredCleanup == null) finishDetachedSubscriptions(detached);
+                else deferredCleanup.addAll(detached);
+            } catch (Throwable failure) {
+                if (cleanupFailure == null) cleanupFailure = failure;
+                else if (cleanupFailure != failure) cleanupFailure.addSuppressed(failure);
+            }
+            if (cleanupFailure != null) {
+                if (publicationFailure != null) {
+                    if (publicationFailure != cleanupFailure) publicationFailure.addSuppressed(cleanupFailure);
+                } else rethrowTeardownFailure(cleanupFailure);
             }
         }
     }
 
-    private OresFuture<List<Void>> combineReliableWrites(
-            List<OresFuture<Void>> writes) {
-        /*
-         * These write Futures are private children owned by this publication,
-         * not borrowed inputs. Cancelling the publication therefore revokes
-         * every still-pending channel admission. Already-committed writes are
-         * not retracted: cancellation is an admission fence, not a recall of
-         * events a subscriber can already observe.
-         *
-         * Do not use OresFutures.all() as the returned Future directly:
-         * general combinators intentionally do NOT cancel borrowed children.
-         */
-        OresFuture<List<Void>> observed = OresFutures.<Void>all(writes);
-        OresFuture<List<Void>> owned = new OresFuture<>(() -> {
-            for (OresFuture<Void> write : writes) {
-                if (!write.isDone()) write.cancel(false);
+    // Package-private for deterministic host-level settlement regression tests.
+    static OresFuture<List<Void>> combineReliableWrites(List<OresFuture<Void>> writes) {
+        return new ReliableWriteSettlement(List.copyOf(writes)).start();
+    }
+
+    /**
+     * The publication owns these children, unlike generic Futures.all.
+     * A child's terminal CAS is not a physical revocation receipt. Wait for
+     * its original runtime notification drain (including delivery/accounting
+     * callbacks) before exposing the owned publication's terminal result.
+     * No scheduler thread waits on a latch or calls a blocking Future bridge.
+     */
+    private static final class ReliableWriteSettlement {
+        private final List<OresFuture<Void>> children;
+        private final AtomicInteger drainsRemaining;
+        private final AtomicBoolean abortStarted = new AtomicBoolean();
+        private final AtomicBoolean outcomeReady = new AtomicBoolean();
+        // Short arbitration only: never invoke Future callbacks under this monitor.
+        private boolean cancellationIntent;
+        private boolean publishing;
+        private volatile boolean cancellationHookEntered;
+        private volatile boolean abortFinished;
+        private final AtomicReference<Throwable> cancellationRequestFailure = new AtomicReference<>();
+        private final OresFuture<List<Void>> owned;
+        private List<Void> values;
+        private Throwable primary;
+
+        ReliableWriteSettlement(List<OresFuture<Void>> children) {
+            this.children = children;
+            drainsRemaining = new AtomicInteger(children.size());
+            // Use the existing cleanup-aware cancellation authority only for
+            // this owning aggregate. Borrowed Futures and ordinary child
+            // Future cancellation semantics remain unchanged.
+            owned = new OresFuture<>(this::claimCancellation, this::requestCancellation, () -> {}, true);
+        }
+
+        OresFuture<List<Void>> start() {
+            OresFuture<List<Void>> observed = OresFutures.<Void>all(children);
+            observed.whenCompleteRuntime((result, failure) -> {
+                values = result;
+                primary = failure == null ? null : OresFuture.unwrap(failure);
+                if (observed.isCancelled()) {
+                    owned.cancel(false);
+                } else if (failure != null) {
+                    abort();
+                }
+                outcomeReady.set(true);
+                publishIfDrained();
+            });
+            for (OresFuture<Void> child : children) {
+                child.whenNotificationsDrainedRuntime(() -> {
+                    if (drainsRemaining.decrementAndGet() == 0) publishIfDrained();
+                });
             }
-        });
-        observed.whenCompleteRuntime((values, failure) -> {
-            if (owned.isDone()) return;
-            if (failure == null) {
+            publishIfDrained();
+            return owned;
+        }
+
+        private synchronized boolean claimCancellation() {
+            if (publishing || cancellationIntent) return false;
+            cancellationIntent = true;
+            return true;
+        }
+
+        private void requestCancellation() {
+            // The Future has installed its deferred cancellation cause before
+            // invoking this hook. A granted admission alone is not authority.
+            cancellationHookEntered = true;
+            abort();
+            publishIfDrained();
+        }
+
+        private void abort() {
+            if (!abortStarted.compareAndSet(false, true)) return;
+            try {
+                for (OresFuture<Void> child : children) {
+                    try {
+                        // A racing terminal cancellation may still be revoking.
+                        // Skip another cancel request, NOT its drain obligation.
+                        if (!child.isDone()) child.cancel(false);
+                    } catch (RuntimeException | Error failure) {
+                        // A cancellation predicate can throw after the child
+                        // settled on another thread. Record that failure before
+                        // granting the aggregate's publication claim.
+                        cancellationRequestFailure.compareAndSet(null, failure);
+                    }
+                }
+            } finally {
+                abortFinished = true;
+                publishIfDrained();
+            }
+        }
+
+        private void publishIfDrained() {
+            if (!outcomeReady.get() || drainsRemaining.get() != 0) return;
+            final boolean cancelled;
+            synchronized (this) {
+                if (publishing
+                        || (cancellationIntent && (!cancellationHookEntered || !abortFinished))
+                        || (primary != null && !abortFinished)) return;
+                publishing = true;
+                cancelled = cancellationIntent;
+            }
+            Throwable cleanup = cancellationRequestFailure.get();
+            for (OresFuture<Void> child : children) {
+                Throwable failed = child.cancellationHookFailureFromRuntime();
+                if (failed != null) {
+                    if (cleanup == null) cleanup = failed;
+                    else if (cleanup != failed) cleanup.addSuppressed(failed);
+                }
+            }
+            Throwable terminal = primary;
+            IllegalStateException quarantine = null;
+            if (cleanup != null) {
+                quarantine = new IllegalStateException(
+                        "reliable publication cleanup failed; not a clean settlement", cleanup);
+                if (primary != null && primary != cleanup) quarantine.addSuppressed(primary);
+                terminal = quarantine;
+            }
+            // Cancellation admission and this publication claim are mutually
+            // exclusive. A granted cancellation also waits for deferred
+            // authority installation and the entire abort pass.
+            if (cancelled) {
+                if (quarantine == null) owned.completeDeferredCancellationFromRuntime();
+                else owned.failDeferredCleanupFromRuntime(quarantine);
+            } else if (terminal == null) {
                 owned.completeFromRuntime(values);
-            } else if (observed.isCancelled()) {
-                owned.cancel(false);
             } else {
-                owned.failFromRuntime(OresFuture.unwrap(failure));
+                owned.failFromRuntime(terminal);
             }
-        });
-        return owned;
+        }
     }
 
     private TopicState requireTopic(String name) {
@@ -1091,14 +1261,20 @@ public final class ActorEventBus implements AutoCloseable {
         }
 
         private OresFuture<Void> writeReliableReserved(Event<T> event) {
-            event.retainDelivery();
             try {
-                if (subscriptionClosed.get()) {
-                    event.releaseDelivery();
-                    releaseReliableEvent();
-                    return OresFuture.failed(
-                            new IllegalStateException("event subscription is closed"));
-                }
+                event.retainDelivery();
+            } catch (RuntimeException | Error failure) {
+                // The credit was reserved before retain; no event ref was acquired.
+                ReliableAdmissionUnwind.attempt(failure, this::releaseReliableEvent);
+                throw failure;
+            }
+            if (subscriptionClosed.get()) {
+                IllegalStateException failure = new IllegalStateException("event subscription is closed");
+                ReliableAdmissionUnwind.attempt(failure, event::releaseDelivery);
+                ReliableAdmissionUnwind.attempt(failure, this::releaseReliableEvent);
+                return OresFuture.failed(failure);
+            }
+            try {
                 OresFuture<Void> write = channel.writeAsync(event);
                 write.whenCompleteRuntime((ignored, failure) -> {
                     if (failure != null) {
@@ -1108,8 +1284,8 @@ public final class ActorEventBus implements AutoCloseable {
                 });
                 return write;
             } catch (Throwable failure) {
-                event.releaseDelivery();
-                releaseReliableEvent();
+                ReliableAdmissionUnwind.attempt(failure, event::releaseDelivery);
+                ReliableAdmissionUnwind.attempt(failure, this::releaseReliableEvent);
                 throw failure;
             }
         }
@@ -1183,33 +1359,56 @@ public final class ActorEventBus implements AutoCloseable {
                 throw new SecurityException(
                         "an actor may only close its own ActorGroup event subscription");
             }
+            boolean detached = false;
             synchronized (topic.deliveryLock) {
                 if (topic.subscriptions.remove(key, this)) {
-                    closeChannelOnly();
+                    detached = markClosedForTeardown();
                 }
             }
+            if (detached) finishMarkedClose();
         }
 
-        private void closeChannelOnly() {
-            if (!subscriptionClosed.compareAndSet(false, true)) return;
+        private boolean markClosedForTeardown() {
+            return subscriptionClosed.compareAndSet(false, true);
+        }
+
+        private void finishMarkedClose() {
+            Throwable first = null;
             try {
                 channel.close();
-
-                // Drain buffered deliveries without guest-visible read authority
-                // checks. Pending writers fail their own admission reservations.
+            } catch (Throwable failure) {
+                first = failure;
+            }
+            try {
+                // No group/definition/delivery monitor may be held here.
                 while (channel.drainOne(buffered -> {
                     if (topic.policy == DeliveryPolicy.RELIABLE) {
                         releaseReliableEvent();
                     }
                     buffered.releaseDelivery();
                 })) {
-                    // Drain every already-buffered immutable event.
+                    // Drain previously queued immutable deliveries.
                 }
-            } finally {
-                // Reclaimed even when channel completion invokes a failing
-                // callback; this credit is owned by the subscription lifetime.
-                releaseSubscriptionCredit(subscriber);
+            } catch (Throwable failure) {
+                if (first == null) first = failure;
+                else if (first != failure) first.addSuppressed(failure);
             }
+            try {
+                // Exactly one mark winner settles this subscription's credit.
+                releaseSubscriptionCredit(subscriber);
+            } catch (Throwable failure) {
+                if (first == null) first = failure;
+                else if (first != failure) first.addSuppressed(failure);
+            }
+            if (first != null) rethrowTeardownFailure(first);
+        }
+
+        private void closeChannelOnly() {
+            // Only newly constructed, unpublished subscription candidates
+            // use this legacy path during admission. Exposed subscriptions
+            // must detach under the topic lock and finish after releasing it.
+            if (!markClosedForTeardown()) return;
+            finishMarkedClose();
         }
     }
 }
