@@ -393,12 +393,17 @@ final class ActorHotUpgradeTest {
                 return (message, turn) -> {};
             });
             var result = ref.upgrade(plan);
+            CompletableFuture<Void> stopping;
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
-                ref.stop();
+                // Host stop waits for finalization. Use a separate host thread
+                // and release migration only after STOP seals admission.
+                stopping = CompletableFuture.runAsync(ref::stop);
+                await(() -> !ref.isAlive(), "STOP seals admission");
             } finally {
                 release.countDown();
             }
+            stopping.get(5, TimeUnit.SECONDS);
             var outcome = result.get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.ABORTED_ACTOR_TERMINATED, outcome.outcome());
             assertEquals(1, outcome.codeGeneration());
