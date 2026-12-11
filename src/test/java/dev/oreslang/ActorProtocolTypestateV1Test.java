@@ -203,4 +203,44 @@ final class ActorProtocolTypestateV1Test {
             assertTrue(error.getMessage().contains(entry.getValue()), error.getMessage());
         }
     }
+
+    private static String encodeNode(ActorProtocolTypestateV1.SessionNode node) {
+        if (node instanceof ActorProtocolTypestateV1.StateNode s)
+            return "state:" + s.protocol() + ":" + s.state();
+        var p = (ActorProtocolTypestateV1.PendingNode) node;
+        return "pending:" + p.from().protocol() + ":" + p.from().state() + ":" + p.request();
+    }
+
+    @Test void compilerDerivedUnaryGraphMatchesSharedRoleVectors() throws java.io.IOException {
+        var catalog = ActorProtocolTypestateV1.parseSource(canonicalFixture("file-session-static-valid"));
+        var client = ActorProtocolTypestateV1.unaryGraph(catalog, "FileSession");
+        var server = client.dual();
+        assertEquals(client, server.dual());
+        assertEquals(6, client.edges().size());
+        assertEquals(client, ActorProtocolTypestateV1.unaryGraph(
+                ActorProtocolTypestateV1.parseSource(canonicalFixture("file-session-legacy-equivalent")), "FileSession"));
+        var rows = new java.util.ArrayList<String>();
+        for (var role : Map.of("client", client, "server", server).entrySet()) {
+            for (var e : role.getValue().edges()) {
+                rows.add(String.join("\t", role.getKey(), encodeNode(e.from()),
+                        e.direction().name().toLowerCase(java.util.Locale.ROOT),
+                        e.message(), encodeNode(e.to())));
+            }
+        }
+        java.util.Collections.sort(rows);
+        assertEquals(12, rows.size());
+        try (var in = ActorProtocolTypestateV1Test.class.getResourceAsStream(
+                "/actor-protocol-typestate-v1/file-session-unary-graph-v1.tsv")) {
+            assertNotNull(in);
+            assertEquals(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8),
+                    String.join("\n", rows) + "\n");
+        }
+        var other = ActorProtocolTypestateV1.unaryGraph(ActorProtocolTypestateV1.parseSource(
+                canonicalFixture("file-session-static-valid").replace("FileSession", "OtherSession")), "OtherSession");
+        assertNotEquals(client.initial(), other.initial());
+        assertTrue(java.util.Collections.disjoint(client.edges(), other.edges()));
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.unaryGraph(ActorProtocolTypestateV1.parseSource(SOURCE),
+                        "ConnectionProtocol")).getMessage().contains("E_PROTOCOL_RESPONSE_MODE"));
+    }
 }
