@@ -53,6 +53,32 @@ final class SqlCheckedStatementV1Test {
         } finally { java.nio.file.Files.deleteIfExists(file); }
     }
 
+    @Test void ownedSessionReadsAndClosesRealSqlite() throws Exception {
+        var file = java.nio.file.Files.createTempFile("atto-owned-read-", ".db");
+        try {
+            for (String url : List.of("jdbc:sqlite::memory:", "jdbc:sqlite:" + file)) {
+                try (var db = DriverManager.getConnection(url)) {
+                    try (var ddl = db.createStatement()) {
+                        ddl.execute("CREATE TABLE orders(id INTEGER PRIMARY KEY,name TEXT,note TEXT,active INTEGER,total REAL)");
+                        ddl.execute("INSERT INTO orders VALUES (7,'one',NULL,1,9.5)");
+                    }
+                    Object owner = new Object();
+                    String schema = "a".repeat(64);
+                    var query = SqlCheckedStatementV1.check(checker, "select id,note from orders where id = :id");
+                    var session = SqlOwnedReadSessionV1.open(owner,1,schema,schema,db);
+                    try {
+                        assertThrows(IllegalArgumentException.class,()->query.readOwned(session,new Object(),1,schema,Map.of("id",7L),1,0));
+                        assertThrows(IllegalArgumentException.class,()->query.readOwned(session,owner,2,schema,Map.of("id",7L),1,0));
+                        assertThrows(IllegalArgumentException.class,()->query.readOwned(session,owner,1,"b".repeat(64),Map.of("id",7L),1,0));
+                        assertEquals(List.of(java.util.Arrays.asList(7L,null)),query.readOwned(session,owner,1,schema,Map.of("id",7L),1,0));
+                    } finally { session.close(owner,1); }
+                    assertTrue(db.isClosed());
+                    assertThrows(IllegalStateException.class,()->query.readOwned(session,owner,1,schema,Map.of("id",7L),1,0));
+                }
+            }
+        } finally { java.nio.file.Files.deleteIfExists(file); }
+    }
+
     @Test void validatesBeforePreparingAndClosesOnBindingFailure() throws Exception {
         var query = SqlCheckedStatementV1.check(checker,"select id from orders where id = :id");
         var prepared = new AtomicInteger(); var closed = new AtomicInteger();

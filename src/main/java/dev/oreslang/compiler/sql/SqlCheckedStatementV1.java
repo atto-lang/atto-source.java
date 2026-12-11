@@ -34,6 +34,15 @@ public final class SqlCheckedStatementV1 {
         return SqlMaterializedReadV1.read(() -> prepare(connection, arguments), shape, maxRows, maxTextUnits);
     }
 
+    /** Trusted descriptor identity and owner token originate in the dispatcher, not guest input. */
+    public List<List<Object>> readOwned(SqlOwnedReadSessionV1 session, Object owner, long generation,
+                                        String planSchema, Map<String, ?> arguments,
+                                        int maxRows, int maxTextUnits) throws SQLException {
+        if (mutates()) throw new IllegalArgumentException("E_SQL_READ_ONLY");
+        return Objects.requireNonNull(session).read(owner, generation, planSchema,
+                connection -> read(connection, arguments, maxRows, maxTextUnits));
+    }
+
     /** The trusted owner supplies the connection and enforces authority, transaction and lifetime. */
     public PreparedStatement prepare(Connection connection, Map<String, ?> arguments) throws SQLException {
         var plan = SqlBindingPlanV1.of(positions, arguments);
