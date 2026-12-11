@@ -3906,7 +3906,11 @@ public final class TypeChecker {
             // A checked Result is not an ordinary unused expression value.
             // This is the direct statement gate; path-sensitive disposition
             // of named locals, aggregate projections and transfers is separate.
-            if (value instanceof Named named && named.name().equals("Result")
+            // Assignment publishes the RHS to a binding/storage location.
+            // Its expression value is not a second error occurrence. A later
+            // path-sensitive pass must still reject unresolved overwrites.
+            if (!(expression.expression() instanceof Ast.AssignExpr)
+                    && value instanceof Named named && named.name().equals("Result")
                     && named.arguments().size() == 2) {
                 throw new IllegalArgumentException(
                         "fallible Result cannot be discarded as an expression statement; "
