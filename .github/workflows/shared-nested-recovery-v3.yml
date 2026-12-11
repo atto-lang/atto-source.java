@@ -42,7 +42,7 @@ jobs:
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           r=ET.parse('target/surefire-reports/TEST-dev.oreslang.SharedNestedRecoveryV3Test.xml').getroot()
-          assert (r.get('tests'),r.get('failures'),r.get('errors'),r.get('skipped')) == ('3','0','0','0')
+          assert (r.get('tests'),r.get('failures'),r.get('errors'),r.get('skipped')) == ('4','0','0','0')
           PY
           git diff --exit-code HEAD --
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
