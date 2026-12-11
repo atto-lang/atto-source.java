@@ -53,7 +53,7 @@ final class ActorCounterUpgradeProofTest {
             var ref = proof.actorRef();
             var address = ref.address();
             ref.getReady().get(5, TimeUnit.SECONDS);
-            ref.send(41);
+            ref.send(41L);
             processed(runtime, ref);
             assertEquals(42, proof.value());
             eventuallyUpgrade(proof, image('b'), V2, IDENTITY);
@@ -62,10 +62,10 @@ final class ActorCounterUpgradeProofTest {
             assertEquals(2, proof.epoch());
             assertEquals(image('b'), proof.image());
             assertEquals(42, proof.value());
-            ref.send(1);
+            ref.send(1L);
             processed(runtime, ref);
             assertEquals(43, proof.value());
-            ref.send(-2);
+            ref.send(-2L);
             processed(runtime, ref);
             assertEquals(45, proof.value(),
                     "version 2 must execute the replacement behavior");
@@ -101,7 +101,7 @@ final class ActorCounterUpgradeProofTest {
             assertEquals(image('a'), proof.image());
             assertEquals(1, proof.epoch());
             assertEquals(42, proof.value());
-            ref.send(1);
+            ref.send(1L);
             processed(runtime, ref);
             assertEquals(43, proof.value(), "old code remains active after rollback");
             eventuallyUpgrade(proof, image('b'), V2, IDENTITY);
@@ -134,7 +134,7 @@ final class ActorCounterUpgradeProofTest {
             var proof = ActorCounterUpgradeProof.spawn(runtime, image('a'), 1, blocked);
             var ref = proof.actorRef();
             ref.getReady().get(5, TimeUnit.SECONDS);
-            ref.send(41);
+            ref.send(41L);
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             try {
                 assertFalse(proof.upgrade(image('b'), V2, IDENTITY),
@@ -147,7 +147,7 @@ final class ActorCounterUpgradeProofTest {
             assertNull(error.get());
             assertEquals(42, proof.value());
             eventuallyUpgrade(proof, image('b'), V2, IDENTITY);
-            ref.send(1);
+            ref.send(1L);
             processed(runtime, ref);
             assertEquals(43, proof.value());
             ref.stop();
