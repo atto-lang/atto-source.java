@@ -50,4 +50,25 @@ final class DirectResultDispositionTest {
                 }
                 """));
     }
+    @Test void bareUnderscoreIsNotAWholeLocalBindingOrAssignment() {
+        for (String statement : new String[]{"let _ = 1;", "val _ = fallible();", "const int _ = 7;"}) {
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> check("fnc bad(): void { " + statement + " return; }"));
+            assertTrue(e.getMessage().contains("E_WILDCARD_BINDING"), e::getMessage);
+        }
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> check("fnc bad(): void { _ = fallible(); return; }"));
+        assertTrue(e.getMessage().contains("E_WILDCARD_ASSIGNMENT"), e::getMessage);
+    }
+    @Test void wildcardPatternAndOrdinaryUnderscorePrefixRemainAdmitted() {
+        assertDoesNotThrow(() -> check("""
+                fnc good(int input): int {
+                  val _ordinary = 42;
+                  match input over
+                    on 1 -> { return 7; }
+                    on _ -> { return _ordinary; }
+                  end
+                }
+                """));
+    }
 }
