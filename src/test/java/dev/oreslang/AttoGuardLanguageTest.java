@@ -60,43 +60,58 @@ final class AttoGuardLanguageTest {
     }
 
     @Test
-    void guardRequiresExplicitReturnNotLoopExit() {
-        // A break or continue may exit a loop/iteration, but never returns
-        // from the enclosing function, so neither proves a valid guard.
-        for (String failure : new String[]{"break;", "continue;"}) {
-            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                    () -> Parser.parse("""
-                        pub routine main(): void {
-                          let i = 0;
-                          loop {
-                            i = i + 1;
-                            guard i >= 3 { %s }
-                            if i > 5 then break; fi
-                          }
-                        }
-                        """.formatted(failure)));
-            assertTrue(error.getMessage().contains(
-                    "guard failure block must explicitly return"), error::getMessage);
-        }
+    void continueGuardTargetsEnclosingLoop() throws Exception {
+        assertEquals("3", run("""
+                pub routine main(): void {
+                  let i = 0;
+                  loop {
+                    i = i + 1;
+                    guard i >= 3 { continue; }
+                    stdio.stdout.write(i);
+                    break;
+                  }
+                }
+                """));
     }
 
     @Test
-    void guardDoesNotTrustUnreachableReturnAfterLoopExit() {
-        for (String failure : new String[]{"break;", "continue;"}) {
+    void keywordGuardLoopExitsMatchBracedGuard() throws Exception {
+        assertEquals("33", run("""
+                pub routine main(): void {
+                  let i = 0;
+                  loop {
+                    i = i + 1;
+                    guard i >= 3 else
+                      continue;
+                    end
+                    stdio.stdout.write(i);
+                    break;
+                  }
+                  let j = 0;
+                  loop {
+                    j = j + 1;
+                    guard j < 3 else
+                      break;
+                    end
+                  }
+                  stdio.stdout.write(j);
+                }
+                """));
+    }
+
+    @Test
+    void guardFailureMustTerminateInBothForms() {
+        for (String guard : new String[]{
+                "guard false { stdio.stdout.write(1); }",
+                "guard false else\n    stdio.stdout.write(1);\n  end"}) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> Parser.parse("""
                         pub routine main(): void {
-                          loop {
-                            guard false else
-                              %s
-                              return;
-                            end
-                            return;
-                          }
+                          %s
                         }
-                        """.formatted(failure)));
+                        """.formatted(guard)));
             assertTrue(error.getMessage().contains(
-                    "guard failure block must explicitly return"), error::getMessage);
+                    "guard failure block must exit with return, break or continue"), error::getMessage);
         }
     }
 
@@ -111,7 +126,7 @@ final class AttoGuardLanguageTest {
         // The Java frontend currently rejects typed throw at source admission
         // before guard flow proof. Either route must reject this program.
         assertTrue(error.getMessage().contains("typed exceptional effect")
-                || error.getMessage().contains("guard failure block must explicitly return"),
+                || error.getMessage().contains("guard failure block must exit"),
                 error::getMessage);
     }
 
@@ -138,7 +153,7 @@ final class AttoGuardLanguageTest {
                 }
                 fnc keyword(bool ready): void {
                   guard ready else
-                    return void;
+                    ^ void;
                   end
                   stdio.stdout.write("keyword");
                 }

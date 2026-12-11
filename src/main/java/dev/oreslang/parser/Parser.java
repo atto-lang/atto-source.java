@@ -7605,23 +7605,16 @@ public final class Parser {
 
 
     /**
-     * AttoLang guard inverts a boolean precondition and runs a mandatory
-     * explicitly returning failure block. Loop break/continue and throws
-     * do not discharge the return requirement. Both `guard cond { ... }` and
-     * `guard cond else ... end` lower through the same checked IfStmt.
-     * The positive path stays in the current scope; ownership/effects,
-     * condition-once evaluation and cleanup must not depend on style.
+     * AttoLang guard inverts a boolean precondition and runs its mandatory
+     * terminal failure block (return, break or continue). Both
+     * `guard cond { ... }` and `guard cond else ... end` lower through the
+     * same checked IfStmt with the same termination proof. The positive path
+     * stays in the current scope; ownership/effects, condition-once
+     * evaluation and cleanup must not depend on the spelling.
      *
      * Keep Option payload refinement closed until the type checker has
      * ownership-aware, stable payload projections.
      */
-    private Ast.ReturnStmt parseReturnStatement() {
-        Ast.Expr value = match(VOID) || check(SEMICOLON) || isSafeStatementBoundary()
-                ? null : parseExpression();
-        consumeExpressionStatementTerminator(value, "return statement should end with ';'");
-        return new Ast.ReturnStmt(value);
-    }
-
     private Ast.Stmt parseGuard() {
         if (check(LBRACE) || check(ELSE)) {
             throw error(peek(), "guard requires a boolean condition");
@@ -7661,50 +7654,19 @@ public final class Parser {
         } else {
             throw error(peek(), "guard requires '{ ... }' or 'else ... end' failure block");
         }
-        if (guardFailureContainsNonReturnExit(failureBody)
-                || !guardFailureTerminates(failureBody)) {
-            throw error(previous(), "guard failure block must explicitly return from the enclosing function on every path");
+        if (!guardFailureTerminates(failureBody)) {
+            throw error(previous(), "guard failure block must exit with return, break or continue");
         }
         return new Ast.IfStmt(
                 List.of(new Ast.IfBranch(new Ast.UnaryExpr("!", condition), failureBody)),
                 List.of());
     }
 
-    /** A control transfer earlier in the failure block cannot satisfy the
-     * mandatory return just because a syntactic return appears later.
-     * Conservative rejection applies inside nested loops, conditionals and
-     * try/catch/finally until a richer control-effect proof is available. */
-    private boolean guardFailureContainsNonReturnExit(List<Ast.Stmt> body) {
-        for (Ast.Stmt stmt : body) {
-            if (stmt instanceof Ast.BreakStmt || stmt instanceof Ast.ContinueStmt) return true;
-            if (stmt instanceof Ast.BlockStmt block
-                    && guardFailureContainsNonReturnExit(block.body())) return true;
-            if (stmt instanceof Ast.IfStmt condition) {
-                if (guardFailureContainsNonReturnExit(condition.elseBody())) return true;
-                for (Ast.IfBranch arm : condition.branches()) {
-                    if (guardFailureContainsNonReturnExit(arm.body())) return true;
-                }
-            }
-            if (stmt instanceof Ast.LoopStmt loop
-                    && guardFailureContainsNonReturnExit(loop.body())) return true;
-            if (stmt instanceof Ast.ForStmt loop
-                    && guardFailureContainsNonReturnExit(loop.body())) return true;
-            if (stmt instanceof Ast.DoWhileStmt loop
-                    && guardFailureContainsNonReturnExit(loop.body())) return true;
-            if (stmt instanceof Ast.ForOfStmt loop
-                    && guardFailureContainsNonReturnExit(loop.body())) return true;
-            if (stmt instanceof Ast.TryStmt attempt
-                    && (guardFailureContainsNonReturnExit(attempt.body())
-                        || guardFailureContainsNonReturnExit(attempt.catchBody())
-                        || guardFailureContainsNonReturnExit(attempt.finallyBody()))) return true;
-        }
-        return false;
-    }
-
     private boolean guardFailureTerminates(List<Ast.Stmt> body) {
         if (body.isEmpty()) return false;
         Ast.Stmt last = body.getLast();
-        if (last instanceof Ast.ReturnStmt) return true;
+        if (last instanceof Ast.ReturnStmt || last instanceof Ast.BreakStmt
+                || last instanceof Ast.ContinueStmt) return true;
         if (last instanceof Ast.BlockStmt block) return guardFailureTerminates(block.body());
         if (last instanceof Ast.IfStmt branch) {
             if (branch.elseBody().isEmpty() || !guardFailureTerminates(branch.elseBody()))
