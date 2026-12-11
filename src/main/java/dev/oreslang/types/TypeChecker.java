@@ -3550,6 +3550,10 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.BindingStmt binding) {
+            if ("_".equals(binding.name())) {
+                throw new IllegalArgumentException(
+                        "E_WILDCARD_BINDING: '_' is a pattern wildcard, not a whole local binding");
+            }
             String inferredName = binding.inferredTypeName() != null
                     ? binding.inferredTypeName() : shortInferredTypeNames.get(binding);
             boolean namedInference = inferredName != null;
@@ -4496,6 +4500,10 @@ public final class TypeChecker {
             throw new UnresolvedValueDiagnostic(name.name());
         }
         if (expr instanceof Ast.AssignExpr assignment) {
+            if (assignment.target() instanceof Ast.NameExpr wildcard && "_".equals(wildcard.name())) {
+                throw new IllegalArgumentException(
+                        "E_WILDCARD_ASSIGNMENT: '_' is a pattern wildcard, not an assignment target");
+            }
             if (strictAttoEquality) {
                 requireStrictNumericSourceAssignment(
                         strictSourceRef(assignment.target(), env),
