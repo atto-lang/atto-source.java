@@ -12560,6 +12560,21 @@ public final class OresEvalRootNode extends RootNode {
                         sequence.sortSignedI64(name.equals("sort_desc"));
                         return null;
                     };
+                    case "appended", "prepended", "updated" -> (Invokable) args -> {
+                        List<Object> copy = new ArrayList<>(rawList);
+                        if (name.equals("updated")) {
+                            requireTwo(args, "List.updated");
+                            long index = ((Number) args.getFirst()).longValue();
+                            if (index < 0 || index >= copy.size()) {
+                                throw new IndexOutOfBoundsException("List.updated index " + index + " out of bounds");
+                            }
+                            copy.set((int) index, args.get(1));
+                        } else {
+                            requireOne(args, "List." + name);
+                            if (name.equals("appended")) copy.add(args.getFirst()); else copy.add(0, args.getFirst());
+                        }
+                        return copy;
+                    };
                     case "add" -> (Invokable) args -> {
                         requireOne(args, "List.add");
                         @SuppressWarnings("unchecked")

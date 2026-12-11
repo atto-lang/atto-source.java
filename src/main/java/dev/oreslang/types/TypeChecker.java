@@ -12775,6 +12775,18 @@ public final class TypeChecker {
                     yield new Function(List.of(), Primitive.VOID);
                 }
                 case "add", "push" -> new Function(List.of(list.element()), Primitive.VOID);
+                // Persistent updates return a NEW list and never mutate the receiver. Copying
+                // elements must not alias owners, so only scalar Copy elements are admitted.
+                case "appended", "prepended", "updated" -> {
+                    if (!(list.element() == Primitive.INT || list.element() == Primitive.BOOL
+                            || list.element() == Primitive.FLOAT || list.element() == Primitive.STRING)) {
+                        throw new IllegalArgumentException("collection " + member
+                                + " requires a scalar Copy element (int, bool, float or string)");
+                    }
+                    yield member.equals("updated")
+                            ? new Function(List.of(Primitive.INT, list.element()), new ListType(list.element()))
+                            : new Function(List.of(list.element()), new ListType(list.element()));
+                }
                 case "pop" -> new Function(List.of(),
                         new Named("Option", List.of(list.element())));
                 case "reserve" -> new Function(List.of(Primitive.INT), Primitive.VOID);
