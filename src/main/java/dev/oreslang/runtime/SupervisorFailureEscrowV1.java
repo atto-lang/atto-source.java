@@ -52,6 +52,9 @@ final class SupervisorFailureEscrowV1 {
     private static final class Cell {
         final long id, parentId, generation, reservation;
         final int depth;
+        final Cell parent;
+        final Notice reservedNotice;
+        final Delivery[] reservedDeliveries;
         boolean alive = true;
         boolean fenced;
         Notice terminal;
@@ -61,16 +64,29 @@ final class SupervisorFailureEscrowV1 {
         long dataCommitted;
         long dataAborted;
 
-        Cell(long id, long parentId, long generation, long reservation, int depth) {
+        Cell(long id, long parentId, long generation, long reservation, int depth, Cell parent) {
             this.id = id;
             this.parentId = parentId;
             this.generation = generation;
             this.reservation = reservation;
             this.depth = depth;
+            this.parent = parent;
+            this.reservedNotice = new Notice(id, generation, reservation);
+            // Authority can only move up the immutable parent chain. Reserve
+            // one immutable delivery per possible ancestor before publication.
+            this.reservedDeliveries = new Delivery[depth - 1];
+            for (Cell ancestor = parent; ancestor != null; ancestor = ancestor.parent) {
+                reservedDeliveries[ancestor.depth - 1] =
+                        new Delivery(reservedNotice, ancestor.id, ancestor.generation);
+            }
         }
     }
 
     private final LinkedHashMap<Long, Cell> nodes = new LinkedHashMap<>();
+    // Bounded index allocated before admission. Terminal publication does not
+    // box long IDs or allocate a map iterator, even for a full ledger.
+    private final Cell[] terminalIndex = new Cell[MAX_NODES];
+    private int terminalIndexSize;
     private final Set<DataAdmission> dataAdmissions =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private long nextReservation = 1;
@@ -80,8 +96,9 @@ final class SupervisorFailureEscrowV1 {
     synchronized void registerRoot(long id, long generation) {
         if (!nodes.isEmpty()) throw new IllegalStateException("root already registered");
         requireIdentity(id, generation);
-        Cell root = new Cell(id, 0, generation, reserve(), 1);
+        Cell root = new Cell(id, 0, generation, reserve(), 1, null);
         nodes.put(id, root);
+        terminalIndex[terminalIndexSize++] = root;
         rootId = id;
     }
 
@@ -94,33 +111,64 @@ final class SupervisorFailureEscrowV1 {
         if (!parent.alive || parent.fenced || parent.depth >= MAX_DEPTH) {
             throw new IllegalStateException("supervisor cannot admit a child");
         }
-        nodes.put(id, new Cell(id, parentId, generation, reserve(), parent.depth + 1));
+        Cell child = new Cell(id, parentId, generation, reserve(), parent.depth + 1, parent);
+        nodes.put(id, child);
+        terminalIndex[terminalIndexSize++] = child;
     }
 
-    /** Revoke a RESERVED but NEVER PUBLISHED child. Must execute under the
-     * bridge publication monitor before a supervisor can publish failure.
-     * A live/published or terminal CONTROL node must never be erased. */
+    /**
+     * Reserve a child's terminal CONTROL identity and publish its runtime
+     * records as one linearization point against fail()/completeNormally().
+     * The publisher must be runtime-owned, must not invoke user code, and
+     * must roll back its own partial registry mutations before throwing.
+     * No cancellation scanner can see a ledger node without a published
+     * runtime ActorRef after this monitor has been released.
+     */
+    synchronized void registerChildAtomically(
+            long id, long parentId, long generation, Runnable publisher) {
+        Objects.requireNonNull(publisher, "publisher");
+        registerChild(id, parentId, generation);
+        try {
+            publisher.run();
+        } catch (RuntimeException | Error failure) {
+            try {
+                rollbackUnpublishedChild(id, parentId, generation);
+            } catch (RuntimeException | Error cleanup) {
+                var invariant = new IllegalStateException(
+                        "unpublished CONTROL child rollback invariant violated", failure);
+                invariant.addSuppressed(cleanup);
+                throw invariant;
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Runtime-owned rollback of an unpublished reservation. The caller must
+     * hold the publication transaction until physical registry cleanup ends.
+     * Retain evidence of any terminal event or DATA activity; never erase a
+     * child with descendants. Remove both indexes under the same monitor.
+     */
     synchronized void rollbackUnpublishedChild(long id, long parentId, long generation) {
         Cell cell = requireNode(id);
-        if (id == rootId || cell.parentId != parentId
-                || cell.generation != generation || !cell.alive || cell.fenced
-                || cell.pending || cell.terminal != null || cell.dataInFlight != 0
-                || cell.dataCommitted != 0 || cell.dataAborted != 0) {
+        if (id == rootId || cell.parentId != parentId || cell.generation != generation
+                || !cell.alive || cell.fenced || cell.pending || cell.terminal != null
+                || cell.dataInFlight != 0 || cell.dataCommitted != 0 || cell.dataAborted != 0
+                || hasDescendants(cell)) {
             throw new IllegalStateException("cannot roll back a published CONTROL child");
         }
-        for (Cell other : nodes.values()) {
-            if (other.parentId == id) {
-                throw new IllegalStateException("cannot revoke a child with descendants");
-            }
+        if (findTerminalNode(id) != cell) {
+            throw new IllegalStateException("CONTROL terminal index identity changed");
         }
         if (nodes.remove(id) != cell) {
             throw new IllegalStateException("CONTROL rollback identity changed");
         }
+        removeTerminalIndex(cell);
     }
 
     /** In-flight descendants may themselves fail after an ancestor is fenced. */
     synchronized Notice fail(long id) {
-        Cell cell = requireNode(id);
+        Cell cell = requireTerminalNode(id);
         if (id == rootId) throw new IllegalStateException("guardian failure requires external supervisor");
         if (cell.terminal != null) return cell.terminal; // terminal replay is inert
         if (!cell.alive) {
@@ -128,11 +176,9 @@ final class SupervisorFailureEscrowV1 {
         }
         cell.alive = false;
         cell.fenced = true;
-        cell.terminal = new Notice(id, cell.generation, cell.reservation);
+        cell.terminal = cell.reservedNotice;
         cell.pending = true;
-        for (Cell descendant : nodes.values()) {
-            if (isDescendantOf(descendant, id)) descendant.fenced = true;
-        }
+        fenceDescendants(id);
         return cell.terminal;
     }
 
@@ -140,7 +186,7 @@ final class SupervisorFailureEscrowV1 {
      * A supervisor exiting normally still fences descendants; the caller
      * must arrange structured child cleanup outside this pure ledger. */
     synchronized void completeNormally(long id) {
-        Cell cell = requireNode(id);
+        Cell cell = requireTerminalNode(id);
         if (id == rootId) throw new IllegalStateException("guardian requires external supervisor");
         if (cell.pending || cell.terminal != null) {
             // A real failure may not be laundered into a clean termination.
@@ -148,20 +194,18 @@ final class SupervisorFailureEscrowV1 {
         }
         cell.alive = false;
         cell.fenced = true;
-        for (Cell descendant : nodes.values()) {
-            if (isDescendantOf(descendant, id)) descendant.fenced = true;
-        }
+        fenceDescendants(id);
     }
 
     /** Returns the nearest healthy ancestor's CONTROL delivery, never guest DATA. */
     synchronized Delivery deliver(long failedId) {
-        Cell cell = requireNode(failedId);
+        Cell cell = requireTerminalNode(failedId);
         if (!cell.pending) return null;
         Cell authority = nearestLiveAncestor(cell);
         if (authority == null) throw new IllegalStateException("no healthy CONTROL ancestor");
         if (cell.delivery == null || cell.delivery.controllerId != authority.id
                 || cell.delivery.controllerGeneration != authority.generation) {
-            cell.delivery = new Delivery(cell.terminal, authority.id, authority.generation);
+            cell.delivery = cell.reservedDeliveries[authority.depth - 1];
         }
         return cell.delivery;
     }
@@ -170,7 +214,7 @@ final class SupervisorFailureEscrowV1 {
      * This check MUST be repeated after that sink completes. */
     synchronized boolean currentDelivery(Delivery delivery) {
         Objects.requireNonNull(delivery, "delivery");
-        Cell cell = nodes.get(delivery.notice.failedId());
+        Cell cell = findTerminalNode(delivery.notice.failedId());
         if (cell == null || !cell.pending || cell.delivery != delivery
                 || cell.terminal != delivery.notice
                 || cell.generation != delivery.notice.failedGeneration()) return false;
@@ -182,7 +226,7 @@ final class SupervisorFailureEscrowV1 {
     /** A stale delivery cannot be acknowledged even before it is redelivered. */
     synchronized boolean acknowledge(Delivery delivery) {
         if (!currentDelivery(delivery)) return false;
-        Cell cell = nodes.get(delivery.notice.failedId());
+        Cell cell = findTerminalNode(delivery.notice.failedId());
         cell.pending = false;
         cell.delivery = null;
         return true;
@@ -265,7 +309,7 @@ final class SupervisorFailureEscrowV1 {
 
     synchronized int pendingCount() {
         int count = 0;
-        for (Cell cell : nodes.values()) if (cell.pending) count++;
+        for (int i = 0; i < terminalIndexSize; i++) if (terminalIndex[i].pending) count++;
         return count;
     }
 
@@ -279,22 +323,56 @@ final class SupervisorFailureEscrowV1 {
     }
 
     private Cell nearestLiveAncestor(Cell cell) {
-        long parentId = cell.parentId;
-        while (parentId != 0) {
-            Cell parent = requireNode(parentId);
+        for (Cell parent = cell.parent; parent != null; parent = parent.parent) {
             if (parent.alive && !parent.fenced) return parent;
-            parentId = parent.parentId;
         }
         return null;
     }
 
     private boolean isDescendantOf(Cell child, long ancestorId) {
-        long parentId = child.parentId;
-        while (parentId != 0) {
-            if (parentId == ancestorId) return true;
-            parentId = requireNode(parentId).parentId;
+        for (Cell parent = child.parent; parent != null; parent = parent.parent) {
+            if (parent.id == ancestorId) return true;
         }
         return false;
+    }
+
+    private void fenceDescendants(long id) {
+        for (int i = 0; i < terminalIndexSize; i++) {
+            Cell descendant = terminalIndex[i];
+            if (isDescendantOf(descendant, id)) descendant.fenced = true;
+        }
+    }
+
+    private boolean hasDescendants(Cell cell) {
+        for (int i = 0; i < terminalIndexSize; i++) {
+            if (isDescendantOf(terminalIndex[i], cell.id)) return true;
+        }
+        return false;
+    }
+
+    private Cell findTerminalNode(long id) {
+        for (int i = 0; i < terminalIndexSize; i++) {
+            Cell cell = terminalIndex[i];
+            if (cell.id == id) return cell;
+        }
+        return null;
+    }
+
+    private Cell requireTerminalNode(long id) {
+        Cell cell = findTerminalNode(id);
+        if (cell == null) throw new IllegalArgumentException("unknown CONTROL identity");
+        return cell;
+    }
+
+    private void removeTerminalIndex(Cell cell) {
+        for (int i = 0; i < terminalIndexSize; i++) {
+            if (terminalIndex[i] == cell) {
+                terminalIndex[i] = terminalIndex[--terminalIndexSize];
+                terminalIndex[terminalIndexSize] = null;
+                return;
+            }
+        }
+        throw new IllegalStateException("missing CONTROL terminal index");
     }
 
     private Cell requireNode(long id) {
