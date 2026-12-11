@@ -28,6 +28,23 @@ public final class SqlAttestedReadPlanV1 {
     public String schemaIdentity() { return fingerprint; }
     public List<SqlQueryCheckerV1.ResultColumn> columns() { return checked.columns(); }
 
+    /** Transfer exclusive ownership of a trusted SQLite connection, without performing I/O here. */
+    public SqlAsyncOwnedSessionV1 openAsync(Object owner, long generation, java.sql.Connection connection) {
+        return SqlAsyncOwnedSessionV1.open(owner, generation, fingerprint, connection);
+    }
+
+    /** Submit a schema-bound read. No JDBC method executes on the submitting thread. */
+    public SqlAsyncReadGateV1.Ticket submitOwned(SqlAsyncOwnedSessionV1 session, Object owner, long generation,
+                                                Map<String, ?> arguments, int maxRows, int maxTextUnits) {
+        Objects.requireNonNull(session).authorize(owner, generation, fingerprint);
+        if (maxRows < 1 || maxRows > 4096 || maxTextUnits < 0 || maxTextUnits > 1048576)
+            throw new IllegalArgumentException("E_SQL_READ_BUDGET");
+        var frozen = checked.snapshotArguments(arguments);
+        return session.submit(owner, generation, fingerprint, connection ->
+                SqlPhysicalSchemaV1.read(connection, descriptor,
+                        () -> checked.read(connection, frozen, maxRows, maxTextUnits)));
+    }
+
     /** Trusted dispatcher must transfer an exclusive connection and supply owner authority. */
     public List<List<Object>> readOwned(SqlOwnedReadSessionV1 session, Object owner, long generation,
                                         Map<String, ?> arguments, int maxRows, int maxTextUnits) throws SQLException {

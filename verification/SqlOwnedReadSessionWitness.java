@@ -55,9 +55,9 @@ public final class SqlOwnedReadSessionWitness {
         Fixture failure=new Fixture(true);var failed=failure.open();
         try{failed.read(OWNER,1,SCHEMA,c->{throw new SQLException("read failed");});throw new AssertionError();}
         catch(SQLException e){eq(e.getMessage(),"read failed");eq(e.getSuppressed().length,1);eq(e.getSuppressed()[0].getMessage(),"close failed");}
-        reject(()->failed.read(OWNER,1,SCHEMA,failure::read),"CLOSED");failed.close(OWNER,1);eq(failure.closes.get(),1);
+        reject(()->failed.read(OWNER,1,SCHEMA,failure::read),"CLOSED");reject(()->failed.close(OWNER,1),"CLOSE_UNCERTAIN");eq(failure.closes.get(),1);
         Fixture closing=new Fixture(true);var terminal=closing.open();reject(()->terminal.close(OWNER,1),"close failed");
-        reject(()->terminal.read(OWNER,1,SCHEMA,closing::read),"CLOSED");terminal.close(OWNER,1);eq(closing.closes.get(),1);
+        reject(()->terminal.read(OWNER,1,SCHEMA,closing::read),"CLOSED");reject(()->terminal.close(OWNER,1),"CLOSE_UNCERTAIN");eq(closing.closes.get(),1);
         Fixture racing=new Fixture(false);var concurrent=racing.open();var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
         try(var pool=Executors.newSingleThreadExecutor()){
             var running=pool.submit(()->concurrent.read(OWNER,1,SCHEMA,c->{entered.countDown();try{if(!release.await(5,TimeUnit.SECONDS))throw new SQLException("timeout");}catch(InterruptedException e){Thread.currentThread().interrupt();throw new SQLException(e);}return racing.read(c);}));

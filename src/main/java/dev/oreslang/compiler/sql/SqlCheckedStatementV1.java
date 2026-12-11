@@ -25,6 +25,20 @@ public final class SqlCheckedStatementV1 {
     public List<SqlQueryCheckerV1.ResultColumn> columns() { return List.copyOf(query.columns()); }
     public int parameterCount() { return positions.size(); }
 
+    /** Freeze validated scalar arguments before crossing the worker boundary. */
+    Map<String, ?> snapshotArguments(Map<String, ?> arguments) {
+        Objects.requireNonNull(arguments);
+        if (arguments.size() > 4096) throw new IllegalArgumentException("E_SQL_BIND_BUDGET");
+        var copy = new java.util.LinkedHashMap<>(arguments);
+        SqlBindingPlanV1.of(positions, copy);
+        int remaining = 1048576;
+        for (var value : copy.values()) if (value instanceof String text) {
+            if (text.length() > remaining) throw new IllegalArgumentException("E_SQL_BIND_TEXT_BUDGET");
+            remaining -= text.length();
+        }
+        return java.util.Collections.unmodifiableMap(copy);
+    }
+
     /** Bounded read-only materialization; the caller still owns the connection and authority. */
     public List<List<Object>> read(Connection connection, Map<String, ?> arguments,
                                    int maxRows, int maxTextUnits) throws SQLException {
