@@ -130,4 +130,40 @@ final class ActorProtocolTypestateV1Test {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Parser.parse(SOURCE));
         assertTrue(ex.getMessage().contains("E_UNSUPPORTED_PROTOCOL_LOWERING"));
     }
+
+    private static String explicitSource() {
+        return SOURCE.replace("define protocol ConnectionProtocol as",
+                "define protocol ConnectionProtocol sends Connect, Close, Query, Subscribe receives ConnectedAck, ClosedAck, QueryReply, DataEvent as")
+                .replace("state Disconnected as", "define state Disconnected as")
+                .replace("state Connected as", "define state Connected as")
+                .replace("terminal state Closed", "define state Closed as terminal end");
+    }
+
+    @Test void explicitStatesAndInventoryNormalizeToLegacyCatalog() {
+        String source = explicitSource();
+        assertEquals(ActorProtocolTypestateV1.parseSource(SOURCE),
+                ActorProtocolTypestateV1.parseSource(source));
+        var ex = assertThrows(IllegalArgumentException.class, () -> Parser.parse(source));
+        assertTrue(ex.getMessage().contains("E_UNSUPPORTED_PROTOCOL_LOWERING"), ex.getMessage());
+    }
+
+    @Test void explicitStateInventoryAndTerminalNegatives() {
+        String source = explicitSource();
+        for (String bad : List.of(
+                source.replace("sends Connect, Close", "sends Connect"),
+                source.replace("receives ConnectedAck, ClosedAck", "receives WrongAck, ClosedAck"))) {
+            assertTrue(assertThrows(IllegalArgumentException.class,
+                    () -> ActorProtocolTypestateV1.parseSource(bad))
+                    .getMessage().contains("E_PROTOCOL_HEADER_MISMATCH"));
+        }
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("sends Connect, Close", "sends Connect, Connect, Close")))
+                .getMessage().contains("E_PROTOCOL_DUPLICATE"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("terminal end", "terminal on Close -> Closed replies ClosedAck end")))
+                .getMessage().contains("E_PROTOCOL_TERMINAL"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("Subscribe receives", "Subscribe, receives")))
+                .getMessage().contains("E_PROTOCOL_SYNTAX"));
+    }
 }
