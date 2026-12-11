@@ -43,7 +43,7 @@ jobs:
               cases = root.findall('testcase')
               if not cases or any(int(root.get(k, '-1')) != 0 for k in ('failures','errors','skipped')):
                   raise SystemExit('incomplete suite '+suite)
-              if suite == 'DirectResultDispositionTest' and len(cases) != 9:
+              if suite == 'DirectResultDispositionTest' and len(cases) != 10:
                   raise SystemExit('missing direct disposition tests')
               if any(x.find(tag) is not None for x in cases for tag in ('failure','error','skipped')):
                   raise SystemExit('nonpassing testcase')
