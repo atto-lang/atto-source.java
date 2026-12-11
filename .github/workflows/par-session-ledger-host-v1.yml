@@ -1,0 +1,42 @@
+name: Par session ledger Java host-only refinement
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ProtocolSessionLedgerV1.java'
+      - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Smoke.java'
+      - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Refinement.java'
+      - '.github/workflows/par-session-ledger-host-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-refinement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify exact source head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet
+          git diff --cached --quiet
+      - name: Compile and execute host ledger tests (not guest execution)
+        run: |
+          mkdir -p build/par-ledger
+          javac --release 21 -Xlint:all -Werror -d build/par-ledger \
+            src/main/java/dev/oreslang/runtime/ProtocolSessionLedgerV1.java \
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Smoke.java \
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Refinement.java
+          java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Smoke
+          java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Refinement
+          echo 'ATTO_PROTOCOL_LEDGER_HOST_ONLY=PASS'
+          echo 'ATTO_PROTOCOL_GUEST_EXECUTION=NOT_EXECUTED'
