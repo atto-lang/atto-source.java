@@ -379,6 +379,35 @@ final class ActorHotUpgradeTest {
         }
     }
 
+    @Test
+    void stopDuringMigrationAbortsPreparedHeapWithoutPublishing() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var fresh = new AtomicReference<ActorNativeArena>();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> (message, turn) -> {});
+            var plan = ActorUpgrade.<String>migrating((previous, oldHeap, newHeap, context) -> {
+                fresh.set(newHeap);
+                entered.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
+                return (message, turn) -> {};
+            });
+            var result = ref.upgrade(plan);
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                ref.stop();
+            } finally {
+                release.countDown();
+            }
+            var outcome = result.get(5, TimeUnit.SECONDS);
+            assertEquals(Outcome.ABORTED_ACTOR_TERMINATED, outcome.outcome());
+            assertEquals(1, outcome.codeGeneration());
+            assertFalse(outcome.heapMigrated());
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(fresh.get().closed(), "unpublished prepared heap retired");
+        }
+    }
+
     /** Versioned behavior for the overlap property: every turn records its version. */
     private static final class Versioned implements ActorRuntime.Behavior<Integer> {
         final int version;
