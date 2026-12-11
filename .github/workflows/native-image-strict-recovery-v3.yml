@@ -29,10 +29,10 @@ jobs:
           test "$(git hash-object tools/ci/NativeRecoveryV3Probe.java)" = 8c14022cf05c1a7294a0cc222bf86de61dd79419
           native-image --version
           mvn -B -ntp -Dmaven.test.skip=true package
-          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=target/native-recovery.cp
+          mvn -B -ntp dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/native-recovery.cp
           test -s target/native-recovery.cp
           cp="target/classes:$(cat target/native-recovery.cp)"
-          javac --release 25 -cp "$cp" -d target/classes tools/ci/NativeRecoveryV3Probe.java
+          javac --release 25 --module-path "$cp" --patch-module dev.oreslang=tools/ci -d target/classes tools/ci/NativeRecoveryV3Probe.java
           native-image -O2 -H:+UseCompressedReferences -Dores.native.ref-mode=compressed32 -p "$cp" -H:+ReportExceptionStackTraces -Dgraalvm.locatorDisabled=true -Dtruffle.UseFallbackRuntime=true --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=aot --no-fallback -m dev.oreslang/dev.oreslang.launcher.NativeRecoveryV3Probe -o "$RUNNER_TEMP/recovery-probe"
           test -x "$RUNNER_TEMP/recovery-probe"
           file "$RUNNER_TEMP/recovery-probe" | grep -F ELF
