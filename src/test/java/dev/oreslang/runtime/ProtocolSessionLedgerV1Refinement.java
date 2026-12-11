@@ -8,7 +8,7 @@ import java.util.List;
 public final class ProtocolSessionLedgerV1Refinement {
     record Opened() { }
     record Closed() { }
-    enum Op { OPEN, CLOSE, ADMIT, COMMIT, REPLY, WRONG_REPLY, CANCEL, COMPLETE, RESTART }
+    enum Op { OPEN, CLOSE, ADMIT, COMMIT, REPLY, WRONG_REPLY, CANCEL, COMPLETE, ABORT, RESTART }
     record Event(int slot, Op op) { }
     // 0 owned unopened; 1..3 open pending; 4 owned opened;
     // 5..7 close pending; 8 owned closed; 9 retired.
@@ -29,6 +29,7 @@ public final class ProtocolSessionLedgerV1Refinement {
             case WRONG_REPLY -> old;
             case CANCEL -> old >= 1 && old <= 3 || old >= 5 && old <= 7 ? 9 : old;
             case COMPLETE -> old == 8 ? 9 : old;
+            case ABORT -> old == 0 || old == 4 || old == 8 ? 9 : old;
             case RESTART -> throw new AssertionError();
         };
         return new Outcome(e.slot() == 0 ? new State(next, s.b(), s.generation()) :
@@ -41,7 +42,7 @@ public final class ProtocolSessionLedgerV1Refinement {
         final ProtocolSessionLedgerV1.Handle[] handles = {ledger.open().orElseThrow(), ledger.open().orElseThrow()};
         final ProtocolSessionLedgerV1.Pending[] pending = new ProtocolSessionLedgerV1.Pending[2];
         final boolean[] closing = new boolean[2];
-        boolean apply(Event e) {
+        boolean apply(Event e, State before) {
             int i = e.slot();
             return switch (e.op()) {
                 case OPEN, CLOSE -> {
@@ -60,8 +61,20 @@ public final class ProtocolSessionLedgerV1Refinement {
                     yield h.isPresent();
                 }
                 case WRONG_REPLY -> ledger.reply(pending[i], closing[i] ? new Opened() : new Closed()).isPresent();
-                case CANCEL -> ledger.cancel(pending[i]);
+                case CANCEL -> {
+                    int old = i == 0 ? before.a() : before.b();
+                    var expected = switch (old) {
+                        case 1, 5 -> ProtocolSessionLedgerV1.Cancellation.NOT_ADMITTED;
+                        case 2, 6 -> ProtocolSessionLedgerV1.Cancellation.OUTCOME_UNKNOWN;
+                        case 3, 7 -> ProtocolSessionLedgerV1.Cancellation.COMMITTED;
+                        default -> ProtocolSessionLedgerV1.Cancellation.REJECTED;
+                    };
+                    var actual = ledger.cancelOutcome(pending[i]);
+                    if (actual != expected) throw new AssertionError("cancellation outcome: " + before + " / " + e);
+                    yield actual != ProtocolSessionLedgerV1.Cancellation.REJECTED;
+                }
                 case COMPLETE -> ledger.complete(handles[i]);
+                case ABORT -> ledger.abort(handles[i]);
                 case RESTART -> ledger.restart();
             };
         }
@@ -81,12 +94,12 @@ public final class ProtocolSessionLedgerV1Refinement {
                 var replay = new Replay(); State s = initial;
                 for (Event before : w.trace()) {
                     Outcome expected = oracle(s, before);
-                    if (replay.apply(before) != expected.accepted()) throw new AssertionError("prefix: " + w.trace());
+                    if (replay.apply(before, s) != expected.accepted()) throw new AssertionError("prefix: " + w.trace());
                     s = expected.state();
                 }
                 if (!s.equals(w.state())) throw new AssertionError("trace state");
                 Outcome expected = oracle(s, e); attempts++;
-                if (replay.apply(e) != expected.accepted()) throw new AssertionError("edge: " + w.trace() + " / " + e);
+                if (replay.apply(e, s) != expected.accepted()) throw new AssertionError("edge: " + w.trace() + " / " + e);
                 if (expected.accepted()) accepted++;
                 if (!seen.containsKey(expected.state())) {
                     var trace = new ArrayList<>(w.trace()); trace.add(e);
@@ -94,7 +107,7 @@ public final class ProtocolSessionLedgerV1Refinement {
                 }
             }
         }
-        if (seen.size() != 102 || attempts != 1734 || accepted == 0) throw new AssertionError("coverage: " + seen.size() + "/" + attempts);
+        if (seen.size() != 102 || attempts != 1938 || accepted != 460) throw new AssertionError("coverage: " + seen.size() + "/" + attempts);
         System.out.println("PASS ledger differential replay states=" + seen.size() + " edges=" + attempts + " accepted=" + accepted + " HOST_ONLY");
     }
 }
