@@ -36,7 +36,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           mkdir -p "$RUNNER_TEMP/sql-bind"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/sql-bind" src/main/java/dev/oreslang/compiler/sql/SqlBindingPlanV1.java verification/SqlBindingPlanWitness.java src/main/java/dev/oreslang/compiler/sql/SqlSchemaIdentityV1.java src/main/java/dev/oreslang/compiler/sql/SqlRowDecoderV1.java verification/SqlSchemaRowWitness.java src/main/java/dev/oreslang/compiler/sql/SqlMaterializedReadV1.java verification/SqlMaterializedReadWitness.java src/main/java/dev/oreslang/compiler/sql/SqlOwnedReadSessionV1.java verification/SqlOwnedReadSessionWitness.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/sql-bind" src/main/java/dev/oreslang/compiler/sql/SqlBindingPlanV1.java verification/SqlBindingPlanWitness.java src/main/java/dev/oreslang/compiler/sql/SqlSchemaIdentityV1.java src/main/java/dev/oreslang/compiler/sql/SqlRowDecoderV1.java verification/SqlSchemaRowWitness.java src/main/java/dev/oreslang/compiler/sql/SqlMaterializedReadV1.java verification/SqlMaterializedReadWitness.java src/main/java/dev/oreslang/compiler/sql/SqlOwnedReadSessionV1.java verification/SqlOwnedReadSessionWitness.java src/main/java/dev/oreslang/compiler/sql/SqlPhysicalSchemaV1.java
           java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlBindingPlanWitness
           java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlBindingPlanWitness
           java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlSchemaRowWitness
@@ -46,4 +46,4 @@ jobs:
           java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlOwnedReadSessionWitness
           java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlOwnedReadSessionWitness
       - name: Actual checker and pinned SQLite JDBC integration
-        run: mvn -B -ntp -Dtest=SqlQueryCheckerV1Test,SqlCheckedStatementV1Test,SqlSourceInspectionV1Test test
+        run: mvn -B -ntp -Dtest=SqlQueryCheckerV1Test,SqlCheckedStatementV1Test,SqlSourceInspectionV1Test,SqlAttestedReadPlanV1Test test
