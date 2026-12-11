@@ -3897,7 +3897,17 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.ExprStmt expression) {
-            requireRuntimeValue(typeOf(expression.expression(), env, generics, self), "expression statement");
+            Type value = typeOf(expression.expression(), env, generics, self);
+            requireRuntimeValue(value, "expression statement");
+            // A checked Result is not an ordinary unused expression value.
+            // This is the direct statement gate; path-sensitive disposition
+            // of named locals, aggregate projections and transfers is separate.
+            if (value instanceof Named named && named.name().equals("Result")
+                    && named.arguments().size() == 2) {
+                throw new IllegalArgumentException(
+                        "fallible Result cannot be discarded as an expression statement; "
+                                + "handle or propagate it explicitly");
+            }
             return;
         }
         if (stmt instanceof Ast.DeferStmt defer) {
