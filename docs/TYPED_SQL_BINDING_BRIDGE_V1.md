@@ -1,0 +1,9 @@
+# Checked SQL parameter binding bridge v1
+
+Proposed trusted Java compiler/host bridge for the existing merged SqlQueryCheckerV1 (PR #2137), complementary to atto-db #64 and atto-common-source #289. It is not source-language parser integration or a new database provider.
+
+The checker returns normalized SQL, ordered parameter positions, inferred types, nullability, row metadata and a mutation bit. The bridge checks source once and binds a separate map of runtime values. No SQL text is constructed from those values. Every parameter is validated before preparing a statement: exact key set, strict Long/String/Boolean/finite Double mapping, strongest repeated-name nullability, no coercion. Null uses the corresponding JDBC type. A failed bind closes the newly prepared statement. The caller owns the statement and transaction, performs capability admission and verifies schema identity; row decoding and driver semantics are not certified by this binding plan. The 4096-position bound is not a total byte or connection budget.
+
+Local JDK 21 strict javac and normal/-ea runs of the independent positional-binding witness passed 110 checks each, including all 64 ordered triples of the four types. Exact locally executed blobs b5868c9176b634ee464de40fb57ddc8b7d72fc19 (binding plan) and a58ab9ab11fde8d8e587b082a5fb610d175eb412 (witness). The source workflow requires actual checker integration and the repository-pinned SQLite JDBC memory/disk tests; no local full compiler or JDBC execution claim.
+
+Next: connect the actual parser and table declarations to the checker, pin schema identities, qualify dialect-specific SQL (including LIMIT semantics and wildcard expansion), lower into owner-confined DataSession operations and infer typed results. This is not an authorization or resource-isolation boundary, a row-count guarantee, or an AttoLang guest receipt.

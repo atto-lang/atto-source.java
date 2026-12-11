@@ -1,0 +1,40 @@
+package dev.oreslang.compiler.sql;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/** Trusted compiler/host bridge; not a guest capability or a general source parser. */
+public final class SqlCheckedStatementV1 {
+    private final SqlQueryCheckerV1.CheckedQuery query;
+    private final List<SqlBindingPlanV1.Parameter> positions;
+    private SqlCheckedStatementV1(SqlQueryCheckerV1.CheckedQuery query) {
+        this.query = query;
+        this.positions = query.params().stream().map(p -> new SqlBindingPlanV1.Parameter(
+                p.name(), SqlBindingPlanV1.Kind.valueOf(p.type().name()), p.nullable())).toList();
+    }
+
+    /** Source SQL is a trusted compile-time input, not a runtime string from a guest. */
+    public static SqlCheckedStatementV1 check(SqlQueryCheckerV1 checker, String source) {
+        return new SqlCheckedStatementV1(Objects.requireNonNull(checker).check(source));
+    }
+    public boolean mutates() { return query.mutates(); }
+    public List<SqlQueryCheckerV1.ResultColumn> columns() { return List.copyOf(query.columns()); }
+    public int parameterCount() { return positions.size(); }
+
+    /** The trusted owner supplies the connection and enforces authority, transaction and lifetime. */
+    public PreparedStatement prepare(Connection connection, Map<String, ?> arguments) throws SQLException {
+        var plan = SqlBindingPlanV1.of(positions, arguments);
+        PreparedStatement statement = Objects.requireNonNull(connection).prepareStatement(query.sql());
+        try {
+            plan.bind(statement);
+            return statement;
+        } catch (SQLException | RuntimeException | Error failure) {
+            try { statement.close(); } catch (SQLException | RuntimeException closeFailure) { failure.addSuppressed(closeFailure); }
+            throw failure;
+        }
+    }
+}
