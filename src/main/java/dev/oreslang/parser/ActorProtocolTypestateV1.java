@@ -288,13 +288,12 @@ public final class ActorProtocolTypestateV1 {
                 terminal.add(state);
                 continue;
             }
-            boolean explicit = c.take(Token.Type.DEFINE);
             c.requireWord("state");
             String state = c.ident();
             if (!seen.add(state)) throw error("E_PROTOCOL_DUPLICATE", "duplicate state " + state);
             states.add(state);
             c.require(Token.Type.AS, "'as' after state");
-            if (explicit && c.takeWord("terminal")) {
+            if (c.takeWord("terminal")) {
                 c.take(Token.Type.SEMICOLON);
                 if (!c.take(Token.Type.END))
                     throw error("E_PROTOCOL_TERMINAL", "terminal marker must be the sole state item");
@@ -303,7 +302,7 @@ public final class ActorProtocolTypestateV1 {
             }
             while (!c.take(Token.Type.END)) {
                 if (c.takeWord("terminal"))
-                    throw error("E_PROTOCOL_TERMINAL", "terminal marker must be the sole item of an explicit state");
+                    throw error("E_PROTOCOL_TERMINAL", "terminal marker must be the sole item of a state");
                 c.requireWord("on");
                 if (transitions.size() >= MAX_TRANSITIONS)
                     throw error("E_PROTOCOL_LIMIT", "transition count exceeds " + MAX_TRANSITIONS);

@@ -134,9 +134,7 @@ final class ActorProtocolTypestateV1Test {
     private static String explicitSource() {
         return SOURCE.replace("define protocol ConnectionProtocol as",
                 "define protocol ConnectionProtocol sends Connect, Close, Query, Subscribe receives ConnectedAck, ClosedAck, QueryReply, DataEvent as")
-                .replace("state Disconnected as", "define state Disconnected as")
-                .replace("state Connected as", "define state Connected as")
-                .replace("terminal state Closed", "define state Closed as terminal end");
+                .replace("terminal state Closed", "state Closed as terminal end");
     }
 
     @Test void explicitStatesAndInventoryNormalizeToLegacyCatalog() {
@@ -165,5 +163,47 @@ final class ActorProtocolTypestateV1Test {
         assertTrue(assertThrows(IllegalArgumentException.class, () ->
                 ActorProtocolTypestateV1.parseSource(source.replace("Subscribe receives", "Subscribe, receives")))
                 .getMessage().contains("E_PROTOCOL_SYNTAX"));
+    }
+
+    private static String sharedFixture(String name) throws java.io.IOException {
+        try (var in = ActorProtocolTypestateV1Test.class.getResourceAsStream(
+                "/actor-protocol-typestate-v1/" + name + ".atto")) {
+            assertNotNull(in, name);
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test void sharedFileSessionDeclarationAndScopedTransitions() throws java.io.IOException {
+        var source = sharedFixture("file-session-static-valid");
+        var catalog = ActorProtocolTypestateV1.parseSource(source);
+        assertEquals(catalog, ActorProtocolTypestateV1.parseSource(
+                sharedFixture("file-session-legacy-equivalent")));
+        var open = catalog.checkSend("FileSession", List.of("Unopened"), "OpenFile");
+        assertEquals(List.of("Opened"), open.nextStates());
+        assertEquals("OpenResult", open.responseType());
+        var read = catalog.checkSend("FileSession", open.nextStates(), "ReadFile");
+        assertEquals(open.nextStates(), read.nextStates());
+        var closed = catalog.checkSend("FileSession", read.nextStates(), "CloseFile");
+        assertEquals(List.of("Closed"), closed.nextStates());
+        for (var state : List.of("Unopened", "Closed")) {
+            assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                    catalog.checkSend("FileSession", List.of(state), "ReadFile"))
+                    .getMessage().contains("E_PROTOCOL_ILLEGAL_MESSAGE_STATE"));
+        }
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("state Unopened as", "define state Unopened as")))
+                .getMessage().contains("E_PROTOCOL_SYNTAX"));
+    }
+
+    @Test void sharedFileSessionDeclarationNegatives() throws java.io.IOException {
+        for (var entry : Map.of(
+                "file-session-header-mismatch", "E_PROTOCOL_HEADER_MISMATCH",
+                "file-session-foreign-target", "E_PROTOCOL_UNKNOWN_STATE",
+                "file-session-terminal-outgoing", "E_PROTOCOL_TERMINAL").entrySet()) {
+            String source = sharedFixture(entry.getKey());
+            var ex = assertThrows(IllegalArgumentException.class,
+                    () -> ActorProtocolTypestateV1.parseSource(source));
+            assertTrue(ex.getMessage().contains(entry.getValue()), ex.getMessage());
+        }
     }
 }
