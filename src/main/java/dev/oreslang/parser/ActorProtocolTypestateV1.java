@@ -33,6 +33,85 @@ public final class ActorProtocolTypestateV1 {
         }
     }
 
+    // Declaration-scoped unary graph. This is not package-resolved identity
+    // or executable authority, and stream cardinality is never erased.
+    public enum Direction {
+        SEND, RECEIVE;
+        Direction dual() { return this == SEND ? RECEIVE : SEND; }
+    }
+    public sealed interface SessionNode permits StateNode, PendingNode { }
+    public record StateNode(String protocol, String state) implements SessionNode { }
+    public record PendingNode(StateNode from, String request) implements SessionNode { }
+    public record SessionEdge(SessionNode from, Direction direction, String message, SessionNode to) { }
+    public record UnaryGraph(StateNode initial, Set<StateNode> terminals, Set<SessionEdge> edges) {
+        public UnaryGraph {
+            terminals = Set.copyOf(terminals);
+            edges = Set.copyOf(edges);
+        }
+        public UnaryGraph dual() {
+            var result = new LinkedHashSet<SessionEdge>();
+            for (var e : edges)
+                result.add(new SessionEdge(e.from(), e.direction().dual(), e.message(), e.to()));
+            return new UnaryGraph(initial, terminals, result);
+        }
+    }
+
+    /** Build static metadata from a checked source catalog; never mint handles. */
+    public static UnaryGraph unaryGraph(Catalog catalog, String protocolName) {
+        var p = catalog.protocols().stream().filter(x -> x.name().equals(protocolName))
+                .findFirst().orElseThrow(() -> error("E_PROTOCOL_UNKNOWN", protocolName));
+        if (p.states().size() > MAX_STATES || p.transitions().size() > MAX_TRANSITIONS)
+            throw error("E_PROTOCOL_LIMIT", "graph exceeds budget");
+        // Public record constructors are metadata conveniences, not validation.
+        // Recheck the finite graph shape even for a caller-built catalog.
+        var declared = new LinkedHashSet<>(p.states());
+        var terminalSet = new LinkedHashSet<>(p.terminalStates());
+        if (declared.size() != p.states().size() || terminalSet.size() != p.terminalStates().size()
+                || terminalSet.isEmpty() || !declared.containsAll(terminalSet)
+                || !declared.contains(p.initial()) || terminalSet.contains(p.initial()))
+            throw error("E_PROTOCOL_UNKNOWN_STATE", "invalid initial, state or terminal inventory");
+        var reachable = new LinkedHashSet<String>();
+        reachable.add(p.initial());
+        var canFinish = new LinkedHashSet<>(terminalSet);
+        boolean changed;
+        do {
+            changed = false;
+            for (var edge : p.transitions()) {
+                if (reachable.contains(edge.from())) changed |= reachable.add(edge.to());
+                if (canFinish.contains(edge.to())) changed |= canFinish.add(edge.from());
+            }
+        } while (changed);
+        if (!reachable.equals(declared) || !canFinish.equals(declared))
+            throw error("E_PROTOCOL_UNKNOWN_STATE", "graph contains unreachable or nonterminating states");
+        var edges = new LinkedHashSet<SessionEdge>();
+        var terminals = new LinkedHashSet<StateNode>();
+        var responses = new java.util.HashMap<String, String>();
+        var payloads = new java.util.HashMap<String, String>();
+        var seen = new LinkedHashSet<java.util.List<String>>();
+        for (String terminal : p.terminalStates()) terminals.add(new StateNode(p.name(), terminal));
+        for (var t : p.transitions()) {
+            if (t.mode() != Mode.UNARY)
+                throw error("E_PROTOCOL_RESPONSE_MODE", "stream is not a unary reply");
+            if (!p.states().contains(t.from()) || !p.states().contains(t.to()) || p.terminalStates().contains(t.from()))
+                throw error("E_PROTOCOL_UNKNOWN_STATE", "invalid graph edge");
+            if (!seen.add(List.of(t.from(), t.message())))
+                throw error("E_PROTOCOL_DUPLICATE", "duplicate state/message");
+            String old = responses.putIfAbsent(t.message(), t.responseType());
+            if (old != null && !old.equals(t.responseType()))
+                throw error("E_PROTOCOL_RESPONSE_TYPE", "inconsistent reply");
+            if (payloads.containsKey(t.message()) &&
+                    !java.util.Objects.equals(payloads.get(t.message()), t.parameterType()))
+                throw error("E_PROTOCOL_MESSAGE_PAYLOAD", "inconsistent payload");
+            payloads.put(t.message(), t.parameterType());
+            var from = new StateNode(p.name(), t.from());
+            var to = new StateNode(p.name(), t.to());
+            var pending = new PendingNode(from, t.message());
+            edges.add(new SessionEdge(from, Direction.SEND, t.message(), pending));
+            edges.add(new SessionEdge(pending, Direction.RECEIVE, t.responseType(), to));
+        }
+        return new UnaryGraph(new StateNode(p.name(), p.initial()), terminals, edges);
+    }
+
     public record ActorBinding(String actor, String protocol) { }
 
     /** Compiler-resolved nominal marker; never inferred from a response method. */
@@ -288,6 +367,7 @@ public final class ActorProtocolTypestateV1 {
                 terminal.add(state);
                 continue;
             }
+            // define introduces a file declaration, not a protocol-local state.
             c.requireWord("state");
             String state = c.ident();
             if (!seen.add(state)) throw error("E_PROTOCOL_DUPLICATE", "duplicate state " + state);
