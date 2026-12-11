@@ -14,10 +14,22 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
-        with:
-          distribution: graalvm
-          java-version: '25'
+      - name: Install GraalVM innovation release matching Truffle 25.3.4.1
+        run: |
+          set -euo pipefail
+          url=https://gds.oracle.com/download/graal/25i3/archive/graalvm-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.tar.gz" "$url"
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.sha256" "$url.sha256"
+          digest=$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/graal.sha256")
+          [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]]
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/graal.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/graal"
+          tar -xzf "$RUNNER_TEMP/graal.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/graal"
+          "$RUNNER_TEMP/graal/bin/java" -version
+          "$RUNNER_TEMP/graal/bin/native-image" --version
+          "$RUNNER_TEMP/graal/bin/java" -version 2>&1 | grep -F '25.0.4.1'
+          echo "JAVA_HOME=$RUNNER_TEMP/graal" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/graal/bin" >> "$GITHUB_PATH"
       - name: Build actual Native Image host and execute full-width unchanged corpus
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
