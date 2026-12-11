@@ -14,6 +14,7 @@ public final class SqlOwnedReadSessionV1 {
     private final Connection connection;
     private final AtomicBoolean busy = new AtomicBoolean();
     private volatile boolean closed;
+    private boolean closeUncertain;
 
     private SqlOwnedReadSessionV1(Object owner, long generation, String schema, Connection connection) {
         this.owner = owner;
@@ -59,6 +60,7 @@ public final class SqlOwnedReadSessionV1 {
                 closed = true;
                 try { connection.close(); }
                 catch (SQLException | RuntimeException | Error cleanup) {
+                    closeUncertain = true;
                     if (cleanup != failure) failure.addSuppressed(cleanup);
                 }
                 throw failure;
@@ -71,10 +73,17 @@ public final class SqlOwnedReadSessionV1 {
         authorize(token, epoch, schema);
         enter();
         try {
-            if (closed) return;
+            if (closed) {
+                if (closeUncertain) throw new SQLException("E_SQL_SESSION_CLOSE_UNCERTAIN");
+                return;
+            }
             // Terminal even if the driver reports an uncertain close.
             closed = true;
-            connection.close();
+            try { connection.close(); }
+            catch (SQLException | RuntimeException | Error failure) {
+                closeUncertain = true;
+                throw failure;
+            }
         } finally { busy.set(false); }
     }
 }
