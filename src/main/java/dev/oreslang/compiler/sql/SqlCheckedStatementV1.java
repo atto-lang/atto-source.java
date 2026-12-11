@@ -25,6 +25,15 @@ public final class SqlCheckedStatementV1 {
     public List<SqlQueryCheckerV1.ResultColumn> columns() { return List.copyOf(query.columns()); }
     public int parameterCount() { return positions.size(); }
 
+    /** Bounded read-only materialization; the caller still owns the connection and authority. */
+    public List<List<Object>> read(Connection connection, Map<String, ?> arguments,
+                                   int maxRows, int maxTextUnits) throws SQLException {
+        if (mutates()) throw new IllegalArgumentException("E_SQL_READ_ONLY");
+        var shape = columns().stream().map(c -> new SqlRowDecoderV1.Column(
+                c.name(), SqlBindingPlanV1.Kind.valueOf(c.type().name()), c.nullable())).toList();
+        return SqlMaterializedReadV1.read(() -> prepare(connection, arguments), shape, maxRows, maxTextUnits);
+    }
+
     /** The trusted owner supplies the connection and enforces authority, transaction and lifetime. */
     public PreparedStatement prepare(Connection connection, Map<String, ?> arguments) throws SQLException {
         var plan = SqlBindingPlanV1.of(positions, arguments);
