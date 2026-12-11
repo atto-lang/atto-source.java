@@ -251,6 +251,25 @@ public final class ActorProtocolTypestateV1 {
 
     private static Protocol parseProtocol(Cursor c) {
         String name = c.ident();
+        Set<String> sends = new LinkedHashSet<>();
+        Set<String> receives = new LinkedHashSet<>();
+        boolean hasHeader = false;
+        while (word(c.peek(), "sends") || word(c.peek(), "receives")) {
+            boolean outgoing = c.takeWord("sends");
+            if (!outgoing) c.requireWord("receives");
+            hasHeader = true;
+            Set<String> inventory = outgoing ? sends : receives;
+            do {
+                String message = c.ident();
+                if (message.equals("sends") || message.equals("receives"))
+                    throw error("E_PROTOCOL_SYNTAX", "expected message name after direction");
+                if (!inventory.add(message))
+                    throw error("E_PROTOCOL_DUPLICATE", "duplicate header message " + message);
+                if (sends.size() + receives.size() > 2 * MAX_TRANSITIONS)
+                    throw error("E_PROTOCOL_LIMIT", "header inventory exceeds budget");
+            } while (c.take(Token.Type.COMMA));
+            c.take(Token.Type.SEMICOLON);
+        }
         c.require(Token.Type.AS, "'as' after protocol name");
         c.requireWord("initial");
         String initial = c.ident();
@@ -269,12 +288,22 @@ public final class ActorProtocolTypestateV1 {
                 terminal.add(state);
                 continue;
             }
+            boolean explicit = c.take(Token.Type.DEFINE);
             c.requireWord("state");
             String state = c.ident();
             if (!seen.add(state)) throw error("E_PROTOCOL_DUPLICATE", "duplicate state " + state);
             states.add(state);
             c.require(Token.Type.AS, "'as' after state");
+            if (explicit && c.takeWord("terminal")) {
+                c.take(Token.Type.SEMICOLON);
+                if (!c.take(Token.Type.END))
+                    throw error("E_PROTOCOL_TERMINAL", "terminal marker must be the sole state item");
+                terminal.add(state);
+                continue;
+            }
             while (!c.take(Token.Type.END)) {
+                if (c.takeWord("terminal"))
+                    throw error("E_PROTOCOL_TERMINAL", "terminal marker must be the sole item of an explicit state");
                 c.requireWord("on");
                 if (transitions.size() >= MAX_TRANSITIONS)
                     throw error("E_PROTOCOL_LIMIT", "transition count exceeds " + MAX_TRANSITIONS);
@@ -327,6 +356,16 @@ public final class ActorProtocolTypestateV1 {
         } while (changed);
         if (canTerminate.size() != states.size())
             throw error("E_PROTOCOL_UNTERMINATED", "state has no path to terminal");
+        if (hasHeader) {
+            Set<String> graphSends = new LinkedHashSet<>();
+            Set<String> graphReceives = new LinkedHashSet<>();
+            for (Transition t : transitions) {
+                graphSends.add(t.message());
+                graphReceives.add(t.responseType());
+            }
+            if (!sends.equals(graphSends) || !receives.equals(graphReceives))
+                throw error("E_PROTOCOL_HEADER_MISMATCH", "client inventory must match transition graph");
+        }
         return new Protocol(name, initial, states, terminal, transitions);
     }
 }
