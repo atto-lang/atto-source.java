@@ -77,6 +77,12 @@ final class SharedNestedRecoveryV3Test {
         }
     }
 
+    @Test void internalRethrowCannotBeSpelledInSource() {
+        assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheckStrictAtto(
+                    "pub fnc main():int{rt $caught_rethrow(42);return 0;}"));
+    }
+
     @Test void explicitReturnIsNotRethrow() throws Exception {
         assertEquals(99L, run("pub fnc main():int{try{return 1/0;}catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}}finally{}}", "explicit-return"));
     }
