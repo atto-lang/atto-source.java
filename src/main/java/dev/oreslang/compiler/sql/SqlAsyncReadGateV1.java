@@ -11,12 +11,17 @@ public final class SqlAsyncReadGateV1 {
     @FunctionalInterface interface Work { List<List<Object>> run() throws Exception; }
     private final Object owner;
     private final long generation;
+    private final SqlAsyncBudgetV1 budget;
     private long serial;
     private Ticket pending;
     private boolean cancelled, finished, retired, closing, closed;
     private Completion completion;
 
     public SqlAsyncReadGateV1(Object owner, long generation) {
+        this(owner, generation, new SqlAsyncBudgetV1(1, 1));
+    }
+    public SqlAsyncReadGateV1(Object owner, long generation, SqlAsyncBudgetV1 budget) {
+        this.budget = Objects.requireNonNull(budget);
         this.owner = Objects.requireNonNull(owner);
         if (generation <= 0) throw new IllegalArgumentException("E_SQL_ASYNC_GENERATION");
         this.generation = generation;
@@ -29,10 +34,12 @@ public final class SqlAsyncReadGateV1 {
         Objects.requireNonNull(work);
         if (retired || serial >= Long.MAX_VALUE - 1) throw new IllegalStateException("E_SQL_ASYNC_RETIRED");
         if (pending != null) throw new IllegalStateException("E_SQL_ASYNC_BUSY");
-        Ticket ticket = new Ticket(generation, ++serial);
+        Ticket ticket = new Ticket(generation, serial + 1);
+        if (!budget.acquire(false)) throw new IllegalStateException("E_SQL_ASYNC_BACKPRESSURE");
+        serial++;
         pending = ticket;
         try { Thread.startVirtualThread(() -> execute(ticket, work)); }
-        catch (RuntimeException | Error failure) { pending = null; retired = true; throw failure; }
+        catch (RuntimeException | Error failure) { pending = null; retired = true; budget.release(false); throw failure; }
         return ticket;
     }
     /** Admit one terminal cleanup operation only after the outstanding read is consumed. */
@@ -41,12 +48,13 @@ public final class SqlAsyncReadGateV1 {
         Objects.requireNonNull(cleanup);
         if (pending != null) throw new IllegalStateException("E_SQL_ASYNC_BUSY");
         if (closed) throw new IllegalStateException("E_SQL_ASYNC_CLOSED");
+        Ticket ticket = new Ticket(generation, Long.MAX_VALUE);
+        if (!budget.acquire(true)) throw new IllegalStateException("E_SQL_ASYNC_BACKPRESSURE");
         retired = true;
         closing = true;
-        Ticket ticket = new Ticket(generation, Long.MAX_VALUE);
         pending = ticket;
         try { Thread.startVirtualThread(() -> execute(ticket, cleanup)); }
-        catch (RuntimeException | Error failure) { pending = null; closing = false; throw failure; }
+        catch (RuntimeException | Error failure) { pending = null; closing = false; budget.release(true); throw failure; }
         return ticket;
     }
     private void execute(Ticket ticket, Work work) {
@@ -79,6 +87,7 @@ public final class SqlAsyncReadGateV1 {
         if (!finished) return new Completion(Status.PENDING, List.of());
         Completion result = completion;
         pending = null; completion = null; cancelled = false; finished = false;
+        budget.release(ticket.serial() == Long.MAX_VALUE);
         return result;
     }
     /** Host must close its owned connection separately, off the actor carrier. */

@@ -12,15 +12,19 @@ public final class SqlAsyncOwnedSessionV1 {
     private final SqlOwnedReadSessionV1 session;
     private final SqlAsyncReadGateV1 gate;
 
-    private SqlAsyncOwnedSessionV1(Object owner, long generation, String schema, Connection connection) {
+    private SqlAsyncOwnedSessionV1(Object owner, long generation, String schema, Connection connection, SqlAsyncBudgetV1 budget) {
+        Objects.requireNonNull(budget);
         this.owner = owner;
         this.generation = generation;
         this.schema = schema;
         this.session = SqlOwnedReadSessionV1.open(owner, generation, schema, schema, connection);
-        this.gate = new SqlAsyncReadGateV1(owner, generation);
+        this.gate = new SqlAsyncReadGateV1(owner, generation, budget);
     }
     static SqlAsyncOwnedSessionV1 open(Object owner, long generation, String schema, Connection connection) {
-        return new SqlAsyncOwnedSessionV1(owner, generation, schema, connection);
+        return open(owner, generation, schema, connection, new SqlAsyncBudgetV1(1, 1));
+    }
+    static SqlAsyncOwnedSessionV1 open(Object owner, long generation, String schema, Connection connection, SqlAsyncBudgetV1 budget) {
+        return new SqlAsyncOwnedSessionV1(owner, generation, schema, connection, budget);
     }
     void authorize(Object token, long epoch, String fingerprint) {
         if (token != owner || epoch != generation || !schema.equals(fingerprint))
