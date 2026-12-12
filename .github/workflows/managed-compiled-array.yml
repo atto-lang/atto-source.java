@@ -29,7 +29,11 @@ jobs:
           test "$(git hash-object 'src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java')" = 7627cc5384c36758516a8dd50d63d3e082e5b80e
           test "$(git hash-object 'verification/managed-array-guest-v1/corpus.mjs')" = 82c95d16096831ae92a4ee32d5645b28c8fb53d4
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless z3
+          test "$(git hash-object verification/managed-array-guest-v1/GuestPressureGeometry.smt2)" = d8dcebbf3012cbe465bfc4b9d07ce975a9cb27e1
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/pressure-proof.expected"
+          z3 -T:60 verification/managed-array-guest-v1/GuestPressureGeometry.smt2 | diff -u "$RUNNER_TEMP/pressure-proof.expected" -
+
           j=/usr/lib/jvm/java-21-openjdk-amd64/bin
           "$j/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/emitter" src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java
           d="$RUNNER_TEMP/guest"
