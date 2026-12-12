@@ -79,7 +79,53 @@ public final class ProtocolSessionLedgerV1Refinement {
             };
         }
     }
+    private static void check(boolean ok) {
+        if (!ok) throw new AssertionError("ledger boundary");
+    }
+    private static ProtocolSessionLedgerV1.Rule rule(String from, String request, String to) {
+        return new ProtocolSessionLedgerV1.Rule(from, request, to, Opened.class);
+    }
+    private static void rejects(String initial, String terminal, ProtocolSessionLedgerV1.Rule edge) {
+        try {
+            new ProtocolSessionLedgerV1(initial, terminal, 2, 3, edge);
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new AssertionError("empty graph name admitted");
+    }
+    private static void boundary() {
+        rejects("", "Closed", rule("Unopened", "Open", "Opened"));
+        rejects("Unopened", "", rule("Unopened", "Open", "Opened"));
+        rejects("Unopened", "Closed", rule("", "Open", "Opened"));
+        rejects("Unopened", "Closed", rule("Unopened", "", "Opened"));
+        rejects("Unopened", "Closed", rule("Unopened", "Open", ""));
+        var l = new ProtocolSessionLedgerV1("Unopened", "Closed", 2, 3,
+                rule("Unopened", "Open", "Opened"),
+                rule("Opened", "Read", "Opened"),
+                new ProtocolSessionLedgerV1.Rule("Opened", "Close", "Closed", Closed.class));
+        var oldHandle = l.open().orElseThrow();
+        var old = l.prepare(oldHandle, "Open").orElseThrow();
+        check(l.admit(old) && l.commit(old) && l.restart());
+        var fresh = l.open().orElseThrow();
+        var pending = l.prepare(fresh, "Open").orElseThrow();
+        check(l.admit(pending) && l.commit(pending));
+        check(l.reply(old, new Opened()).isEmpty());
+        check(l.cancelOutcome(old) == ProtocolSessionLedgerV1.Cancellation.REJECTED);
+        check(l.prepare(oldHandle, "Open").isEmpty());
+        var opened = l.reply(pending, new Opened()).orElseThrow();
+        var read = l.prepare(opened, "Read").orElseThrow();
+        check(l.admit(read) && l.commit(read));
+        check(l.reply(pending, new Opened()).isEmpty());
+        var afterRead = l.reply(read, new Opened()).orElseThrow();
+        var close = l.prepare(afterRead, "Close").orElseThrow();
+        check(l.admit(close) && l.commit(close));
+        check(l.reply(read, new Opened()).isEmpty());
+        var closed = l.reply(close, new Closed()).orElseThrow();
+        check(l.complete(closed) && !l.complete(closed));
+        check(l.restart() && !l.restart() && l.open().isEmpty());
+    }
     public static void main(String[] args) {
+        boundary();
         var events = new ArrayList<Event>();
         for (int i = 0; i < 2; i++) for (Op op : Op.values()) if (op != Op.RESTART) events.add(new Event(i, op));
         events.add(new Event(0, Op.RESTART));

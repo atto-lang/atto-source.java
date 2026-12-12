@@ -49,11 +49,12 @@ final class ProtocolSessionLedgerV1 {
     ProtocolSessionLedgerV1(String initial, String terminal, int capacity, long limit, Rule... graph) {
         this.initial = Objects.requireNonNull(initial);
         this.terminal = Objects.requireNonNull(terminal);
-        if (initial.equals(terminal) || capacity < 1 || capacity > 256 || limit < 1 || graph.length > 256)
+        if (initial.isEmpty() || terminal.isEmpty() || initial.equals(terminal) || capacity < 1 || capacity > 256 || limit < 1 || graph.length > 256)
             throw new IllegalArgumentException("invalid bounds");
         this.capacity = capacity; this.limit = limit;
         for (Rule r : graph) {
-            if (r.from().equals(terminal) || rules.putIfAbsent(new Key(r.from(), r.request()), r) != null)
+            if (r.from().isEmpty() || r.request().isEmpty() || r.to().isEmpty() ||
+                    r.from().equals(terminal) || rules.putIfAbsent(new Key(r.from(), r.request()), r) != null)
                 throw new IllegalArgumentException("invalid transition");
         }
     }
