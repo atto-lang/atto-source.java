@@ -5,7 +5,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Trusted worker bridge; an operation must stop physical buffer access before
  * returning or throwing. Cancellation intent does not interrupt the worker.
- * If worker submission fails, run a no-op; abandoning admission fails closed. */
+ * A definitively rejected submission may publish an explicit error; abandoning
+ * admission fails closed. */
 final class ActorIoExecutionV1 {
     @FunctionalInterface interface Operation { void run(ByteBuffer buffer) throws Exception; }
     record Completion(ActorRetirementLedgerV1.Ticket ticket, ByteBuffer buffer, Exception error) {}
@@ -20,6 +21,11 @@ final class ActorIoExecutionV1 {
         ticket = ledger.launch_io(handler);
     }
     boolean request_cancel() { return ledger.request_cancel(ticket); }
+    // Shares the once-only gate; a late worker cannot access the buffer.
+    Completion fail_submission(Exception error) {
+        if (error == null) throw new NullPointerException("submission error");
+        return run(buffer -> { throw error; });
+    }
     Completion run(Operation operation) {
         if (operation == null) throw new NullPointerException("operation");
         if (!started.compareAndSet(false, true)) throw new IllegalStateException("already started");
