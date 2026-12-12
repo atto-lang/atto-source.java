@@ -1,4 +1,4 @@
-name: Oreslang OTP six-module source foundation
+name: Oreslang OTP eight-module source foundation
 
 on:
   pull_request:
@@ -47,8 +47,8 @@ jobs:
             src/test/java/dev/oreslang/runtime/GenServerReplyLedgerGenerationalSmoke.java
           java -cp /tmp/ores-genserver-test dev.oreslang.runtime.GenServerReplyLedgerSmoke
           java -cp /tmp/ores-genserver-test dev.oreslang.runtime.GenServerReplyLedgerGenerationalSmoke
-      - name: Execute six OTP source slices
+      - name: Execute eight OTP source slices
         run: >
           mvn -B -ntp
-          -Dtest=NativeOtpBehaviorSlicesTest,NativeOtpGenServerProtocolTest,NativeOtpSupervisorPolicyTest,NativeOtpAdmissionBoundariesTest,NativeOtpPolicyHardeningTest,NativeOtpCanonicalImportTest,GenServerCallPortTest
+          -Dtest=NativeOtpBehaviorSlicesTest,NativeOtpGenServerProtocolTest,NativeOtpSupervisorPolicyTest,NativeOtpAdmissionBoundariesTest,NativeOtpPolicyHardeningTest,NativeOtpCanonicalImportTest,NativeOtpPgEtsSourceTest,GenServerCallPortTest
           test
