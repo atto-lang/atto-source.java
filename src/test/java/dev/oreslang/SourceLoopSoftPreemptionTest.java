@@ -153,6 +153,148 @@ final class SourceLoopSoftPreemptionTest {
                 """));
     }
 
+
+    @Test
+    void manyAutomaticCooperatesKeepLexicalDeferAndFinallyUntilCompletion()
+            throws Exception {
+        String output = run("""
+                async fnc compute(): int {
+                  defer stdio.stdout.write("D");
+                  let sum = 0;
+                  try {
+                    for (let i = 0; i < 8192; i = i + 1) {
+                      sum = sum + 1;
+                    }
+                  } catch (err) {
+                    stdio.stdout.write("unexpected");
+                  } finally {
+                    stdio.stdout.write("F");
+                  }
+                  return sum;
+                }
+
+                pub async fnc main(): void {
+                  stdio.stdout.write(await compute());
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """);
+        assertTrue(output.startsWith("FD8192|"), output);
+        assertTrue(Long.parseLong(output.substring("FD8192|".length())) > 0,
+                "automatic handoffs must preserve defer/finally obligations until exit");
+    }
+
+
+    @Test
+    void emptyLoopBodyStillHasSafeCooperationBackedges() throws Exception {
+        String output = run("""
+                async fnc tight(): int {
+                  for (let i = 0; i < 20000; i = i + 1) { }
+                  return 7;
+                }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await tight());
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """);
+        assertTrue(output.startsWith("7|"), output);
+        assertTrue(Long.parseLong(output.substring(2)) > 0,
+                "an empty busy-loop must still reach a safe scheduler backedge");
+    }
+
+    @Test
+    void infiniteCpuActorDoesNotStarvePeerWithOneSharedCarrier()
+            throws Exception {
+        // Both actors deliberately use the SHARED lane. With one physical
+        // worker, a non-cooperating infinite loop deadlocks the peer output.
+        // Keep this scoped to the test to avoid changing other contexts.
+        String setting = "ores.runtime.actor.shared.parallelism";
+        String before = System.getProperty(setting);
+        System.setProperty(setting, "1");
+        try {
+            String output = run("""
+                    define actor Greedy as
+                      let int spins;
+
+                      on_start(): void {
+                        self.spins = 0;
+                        return;
+                      }
+
+                      receive(ActorMail<String> mail): void {
+                        self.send("entered");
+                        loop do
+                          self.spins = self.spins + 1;
+                        done
+                      }
+                    end
+
+                    define actor Peer as
+                      receive(ActorMail<String> mail): void {
+                        self.send("peer");
+                        self.end();
+                        return;
+                      }
+                    end
+
+                    pub async routine main(): void {
+                      val greedy = spawn Greedy();
+                      val peer = spawn Peer();
+                      await greedy.get_ready();
+                      await peer.get_ready();
+
+                      greedy.send("begin");
+                      // Admission barrier: greedy has reached receive before
+                      // the peer is submitted, not merely been enqueued.
+                      val entered = (await greedy.outputs.next()).value.unwrap();
+                      peer.send("begin");
+                      val reply = (await peer.outputs.next()).value.unwrap();
+                      stdio.stdout.write(reply.value);
+                      stdio.stdout.write("|");
+                      stdio.stdout.write(process.descriptor.source_loop_cooperates);
+
+                      // Cancellation must release the actual executing actor;
+                      // no forced thread stop or guest-stack unwinding.
+                      greedy.stop();
+                      await greedy.get_done();
+                      await peer.get_done();
+                      return;
+                    }
+                    """);
+            assertTrue(output.startsWith("peer|"),
+                    "peer starved or failed to execute: " + output);
+            long handoffs = Long.parseLong(output.substring("peer|".length()));
+            assertTrue(handoffs > 0,
+                    "an infinite source loop must release its physical carrier");
+        } finally {
+            if (before == null) System.clearProperty(setting);
+            else System.setProperty(setting, before);
+        }
+    }
+
+    @Test
+    void asyncGeneratorYieldIsNotSchedulerCooperate() throws Exception {
+        assertEquals("12|0", run("""
+                async generator fnc values(): int {
+                  yield 1;
+                  yield 2;
+                  return;
+                }
+                pub async fnc main(): void {
+                  val AsyncIterator<int> iterator = values();
+                  stdio.stdout.write((await iterator.next()).value.unwrap());
+                  stdio.stdout.write((await iterator.next()).value.unwrap());
+                  iterator.close();
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """));
+    }
+
     private static String run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(
