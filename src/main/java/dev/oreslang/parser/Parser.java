@@ -704,15 +704,41 @@ public final class Parser {
      * Fail before AST lowering on C-style equality or opaque template payloads,
      * which would otherwise be reparsed outside the selected source profile.
      */
+    private static boolean isBoundedCaughtRethrow(List<Token> tokens, int at) {
+        // catch (e) { if e is type ArithmeticOverflowError { return [ - ] N ; }
+        // else { throw e ; } }
+        for (int signed = 0; signed <= 1; signed++) {
+            int start = at - 17 - signed;
+            if (start < 0 || at + 4 >= tokens.size()) continue;
+            Token binder = tokens.get(start + 2);
+            if (binder.type() != IDENT) continue;
+            String name = binder.lexeme();
+            String[] prefix = {"catch", "(", name, ")", "{", "if", name,
+                    "is", "type", "ArithmeticOverflowError", "{", "return"};
+            boolean matches = true;
+            for (int j = 0; j < prefix.length; j++) {
+                if (!tokens.get(start + j).lexeme().equals(prefix[j])) matches = false;
+            }
+            int n = start + prefix.length;
+            if (signed == 1 && !tokens.get(n++).lexeme().equals("-")) matches = false;
+            if (!tokens.get(n++).lexeme().matches("[0-9]+")) matches = false;
+            String[] suffix = {";", "}", "else", "{", "throw", name, ";", "}", "}"};
+            if (n + 4 != at) continue;
+            for (int j = 0; j < suffix.length; j++) {
+                if (!tokens.get(n + j).lexeme().equals(suffix[j])) matches = false;
+            }
+            if (matches) return true;
+        }
+        return false;
+    }
+
     public static Ast.Program parseStrictAtto(String source) {
         List<Token> scanned = new Lexer(source).scan();
-        for (Token token : scanned) {
-            // Java currently has no source-level typed Error identity or
-            // ordinary throw lowering. Legacy trap converts selected JVM
-            // exceptions into sanitized text: that is NOT the normative
-            // trap-to-Result guest contract. Reject strict source admission
-            // before creating any checked AST until Error/throw is implemented.
-            if (token.type() == TRAP || token.type() == THROW) {
+        for (int i = 0; i < scanned.size(); i++) {
+            Token token = scanned.get(i);
+            // Admit only the exact terminal overflow catch mismatch rethrow.
+            // The type checker independently validates the resulting catch AST.
+            if (token.type() == TRAP || token.type() == THROW && !isBoundedCaughtRethrow(scanned, i)) {
                 throw new IllegalArgumentException("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED at "
                         + token.line() + ":" + token.column()
                         + ": source trap/throw requires checked Error identity and ordinary throw lowering");
@@ -4918,6 +4944,16 @@ public final class Parser {
             }
             boolean structural = matchContextualKeyword("structural") || match(TILDE);
 
+            // `mut Foo f`: an exclusive (writable) loan formal, the same as `borrow mut Foo f`.
+            if (!structural && check(MUT) && current + 2 < tokens.size()
+                    && tokens.get(current + 1).type() == IDENT && tokens.get(current + 2).type() == IDENT) {
+                advance();
+                Ast.TypeRef type = parseTypeRef();
+                String name = consume(IDENT, "expected parameter name after mut type").lexeme();
+                params.add(new Ast.Param(Ast.TypeRef.borrowed(type, true), name, false, false));
+                continue;
+            }
+
             // Explicit consuming formal `take! Foo f` (implicit-argument-borrow-v1).
             if (!structural && matchTakeBang()) {
                 Ast.TypeRef type = parseTypeRef();
@@ -5970,7 +6006,8 @@ public final class Parser {
             Ast.Expr operand = parseExpression();
             consumeExpressionStatementTerminator(operand, effect + " statement should end with ';'");
             usedPreludeProducts.add("Error");
-            return new Ast.ExprStmt(new Ast.RuntimeCallExpr(effect, List.of(operand)));
+            String operation = strictStaticTemplateKeys && effect.equals("throw") ? "$caught_rethrow" : effect;
+            return new Ast.ExprStmt(new Ast.RuntimeCallExpr(operation, List.of(operand)));
         }
         // The value-producing static select expression is not lowered yet.
         // Preserve historical statement sources until expression migration
@@ -7596,30 +7633,53 @@ public final class Parser {
 
     /**
      * AttoLang guard inverts a boolean precondition and runs its mandatory
-     * terminal failure block. The positive path stays in the current scope.
-     * The canonical form has no 'else' or trailing 'fi'.
+     * terminal failure block (return, break or continue). Both
+     * `guard cond { ... }` and `guard cond else ... end` lower through the
+     * same checked IfStmt with the same termination proof. The positive path
+     * stays in the current scope; ownership/effects, condition-once
+     * evaluation and cleanup must not depend on the spelling.
      *
      * Keep Option payload refinement closed until the type checker has
-     * ownership-aware, stable payload projections; scalar boolean guards
-     * lower through the existing checked IfStmt representation.
+     * ownership-aware, stable payload projections.
      */
     private Ast.Stmt parseGuard() {
-        if (check(LBRACE)) throw error(peek(), "guard requires a boolean condition");
+        if (check(LBRACE) || check(ELSE)) {
+            throw error(peek(), "guard requires a boolean condition");
+        }
         // Presence narrowing is a separate ownership-checked language slice.
-        // Reject it before a nominal `is` expression could be misinterpreted.
-        for (int at = current; at + 1 < tokens.size() && tokens.get(at).type() != LBRACE; at++) {
+        // Stop at either failure delimiter so the body cannot be mistaken
+        // for a condition's `is Some` refinement.
+        for (int at = current; at + 1 < tokens.size()
+                && tokens.get(at).type() != LBRACE
+                && tokens.get(at).type() != ELSE; at++) {
             if (tokens.get(at).type() == IS
                     && tokens.get(at + 1).lexeme().equals("Some")) {
                 throw error(tokens.get(at), "guard is Some requires ownership-checked Option narrowing");
             }
         }
         Ast.Expr condition = parseCondition();
-        List<Ast.Stmt> failureBody = parseBlock();
-        // A following ELSE can belong to an enclosing keyword-delimited
-        // if. Only an immediately braced guard-else is unambiguously illegal.
-        // Unattached ELSE/FI tokens remain rejected by the containing parser.
-        if (check(ELSE) && checkNext(LBRACE)) {
-            throw error(peek(), "guard has no 'else'; use guard condition { return; }");
+        List<Ast.Stmt> failureBody;
+        if (check(LBRACE)) {
+            failureBody = parseBlock();
+            // A following ELSE can belong to an enclosing keyword-delimited
+            // if. Only an immediately braced guard-else is unambiguously
+            // illegal; the surrounding parser owns an outer else/fi.
+            if (check(ELSE) && checkNext(LBRACE)) {
+                throw error(peek(), "guard cannot mix braced and keyword failure blocks");
+            }
+        } else if (match(ELSE)) {
+            // The keyword spelling owns the same lexical type scope as the
+            // braced spelling. Do not leak declarations from its terminal
+            // failure arm into the successful continuation.
+            localTypeScopes.push(new java.util.HashSet<>());
+            try {
+                failureBody = parseUntil(END);
+                consume(END, "expected 'end' to close keyword guard");
+            } finally {
+                localTypeScopes.pop();
+            }
+        } else {
+            throw error(peek(), "guard requires '{ ... }' or 'else ... end' failure block");
         }
         if (!guardFailureTerminates(failureBody)) {
             throw error(previous(), "guard failure block must exit with return, break or continue");
