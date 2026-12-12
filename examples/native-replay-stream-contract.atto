@@ -24,6 +24,12 @@ fnc three(int a, int b, int c): Array<int> {
   return values;
 }
 
+fnc single_byte(int value): Array<int> {
+  let mut Array<int> bytes = new Array<int>();
+  bytes.add(value);
+  return bytes;
+}
+
 pub routine main(): void {
   let mut ReplayWindow w = window(7, 4);
   check(w.capacity_bytes() == 4, "capacity");
