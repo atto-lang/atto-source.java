@@ -34,6 +34,7 @@ public final class CheckedI32PrimitiveCompiler {
     private final Set<Signature> active = new HashSet<>();
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops=new IdentityHashMap<>();
     private final Set<Ast.AssignExpr> writes=Collections.newSetFromMap(new IdentityHashMap<>());
+    private final CheckedI32RewriteLedger<Ast.BinaryExpr> rewrites=new CheckedI32RewriteLedger<>();
     private int analyzedStatements;
 
     private record Range(long lo, long hi) {
@@ -67,7 +68,8 @@ public final class CheckedI32PrimitiveCompiler {
         }
         // All functions, even unreachable ones, checked at full-domain inputs.
         for (Signature sig:analyzer.functions.keySet()) analyzer.summary(sig);
-        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops, analyzer.writes);
+        return RealtimePrimitiveCompiler.compile(checked, entry, arity, budget, output, analyzer.loops, analyzer.writes,
+                analyzer.rewrites.snapshot());
     }
 
     private Ast.FunctionDecl function(Signature sig) {
@@ -330,7 +332,7 @@ public final class CheckedI32PrimitiveCompiler {
             if (rightState.isEmpty() && deadPureExpression(b.right(),locals,depth+1))
                 return b.operator().equals("&&") ? Range.checked(0,0) : Range.checked(1,1);
             Range r = expression(b.right(),rightState.orElse(locals),depth+1);
-            return switch (b.operator()) {
+            Range result = switch (b.operator()) {
                 case "+" -> checkedBounds(CheckedI32ArithmeticBounds.add(l.lo,l.hi,r.lo,r.hi));
                 case "-" -> checkedBounds(CheckedI32ArithmeticBounds.subtract(l.lo,l.hi,r.lo,r.hi));
                 case "*" -> checkedBounds(CheckedI32ArithmeticBounds.multiply(l.lo,l.hi,r.lo,r.hi));
@@ -338,6 +340,8 @@ public final class CheckedI32PrimitiveCompiler {
                 case "&","|","^" -> Range.FULL;
                 default -> throw deny("unverified operator: "+b.operator());
             };
+            observeRewrite(b,locals);
+            return result;
         }
         if (e instanceof Ast.UnaryExpr u) {
             // The strict frontend admits the signed minimum as unary minus
@@ -376,6 +380,32 @@ public final class CheckedI32PrimitiveCompiler {
             return Range.checked(lo,hi);
         }
         throw deny("unverified expression: "+e.getClass().getSimpleName());
+    }
+
+    // Only direct local reads and numeric literals are pure, total leaves here.
+    // No call, compound operand, write, or general SSA-effect assertion is trusted.
+    private static CheckedI32RewriteLedger.Bounds rewriteLeaf(Ast.Expr e,Map<String,Range> locals) {
+        if (e instanceof Ast.NameExpr n) {
+            Range r=locals.get(n.name());
+            return r==null?null:new CheckedI32RewriteLedger.Bounds(r.lo,r.hi);
+        }
+        if (e instanceof Ast.LiteralExpr lit && (lit.value() instanceof Byte
+                || lit.value() instanceof Short || lit.value() instanceof Integer || lit.value() instanceof Long)) {
+            long n=((Number)lit.value()).longValue();
+            if (n>=Integer.MIN_VALUE && n<=Integer.MAX_VALUE)
+                return new CheckedI32RewriteLedger.Bounds(n,n);
+        }
+        return null;
+    }
+
+    private void observeRewrite(Ast.BinaryExpr outer,Map<String,Range> locals) {
+        String op=outer.operator();
+        if (!(op.equals("+") || op.equals("*"))
+                || !(outer.left() instanceof Ast.BinaryExpr inner) || !op.equals(inner.operator())) return;
+        // Identity-based ledger accumulates all visited call contexts and loop iterations.
+        // An unsafe or unsupported observation permanently vetoes this exact AST node.
+        rewrites.observe(outer,op,rewriteLeaf(inner.left(),locals),
+                rewriteLeaf(inner.right(),locals),rewriteLeaf(outer.right(),locals));
     }
 
     /** Structural whitelist for dead short-circuit RHS; no calls or writes. */
