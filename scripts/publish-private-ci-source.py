@@ -15,12 +15,16 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 # An approved destination must include its stable numeric GitHub repository ID.
 # This closes name reuse between security review and the first transfer.
 POLICY_ENTRY = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*) ([1-9][0-9]{0,19})$")
-BRANCH = re.compile(r"^ci/oreslang-[A-Za-z0-9][A-Za-z0-9_.-]{0,70}$")
+BRANCH = re.compile(r"^ci/oreslang-([a-f0-9]{40})-([a-f0-9]{40})$")
+IMMUTABLE_CARRIER_BRANCH = re.compile(
+    r"^(?:ci/oreslang-[a-f0-9]{40}-[a-f0-9]{40}|ci/authorized-[a-f0-9]{40})$"
+)
 SHA = re.compile(r"^[a-f0-9]{40}$")
 MAX_FILES = 1024
 MAX_BYTES = 40 * 1024 * 1024
@@ -28,30 +32,54 @@ MAX_SINGLE = 10 * 1024 * 1024
 MAX_DIRECTORY_ENTRIES = 4096
 MAX_DIRECTORIES = 1024
 PREFIX = "private-oreslang-source"
+MAX_CARRIER_RETENTION_DAYS = 7
 # This policy must be approved on the protected source main branch, not merely
 # present in the caller's current PR/worktree.
 SOURCE_REPOSITORY = "ores-truffle-oreslang/oreslang-source.java"
 SOURCE_REPOSITORY_ID = 1400792274
+PUBLISHER_PATH = "scripts/publish-private-ci-source.py"
 SOURCE_METADATA_ROUTE = "repos/" + SOURCE_REPOSITORY
 PROTECTED_BRANCH_ROUTE = SOURCE_METADATA_ROUTE + "/branches/main"
 PROTECTED_POLICY_ROUTE = (
     SOURCE_METADATA_ROUTE + "/contents/"
-    ".github/private-ci-approved-repositories.txt?ref=main"
+    ".github/private-ci-approved-repositories.txt"
 )
 REVIEWED_SNAPSHOTS_ROUTE = (
     SOURCE_METADATA_ROUTE + "/contents/"
-    ".github/private-ci-approved-source-snapshots.txt?ref=main"
+    ".github/private-ci-approved-source-snapshots.txt"
 )
-SOURCE_SNAPSHOT_ENTRY = re.compile(r"^([a-f0-9]{40}) ([a-f0-9]{40}) ([1-9][0-9]{0,19})$")
+SOURCE_SNAPSHOT_ENTRY = re.compile(
+    r"^([a-f0-9]{40}) ([a-f0-9]{40}) ([1-9][0-9]{0,19}) ([a-f0-9]{40}) ([a-f0-9]{40})$"
+)
+CARRIER_APPROVAL_PATH = ".github/private-oreslang-approved-source-snapshots.txt"
+CARRIER_PUBLISHER_POLICY_PATH = ".github/oreslang-private-publisher.txt"
+CARRIER_BUILD_IMAGES_PATH = ".github/oreslang-private-build-images.txt"
+CARRIER_EXECUTION_PROFILE_PATH = ".github/oreslang-private-execution-profile.txt"
+CARRIER_WORKFLOW_MANIFEST_PATH = ".github/oreslang-private-workflows.txt"
+CARRIER_SOURCE_ENTRY = re.compile(
+    r"^([a-f0-9]{40}) ([a-f0-9]{40}) ([1-9][0-9]{0,19}) ([1-9][0-9]{0,19})$"
+)
+CARRIER_PUBLISHER_ENTRY = re.compile(
+    r"^([a-f0-9]{40}) ([a-f0-9]{40})$"
+)
+CARRIER_BUILD_IMAGE_ENTRY = re.compile(
+    r"^(java21|java25) (sha256:[a-f0-9]{64})$"
+)
+CARRIER_WORKFLOW_ENTRY = re.compile(
+    r"^(\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml) ([a-f0-9]{40})$"
+)
+CARRIER_EXECUTION_PROFILE = "docker-networkless-maven-v1"
+CARRIER_PRIVATE_WORKFLOW = ".github/workflows/oreslang-private-ci-gate.yml"
 PROTECTED_REVIEWS_ROUTE = PROTECTED_BRANCH_ROUTE + "/protection/required_pull_request_reviews"
-CODEOWNERS_ROUTE = SOURCE_METADATA_ROUTE + "/contents/.github/CODEOWNERS?ref=main"
-CODEOWNERS_ERRORS_ROUTE = SOURCE_METADATA_ROUTE + "/codeowners/errors?ref=main"
+CODEOWNERS_ROUTE = SOURCE_METADATA_ROUTE + "/contents/.github/CODEOWNERS"
+CODEOWNERS_ERRORS_ROUTE = SOURCE_METADATA_ROUTE + "/codeowners/errors"
 CODEOWNER_PERMISSION_ROUTE = SOURCE_METADATA_ROUTE + "/collaborators/ORESoftware/permission"
 # The last matching CODEOWNERS entry wins. Require a terminal set of exact
 # entries so a later wildcard or missing entry cannot silently undo ownership.
 REQUIRED_CODEOWNER_PATHS = (
     "/.github/CODEOWNERS",
     "/.github/private-ci-approved-repositories.txt",
+    "/.github/private-ci-carrier-contracts.json",
     "/.github/private-ci-approved-source-snapshots.txt",
     "/scripts/check-private-ci-destination.sh",
     "/scripts/run-in-private-ci-destination.sh",
@@ -59,16 +87,56 @@ REQUIRED_CODEOWNER_PATHS = (
     "/.github/workflows/private-ci-mirror-preflight.yml",
     "/docs/security/CI_PRIVATE_SOURCE_MIRRORING.md",
     "/scripts/publish-private-ci-source.py",
+    "/scripts/publish-private-ci-source-v3.py",
     "/scripts/test-publish-private-ci-source.py",
+    "/scripts/test-publish-private-ci-source-v3.py",
+    "/.github/workflows/",
+    "/scripts/",
+    "/pom.xml",
 )
 REQUIRED_CODEOWNER = "@ORESoftware"
 
 PROTECTED_RULES_ROUTE = PROTECTED_BRANCH_ROUTE + "/protection"
 
 
-
 class Denied(RuntimeError):
     pass
+
+
+def require_hardened_branch_rules(rules, label):
+    """Require strict, app-bound CI and immutable protected-branch semantics."""
+    if not isinstance(rules, dict):
+        raise Denied(label + " protection metadata is unavailable")
+    if (not isinstance(rules.get("enforce_admins"), dict)
+            or rules["enforce_admins"].get("enabled") is not True):
+        raise Denied(label + " must enforce rules for administrators")
+    required = rules.get("required_status_checks")
+    if (not isinstance(required, dict)
+            or required.get("strict") is not True
+            or not isinstance(required.get("contexts"), list)
+            or not required["contexts"]
+            or not all(isinstance(c, str) and c for c in required["contexts"])):
+        raise Denied(label + " must require strict CI checks")
+    checks = required.get("checks")
+    if (not isinstance(checks, list) or not checks
+            or not all(isinstance(item, dict)
+                       and isinstance(item.get("context"), str)
+                       and item["context"]
+                       and type(item.get("app_id")) is int
+                       and item["app_id"] > 0
+                       for item in checks)):
+        raise Denied(label + " required checks must be bound to explicit GitHub App IDs")
+    bound_contexts = [item["context"] for item in checks]
+    if (len(bound_contexts) != len(set(bound_contexts))
+            or set(bound_contexts) != set(required["contexts"])):
+        raise Denied(label + " required check contexts are ambiguous or not app-bound")
+    for key, description in (("allow_force_pushes", "force pushes"),
+                             ("allow_deletions", "branch deletion")):
+        control = rules.get(key)
+        if not isinstance(control, dict) or control.get("enabled") is not False:
+            raise Denied(label + " must explicitly disable " + description)
+    return tuple(sorted((item["context"], item["app_id"]) for item in checks))
+
 
 
 def valid_sha(value):
@@ -83,6 +151,39 @@ def nested_sha(response, member):
     if not isinstance(value, dict):
         raise Denied("GitHub returned malformed object metadata")
     return valid_sha(value.get("sha"))
+
+
+def at_ref(route, revision):
+    """Bind security-sensitive GitHub content reads to one immutable commit."""
+    return route + "?ref=" + valid_sha(revision)
+
+
+def require_bootstrap_attestation(trusted_root):
+    """Require the external bootstrap marker before policy/API/source access.
+
+    These in-process globals are not themselves a root of trust: the external
+    carrier bootstrap must establish them after authenticating the exact
+    publisher bytes. Requiring them here prevents imported/direct calls to
+    publish() from accidentally bypassing main()'s bootstrap gate, while the
+    protected-checkout verifier below binds the supplied blob SHA to source
+    protected main before any private source is read or written.
+    """
+    bootstrap_root = globals().get("_ORESLANG_VERIFIED_SOURCE_ROOT")
+    bootstrap_blob = globals().get("_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA")
+    if not isinstance(bootstrap_root, str) or not isinstance(bootstrap_blob, str):
+        raise Denied("independent publisher bootstrap required")
+    valid_sha(bootstrap_blob)
+    root_path = Path(bootstrap_root)
+    if not root_path.is_absolute():
+        raise Denied("verified bootstrap source root must be absolute")
+    try:
+        attested_root = root_path.resolve(strict=True)
+        requested_root = Path(trusted_root).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise Denied("verified bootstrap source root is unavailable") from exc
+    if requested_root != attested_root:
+        raise Denied("publisher trusted root differs from independent bootstrap")
+    return bootstrap_blob
 
 
 # Executables are resolved only from controlled system directories; a caller's
@@ -104,7 +205,10 @@ def verified_child_env():
                      "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
                      "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
                      # gh must not load a caller-selected config directory.
-                     "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
+                     "GH_CONFIG_DIR", "XDG_CONFIG_HOME",
+                     # The gh subprocess must not select an attacker-owned
+                     # scratch directory for API request bodies or response data.
+                     "TMPDIR", "TMP", "TEMP")
                 or name.startswith(("BASH_FUNC_", "GIT_", "LD_", "DYLD_"))):
             env.pop(name, None)
     env["PATH"] = SAFE_EXEC_PATH
@@ -118,7 +222,7 @@ def verified_child_env():
 MAX_GITHUB_API_JSON_BYTES = 2 * 1024 * 1024
 
 
-def strict_github_api_json(raw):
+def strict_github_api_json(raw, root_type=dict):
     """Deny ambiguous or nonstandard responses used for security decisions."""
     if not isinstance(raw, str):
         raise Denied("invalid GitHub API JSON response")
@@ -160,7 +264,9 @@ def strict_github_api_json(raw):
                           parse_int=strict_int, parse_float=strict_float)
     except (ValueError, RecursionError) as exc:
         raise Denied("invalid GitHub API JSON response") from exc
-    if not isinstance(data, dict):
+    if root_type not in (dict, list):
+        raise Denied("invalid expected GitHub response shape")
+    if not isinstance(data, root_type):
         raise Denied("unexpected GitHub response shape")
     return data
 
@@ -172,14 +278,42 @@ def gh_api(route, method="GET", payload=None):
         argv.extend(["--input", "-"])
     env = verified_child_env()
     try:
-        p = subprocess.run(argv, input=json.dumps(payload) if payload is not None else None,
-                           capture_output=True, text=True, env=env, timeout=45, check=False)
+        # A caller-controlled HOME can select arbitrary ~/.config/gh hosts and
+        # credential settings even after GH_CONFIG_DIR/XDG_CONFIG_HOME are
+        # removed. Use an ephemeral private configuration root for each
+        # authenticated request: only explicit noninteractive credentials from
+        # the trusted runner environment can authenticate gh.
+        # /tmp is a system-managed sticky directory on the supported Linux
+        # runner. Never let inherited TMPDIR/TMP/TEMP choose the parent path.
+        temp_parent = "/tmp"
+        metadata = os.stat(temp_parent, follow_symlinks=False)
+        if (not stat.S_ISDIR(metadata.st_mode)
+                or not metadata.st_mode & stat.S_ISVTX
+                or metadata.st_uid not in (0, os.getuid())):
+            raise Denied("trusted system temporary directory is unavailable")
+        with tempfile.TemporaryDirectory(prefix="ores-ci-gh-", dir=temp_parent) as isolated_home:
+            env["HOME"] = isolated_home
+            env["XDG_CONFIG_HOME"] = isolated_home
+            env["TMPDIR"] = temp_parent
+            p = subprocess.run(argv, input=json.dumps(payload) if payload is not None else None,
+                               capture_output=True, text=True, env=env, timeout=45, check=False)
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
         raise Denied("authenticated GitHub API request unavailable") from exc
     if p.returncode != 0:
         # Never echo stderr: a client can include private file bytes in errors.
         raise Denied("authenticated GitHub API request failed")
-    return strict_github_api_json(p.stdout)
+    # Only the two narrowly allowlisted security reads below have documented
+    # top-level array responses. Keep every other route object-only so an
+    # unexpected response shape still fails closed.
+    effective_rules_route = re.fullmatch(
+        r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/rules/branches/"
+        r"ci%2Foreslang-[a-f0-9]{40}-[a-f0-9]{40}\?per_page=100&page=1", route)
+    matching_refs_route = re.fullmatch(
+        r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/git/matching-refs/heads/"
+        r"ci/oreslang-[a-f0-9]{40}-[a-f0-9]{40}\?per_page=1&page=1", route)
+    array_route = effective_rules_route is not None or matching_refs_route is not None
+    return strict_github_api_json(
+        p.stdout, root_type=list if array_route else dict)
 
 
 def checked_repo(repository, expected_id=None):
@@ -198,7 +332,58 @@ def checked_repo(repository, expected_id=None):
         raise Denied("destination numeric repository identity unavailable or changed")
     if result.get("archived") is not False or result.get("disabled") is not False:
         raise Denied("destination is archived, disabled, or its status is unknown")
+    if result.get("fork") is not False:
+        raise Denied("destination must be a standalone repository, not a fork")
     return result
+
+
+def require_carrier_actions_posture(repository, expected_id):
+    """Require least-privilege Actions and bounded retention before source reads.
+
+    These repository-admin settings are independent of the carrier Git tree, so
+    a protected workflow alone is insufficient. Any unreadable or permissive
+    setting fails closed.
+    """
+    destination = checked_repo(repository, expected_id=expected_id)
+    if destination.get("allow_forking") is not False:
+        raise Denied("private carrier must disable private repository forking")
+
+    permissions = gh_api(f"repos/{repository}/actions/permissions")
+    if permissions.get("enabled") is not True:
+        raise Denied("private carrier GitHub Actions is disabled or unavailable")
+    if permissions.get("sha_pinning_required") is not True:
+        raise Denied("private carrier must require immutable Action SHA pins")
+    allowed = permissions.get("allowed_actions")
+    if allowed == "selected":
+        selected = gh_api(f"repos/{repository}/actions/permissions/selected-actions")
+        if (selected.get("github_owned_allowed") is not True
+                or selected.get("verified_allowed") is not False
+                or selected.get("patterns_allowed") != []):
+            raise Denied("private carrier selected Actions policy is too broad")
+        action_policy = ("selected", True, False, ())
+    elif allowed == "local_only":
+        action_policy = ("local_only",)
+    else:
+        raise Denied("private carrier must not allow all third-party Actions")
+
+    workflow = gh_api(f"repos/{repository}/actions/permissions/workflow")
+    if (workflow.get("default_workflow_permissions") != "read"
+            or workflow.get("can_approve_pull_request_reviews") is not False):
+        raise Denied("private carrier GITHUB_TOKEN permissions are too broad")
+
+    retention = gh_api(
+        f"repos/{repository}/actions/permissions/artifact-and-log-retention")
+    days = retention.get("days")
+    maximum = retention.get("maximum_allowed_days")
+    if (type(days) is not int or not 1 <= days <= MAX_CARRIER_RETENTION_DAYS
+            or type(maximum) is not int or maximum < days):
+        raise Denied("private carrier artifact/log retention exceeds security limit")
+
+    return (
+        destination["id"], permissions["sha_pinning_required"], action_policy,
+        workflow["default_workflow_permissions"],
+        workflow["can_approve_pull_request_reviews"], days,
+    )
 
 
 def require_preflight(repository, root):
@@ -278,14 +463,14 @@ def checked_policy_fingerprint(root, repository):
     return hashlib.sha256(contents).digest(), approved_id, git_blob_sha
 
 
-def require_protected_source_codeowners():
-    """Require terminal, exact security owners from the source's protected main.
+def require_protected_source_codeowners(reviewed_main_sha):
+    """Require terminal, exact security owners from the authenticated source commit.
 
     GitHub's require_code_owner_reviews=true is insufficient when no
     CODEOWNERS entry matches the private exporter or the snapshot policy.
     A final explicitly owned entry overrides any earlier wildcard.
     """
-    metadata = gh_api(CODEOWNERS_ROUTE)
+    metadata = gh_api(at_ref(CODEOWNERS_ROUTE, reviewed_main_sha))
     if (metadata.get("type") != "file" or metadata.get("encoding") != "base64"
             or not isinstance(metadata.get("content"), str)
             or len(metadata["content"]) > 24 * 1024
@@ -315,7 +500,7 @@ def require_protected_source_codeowners():
     # The CODEOWNERS text can be syntactically well-formed yet ignored by
     # GitHub (for example, a non-existent owner or invalid pattern). Ask
     # GitHub's CODEOWNERS validator about the protected main revision.
-    errors = gh_api(CODEOWNERS_ERRORS_ROUTE)
+    errors = gh_api(at_ref(CODEOWNERS_ERRORS_ROUTE, reviewed_main_sha))
     if not isinstance(errors.get("errors"), list) or errors["errors"]:
         raise Denied("protected source CODEOWNERS is invalid according to GitHub")
     # An @username entry counts only when the referenced GitHub user has
@@ -330,15 +515,15 @@ def require_protected_source_codeowners():
 
 
 
-def require_protected_carrier_codeowners(repository):
-    """Prove carrier workflows have an effective independent security owner.
+def require_protected_carrier_codeowners(repository, carrier_main_sha):
+    """Prove carrier workflows at the pinned main commit have a security owner.
 
     GitHub's require_code_owner_reviews flag can be true even when no
     CODEOWNERS rule covers the inherited Actions workflows. An unreviewed
     workflow would execute on a transferred private-source branch.
     """
     route = f"repos/{repository}"
-    metadata = gh_api(route + "/contents/.github/CODEOWNERS?ref=main")
+    metadata = gh_api(at_ref(route + "/contents/.github/CODEOWNERS", carrier_main_sha))
     if (metadata.get("type") != "file" or metadata.get("encoding") != "base64"
             or not isinstance(metadata.get("content"), str)
             or len(metadata["content"]) > 24 * 1024
@@ -358,13 +543,25 @@ def require_protected_carrier_codeowners(repository):
         raise Denied("private carrier CODEOWNERS blob integrity failed")
     effective = [line.strip() for line in decoded.splitlines()
                  if line.strip() and not line.strip().startswith("#")]
-    # The last matching rule wins. Require these final two rules in order:
-    # no later wildcard or exception can remove security ownership.
-    expected = ["/.github/CODEOWNERS " + REQUIRED_CODEOWNER,
-                "/.github/workflows/ " + REQUIRED_CODEOWNER]
+    # The last matching rule wins. The independent carrier source ledger,
+    # CODEOWNERS itself, and all workflows must remain terminally owned.
+    expected = [
+        "/scripts/verify-oreslang-carrier-admin-policy.py " + REQUIRED_CODEOWNER,
+        "/scripts/verify-oreslang-private-runner-attestation.py " + REQUIRED_CODEOWNER,
+        "/" + CARRIER_APPROVAL_PATH + " " + REQUIRED_CODEOWNER,
+        "/.github/CODEOWNERS " + REQUIRED_CODEOWNER,
+        "/scripts/verify-oreslang-private-ci-snapshot.sh " + REQUIRED_CODEOWNER,
+        "/scripts/launch-oreslang-private-ci-publisher.py " + REQUIRED_CODEOWNER,
+        "/" + CARRIER_PUBLISHER_POLICY_PATH + " " + REQUIRED_CODEOWNER,
+        "/" + CARRIER_BUILD_IMAGES_PATH + " " + REQUIRED_CODEOWNER,
+        "/" + CARRIER_EXECUTION_PROFILE_PATH + " " + REQUIRED_CODEOWNER,
+        "/" + CARRIER_WORKFLOW_MANIFEST_PATH + " " + REQUIRED_CODEOWNER,
+        "/scripts/run-oreslang-private-build-in-sandbox.py " + REQUIRED_CODEOWNER,
+        "/.github/workflows/ " + REQUIRED_CODEOWNER,
+    ]
     if effective[-len(expected):] != expected:
         raise Denied("private carrier workflows lack terminal security CODEOWNER coverage")
-    errors = gh_api(route + "/codeowners/errors?ref=main")
+    errors = gh_api(at_ref(route + "/codeowners/errors", carrier_main_sha))
     if not isinstance(errors.get("errors"), list) or errors["errors"]:
         raise Denied("private carrier CODEOWNERS has GitHub validation errors")
     access = gh_api(route + "/collaborators/ORESoftware/permission")
@@ -374,6 +571,374 @@ def require_protected_carrier_codeowners(repository):
             or owner.get("type") != "User"
             or access.get("permission") not in ("write", "admin")):
         raise Denied("private carrier security CODEOWNER lacks write permission")
+
+
+def require_carrier_publisher_policy(repository, carrier_main_sha,
+                                     source_main_sha, publisher_blob_sha,
+                                     reviewed_blob_sha=None):
+    """Require carrier-reviewed executable identity for the source publisher."""
+    valid_sha(carrier_main_sha)
+    valid_sha(source_main_sha)
+    valid_sha(publisher_blob_sha)
+    metadata = gh_api(at_ref(
+        f"repos/{repository}/contents/{CARRIER_PUBLISHER_POLICY_PATH}",
+        carrier_main_sha))
+    if (metadata.get("type") != "file" or metadata.get("encoding") != "base64"
+            or not isinstance(metadata.get("content"), str)
+            or len(metadata["content"]) > 24 * 1024
+            or type(metadata.get("size")) is not int
+            or not 0 < metadata["size"] <= 16 * 1024):
+        raise Denied("private carrier publisher policy is unavailable")
+    try:
+        raw = base64.b64decode("".join(metadata["content"].splitlines()),
+                               validate=True)
+        lines = raw.decode("utf-8").splitlines()
+    except (ValueError, UnicodeError) as exc:
+        raise Denied("private carrier publisher policy is invalid") from exc
+    digest = hashlib.sha1(
+        b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw
+    ).hexdigest()
+    if (len(raw) != metadata["size"] or bytes([0]) in raw
+            or valid_sha(metadata.get("sha")) != digest):
+        raise Denied("private carrier publisher policy integrity failed")
+    if reviewed_blob_sha is not None and digest != reviewed_blob_sha:
+        raise Denied("private carrier publisher policy changed during transfer")
+
+    approvals = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = CARRIER_PUBLISHER_ENTRY.fullmatch(stripped)
+        if match is None:
+            raise Denied("invalid private carrier publisher policy entry")
+        approvals.append(match.groups())
+    if len(approvals) != 1:
+        raise Denied("private carrier must approve exactly one publisher executable")
+    if approvals[0] != (source_main_sha, publisher_blob_sha):
+        raise Denied("private carrier publisher executable approval does not match bootstrap")
+    return digest, source_main_sha, publisher_blob_sha
+
+
+def require_carrier_source_approval(repository, expected_commit, expected_tree,
+                                    carrier_main_sha, reviewed_blob_sha=None):
+    """Require an exact source tuple from the authenticated carrier-main commit."""
+    valid_sha(expected_commit)
+    valid_sha(expected_tree)
+    route = at_ref(
+        f"repos/{repository}/contents/{CARRIER_APPROVAL_PATH}",
+        carrier_main_sha)
+    metadata = gh_api(route)
+    if (metadata.get("type") != "file" or metadata.get("encoding") != "base64"
+            or not isinstance(metadata.get("content"), str)
+            or len(metadata["content"]) > 24 * 1024
+            or type(metadata.get("size")) is not int
+            or not 0 <= metadata["size"] <= 16 * 1024):
+        raise Denied("private carrier source-approval ledger is unavailable")
+    try:
+        raw = base64.b64decode("".join(metadata["content"].splitlines()), validate=True)
+        lines = raw.decode("utf-8").splitlines()
+    except (ValueError, UnicodeError) as exc:
+        raise Denied("private carrier source-approval ledger is invalid") from exc
+    digest = hashlib.sha1(
+        b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw
+    ).hexdigest()
+    if (len(raw) != metadata["size"] or bytes([0]) in raw
+            or valid_sha(metadata.get("sha")) != digest):
+        raise Denied("private carrier source-approval ledger integrity failed")
+    if reviewed_blob_sha is not None and digest != reviewed_blob_sha:
+        raise Denied("private carrier source approval changed during transfer")
+
+    approvals = {}
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        match = CARRIER_SOURCE_ENTRY.fullmatch(line)
+        if match is None:
+            raise Denied("invalid private carrier source-approval entry")
+        key = (match.group(1), match.group(2), int(match.group(3)))
+        ruleset_id = int(match.group(4))
+        if key in approvals:
+            raise Denied("duplicate or ambiguous private carrier source approval")
+        approvals[key] = ruleset_id
+    key = (expected_commit, expected_tree, SOURCE_REPOSITORY_ID)
+    ruleset_id = approvals.get(key)
+    if ruleset_id is None:
+        raise Denied("private carrier has not independently approved this source snapshot")
+    return digest, ruleset_id
+
+
+def require_carrier_sealed_build_images(repository, carrier_main_sha,
+                                        reviewed_blob_sha=None):
+    """Require exact preloaded, content-addressed images for offline source execution."""
+    valid_sha(carrier_main_sha)
+    route = at_ref(
+        f"repos/{repository}/contents/{CARRIER_BUILD_IMAGES_PATH}",
+        carrier_main_sha)
+    metadata = gh_api(route)
+    if (metadata.get("type") != "file" or metadata.get("encoding") != "base64"
+            or not isinstance(metadata.get("content"), str)
+            or len(metadata["content"]) > 24 * 1024
+            or type(metadata.get("size")) is not int
+            or not 0 <= metadata["size"] <= 16 * 1024):
+        raise Denied("private carrier sealed build-image policy is unavailable")
+    try:
+        raw = base64.b64decode("".join(metadata["content"].splitlines()), validate=True)
+        lines = raw.decode("utf-8").splitlines()
+    except (ValueError, UnicodeError) as exc:
+        raise Denied("private carrier sealed build-image policy is invalid") from exc
+    digest = hashlib.sha1(
+        b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw
+    ).hexdigest()
+    if (len(raw) != metadata["size"] or bytes([0]) in raw
+            or valid_sha(metadata.get("sha")) != digest):
+        raise Denied("private carrier sealed build-image policy integrity failed")
+    if reviewed_blob_sha is not None and digest != reviewed_blob_sha:
+        raise Denied("private carrier sealed build-image policy changed during transfer")
+    images = {}
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        match = CARRIER_BUILD_IMAGE_ENTRY.fullmatch(line)
+        if match is None or match.group(1) in images:
+            raise Denied("private carrier sealed build-image policy is malformed or ambiguous")
+        images[match.group(1)] = match.group(2)
+    if set(images) != {"java21", "java25"}:
+        raise Denied("private carrier sealed build images are not fully approved")
+    return digest, images["java21"], images["java25"]
+
+
+def require_carrier_execution_profile(repository, carrier_main_sha,
+                                      expected_workflow_sha,
+                                      reviewed_blob_sha=None):
+    """Bind the actual funded carrier sandbox model to one reviewed workflow blob."""
+    valid_sha(carrier_main_sha)
+    valid_sha(expected_workflow_sha)
+    metadata = gh_api(at_ref(
+        f"repos/{repository}/contents/{CARRIER_EXECUTION_PROFILE_PATH}",
+        carrier_main_sha))
+    if (metadata.get("type") != "file" or metadata.get("encoding") != "base64"
+            or not isinstance(metadata.get("content"), str)
+            or len(metadata["content"]) > 24 * 1024
+            or type(metadata.get("size")) is not int
+            or not 0 <= metadata["size"] <= 16 * 1024):
+        raise Denied("private carrier execution profile is unavailable")
+    try:
+        raw = base64.b64decode(
+            "".join(metadata["content"].splitlines()), validate=True)
+        lines = raw.decode("utf-8").splitlines()
+    except (ValueError, UnicodeError) as exc:
+        raise Denied("private carrier execution profile is invalid") from exc
+    digest = hashlib.sha1(
+        b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw
+    ).hexdigest()
+    if (len(raw) != metadata["size"] or bytes([0]) in raw
+            or valid_sha(metadata.get("sha")) != digest):
+        raise Denied("private carrier execution profile integrity failed")
+    if reviewed_blob_sha is not None and digest != reviewed_blob_sha:
+        raise Denied("private carrier execution profile changed during transfer")
+
+    meaningful = [line for line in lines if line and not line.startswith("#")]
+    if len(meaningful) != 3:
+        raise Denied("private carrier execution profile must contain exactly three directives")
+    profile = meaningful[0].split(" ", 1)
+    pom = meaningful[1].split(" ", 1)
+    workflow = meaningful[2].split(" ", 2)
+    if profile != ["profile", CARRIER_EXECUTION_PROFILE]:
+        raise Denied("private carrier execution profile type is not approved")
+    if (len(pom) != 2 or pom[0] != "trusted-pom-blob"
+            or SHA.fullmatch(pom[1]) is None):
+        raise Denied("private carrier trusted POM binding is invalid")
+    if (len(workflow) != 3 or workflow[0] != "workflow"
+            or workflow[1] != CARRIER_PRIVATE_WORKFLOW
+            or workflow[2] != expected_workflow_sha):
+        raise Denied("private carrier execution profile workflow binding changed")
+    return digest, pom[1], workflow[2]
+
+
+def require_source_pom_blob(expected_source_tree, trusted_pom_sha):
+    """Require the approved source root to contain the exact trusted Maven POM."""
+    valid_sha(expected_source_tree)
+    valid_sha(trusted_pom_sha)
+    tree = gh_api(
+        f"repos/{SOURCE_REPOSITORY}/git/trees/{expected_source_tree}")
+    entries = tree.get("tree") if isinstance(tree, dict) else None
+    if (tree.get("sha") != expected_source_tree
+            or tree.get("truncated") is not False
+            or not isinstance(entries, list)):
+        raise Denied("source root tree is unavailable for trusted POM verification")
+    matches = [
+        entry for entry in entries
+        if isinstance(entry, dict) and entry.get("path") == "pom.xml"
+    ]
+    if (len(matches) != 1
+            or matches[0].get("type") != "blob"
+            or matches[0].get("mode") != "100644"
+            or matches[0].get("sha") != trusted_pom_sha):
+        raise Denied("source pom.xml differs from reviewed private-CI POM blob")
+    return trusted_pom_sha
+
+
+def require_carrier_workflow_manifest(repository, carrier_main_sha, carrier_tree_sha,
+                                      reviewed_blob_sha=None):
+    """Bind the complete carrier Actions workflow surface to reviewed blob SHAs."""
+    valid_sha(carrier_main_sha)
+    valid_sha(carrier_tree_sha)
+    metadata = gh_api(at_ref(
+        f"repos/{repository}/contents/{CARRIER_WORKFLOW_MANIFEST_PATH}",
+        carrier_main_sha))
+    if (metadata.get("type") != "file" or metadata.get("encoding") != "base64"
+            or not isinstance(metadata.get("content"), str)
+            or len(metadata["content"]) > 48 * 1024
+            or type(metadata.get("size")) is not int
+            or not 0 <= metadata["size"] <= 32 * 1024):
+        raise Denied("private carrier workflow manifest is unavailable")
+    try:
+        raw = base64.b64decode("".join(metadata["content"].splitlines()), validate=True)
+        lines = raw.decode("utf-8").splitlines()
+    except (ValueError, UnicodeError) as exc:
+        raise Denied("private carrier workflow manifest is invalid") from exc
+    digest = hashlib.sha1(
+        b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw
+    ).hexdigest()
+    if (len(raw) != metadata["size"] or bytes([0]) in raw
+            or valid_sha(metadata.get("sha")) != digest):
+        raise Denied("private carrier workflow manifest integrity failed")
+    if reviewed_blob_sha is not None and digest != reviewed_blob_sha:
+        raise Denied("private carrier workflow manifest changed during transfer")
+
+    approved = {}
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        match = CARRIER_WORKFLOW_ENTRY.fullmatch(line)
+        if match is None or match.group(1) in approved:
+            raise Denied("private carrier workflow manifest is malformed or ambiguous")
+        approved[match.group(1)] = match.group(2)
+    if not approved or len(approved) > 16:
+        raise Denied("private carrier workflow manifest must list 1..16 workflows")
+
+    tree = gh_api(f"repos/{repository}/git/trees/{carrier_tree_sha}?recursive=1")
+    if (tree.get("sha") != carrier_tree_sha or tree.get("truncated") is not False
+            or not isinstance(tree.get("tree"), list)):
+        raise Denied("private carrier recursive tree is unavailable or truncated")
+    actual = {}
+    for entry in tree["tree"]:
+        if not isinstance(entry, dict):
+            raise Denied("private carrier recursive tree contains malformed entries")
+        path = entry.get("path")
+        if (isinstance(path, str)
+                and path.startswith(".github/workflows/")
+                and (path.endswith(".yml") or path.endswith(".yaml"))):
+            if (entry.get("type") != "blob" or entry.get("mode") not in ("100644", "100755")
+                    or path in actual):
+                raise Denied("private carrier workflow tree entry is invalid")
+            actual[path] = valid_sha(entry.get("sha"))
+    if actual != approved:
+        raise Denied("private carrier workflow surface differs from reviewed manifest")
+    return digest, tuple(sorted(actual.items()))
+
+
+def require_carrier_source_ruleset(repository, ruleset_id):
+    """Require immutable ci/oreslang-* refs before any source bytes are sent."""
+    if type(ruleset_id) is not int or ruleset_id <= 0:
+        raise Denied("private carrier source ruleset ID is invalid")
+    ruleset = gh_api(f"repos/{repository}/rulesets/{ruleset_id}")
+    if (type(ruleset.get("id")) is not int or ruleset["id"] != ruleset_id
+            or ruleset.get("target") != "branch"
+            or ruleset.get("enforcement") != "active"
+            or ruleset.get("source_type") != "Repository"
+            or not isinstance(ruleset.get("source"), str)
+            or ruleset["source"].casefold() != repository.casefold()):
+        raise Denied("private carrier source-branch ruleset identity is not enforced")
+    bypass = ruleset.get("bypass_actors")
+    if not isinstance(bypass, list) or bypass:
+        raise Denied("private carrier source-branch ruleset permits bypass")
+    conditions = ruleset.get("conditions")
+    ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
+    if (not isinstance(ref_name, dict)
+            or ref_name.get("include") != [
+                "refs/heads/ci/authorized-*",
+                "refs/heads/ci/oreslang-*",
+            ]
+            or ref_name.get("exclude") != []):
+        raise Denied("private carrier ruleset does not exclusively target Oreslang CI refs")
+    rules = ruleset.get("rules")
+    if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+        raise Denied("private carrier source-branch rules are unavailable")
+    types = [rule.get("type") for rule in rules]
+    if "creation" in types:
+        raise Denied("private carrier ruleset unexpectedly blocks reviewed branch creation")
+    if types.count("update") != 1 or types.count("deletion") != 1:
+        raise Denied("private carrier Oreslang refs must forbid updates and deletion")
+    update = next(rule for rule in rules if rule.get("type") == "update")
+    params = update.get("parameters")
+    if (not isinstance(params, dict)
+            or params.get("update_allows_fetch_and_merge") is not False):
+        raise Denied("private carrier Oreslang ref update rule is not fully immutable")
+    return ruleset_id
+
+
+def require_effective_carrier_source_rules(repository, branch, ruleset_id):
+    """Prove GitHub applies the reviewed immutable ruleset to this exact CI ref."""
+    if not isinstance(branch, str) or IMMUTABLE_CARRIER_BRANCH.fullmatch(branch) is None:
+        raise Denied("private carrier effective-rules branch is invalid")
+    if type(ruleset_id) is not int or ruleset_id <= 0:
+        raise Denied("private carrier source ruleset ID is invalid")
+    # Branch is validated above and contains only one slash plus hex/hyphen.
+    # Encode the slash so GitHub interprets the complete ref name as one path parameter.
+    encoded_branch = branch.replace("/", "%2F")
+    effective = gh_api(
+        f"repos/{repository}/rules/branches/{encoded_branch}?per_page=100&page=1")
+    # A full first page may conceal another page with a conflicting rule.
+    # Never authorize partial active-rule evidence to export private files.
+    if (not isinstance(effective, list) or not effective
+            or len(effective) >= 100
+            or not all(isinstance(rule, dict) for rule in effective)):
+        raise Denied("effective private carrier source-branch rules are unavailable or incomplete")
+    # A second active ruleset can independently reject the new branch or
+    # commit even when the reviewed immutable ruleset itself allows creation.
+    # Fail closed on rule semantics this publisher has not explicitly audited:
+    # otherwise GitHub can reject the final ref only after private blobs/trees
+    # have already been uploaded. Linear history is compatible with the
+    # publisher's single-parent snapshot commit; update/deletion are the exact
+    # immutable-ref controls required below.
+    allowed_effective_types = {"update", "deletion", "required_linear_history"}
+    unexpected_types = {
+        rule.get("type") for rule in effective
+        if rule.get("type") not in allowed_effective_types
+    }
+    if unexpected_types:
+        raise Denied("effective private carrier policy has unsupported branch rules")
+    matched = [
+        rule for rule in effective
+        if type(rule.get("ruleset_id")) is int
+        and rule["ruleset_id"] == ruleset_id
+        and rule.get("ruleset_source_type") == "Repository"
+        and isinstance(rule.get("ruleset_source"), str)
+        and rule["ruleset_source"].casefold() == repository.casefold()
+    ]
+    types = [rule.get("type") for rule in matched]
+    if types.count("update") != 1 or types.count("deletion") != 1:
+        raise Denied("reviewed carrier ruleset is not effective for the exact CI branch")
+    update = next(rule for rule in matched if rule.get("type") == "update")
+    params = update.get("parameters")
+    if (not isinstance(params, dict)
+            or params.get("update_allows_fetch_and_merge") is not False):
+        raise Denied("effective private carrier update rule is not immutable")
+    return ruleset_id
+
+
+def require_absent_carrier_source_ref(repository, branch):
+    """Reject a pre-existing or prefix-colliding CI ref before private writes."""
+    if not isinstance(branch, str) or IMMUTABLE_CARRIER_BRANCH.fullmatch(branch) is None:
+        raise Denied("private carrier source-ref branch is invalid")
+    matches = gh_api(
+        f"repos/{repository}/git/matching-refs/heads/{branch}?per_page=1&page=1")
+    if not isinstance(matches, list):
+        raise Denied("private carrier source-ref lookup is unavailable")
+    if matches:
+        raise Denied("private carrier source ref already exists or collides with reserved prefix")
 
 
 def require_protected_main_policy(approved_policy):
@@ -399,16 +964,7 @@ def require_protected_main_policy(approved_policy):
         raise Denied("source main branch is not protected")
     protected_main_sha = valid_sha(branch["commit"].get("sha"))
     rules = gh_api(PROTECTED_RULES_ROUTE)
-    if (not isinstance(rules.get("enforce_admins"), dict)
-            or rules["enforce_admins"].get("enabled") is not True):
-        raise Denied("protected main must enforce rules for administrators")
-    required_checks = rules.get("required_status_checks")
-    if (not isinstance(required_checks, dict)
-            or required_checks.get("strict") is not True
-            or not isinstance(required_checks.get("contexts"), list)
-            or not required_checks["contexts"]
-            or not all(isinstance(c, str) and c for c in required_checks["contexts"])):
-        raise Denied("protected main must require strict source CI checks")
+    require_hardened_branch_rules(rules, "protected source main")
     # An unresolved security review thread must be able to block the policy
     # change before the private publisher trusts it. Do not infer this from
     # required approving reviews: GitHub exposes the gate separately.
@@ -428,14 +984,15 @@ def require_protected_main_policy(approved_policy):
                 not isinstance(allowances.get(key, []), list)
                 or allowances.get(key) for key in ("users", "teams", "apps")):
             raise Denied("branch review bypass allowances are not permitted")
-    require_protected_source_codeowners()
-    metadata = gh_api(PROTECTED_POLICY_ROUTE)
+    require_protected_source_codeowners(protected_main_sha)
+    metadata = gh_api(at_ref(PROTECTED_POLICY_ROUTE, protected_main_sha))
     if (metadata.get("type") != "file"
             or valid_sha(metadata.get("sha")) != approved_policy[2]):
         raise Denied("destination policy is not approved on protected source main")
     return protected_main_sha
 
-def require_trusted_publisher_checkout(root, reviewed_main_sha):
+def require_trusted_publisher_checkout(
+        root, reviewed_main_sha, expected_publisher_blob_sha=None):
     """Enforce execution from the independently authenticated source main commit.
 
     A developer's PR checkout cannot self-authorize its publisher or policy.
@@ -443,6 +1000,8 @@ def require_trusted_publisher_checkout(root, reviewed_main_sha):
     checkout and its complete bytes checked against the reviewed Git tree.
     """
     valid_sha(reviewed_main_sha)
+    if expected_publisher_blob_sha is not None:
+        valid_sha(expected_publisher_blob_sha)
     base = Path(root).resolve(strict=True)
     def git(*args):
         try:
@@ -461,7 +1020,7 @@ def require_trusted_publisher_checkout(root, reviewed_main_sha):
     if git("rev-parse", "HEAD") != reviewed_main_sha:
         raise Denied("publisher is not executing reviewed protected-main commit")
     protected_paths = (
-        "scripts/publish-private-ci-source.py",
+        PUBLISHER_PATH,
         "scripts/run-in-private-ci-destination.sh",
         "scripts/check-private-ci-destination.sh",
         ".github/private-ci-approved-repositories.txt",
@@ -487,6 +1046,11 @@ def require_trusted_publisher_checkout(root, reviewed_main_sha):
                         or fields[1] != "blob"):
                     raise Denied("publisher file is not a regular tracked Git blob")
                 expected_sha = valid_sha(fields[2])
+                if (rel == PUBLISHER_PATH
+                        and expected_publisher_blob_sha is not None
+                        and expected_sha != expected_publisher_blob_sha):
+                    raise Denied(
+                        "bootstrap publisher blob differs from protected source main")
                 parent_fd = os.dup(root_fd)
                 try:
                     components = rel.split("/")
@@ -546,18 +1110,17 @@ def verify_source_commit(expected_source_commit, expected_source_tree):
 
 
 def require_reviewed_source_snapshot(expected_commit, expected_tree, destination_id,
-                                     reviewed_blob_sha=None):
-    """Require exact immutable source tuple from a protected-main approval file.
+                                     reviewed_main_sha, reviewed_blob_sha=None):
+    """Require source + destination + carrier revision from one reviewed source commit.
 
-    An approved destination is NOT blanket permission to export arbitrary
-    branch contents. The requested source commit/tree must have its own
-    independently code-owner-reviewed entry on protected source main.
+    Source authorization is invalid if the carrier workflows/root tree change:
+    a new protected carrier main commit/tree requires fresh source-side review.
     """
     valid_sha(expected_commit)
     valid_sha(expected_tree)
     if type(destination_id) is not int or destination_id <= 0:
         raise Denied("expected numeric destination repository ID is invalid")
-    metadata = gh_api(REVIEWED_SNAPSHOTS_ROUTE)
+    metadata = gh_api(at_ref(REVIEWED_SNAPSHOTS_ROUTE, reviewed_main_sha))
     if metadata.get("type") != "file" or metadata.get("encoding") != "base64":
         raise Denied("reviewed source-snapshot policy is absent or malformed")
     encoded = metadata.get("content")
@@ -575,20 +1138,25 @@ def require_reviewed_source_snapshot(expected_commit, expected_tree, destination
         raise Denied("reviewed source-snapshot policy blob SHA does not match its bytes")
     if reviewed_blob_sha is not None and digest != reviewed_blob_sha:
         raise Denied("reviewed source-snapshot approval changed during transfer")
-    approved = set()
+    approvals = {}
     for line in lines:
         if not line or line.startswith("#"):
             continue
         match = SOURCE_SNAPSHOT_ENTRY.fullmatch(line)
         if match is None:
             raise Denied("invalid reviewed source-snapshot policy entry")
-        entry = (match.group(1), match.group(2), int(match.group(3)))
-        if entry in approved:
-            raise Denied("duplicate source-snapshot approval")
-        approved.add(entry)
-    if (expected_commit, expected_tree, destination_id) not in approved:
+        key = (match.group(1), match.group(2), int(match.group(3)))
+        carrier = (match.group(4), match.group(5))
+        if key in approvals:
+            raise Denied("duplicate or ambiguous source-snapshot approval")
+        approvals[key] = carrier
+    key = (expected_commit, expected_tree, destination_id)
+    carrier = approvals.get(key)
+    if carrier is None:
         raise Denied("immutable source snapshot is not independently approved")
-    return digest
+    valid_sha(carrier[0])
+    valid_sha(carrier[1])
+    return digest, carrier[0], carrier[1]
 
 
 def collect_source(root, trusted_root):
@@ -858,7 +1426,10 @@ def require_private_ci_api_budget(file_count, estimated_writes=None):
         raise Denied("GitHub core API budget unavailable")
     # Each write revalidates both source and carrier CODEOWNERS plus all
     # immutable approvals. Allow headroom for those extra core API reads.
-    required = 24 * estimated_writes + 160
+    # Actions/retention posture adds up to five authenticated reads to every
+    # per-write admission. Reserve them rather than discovering rate exhaustion
+    # after private Git objects have already been created.
+    required = 30 * estimated_writes + 192
     if remaining < required:
         raise Denied("insufficient GitHub core API budget for safe private CI export")
 
@@ -868,13 +1439,16 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
     # Git ref-format restrictions are stricter than the character allowlist.
     # Reject impossible refs before reading private source or creating blobs:
     # Git disallows '..', a trailing '.', and the '.lock' suffix.
-    if (not NAME.fullmatch(repository)
-            or not BRANCH.fullmatch(branch)
-            or ".." in branch
-            or branch.endswith((".", ".lock"))):
+    branch_match = BRANCH.fullmatch(branch) if isinstance(branch, str) else None
+    if not NAME.fullmatch(repository) or branch_match is None:
         raise Denied("invalid destination or isolated CI branch name")
     valid_sha(expected_source_tree)
     valid_sha(expected_source_commit)
+    bootstrap_blob_sha = require_bootstrap_attestation(trusted_root)
+    if branch_match.group(1) != expected_source_commit:
+        raise Denied("isolated CI branch must encode the full approved source commit SHA")
+    # The exact ref also binds the carrier-main revision, which is authenticated
+    # below. Malformed refs and source-SHA mismatches fail before policy/source reads.
     # This function previously ran the checkout-local Bash preflight BEFORE
     # authenticating the checkout. A modified PR checkout could execute an
     # attacker-controlled guard even though source export would later deny.
@@ -883,15 +1457,19 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
     # A PR branch can contain an allowlist entry without security approval.
     # Require the exact policy Git blob to exist on protected source main.
     reviewed_main_sha = require_protected_main_policy(approved_policy)
-    require_trusted_publisher_checkout(trusted_root, reviewed_main_sha)
+    require_trusted_publisher_checkout(
+        trusted_root, reviewed_main_sha, bootstrap_blob_sha)
     # No checkout-local shell runs here. Revalidate the approved policy data
     # and pinned private destination identity without interpreting local code.
     # All failures above occur before private source reads or Git writes.
     approved_destination_id = require_preflight(repository, trusted_root)
     if approved_policy[1] != approved_destination_id:
         raise Denied("destination numeric ID differs from reviewed approval policy")
-    reviewed_snapshot_sha = require_reviewed_source_snapshot(
-        expected_source_commit, expected_source_tree, approved_destination_id)
+    reviewed_snapshot_sha, approved_carrier_main_sha, approved_carrier_tree = (
+        require_reviewed_source_snapshot(
+            expected_source_commit, expected_source_tree, approved_destination_id,
+            reviewed_main_sha)
+    )
     verify_source_commit(expected_source_commit, expected_source_tree)
     trusted = trusted_root.resolve(strict=True)
     checked_source = source.resolve(strict=True)
@@ -900,11 +1478,13 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
     except ValueError as exc:
         raise Denied("source directory escapes the trusted checkout") from exc
     base = checked_repo(repository, expected_id=approved_destination_id)
+    carrier_actions_posture = require_carrier_actions_posture(
+        repository, approved_destination_id)
     # Never inherit a caller-selected or unreviewed carrier branch: inherited
     # workflow definitions execute with the destination repository's token.
     if base.get("default_branch") != "main":
         raise Denied("private carrier default branch is not trusted main")
-    def require_pinned_carrier_main(expected_sha=None):
+    def require_pinned_carrier_main(expected_sha=None, expected_tree=None):
         ref = gh_api(f"repos/{repository}/git/ref/heads/main")
         current_sha = nested_sha(ref, "object")
         if (ref.get("ref") != "refs/heads/main"
@@ -927,15 +1507,7 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
         # CI branch, so require an enforced two-party review boundary before
         # reading or uploading even one private source byte.
         carrier_rules = gh_api(f"repos/{repository}/branches/main/protection")
-        checks = carrier_rules.get("required_status_checks")
-        if (not isinstance(carrier_rules.get("enforce_admins"), dict)
-                or carrier_rules["enforce_admins"].get("enabled") is not True
-                or not isinstance(checks, dict)
-                or checks.get("strict") is not True
-                or not isinstance(checks.get("contexts"), list)
-                or not checks["contexts"]
-                or not all(isinstance(c, str) and c for c in checks["contexts"])):
-            raise Denied("private carrier main lacks enforced administrator and CI protections")
+        require_hardened_branch_rules(carrier_rules, "private carrier main")
         conversations = carrier_rules.get("required_conversation_resolution")
         if (not isinstance(conversations, dict)
                 or conversations.get("enabled") is not True):
@@ -953,9 +1525,41 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
                     not isinstance(bypass.get(key, []), list) or bypass.get(key)
                     for key in ("users", "teams", "apps")):
                 raise Denied("private carrier main allows review bypass")
-        require_protected_carrier_codeowners(repository)
+        require_protected_carrier_codeowners(repository, current_sha)
+        if expected_tree is not None:
+            valid_sha(expected_tree)
+            carrier_commit = gh_api(f"repos/{repository}/git/commits/{current_sha}")
+            if (carrier_commit.get("sha") != current_sha
+                    or nested_sha(carrier_commit, "tree") != expected_tree):
+                raise Denied("private carrier main tree differs from reviewed source approval")
         return current_sha
-    base_sha = require_pinned_carrier_main()
+    base_sha = require_pinned_carrier_main(
+        approved_carrier_main_sha, approved_carrier_tree)
+    carrier_publisher = require_carrier_publisher_policy(
+        repository, base_sha, reviewed_main_sha, bootstrap_blob_sha)
+    carrier_images = require_carrier_sealed_build_images(repository, base_sha)
+    expected_branch = "ci/oreslang-" + expected_source_commit + "-" + base_sha
+    if branch != expected_branch:
+        raise Denied(
+            "isolated CI branch must encode the full approved source and carrier-main SHAs")
+    carrier_approval_sha, carrier_ruleset_id = require_carrier_source_approval(
+        repository, expected_source_commit, expected_source_tree, base_sha)
+    carrier_workflows = require_carrier_workflow_manifest(
+        repository, base_sha, approved_carrier_tree)
+    workflow_map = dict(carrier_workflows[1])
+    private_workflow_sha = workflow_map.get(CARRIER_PRIVATE_WORKFLOW)
+    if private_workflow_sha is None:
+        raise Denied("private carrier workflow manifest omits source execution workflow")
+    carrier_execution = require_carrier_execution_profile(
+        repository, base_sha, private_workflow_sha)
+    require_source_pom_blob(expected_source_tree, carrier_execution[1])
+    require_carrier_source_ruleset(repository, carrier_ruleset_id)
+    require_effective_carrier_source_rules(
+        repository, branch, carrier_ruleset_id)
+    require_absent_carrier_source_ref(repository, branch)
+    # The ledger read itself must come from the same carrier main revision
+    # that the source-side approval pinned.
+    require_pinned_carrier_main(base_sha, approved_carrier_tree)
     base_commit = gh_api(f"repos/{repository}/git/commits/{base_sha}")
     base_tree = nested_sha(base_commit, "tree")
     if base_commit.get("sha") != base_sha:
@@ -972,18 +1576,51 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
     blob_writes = sum(text is None for batch in batches for _, _, _, text in batch)
     reserved_writes = max(1, blob_writes + len(batches) - 1)
     require_private_ci_api_budget(len(files), reserved_writes)
-    def authorize_write():
+    def authorize_write(require_absent_ref=True):
         if checked_policy_fingerprint(trusted_root, repository) != approved_policy:
             raise Denied("private CI destination approval policy changed during transfer")
         if require_protected_main_policy(approved_policy) != reviewed_main_sha:
             raise Denied("reviewed protected source main changed during transfer")
-        require_reviewed_source_snapshot(expected_source_commit, expected_source_tree,
-                                         approved_destination_id, reviewed_snapshot_sha)
+        snapshot = require_reviewed_source_snapshot(
+            expected_source_commit, expected_source_tree, approved_destination_id,
+            reviewed_main_sha, reviewed_snapshot_sha)
+        if snapshot[1:] != (approved_carrier_main_sha, approved_carrier_tree):
+            raise Denied("reviewed carrier revision changed during transfer")
         verify_source_commit(expected_source_commit, expected_source_tree)
         current = checked_repo(repository, expected_id=approved_destination_id)
+        if require_carrier_actions_posture(
+                repository, approved_destination_id) != carrier_actions_posture:
+            raise Denied("private carrier Actions security posture changed during transfer")
         if current.get("default_branch") != "main":
             raise Denied("private carrier default branch changed during transfer")
-        require_pinned_carrier_main(base_sha)
+        carrier_approval = require_carrier_source_approval(
+            repository, expected_source_commit, expected_source_tree,
+            base_sha, carrier_approval_sha)
+        if carrier_approval[1] != carrier_ruleset_id:
+            raise Denied("private carrier source ruleset approval changed during transfer")
+        current_workflows = require_carrier_workflow_manifest(
+            repository, base_sha, approved_carrier_tree, carrier_workflows[0])
+        if current_workflows[1:] != carrier_workflows[1:]:
+            raise Denied("private carrier workflow surface changed during transfer")
+        current_publisher = require_carrier_publisher_policy(
+            repository, base_sha, reviewed_main_sha, bootstrap_blob_sha,
+            carrier_publisher[0])
+        if current_publisher[1:] != carrier_publisher[1:]:
+            raise Denied("private carrier publisher executable approval changed during transfer")
+        current_images = require_carrier_sealed_build_images(
+            repository, base_sha, carrier_images[0])
+        if current_images[1:] != carrier_images[1:]:
+            raise Denied("private carrier sealed build-image policy changed during transfer")
+        current_execution = require_carrier_execution_profile(
+            repository, base_sha, private_workflow_sha, carrier_execution[0])
+        if current_execution[1:] != carrier_execution[1:]:
+            raise Denied("private carrier execution profile changed during transfer")
+        require_carrier_source_ruleset(repository, carrier_ruleset_id)
+        require_effective_carrier_source_rules(
+            repository, branch, carrier_ruleset_id)
+        if require_absent_ref:
+            require_absent_carrier_source_ref(repository, branch)
+        require_pinned_carrier_main(base_sha, approved_carrier_tree)
 
     isolated_sha = None
     for batch in batches:
@@ -1028,8 +1665,15 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
                            "sha": isolated_sha}]})
     new_tree_sha = valid_sha(new_tree.get("sha"))
     authorize_write()
+    provenance_message = "\n".join([
+        f"ci: exact private Oreslang tree {expected_source_commit} tree {expected_source_tree}",
+        f"carrier-base {base_sha} tree {base_tree}",
+        f"source-approval-blob {reviewed_snapshot_sha}",
+        f"carrier-approval-blob {carrier_approval_sha}",
+        f"carrier-ruleset-id {carrier_ruleset_id}",
+    ])
     commit = gh_api(f"repos/{repository}/git/commits", method="POST", payload={
-        "message": "ci: source snapshot from approved private Oreslang checkout",
+        "message": provenance_message,
         "tree": new_tree_sha, "parents": [base_sha]
     })
     commit_sha = valid_sha(commit.get("sha"))
@@ -1075,8 +1719,35 @@ def publish(repository, source, branch, trusted_root, expected_source_tree,
                        for item in tree_items)):
         raise Denied("committed CI source subtree differs from pinned source SHA")
     # Readback may take time: check protected-main approval, destination
-    # repository identity and private visibility again before success.
-    authorize_write()
+    # repository identity and private visibility again before success. The
+    # payload ref must exist now, so retain every other authorization check
+    # but skip only its pre-write absence assertion.
+    authorize_write(require_absent_ref=False)
+
+    authorization_branch = "ci/authorized-" + commit_sha
+    require_effective_carrier_source_rules(
+        repository, authorization_branch, carrier_ruleset_id)
+    require_absent_carrier_source_ref(repository, authorization_branch)
+    authorize_write(require_absent_ref=False)
+    require_effective_carrier_source_rules(
+        repository, authorization_branch, carrier_ruleset_id)
+    require_absent_carrier_source_ref(repository, authorization_branch)
+    authorized = gh_api(f"repos/{repository}/git/refs", method="POST", payload={
+        "ref": "refs/heads/" + authorization_branch, "sha": commit_sha
+    })
+    if authorized.get("ref") != "refs/heads/" + authorization_branch:
+        raise Denied("GitHub did not confirm creation of private CI authorization ref")
+    if nested_sha(authorized, "object") != commit_sha:
+        raise Denied("private CI authorization ref does not reference payload commit")
+    authorization_readback = gh_api(
+        f"repos/{repository}/git/ref/heads/{authorization_branch}")
+    if (authorization_readback.get("ref") != "refs/heads/" + authorization_branch
+            or authorization_readback.get("object", {}).get("type") != "commit"
+            or nested_sha(authorization_readback, "object") != commit_sha):
+        raise Denied("private CI authorization ref readback is invalid")
+    authorize_write(require_absent_ref=False)
+    require_effective_carrier_source_rules(
+        repository, authorization_branch, carrier_ruleset_id)
     return commit_sha, len(files)
 
 
@@ -1088,8 +1759,23 @@ def main(argv=None):
     p.add_argument("--expected-source-tree", required=True, help="pinned complete source Git tree SHA")
     p.add_argument("--expected-source-commit", required=True, help="pinned immutable private source commit SHA")
     args = p.parse_args(argv)
-    # Policy and code are taken from the same trusted checkout as this script.
-    root = Path(__file__).resolve().parent.parent
+    # Real publication is authorized only when these exact publisher bytes
+    # were launched by the independently reviewed external bootstrap. A
+    # checkout-local wrapper/script cannot establish its own integrity before
+    # execution, so direct invocation deliberately fails closed.
+    bootstrap_root = globals().get("_ORESLANG_VERIFIED_SOURCE_ROOT")
+    bootstrap_blob = globals().get("_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA")
+    if not isinstance(bootstrap_root, str) or not isinstance(bootstrap_blob, str):
+        print("PRIVATE_CI_DESTINATION_REJECTED: independent publisher bootstrap required",
+              file=sys.stderr)
+        return 1
+    try:
+        valid_sha(bootstrap_blob)
+        root = Path(bootstrap_root).resolve(strict=True)
+    except (Denied, OSError, RuntimeError):
+        print("PRIVATE_CI_DESTINATION_REJECTED: verified bootstrap attestation is invalid",
+              file=sys.stderr)
+        return 1
     try:
         commit, count = publish(args.repository, args.source_dir, args.branch, root,
                                 args.expected_source_tree, args.expected_source_commit)

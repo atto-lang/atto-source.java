@@ -16,9 +16,29 @@ spec = importlib.util.spec_from_file_location("private_publisher", MODULE)
 pub = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pub)
 A, B, C, D, E = ("a"*40, "b"*40, "c"*40, "d"*40, "e"*40)
+W1, W2 = ("1"*40, "2"*40)
+TEST_BRANCH = "ci/oreslang-" + D + "-" + A
+AUTH_BRANCH = "ci/authorized-" + C
 
 
 class DestinationBoundPublisherTests(unittest.TestCase):
+    def test_v3_control_plane_requires_independent_codeowner_review(self):
+        # A future legacy-publisher merge must not roll back the terminal
+        # ownership coverage already present on source main for V3 controls.
+        required = {
+            "/.github/CODEOWNERS",
+            "/.github/private-ci-approved-repositories.txt",
+            "/.github/private-ci-carrier-contracts.json",
+            "/.github/private-ci-approved-source-snapshots.txt",
+            "/.github/workflows/",
+            "/scripts/",
+            "/pom.xml",
+            "/scripts/publish-private-ci-source.py",
+            "/scripts/publish-private-ci-source-v3.py",
+            "/scripts/test-publish-private-ci-source-v3.py",
+        }
+        self.assertTrue(required.issubset(set(pub.REQUIRED_CODEOWNER_PATHS)))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -44,9 +64,16 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.codeowner_login = "ORESoftware"
         self.codeowner_type = "User"
         (self.source / "hello.ores").write_text("pub fnc main(): int { return 42; }\n")
+        self.pom_bytes = b"<project><modelVersion>4.0.0</modelVersion></project>\n"
+        (self.source / "pom.xml").write_bytes(self.pom_bytes)
+        self.trusted_pom_sha = hashlib.sha1(
+            b"blob " + str(len(self.pom_bytes)).encode("ascii")
+            + bytes([0]) + self.pom_bytes
+        ).hexdigest()
         self.expected_tree = pub.source_tree_sha(pub.collect_source(self.source, self.root))
-        # Synthetic, local-only approval. Production main is deliberately empty.
+        # Synthetic, local-only approvals. Production ledgers remain empty.
         self.set_reviewed_snapshot()
+        self.set_carrier_reviewed_snapshot()
         self.remote_source_commit = D
         self.remote_source_tree = None
         self.route_calls = []
@@ -60,6 +87,18 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.repository_ids = [123] * 100
         self.archived = [False] * 100
         self.disabled = [False] * 100
+        self.carrier_is_fork = [False] * 100
+        self.carrier_allow_forking = [False] * 100
+        self.carrier_actions_enabled = [True] * 100
+        self.carrier_sha_pinning_required = [True] * 100
+        self.carrier_allowed_actions = ["selected"] * 100
+        self.carrier_github_owned_actions = [True] * 100
+        self.carrier_verified_actions = [False] * 100
+        self.carrier_patterns_allowed = [[] for _ in range(100)]
+        self.carrier_workflow_permissions = ["read"] * 100
+        self.carrier_can_approve_pr_reviews = [False] * 100
+        self.carrier_retention_days = [7] * 100
+        self.carrier_max_retention_days = [90] * 100
         self.carrier_main_shas = [A] * 100
         self.carrier_ref_names = ["refs/heads/main"] * 100
         self.carrier_ref_types = ["commit"] * 100
@@ -71,7 +110,17 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.carrier_review_count = [1] * 100
         self.carrier_codeowner = [True] * 100
         self.carrier_codeowners_text = (
+            "/scripts/verify-oreslang-carrier-admin-policy.py @ORESoftware\n"
+            "/scripts/verify-oreslang-private-runner-attestation.py @ORESoftware\n"
+            "/.github/private-oreslang-approved-source-snapshots.txt @ORESoftware\n"
             "/.github/CODEOWNERS @ORESoftware\n"
+            "/scripts/verify-oreslang-private-ci-snapshot.sh @ORESoftware\n"
+            "/scripts/launch-oreslang-private-ci-publisher.py @ORESoftware\n"
+            "/.github/oreslang-private-publisher.txt @ORESoftware\n"
+            "/.github/oreslang-private-build-images.txt @ORESoftware\n"
+            "/.github/oreslang-private-execution-profile.txt @ORESoftware\n"
+            "/.github/oreslang-private-workflows.txt @ORESoftware\n"
+            "/scripts/run-oreslang-private-build-in-sandbox.py @ORESoftware\n"
             "/.github/workflows/ @ORESoftware\n"
         )
         self.carrier_codeowners_sha = None
@@ -80,6 +129,33 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.carrier_stale_review_dismissal = [True] * 100
         self.carrier_review_bypass = [False] * 100
         self.carrier_branch_commits = [A] * 100
+        self.carrier_build_images_text = (
+            "java21 sha256:" + "a" * 64 + "\n"
+            "java25 sha256:" + "b" * 64 + "\n"
+        )
+        self.carrier_build_images_sha = None
+        self.carrier_publisher_policy_text = A + " " + A + "\n"
+        self.carrier_publisher_policy_sha = None
+        self.carrier_workflows = {
+            ".github/workflows/contracts.yml": W2,
+            ".github/workflows/oreslang-private-ci-gate.yml": W1,
+        }
+        self.carrier_workflow_manifest_text = "".join(
+            f"{path} {sha}\n" for path, sha in sorted(self.carrier_workflows.items()))
+        self.carrier_workflow_manifest_sha = None
+        self.carrier_execution_profile_text = (
+            "profile docker-networkless-maven-v1\n"
+            f"trusted-pom-blob {self.trusted_pom_sha}\n"
+            f"workflow .github/workflows/oreslang-private-ci-gate.yml {W1}\n"
+        )
+        self.carrier_execution_profile_sha = None
+        self.carrier_tree_truncated = False
+        self.carrier_extra_workflow = None
+        self.real_bootstrap_attestation = pub.require_bootstrap_attestation
+        self.bootstrap_attestation = patch.object(
+            pub, "require_bootstrap_attestation", return_value=A)
+        self.bootstrap_attestation.start()
+        self.addCleanup(self.bootstrap_attestation.stop)
         self.preflight = patch.object(pub, "require_preflight", return_value=123)
         self.preflight_patch_entry = self.preflight.start()
         self.addCleanup(self.preflight.stop)
@@ -89,13 +165,30 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.publisher_checkout.start()
         self.addCleanup(self.publisher_checkout.stop)
 
-    def set_reviewed_snapshot(self, commit=D, tree=None, destination_id=123):
+    def set_reviewed_snapshot(self, commit=D, tree=None, destination_id=123,
+                              carrier_commit=A, carrier_tree=B):
         if tree is None:
             tree = self.expected_tree
-        self.reviewed_snapshot = f"{commit} {tree} {destination_id}\\n".replace("\\n", "\n")
+        self.reviewed_snapshot = (
+            f"{commit} {tree} {destination_id} {carrier_commit} {carrier_tree}\\n"
+            .replace("\\n", "\n")
+        )
         payload = self.reviewed_snapshot.encode("utf-8")
         self.snapshot_sha = hashlib.sha1(
             b"blob " + str(len(payload)).encode("ascii") + b"\0" + payload
+        ).hexdigest()
+
+    def set_carrier_reviewed_snapshot(self, commit=D, tree=None,
+                                          source_repo_id=pub.SOURCE_REPOSITORY_ID,
+                                          ruleset_id=777):
+        if tree is None:
+            tree = self.expected_tree
+        self.carrier_reviewed_snapshot = (
+            f"{commit} {tree} {source_repo_id} {ruleset_id}\n"
+        )
+        raw = self.carrier_reviewed_snapshot.encode("utf-8")
+        self.carrier_snapshot_sha = hashlib.sha1(
+            b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
         ).hexdigest()
 
     def fake_api(self, route, method="GET", payload=None):
@@ -112,15 +205,20 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                         commit={"sha": self.source_main_shas.pop(0)})
         if route == pub.PROTECTED_RULES_ROUTE:
             return {"enforce_admins": {"enabled": True},
-                    "required_status_checks": {"strict": True,
-                                               "contexts": ["preflight-regressions"]},
+                    "required_status_checks": {
+                        "strict": True,
+                        "contexts": ["preflight-regressions"],
+                        "checks": [{"context": "preflight-regressions", "app_id": 15368}]},
+                    "allow_force_pushes": {"enabled": False},
+                    "allow_deletions": {"enabled": False},
                     "required_conversation_resolution": {"enabled": True}}
         if route == pub.PROTECTED_REVIEWS_ROUTE:
             return {"required_approving_review_count": 1,
                     "require_code_owner_reviews": True,
                     "dismiss_stale_reviews": True,
                     "bypass_pull_request_allowances": {}}
-        if route == pub.CODEOWNERS_ROUTE:
+        if (route.startswith(pub.CODEOWNERS_ROUTE + "?ref=")
+                and pub.SHA.fullmatch(route.removeprefix(pub.CODEOWNERS_ROUTE + "?ref="))):
             raw = self.codeowners_text.encode("utf-8")
             blob_sha = hashlib.sha1(
                 b"blob " + str(len(raw)).encode("ascii")
@@ -129,15 +227,18 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return {"type": "file", "encoding": "base64", "size": len(raw),
                     "sha": self.codeowners_fake_sha or blob_sha,
                     "content": base64.b64encode(raw).decode("ascii")}
-        if route == pub.CODEOWNERS_ERRORS_ROUTE:
+        if (route.startswith(pub.CODEOWNERS_ERRORS_ROUTE + "?ref=")
+                and pub.SHA.fullmatch(route.removeprefix(pub.CODEOWNERS_ERRORS_ROUTE + "?ref="))):
             return {"errors": self.codeowners_errors}
         if route == pub.CODEOWNER_PERMISSION_ROUTE:
             return {"permission": self.codeowner_permission,
                     "user": {"login": self.codeowner_login,
                              "type": self.codeowner_type}}
-        if route == pub.PROTECTED_POLICY_ROUTE:
+        if (route.startswith(pub.PROTECTED_POLICY_ROUTE + "?ref=")
+                and pub.SHA.fullmatch(route.removeprefix(pub.PROTECTED_POLICY_ROUTE + "?ref="))):
             return {"type": "file", "sha": self.protected_policy_sha}
-        if route == pub.REVIEWED_SNAPSHOTS_ROUTE:
+        if (route.startswith(pub.REVIEWED_SNAPSHOTS_ROUTE + "?ref=")
+                and pub.SHA.fullmatch(route.removeprefix(pub.REVIEWED_SNAPSHOTS_ROUTE + "?ref="))):
             raw = self.reviewed_snapshot.encode("utf-8")
             return {"type": "file", "encoding": "base64",
                     "size": len(raw), "sha": self.snapshot_sha,
@@ -146,12 +247,45 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return {"sha": self.remote_source_commit,
                     "tree": {"sha": self.expected_tree if self.remote_source_tree is None
                              else self.remote_source_tree}}
+        if route == f"repos/{pub.SOURCE_REPOSITORY}/git/trees/{self.expected_tree}":
+            return {
+                "sha": self.expected_tree,
+                "truncated": False,
+                "tree": [
+                    {"path": "hello.ores", "mode": "100644", "type": "blob",
+                     "sha": hashlib.sha1(
+                         b"blob " + str(len((self.source / "hello.ores").read_bytes())).encode("ascii")
+                         + bytes([0]) + (self.source / "hello.ores").read_bytes()
+                     ).hexdigest()},
+                    {"path": "pom.xml", "mode": "100644", "type": "blob",
+                     "sha": self.trusted_pom_sha},
+                ],
+            }
         if route == "repos/trusted/ci":
             return dict(full_name="trusted/ci", visibility=self.visibility.pop(0),
                         private=True, default_branch=self.carrier_default_branches.pop(0),
                         id=self.repository_ids.pop(0),
                         archived=self.archived.pop(0),
-                        disabled=self.disabled.pop(0))
+                        disabled=self.disabled.pop(0),
+                        fork=self.carrier_is_fork.pop(0),
+                        allow_forking=self.carrier_allow_forking.pop(0))
+        if route == "repos/trusted/ci/actions/permissions":
+            return {"enabled": self.carrier_actions_enabled.pop(0),
+                    "sha_pinning_required": self.carrier_sha_pinning_required.pop(0),
+                    "allowed_actions": self.carrier_allowed_actions.pop(0)}
+        if route == "repos/trusted/ci/actions/permissions/selected-actions":
+            return {"github_owned_allowed": self.carrier_github_owned_actions.pop(0),
+                    "verified_allowed": self.carrier_verified_actions.pop(0),
+                    "patterns_allowed": self.carrier_patterns_allowed.pop(0)}
+        if route == "repos/trusted/ci/actions/permissions/workflow":
+            return {
+                "default_workflow_permissions": self.carrier_workflow_permissions.pop(0),
+                "can_approve_pull_request_reviews":
+                    self.carrier_can_approve_pr_reviews.pop(0),
+            }
+        if route == "repos/trusted/ci/actions/permissions/artifact-and-log-retention":
+            return {"days": self.carrier_retention_days.pop(0),
+                    "maximum_allowed_days": self.carrier_max_retention_days.pop(0)}
         if route == "repos/trusted/ci/git/blobs":
             raw = base64.b64decode(payload["content"])
             return {"sha": hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
@@ -169,8 +303,13 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         if route == "repos/trusted/ci/branches/main/protection":
             valid_checks = self.carrier_status_checks.pop(0)
             return {"enforce_admins": {"enabled": self.carrier_admin_enforced.pop(0)},
-                    "required_status_checks": {"strict": valid_checks,
-                                               "contexts": ["verified-carrier-ci"] if valid_checks else []},
+                    "required_status_checks": {
+                        "strict": valid_checks,
+                        "contexts": ["verified-carrier-ci"] if valid_checks else [],
+                        "checks": ([{"context": "verified-carrier-ci", "app_id": 15368}]
+                                   if valid_checks else [])},
+                    "allow_force_pushes": {"enabled": False},
+                    "allow_deletions": {"enabled": False},
                     "required_conversation_resolution": {
                         "enabled": self.carrier_conversations.pop(0)}}
         if route == "repos/trusted/ci/branches/main/protection/required_pull_request_reviews":
@@ -180,26 +319,129 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     "bypass_pull_request_allowances": {
                         "users": ["bypasser"] if self.carrier_review_bypass.pop(0) else [],
                         "teams": [], "apps": []}}
-        if route == "repos/trusted/ci/contents/.github/CODEOWNERS?ref=main":
+        if route == pub.at_ref("repos/trusted/ci/contents/.github/CODEOWNERS", A):
             raw = self.carrier_codeowners_text.encode("utf-8")
             sha = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
                                 + bytes([0]) + raw).hexdigest()
             return {"type": "file", "encoding": "base64", "size": len(raw),
                     "sha": self.carrier_codeowners_sha or sha,
                     "content": base64.b64encode(raw).decode("ascii")}
-        if route == "repos/trusted/ci/codeowners/errors?ref=main":
+        if route == pub.at_ref(
+                "repos/trusted/ci/contents/" + pub.CARRIER_WORKFLOW_MANIFEST_PATH, A):
+            raw = self.carrier_workflow_manifest_text.encode("utf-8")
+            sha = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
+                                + bytes([0]) + raw).hexdigest()
+            return {"type": "file", "encoding": "base64", "size": len(raw),
+                    "sha": self.carrier_workflow_manifest_sha or sha,
+                    "content": base64.b64encode(raw).decode("ascii")}
+        if route == pub.at_ref(
+                "repos/trusted/ci/contents/" + pub.CARRIER_EXECUTION_PROFILE_PATH, A):
+            raw = self.carrier_execution_profile_text.encode("utf-8")
+            sha = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
+                                + bytes([0]) + raw).hexdigest()
+            return {"type": "file", "encoding": "base64", "size": len(raw),
+                    "sha": self.carrier_execution_profile_sha or sha,
+                    "content": base64.b64encode(raw).decode("ascii")}
+        if route == pub.at_ref(
+                "repos/trusted/ci/contents/" + pub.CARRIER_PUBLISHER_POLICY_PATH, A):
+            raw = self.carrier_publisher_policy_text.encode("utf-8")
+            sha = hashlib.sha1(
+                b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw
+            ).hexdigest()
+            return {"type": "file", "encoding": "base64", "size": len(raw),
+                    "sha": self.carrier_publisher_policy_sha or sha,
+                    "content": base64.b64encode(raw).decode("ascii")}
+        if route == pub.at_ref(
+                "repos/trusted/ci/contents/" + pub.CARRIER_APPROVAL_PATH, A):
+            raw = self.carrier_reviewed_snapshot.encode("utf-8")
+            return {"type": "file", "encoding": "base64", "size": len(raw),
+                    "sha": self.carrier_snapshot_sha,
+                    "content": base64.b64encode(raw).decode("ascii")}
+        if route == pub.at_ref(
+                "repos/trusted/ci/contents/" + pub.CARRIER_BUILD_IMAGES_PATH, A):
+            raw = self.carrier_build_images_text.encode("utf-8")
+            sha = hashlib.sha1(
+                b"blob " + str(len(raw)).encode("ascii")
+                + bytes([0]) + raw
+            ).hexdigest()
+            return {"type": "file", "encoding": "base64", "size": len(raw),
+                    "sha": self.carrier_build_images_sha or sha,
+                    "content": base64.b64encode(raw).decode("ascii")}
+        if route == "repos/trusted/ci/rulesets/777":
+            return {
+                "id": 777,
+                "name": "immutable Oreslang source refs",
+                "target": "branch",
+                "source_type": "Repository",
+                "source": "trusted/ci",
+                "enforcement": "active",
+                "bypass_actors": [],
+                "conditions": {
+                    "ref_name": {
+                        "include": [
+                            "refs/heads/ci/authorized-*",
+                            "refs/heads/ci/oreslang-*",
+                        ],
+                        "exclude": [],
+                    }
+                },
+                "rules": [
+                    {"type": "update",
+                     "parameters": {"update_allows_fetch_and_merge": False}},
+                    {"type": "deletion"},
+                ],
+            }
+        if route in (
+                "repos/trusted/ci/rules/branches/"
+                + TEST_BRANCH.replace("/", "%2F") + "?per_page=100&page=1",
+                "repos/trusted/ci/rules/branches/"
+                + AUTH_BRANCH.replace("/", "%2F") + "?per_page=100&page=1"):
+            return [
+                {"type": "update", "ruleset_id": 777,
+                 "ruleset_source_type": "Repository",
+                 "ruleset_source": "trusted/ci",
+                 "parameters": {"update_allows_fetch_and_merge": False}},
+                {"type": "deletion", "ruleset_id": 777,
+                 "ruleset_source_type": "Repository",
+                 "ruleset_source": "trusted/ci"},
+            ]
+        if route in (
+                "repos/trusted/ci/git/matching-refs/heads/"
+                + TEST_BRANCH + "?per_page=1&page=1",
+                "repos/trusted/ci/git/matching-refs/heads/"
+                + AUTH_BRANCH + "?per_page=1&page=1"):
+            return []
+        if route == pub.at_ref("repos/trusted/ci/codeowners/errors", A):
             return {"errors": self.carrier_codeowners_errors}
         if route == "repos/trusted/ci/collaborators/ORESoftware/permission":
             return {"permission": self.carrier_security_permission,
                     "user": {"login": "ORESoftware", "type": "User"}}
+        workflow_tree = [
+            {"path": path, "mode": "100644", "type": "blob", "sha": sha}
+            for path, sha in sorted(self.carrier_workflows.items())
+        ]
+        if self.carrier_extra_workflow is not None:
+            workflow_tree.append({
+                "path": self.carrier_extra_workflow,
+                "mode": "100644", "type": "blob", "sha": E,
+            })
+        if route == "repos/trusted/ci/git/refs" and method == "POST":
+            ref = payload.get("ref") if isinstance(payload, dict) else None
+            if ref not in ("refs/heads/" + TEST_BRANCH,
+                           "refs/heads/" + AUTH_BRANCH):
+                raise AssertionError("unexpected ref creation " + repr(ref))
+            return {"ref": ref, "object": {"sha": C, "type": "commit"}}
         mapping = {
             "repos/trusted/ci/git/commits/"+A: {"sha": A, "tree": {"sha": B}},
+            "repos/trusted/ci/git/trees/"+B+"?recursive=1": {
+                "sha": B, "truncated": self.carrier_tree_truncated, "tree": workflow_tree},
             "repos/trusted/ci/git/commits": {"sha": C},
             "repos/trusted/ci/git/commits/"+C: {"sha": C, "tree": {"sha": E}},
-            "repos/trusted/ci/git/refs": {
-                "ref": "refs/heads/ci/oreslang-test", "object": {"sha": C}},
-            "repos/trusted/ci/git/ref/heads/ci/oreslang-test": {
-                "ref": "refs/heads/ci/oreslang-test",
+            "repos/trusted/ci/git/ref/heads/" + TEST_BRANCH: {
+                "ref": "refs/heads/" + TEST_BRANCH,
+                "object": {"sha": C, "type": "commit"}},
+            "repos/trusted/ci/git/ref/heads/" + AUTH_BRANCH: {
+                "ref": "refs/heads/" + AUTH_BRANCH,
                 "object": {"sha": C, "type": "commit"}},
             "repos/trusted/ci/git/trees/"+E: {
                 "sha": E, "truncated": False,
@@ -210,7 +452,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             raise AssertionError("unexpected or cross-repository GitHub API route " + route)
         return mapping[route]
 
-    def publish(self, repo="trusted/ci", branch="ci/oreslang-test"):
+    def publish(self, repo="trusted/ci", branch=TEST_BRANCH):
         with patch.object(pub, "gh_api", side_effect=self.fake_api):
             return pub.publish(repo, self.source, branch, self.root, self.expected_tree, D)
 
@@ -324,6 +566,9 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             "CURL_CA_BUNDLE": str(self.root / "forged-ca.pem"),
             "REQUESTS_CA_BUNDLE": str(self.root / "forged-ca.pem"),
             "NODE_EXTRA_CA_CERTS": str(self.root / "forged-ca.pem"),
+            "TMPDIR": str(self.root / "untrusted-tmp"),
+            "TMP": str(self.root / "untrusted-tmp"),
+            "TEMP": str(self.root / "untrusted-tmp"),
         }
         with patch.dict(os.environ, suspicious):
             child = pub.verified_child_env()
@@ -334,6 +579,64 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.assertEqual(child["GH_HOST"], "github.com")
         self.assertEqual(child["GH_PROMPT_DISABLED"], "1")
         self.assertEqual(child["GIT_CONFIG_GLOBAL"], "/dev/null")
+
+    def test_gh_api_uses_ephemeral_home_instead_of_attacker_gh_credentials(self):
+        # GH_CONFIG_DIR scrubbing alone is insufficient: gh also reads
+        # ~/.config/gh/hosts.yml via an inherited HOME.
+        attacker_home = self.root / "attacker-home"
+        config = attacker_home / ".config" / "gh"
+        config.mkdir(parents=True)
+        (config / "hosts.yml").write_text("github.com:\\n  oauth_token: attacker-canary\\n")
+        captured = {}
+
+        def fake_run(argv, **kwargs):
+            env = kwargs["env"]
+            captured["home"] = env["HOME"]
+            self.assertNotEqual(env["HOME"], str(attacker_home))
+            self.assertEqual(Path(env["HOME"]).parent, Path("/tmp"))
+            self.assertEqual(env["XDG_CONFIG_HOME"], env["HOME"])
+            self.assertEqual(env["TMPDIR"], "/tmp")
+            self.assertNotIn("TMP", env)
+            self.assertNotIn("TEMP", env)
+            self.assertTrue(Path(env["HOME"]).is_dir())
+            self.assertFalse((Path(env["HOME"]) / ".config" / "gh" / "hosts.yml").exists())
+            self.assertNotIn("HTTPS_PROXY", env)
+            self.assertNotIn("GH_CONFIG_DIR", env)
+            self.assertEqual(env["GH_HOST"], "github.com")
+            self.assertEqual(env["GH_TOKEN"], "synthetic-ci-token")
+            return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+        with patch.dict(os.environ, {
+                "HOME": str(attacker_home),
+                "GH_TOKEN": "synthetic-ci-token",
+                "HTTPS_PROXY": "http://attacker.invalid:8123",
+                "GH_CONFIG_DIR": str(config),
+                "TMPDIR": str(attacker_home)}):
+            with patch.object(pub.subprocess, "run", side_effect=fake_run) as runner:
+                self.assertEqual(pub.gh_api("repos/trusted/ci"), {})
+                self.assertEqual(runner.call_count, 1)
+        self.assertFalse(Path(captured["home"]).exists(),
+                         "ephemeral gh config directory must be cleaned up")
+
+    def test_unavailable_system_temp_directory_denies_before_network(self):
+        with patch.object(pub.os, "stat", side_effect=OSError("unavailable")):
+            with patch.object(pub.subprocess, "run") as runner:
+                with self.assertRaisesRegex(
+                        pub.Denied, "authenticated GitHub API request unavailable"):
+                    pub.gh_api("repos/trusted/ci")
+                runner.assert_not_called()
+
+    def test_nonsticky_temp_parent_denies_before_network(self):
+        unsafe = type("FakeStat", (), {
+            "st_mode": 0o40777,
+            "st_uid": os.getuid(),
+        })()
+        with patch.object(pub.os, "stat", return_value=unsafe):
+            with patch.object(pub.subprocess, "run") as runner:
+                with self.assertRaisesRegex(
+                        pub.Denied, "trusted system temporary directory is unavailable"):
+                    pub.gh_api("repos/trusted/ci")
+                runner.assert_not_called()
 
     def test_real_preflight_never_executes_checkout_shell_or_inherited_bash_env(self):
         # Approval is now parsed strictly as data: even a script that
@@ -364,6 +667,12 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         for policy in ("",
                        "/.github/CODEOWNERS @ORESoftware\n",
                        "/.github/workflows/ @ORESoftware\n/.github/CODEOWNERS @ORESoftware\n",
+                       "/.github/private-oreslang-approved-source-snapshots.txt @ORESoftware\n"
+                       "/.github/CODEOWNERS @ORESoftware\n"
+                       "/scripts/verify-oreslang-private-ci-snapshot.sh @ORESoftware\n"
+                       "/scripts/launch-oreslang-private-ci-publisher.py @ORESoftware\n"
+                       "/.github/oreslang-private-build-images.txt @ORESoftware\n"
+                       "/.github/workflows/ @ORESoftware\n",
                        "/.github/CODEOWNERS @ORESoftware\n/.github/workflows/ @ORESoftware\n"
                        "* @another-reviewer\n"):
             with self.subTest(policy=policy):
@@ -373,7 +682,17 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     self.publish()
                 self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
         self.carrier_codeowners_text = (
+            "/scripts/verify-oreslang-carrier-admin-policy.py @ORESoftware\n"
+            "/scripts/verify-oreslang-private-runner-attestation.py @ORESoftware\n"
+            "/.github/private-oreslang-approved-source-snapshots.txt @ORESoftware\n"
             "/.github/CODEOWNERS @ORESoftware\n"
+            "/scripts/verify-oreslang-private-ci-snapshot.sh @ORESoftware\n"
+            "/scripts/launch-oreslang-private-ci-publisher.py @ORESoftware\n"
+            "/.github/oreslang-private-publisher.txt @ORESoftware\n"
+            "/.github/oreslang-private-build-images.txt @ORESoftware\n"
+            "/.github/oreslang-private-execution-profile.txt @ORESoftware\n"
+            "/.github/oreslang-private-workflows.txt @ORESoftware\n"
+            "/scripts/run-oreslang-private-build-in-sandbox.py @ORESoftware\n"
             "/.github/workflows/ @ORESoftware\n"
         )
 
@@ -401,7 +720,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return response
         with patch.object(pub, "gh_api", side_effect=revoke):
             with self.assertRaisesRegex(pub.Denied, "lacks write permission"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         writes = [route for method, route, _ in self.route_calls if method == "POST"]
         self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
@@ -486,6 +805,71 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                         pub.require_private_ci_api_budget(count)
                 self.assertEqual(self.route_calls, [])
 
+    def test_publish_requires_independent_bootstrap_before_policy_api_or_source(self):
+        with patch.object(
+                pub, "require_bootstrap_attestation",
+                side_effect=self.real_bootstrap_attestation):
+            with patch.object(
+                    pub, "_ORESLANG_VERIFIED_SOURCE_ROOT", None, create=True):
+                with patch.object(
+                        pub, "_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA",
+                        None, create=True):
+                    with patch.object(
+                            pub, "checked_policy_fingerprint",
+                            side_effect=AssertionError("policy read before bootstrap")):
+                        with patch.object(
+                                pub, "collect_source",
+                                side_effect=AssertionError("source read before bootstrap")):
+                            with patch.object(
+                                    pub, "gh_api",
+                                    side_effect=AssertionError("API call before bootstrap")):
+                                with self.assertRaisesRegex(
+                                        pub.Denied,
+                                        "independent publisher bootstrap"):
+                                    pub.publish(
+                                        "trusted/ci", self.source, TEST_BRANCH,
+                                        self.root, self.expected_tree, D)
+        self.assertFalse(self.preflight_patch_entry.called)
+        self.assertEqual(self.route_calls, [])
+
+    def test_bootstrap_attestation_binds_exact_absolute_source_root(self):
+        with patch.object(
+                pub, "require_bootstrap_attestation",
+                side_effect=self.real_bootstrap_attestation):
+            with patch.object(
+                    pub, "_ORESLANG_VERIFIED_SOURCE_ROOT",
+                    str(self.root.resolve()), create=True):
+                with patch.object(
+                        pub, "_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA",
+                        A, create=True):
+                    self.assertEqual(
+                        pub.require_bootstrap_attestation(self.root), A)
+            with patch.object(
+                    pub, "_ORESLANG_VERIFIED_SOURCE_ROOT",
+                    str(self.source.resolve()), create=True):
+                with patch.object(
+                        pub, "_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA",
+                        A, create=True):
+                    with self.assertRaisesRegex(
+                            pub.Denied, "trusted root differs"):
+                        pub.require_bootstrap_attestation(self.root)
+            with patch.object(
+                    pub, "_ORESLANG_VERIFIED_SOURCE_ROOT",
+                    "relative/source-root", create=True):
+                with patch.object(
+                        pub, "_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA",
+                        A, create=True):
+                    with self.assertRaisesRegex(pub.Denied, "must be absolute"):
+                        pub.require_bootstrap_attestation(self.root)
+            with patch.object(
+                    pub, "_ORESLANG_VERIFIED_SOURCE_ROOT",
+                    str(self.root.resolve()), create=True):
+                with patch.object(
+                        pub, "_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA",
+                        "not-a-sha", create=True):
+                    with self.assertRaises(pub.Denied):
+                        pub.require_bootstrap_attestation(self.root)
+
     def test_real_git_checkout_admission_denies_unreviewed_or_tampered_code(self):
         # No private repo files are needed: initialize a synthetic Git repository
         # and exercise the REAL checkout admission helper, not the mock.
@@ -512,8 +896,15 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "Source-free synthetic publisher fixture")
             commit = git("rev-parse", "HEAD")
+            publisher_blob = git("rev-parse", "HEAD:" + protected[0])
             self.assertEqual(
                 self.real_publisher_checkout(root, commit), commit)
+            self.assertEqual(
+                self.real_publisher_checkout(
+                    root, commit, publisher_blob), commit)
+            with self.assertRaisesRegex(
+                    pub.Denied, "bootstrap publisher blob differs"):
+                self.real_publisher_checkout(root, commit, "0" * 40)
             # A dirty file masked by either Git index flag must never pass
             # the byte-level protected-publisher attestation.
             for flag, undo in (("--skip-worktree", "--no-skip-worktree"),
@@ -614,7 +1005,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=revoke_after_blob):
             with self.assertRaises(pub.Denied):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         writes = [r for method, r, _ in self.route_calls if method == "POST"]
         self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
@@ -645,7 +1036,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=commit_flip):
             with self.assertRaisesRegex(pub.Denied, "source commit tree"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
 
@@ -654,7 +1045,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.route_calls.clear()
                 with self.assertRaises(pub.Denied):
-                    pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                 self.root, self.expected_tree, bad)
                 self.assertEqual(self.route_calls, [])
 
@@ -710,7 +1101,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=revoke_after_first_blob):
             with self.assertRaisesRegex(pub.Denied, "changed during transfer"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertEqual(
             [route for method, route, _ in self.route_calls if method == "POST"],
@@ -760,7 +1151,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     return original(route, method, payload)
                 with patch.object(pub, "gh_api", side_effect=bypassable_main):
                     with self.assertRaises(pub.Denied):
-                        pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                        pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                     self.root, self.expected_tree, D)
                 self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
 
@@ -822,7 +1213,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
     def test_github_owner_admission_endpoints_must_be_available(self):
         original = self.fake_api
-        for endpoint in (pub.CODEOWNERS_ERRORS_ROUTE,
+        for endpoint in (pub.at_ref(pub.CODEOWNERS_ERRORS_ROUTE, A),
                          pub.CODEOWNER_PERMISSION_ROUTE):
             with self.subTest(endpoint=endpoint):
                 self.route_calls.clear()
@@ -834,7 +1225,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     with patch.object(pub, "collect_source",
                                       side_effect=AssertionError("unauthorized source read")):
                         with self.assertRaisesRegex(pub.Denied, "owner metadata unavailable"):
-                            pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                            pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                         self.root, self.expected_tree, D)
                 self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
 
@@ -868,7 +1259,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=revoke_after_first_blob):
             with self.assertRaisesRegex(pub.Denied, "CODEOWNER lacks"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         writes = [route for method, route, _ in self.route_calls if method == "POST"]
         self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
@@ -883,7 +1274,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=invalidate_after_first_blob):
             with self.assertRaisesRegex(pub.Denied, "invalid according to GitHub"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         writes = [route for method, route, _ in self.route_calls if method == "POST"]
         self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
@@ -912,7 +1303,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     return original(route, method, payload)
                 with patch.object(pub, "gh_api", side_effect=weak_reviews):
                     with self.assertRaises(pub.Denied):
-                        pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                        pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                     self.root, self.expected_tree, D)
                 self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
 
@@ -953,7 +1344,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return response
         with patch.object(pub, "gh_api", side_effect=change_main_after_blob):
             with self.assertRaisesRegex(pub.Denied, "main changed during transfer"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertEqual([route for method, route, _ in self.route_calls
                           if method == "POST"], ["repos/trusted/ci/git/blobs"])
@@ -971,8 +1362,8 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.assertEqual([r for _, r, _ in writes], [
             "repos/trusted/ci/git/blobs", "repos/trusted/ci/git/trees",
             "repos/trusted/ci/git/trees", "repos/trusted/ci/git/commits",
-            "repos/trusted/ci/git/refs"])
-        self.assertEqual(writes[-1][2]["ref"], "refs/heads/ci/oreslang-test")
+            "repos/trusted/ci/git/refs", "repos/trusted/ci/git/refs"])
+        self.assertEqual(writes[-1][2]["ref"], "refs/heads/" + TEST_BRANCH)
         self.assertEqual(writes[1][2]["tree"][0]["path"], "hello.ores")
         self.assertNotIn("base_tree", writes[1][2])
         self.assertEqual(writes[2][2]["tree"], [
@@ -980,6 +1371,13 @@ class DestinationBoundPublisherTests(unittest.TestCase):
              "type": "tree", "sha": self.expected_tree}])
         self.assertEqual(writes[2][2]["base_tree"], B)
         self.assertEqual(writes[3][2]["tree"], E)
+        self.assertEqual(writes[3][2]["message"].splitlines(), [
+            f"ci: exact private Oreslang tree {D} tree {self.expected_tree}",
+            f"carrier-base {A} tree {B}",
+            f"source-approval-blob {self.snapshot_sha}",
+            f"carrier-approval-blob {self.carrier_snapshot_sha}",
+            "carrier-ruleset-id 777",
+        ])
         self.assertTrue(all(r.startswith("repos/trusted/ci") for _, r, _ in writes))
 
     def test_post_readback_public_visibility_denies_success(self):
@@ -991,7 +1389,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=go_public_after_root_readback):
             with self.assertRaisesRegex(pub.Denied, "private visibility"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertTrue(any(m == "POST" and r.endswith("/git/refs")
                             for m, r, _ in self.route_calls))
@@ -1005,7 +1403,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=revoke_policy_after_root_readback):
             with self.assertRaisesRegex(pub.Denied, "not approved on protected source main"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertTrue(any(m == "POST" and r.endswith("/git/refs")
                             for m, r, _ in self.route_calls))
@@ -1015,7 +1413,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             "repos/trusted/ci/git/ref/heads/main",
             "repos/trusted/ci/git/commits/" + A,
             "repos/trusted/ci/git/refs",
-            "repos/trusted/ci/git/ref/heads/ci/oreslang-test",
+            "repos/trusted/ci/git/ref/heads/" + TEST_BRANCH,
             "repos/trusted/ci/git/commits/" + C,
         )
         original = self.fake_api
@@ -1031,7 +1429,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     return original(request, method, payload)
                 with patch.object(pub, "gh_api", side_effect=invalid_shape):
                     with self.assertRaisesRegex(pub.Denied, "malformed object metadata|branch readback identity"):
-                        pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                        pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                     self.root, self.expected_tree, D)
 
     def test_carrier_main_commit_readback_rejects_forged_sha(self):
@@ -1043,24 +1441,24 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=wrong_main_commit):
             with self.assertRaisesRegex(pub.Denied, "main commit identity"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
 
     def test_post_publish_ref_identity_and_object_type_must_match(self):
         original = self.fake_api
         for ref, kind in (("refs/heads/wrong", "commit"),
-                          ("refs/heads/ci/oreslang-test", "blob")):
+                          ("refs/heads/" + TEST_BRANCH, "blob")):
             with self.subTest(ref=ref, kind=kind):
                 self.route_calls.clear()
                 def wrong_ref(route, method="GET", payload=None):
-                    if route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test":
+                    if route == "repos/trusted/ci/git/ref/heads/" + TEST_BRANCH:
                         self.route_calls.append((method, route, payload))
                         return {"ref": ref, "object": {"sha": C, "type": kind}}
                     return original(route, method, payload)
                 with patch.object(pub, "gh_api", side_effect=wrong_ref):
                     with self.assertRaisesRegex(pub.Denied, "branch readback identity"):
-                        pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                        pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                     self.root, self.expected_tree, D)
 
     def test_post_publish_commit_and_root_tree_shas_must_match(self):
@@ -1079,7 +1477,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                 with patch.object(pub, "gh_api", side_effect=wrong_identity):
                     with self.assertRaisesRegex(pub.Denied,
                                                 "commit readback identity|root tree readback identity"):
-                        pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                        pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                     self.root, self.expected_tree, D)
 
     def test_created_branch_confirmation_must_point_to_commit(self):
@@ -1087,24 +1485,24 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         def changed_ref(route, method="GET", payload=None):
             if route == "repos/trusted/ci/git/refs":
                 self.route_calls.append((method, route, payload))
-                return {"ref": "refs/heads/ci/oreslang-test",
+                return {"ref": "refs/heads/" + TEST_BRANCH,
                         "object": {"sha": A}}
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=changed_ref):
             with self.assertRaisesRegex(pub.Denied, "created CI branch"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
 
     def test_branch_readback_must_point_to_created_commit(self):
         original = self.fake_api
         def changed_ref(route, method="GET", payload=None):
-            if route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test":
+            if route == "repos/trusted/ci/git/ref/heads/" + TEST_BRANCH:
                 self.route_calls.append((method, route, payload))
                 return {"object": {"sha": A}}
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=changed_ref):
             with self.assertRaisesRegex(pub.Denied, "branch readback"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
 
     def test_branch_commit_readback_must_match_published_tree(self):
@@ -1116,7 +1514,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=wrong_commit_tree):
             with self.assertRaisesRegex(pub.Denied, "commit tree differs"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
 
     def test_committed_subtree_readback_must_match_pinned_source(self):
@@ -1130,7 +1528,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=wrong_root_tree):
             with self.assertRaisesRegex(pub.Denied, "committed CI source subtree"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
 
     def test_truncated_or_unknown_git_tree_readback_is_denied(self):
@@ -1147,7 +1545,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     return original(route, method, payload)
                 with patch.object(pub, "gh_api", side_effect=incomplete_tree):
                     with self.assertRaisesRegex(pub.Denied, "committed CI source subtree"):
-                        pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                        pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                     self.root, self.expected_tree, D)
 
     def test_committed_subtree_must_not_have_duplicate_entries(self):
@@ -1161,7 +1559,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=ambiguous_root_tree):
             with self.assertRaisesRegex(pub.Denied, "committed CI source subtree"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
 
     def test_existing_stale_files_cannot_survive_clean_source_snapshot(self):
@@ -1284,7 +1682,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
 
         with patch.object(pub, "gh_api", side_effect=bulk_api):
-            sha, count = pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+            sha, count = pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                      self.root, self.expected_tree, D)
         self.assertEqual((sha, count), (C, 141))
         self.assertEqual(len(partial), len(planned))
@@ -1315,7 +1713,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
         with patch.object(pub, "gh_api", side_effect=revoke_after_first_tree):
             with self.assertRaises(pub.Denied):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertEqual(len(first_tree), 1)
         self.assertFalse(any(route.endswith("/git/refs")
@@ -1341,7 +1739,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
                 with patch.object(pub, "gh_api", side_effect=fault):
                     with self.assertRaisesRegex(pub.Denied, "injected GitHub API failure"):
-                        pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                        pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                     self.root, self.expected_tree, D)
                 self.assertEqual(len(attempted), fail_at)
                 self.assertFalse(any(route.endswith("/git/refs")
@@ -1364,11 +1762,11 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
         with patch.object(pub, "gh_api", side_effect=ref_failure):
             with self.assertRaisesRegex(pub.Denied, "injected ref failure"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertEqual(attempted[-1], "repos/trusted/ci/git/refs")
         self.assertFalse(any(method == "GET"
-                             and route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test"
+                             and route == "repos/trusted/ci/git/ref/heads/" + TEST_BRANCH
                              for method, route, _ in self.route_calls))
 
     def test_bulk_carrier_codeowner_revocation_blocks_next_batch(self):
@@ -1393,7 +1791,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
         with patch.object(pub, "gh_api", side_effect=revoke):
             with self.assertRaisesRegex(pub.Denied, "validation errors"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
                             self.root, self.expected_tree, D)
         self.assertEqual(len(attempted_trees), 1)
         self.assertFalse(any(method == "POST" and route == "repos/trusted/ci/git/refs"
@@ -1532,7 +1930,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.route_calls.clear()
                 with self.assertRaises(pub.Denied):
-                    pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
                                 self.root, invalid, D)
                 self.assertEqual(self.route_calls, [])
 
@@ -1552,7 +1950,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=wrong_tree):
             with self.assertRaisesRegex(pub.Denied, "destination source subtree"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root,
+                pub.publish("trusted/ci", self.source, TEST_BRANCH, self.root,
                             self.expected_tree, D)
         self.assertFalse(any(r.endswith("/git/commits") or r.endswith("/git/refs")
                              for m, r, _ in self.route_calls if m == "POST"))
@@ -1585,14 +1983,14 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             with self.subTest(wrong=wrong):
                 self.route_calls.clear()
                 def untrusted_main(route, method="GET", payload=None):
-                    if route == pub.PROTECTED_POLICY_ROUTE:
+                    if route == pub.at_ref(pub.PROTECTED_POLICY_ROUTE, A):
                         self.route_calls.append((method, route, payload))
                         return wrong
                     return original(route, method, payload)
                 with patch.object(pub, "gh_api", side_effect=untrusted_main):
                     with self.assertRaises(pub.Denied):
                         pub.publish("trusted/ci", self.source,
-                                    "ci/oreslang-test", self.root, self.expected_tree, D)
+                                    TEST_BRANCH, self.root, self.expected_tree, D)
                 self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 
     def test_protected_main_revocation_blocks_next_git_write(self):
@@ -1605,7 +2003,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         with patch.object(pub, "gh_api", side_effect=revoke_main_after_first_blob):
             with self.assertRaisesRegex(pub.Denied, "not approved on protected source main"):
                 pub.publish("trusted/ci", self.source,
-                            "ci/oreslang-test", self.root, self.expected_tree, D)
+                            TEST_BRANCH, self.root, self.expected_tree, D)
         self.assertEqual([route for method, route, _ in self.route_calls if method == "POST"],
                          ["repos/trusted/ci/git/blobs"])
 
@@ -1692,7 +2090,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=revoke_after_blob):
             with self.assertRaisesRegex(pub.Denied, "approval.*(revoked|changed)"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, self.expected_tree, D)
+                pub.publish("trusted/ci", self.source, TEST_BRANCH, self.root, self.expected_tree, D)
         writes = [r for m, r, _ in self.route_calls if m == "POST"]
         self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
 
@@ -1743,7 +2141,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 
     def test_wrong_repo_and_invalid_branch_rejected_before_preflight(self):
-        for repo, branch in [("public/test;evil", "ci/oreslang-test"),
+        for repo, branch in [("public/test;evil", TEST_BRANCH),
                              ("trusted/ci", "main"),
                              ("trusted/ci", "refs/heads/main"),
                              ("trusted/ci", "ci/other")]:
@@ -1777,11 +2175,10 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                 self.assertEqual(self.route_calls, [])
 
     def test_git_valid_isolated_branch_names_pass_syntax_validation(self):
-        # Don't accidentally exclude ordinary approved isolated refs.
-        # Force a denial at the *next* authorization stage, proving the
-        # local branch syntax was accepted without any Git object writes.
-        for branch in ("ci/oreslang-safe", "ci/oreslang-v1.2",
-                       "ci/oreslang-feature_test-123"):
+        # The immutable namespace carries both independently approved revisions.
+        # Carrier SHA equality is enforced after source-side approval is loaded.
+        for carrier in (A, B, E):
+            branch = "ci/oreslang-" + D + "-" + carrier
             with self.subTest(branch=branch):
                 self.route_calls.clear()
                 with patch.object(pub, "checked_policy_fingerprint",
@@ -2152,7 +2549,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=bad):
             with self.assertRaises(pub.Denied):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, self.expected_tree, D)
+                pub.publish("trusted/ci", self.source, TEST_BRANCH, self.root, self.expected_tree, D)
         self.assertFalse(any(r.endswith("/git/refs") for _, r, _ in self.route_calls))
 
     def test_valid_looking_but_incorrect_blob_sha_is_rejected(self):
@@ -2163,7 +2560,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=wrong):
             with self.assertRaisesRegex(pub.Denied, "digest"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, self.expected_tree, D)
+                pub.publish("trusted/ci", self.source, TEST_BRANCH, self.root, self.expected_tree, D)
         self.assertFalse(any(r.endswith("/git/refs") for _, r, _ in self.route_calls))
 
     def test_source_must_be_under_trusted_checkout(self):
@@ -2173,7 +2570,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             (outside / "outside.ores").write_text("private data")
             with patch.object(pub, "gh_api", side_effect=self.fake_api):
                 with self.assertRaisesRegex(pub.Denied, "trusted checkout"):
-                    pub.publish("trusted/ci", outside, "ci/oreslang-test", self.root, self.expected_tree, D)
+                    pub.publish("trusted/ci", outside, TEST_BRANCH, self.root, self.expected_tree, D)
         finally:
             (outside / "outside.ores").unlink()
             outside.rmdir()
@@ -2212,6 +2609,601 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         with self.assertRaises(pub.Denied):
             self.publish()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+
+    def test_branch_rules_reject_unbound_or_mutable_required_checks(self):
+        valid = {
+            "enforce_admins": {"enabled": True},
+            "required_status_checks": {
+                "strict": True, "contexts": ["ci"],
+                "checks": [{"context": "ci", "app_id": 15368}]},
+            "allow_force_pushes": {"enabled": False},
+            "allow_deletions": {"enabled": False},
+        }
+        self.assertEqual(pub.require_hardened_branch_rules(valid, "test"),
+                         (("ci", 15368),))
+        for mutation in (
+            {"checks": [{"context": "ci", "app_id": None}]},
+            {"checks": [{"context": "other", "app_id": 15368}]},
+        ):
+            broken = json.loads(json.dumps(valid))
+            broken["required_status_checks"].update(mutation)
+            with self.assertRaises(pub.Denied):
+                pub.require_hardened_branch_rules(broken, "test")
+        for key in ("allow_force_pushes", "allow_deletions"):
+            broken = json.loads(json.dumps(valid))
+            broken[key]["enabled"] = True
+            with self.assertRaises(pub.Denied):
+                pub.require_hardened_branch_rules(broken, "test")
+
+    def test_reviewed_snapshot_binds_exact_carrier_main_commit(self):
+        self.set_reviewed_snapshot(carrier_commit=E)
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "carrier main changed"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_reviewed_snapshot_binds_exact_carrier_root_tree(self):
+        self.set_reviewed_snapshot(carrier_tree=E)
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "carrier main tree"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+
+    def test_carrier_source_ruleset_rejects_bypass_or_weak_rules(self):
+        valid = {
+            "id": 777, "target": "branch", "source_type": "Repository",
+            "source": "trusted/ci", "enforcement": "active",
+            "bypass_actors": [],
+            "conditions": {"ref_name": {
+                "include": [
+                    "refs/heads/ci/authorized-*",
+                    "refs/heads/ci/oreslang-*",
+                ], "exclude": []}},
+            "rules": [
+                {"type": "update",
+                 "parameters": {"update_allows_fetch_and_merge": False}},
+                {"type": "deletion"},
+            ],
+        }
+        failures = []
+        bad = json.loads(json.dumps(valid))
+        bad["bypass_actors"] = [{"actor_type": "RepositoryRole", "actor_id": 5}]
+        failures.append(bad)
+        bad = json.loads(json.dumps(valid))
+        bad["conditions"]["ref_name"]["include"] = ["~ALL"]
+        failures.append(bad)
+        bad = json.loads(json.dumps(valid))
+        bad["rules"] = [bad["rules"][0]]
+        failures.append(bad)
+        bad = json.loads(json.dumps(valid))
+        bad["rules"][0]["parameters"]["update_allows_fetch_and_merge"] = True
+        failures.append(bad)
+        bad = json.loads(json.dumps(valid))
+        bad["rules"].append({"type": "creation"})
+        failures.append(bad)
+
+        for response in failures:
+            with self.subTest(response=response):
+                with patch.object(pub, "gh_api", return_value=response):
+                    with self.assertRaises(pub.Denied):
+                        pub.require_carrier_source_ruleset("trusted/ci", 777)
+
+    def test_carrier_source_ruleset_exact_contract_accepts(self):
+        with patch.object(pub, "gh_api", side_effect=self.fake_api):
+            self.assertEqual(pub.require_carrier_source_ruleset("trusted/ci", 777), 777)
+
+    def test_effective_carrier_rules_require_exact_reviewed_ruleset(self):
+        valid = [
+            {"type": "update", "ruleset_id": 777,
+             "ruleset_source_type": "Repository",
+             "ruleset_source": "trusted/ci",
+             "parameters": {"update_allows_fetch_and_merge": False}},
+            {"type": "deletion", "ruleset_id": 777,
+             "ruleset_source_type": "Repository",
+             "ruleset_source": "trusted/ci"},
+        ]
+        with patch.object(pub, "gh_api", return_value=valid) as api:
+            self.assertEqual(
+                pub.require_effective_carrier_source_rules(
+                    "trusted/ci", TEST_BRANCH, 777), 777)
+            api.assert_called_once_with(
+                "repos/trusted/ci/rules/branches/"
+                + TEST_BRANCH.replace("/", "%2F") + "?per_page=100&page=1")
+
+        with patch.object(pub, "gh_api", return_value=valid) as api:
+            self.assertEqual(
+                pub.require_effective_carrier_source_rules(
+                    "trusted/ci", AUTH_BRANCH, 777), 777)
+            api.assert_called_once_with(
+                "repos/trusted/ci/rules/branches/"
+                + AUTH_BRANCH.replace("/", "%2F") + "?per_page=100&page=1")
+
+        failures = []
+        failures.append(valid[:1])
+        wrong_id = json.loads(json.dumps(valid))
+        wrong_id[0]["ruleset_id"] = 778
+        failures.append(wrong_id)
+        wrong_source = json.loads(json.dumps(valid))
+        wrong_source[1]["ruleset_source"] = "other/ci"
+        failures.append(wrong_source)
+        mutable = json.loads(json.dumps(valid))
+        mutable[0]["parameters"]["update_allows_fetch_and_merge"] = True
+        failures.append(mutable)
+        duplicate = json.loads(json.dumps(valid))
+        duplicate.append(json.loads(json.dumps(valid[1])))
+        failures.append(duplicate)
+        creation_conflict = json.loads(json.dumps(valid))
+        creation_conflict.append({
+            "type": "creation", "ruleset_id": 888,
+            "ruleset_source_type": "Repository",
+            "ruleset_source": "trusted/ci",
+        })
+        failures.append(creation_conflict)
+        for unsupported in (
+                "required_signatures", "pull_request",
+                "branch_name_pattern", "commit_message_pattern",
+                "required_status_checks", "required_deployments"):
+            conflicting = json.loads(json.dumps(valid))
+            conflicting.append({
+                "type": unsupported, "ruleset_id": 888,
+                "ruleset_source_type": "Repository",
+                "ruleset_source": "trusted/ci",
+            })
+            failures.append(conflicting)
+        for response in failures:
+            with self.subTest(response=response):
+                with patch.object(pub, "gh_api", return_value=response):
+                    with self.assertRaises(pub.Denied):
+                        pub.require_effective_carrier_source_rules(
+                            "trusted/ci", TEST_BRANCH, 777)
+
+    def test_effective_rules_page_99_passes_and_full_100_denied(self):
+        baseline = [
+            {"type": "update", "ruleset_id": 777,
+             "ruleset_source_type": "Repository",
+             "ruleset_source": "trusted/ci",
+             "parameters": {"update_allows_fetch_and_merge": False}},
+            {"type": "deletion", "ruleset_id": 777,
+             "ruleset_source_type": "Repository",
+             "ruleset_source": "trusted/ci"}]
+        filler = [{"type": "required_linear_history"} for _ in range(97)]
+        with patch.object(pub, "gh_api", return_value=baseline + filler):
+            self.assertEqual(pub.require_effective_carrier_source_rules(
+                "trusted/ci", TEST_BRANCH, 777), 777)
+        with patch.object(pub, "gh_api", return_value=baseline + filler +
+                          [{"type": "required_linear_history"}]):
+            with self.assertRaisesRegex(pub.Denied, "incomplete"):
+                pub.require_effective_carrier_source_rules(
+                    "trusted/ci", TEST_BRANCH, 777)
+
+    def test_effective_rules_30_and_31_entries_are_complete(self):
+        baseline = [
+            {"type": "update", "ruleset_id": 777,
+             "ruleset_source_type": "Repository",
+             "ruleset_source": "trusted/ci",
+             "parameters": {"update_allows_fetch_and_merge": False}},
+            {"type": "deletion", "ruleset_id": 777,
+             "ruleset_source_type": "Repository",
+             "ruleset_source": "trusted/ci"}]
+        for count in (30, 31):
+            rules = baseline + [{"type": "required_linear_history"}] * (count - 2)
+            with self.subTest(count=count):
+                with patch.object(pub, "gh_api", return_value=rules) as api:
+                    self.assertEqual(pub.require_effective_carrier_source_rules(
+                        "trusted/ci", TEST_BRANCH, 777), 777)
+                    api.assert_called_once_with(
+                        "repos/trusted/ci/rules/branches/"
+                        + TEST_BRANCH.replace("/", "%2F") + "?per_page=100&page=1")
+
+    def test_effective_rules_strict_paginated_api_array_route(self):
+        exact = ("repos/trusted/ci/rules/branches/"
+                 + TEST_BRANCH.replace("/", "%2F") + "?per_page=100&page=1")
+        near_miss = ("repos/trusted/ci/rules/branches/"
+                     + TEST_BRANCH.replace("/", "%2F") + "?per_page=30&page=1")
+        def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
+        with patch.object(pub.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(pub.gh_api(exact), [])
+            with self.assertRaisesRegex(pub.Denied, "unexpected GitHub response shape"):
+                pub.gh_api(near_miss)
+
+    def test_effective_carrier_rules_rechecked_before_every_write(self):
+        original = self.fake_api
+        calls = {"effective": 0}
+        effective_route = (
+            "repos/trusted/ci/rules/branches/"
+            + TEST_BRANCH.replace("/", "%2F") + "?per_page=100&page=1")
+
+        def revoke_effective_rule(route, method="GET", payload=None):
+            if route == effective_route:
+                calls["effective"] += 1
+                if calls["effective"] >= 2:
+                    self.route_calls.append((method, route, payload))
+                    return [
+                        {"type": "deletion", "ruleset_id": 777,
+                         "ruleset_source_type": "Repository",
+                         "ruleset_source": "trusted/ci"},
+                    ]
+            return original(route, method, payload)
+
+        with patch.object(pub, "gh_api", side_effect=revoke_effective_rule):
+            with self.assertRaisesRegex(pub.Denied, "not effective"):
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                            self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_gh_api_accepts_only_exact_matching_ref_array_route(self):
+        exact = (
+            "repos/trusted/ci/git/matching-refs/heads/"
+            + TEST_BRANCH + "?per_page=1&page=1")
+        near_miss = (
+            "repos/trusted/ci/git/matching-refs/heads/"
+            + TEST_BRANCH + "?per_page=2&page=1")
+
+        def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
+
+        with patch.object(pub.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(pub.gh_api(exact), [])
+            with self.assertRaisesRegex(pub.Denied, "unexpected GitHub response shape"):
+                pub.gh_api(near_miss)
+
+    def test_api_json_accepts_explicit_top_level_rule_array(self):
+        raw = (
+            '[{"type":"update","ruleset_id":777},'
+            '{"type":"deletion","ruleset_id":777}]')
+        self.assertEqual(
+            pub.strict_github_api_json(raw, root_type=list)[0]["type"],
+            "update")
+        with self.assertRaises(pub.Denied):
+            pub.strict_github_api_json(raw)
+
+    def test_snapshot_branch_must_encode_source_and_carrier_main(self):
+        with self.assertRaisesRegex(pub.Denied, "source and carrier-main SHAs"):
+            self.publish(branch="ci/oreslang-" + D + "-" + E)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+        self.route_calls.clear()
+        with patch.object(pub, "checked_policy_fingerprint",
+                          side_effect=AssertionError("policy read too early")):
+            with self.assertRaisesRegex(pub.Denied, "full approved source commit SHA"):
+                self.publish(branch="ci/oreslang-" + E + "-" + A)
+        self.assertEqual(self.route_calls, [])
+
+    def test_effective_creation_rule_denies_before_source_read(self):
+        original = self.fake_api
+        effective_route = (
+            "repos/trusted/ci/rules/branches/"
+            + TEST_BRANCH.replace("/", "%2F") + "?per_page=100&page=1")
+
+        def block_creation(route, method="GET", payload=None):
+            response = original(route, method, payload)
+            if route == effective_route:
+                response = json.loads(json.dumps(response))
+                response.append({
+                    "type": "creation", "ruleset_id": 888,
+                    "ruleset_source_type": "Repository",
+                    "ruleset_source": "trusted/ci",
+                })
+            return response
+
+        with patch.object(pub, "gh_api", side_effect=block_creation):
+            with patch.object(pub, "collect_source",
+                              side_effect=AssertionError("private source read too early")):
+                with self.assertRaisesRegex(pub.Denied, "unsupported branch rules"):
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                                self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_unaudited_effective_rule_denies_before_source_read(self):
+        original = self.fake_api
+        effective_route = (
+            "repos/trusted/ci/rules/branches/"
+            + TEST_BRANCH.replace("/", "%2F") + "?per_page=100&page=1")
+
+        def add_signature_requirement(route, method="GET", payload=None):
+            response = original(route, method, payload)
+            if route == effective_route:
+                response = json.loads(json.dumps(response))
+                response.append({
+                    "type": "required_signatures", "ruleset_id": 888,
+                    "ruleset_source_type": "Repository",
+                    "ruleset_source": "trusted/ci",
+                })
+            return response
+
+        with patch.object(pub, "gh_api", side_effect=add_signature_requirement):
+            with patch.object(pub, "collect_source",
+                              side_effect=AssertionError("private source read too early")):
+                with self.assertRaisesRegex(pub.Denied, "unsupported branch rules"):
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                                self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_existing_source_ref_denies_before_source_read(self):
+        original = self.fake_api
+        matching_route = (
+            "repos/trusted/ci/git/matching-refs/heads/"
+            + TEST_BRANCH + "?per_page=1&page=1")
+
+        def existing_ref(route, method="GET", payload=None):
+            if route == matching_route:
+                self.route_calls.append((method, route, payload))
+                return [{
+                    "ref": "refs/heads/" + TEST_BRANCH,
+                    "object": {"sha": C, "type": "commit"},
+                }]
+            return original(route, method, payload)
+
+        with patch.object(pub, "gh_api", side_effect=existing_ref):
+            with patch.object(pub, "collect_source",
+                              side_effect=AssertionError("private source read too early")):
+                with self.assertRaisesRegex(pub.Denied, "source ref already exists"):
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                                self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_source_approval_missing_denies_before_source_read(self):
+        self.carrier_reviewed_snapshot = "# no approvals\n"
+        raw = self.carrier_reviewed_snapshot.encode("utf-8")
+        self.carrier_snapshot_sha = hashlib.sha1(
+            b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+        ).hexdigest()
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "has not independently approved"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_source_approval_wrong_tree_denies_before_source_read(self):
+        self.set_carrier_reviewed_snapshot(tree=E)
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "has not independently approved"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_source_ledger_requires_terminal_codeowner_rule(self):
+        self.carrier_codeowners_text = (
+            "/.github/CODEOWNERS @ORESoftware\n"
+            "/.github/workflows/ @ORESoftware\n"
+        )
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "CODEOWNER coverage"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_publisher_policy_required_before_source_read(self):
+        valid = self.carrier_publisher_policy_text
+        for policy in (
+                "",
+                A + " " + B + "\n",
+                B + " " + A + "\n",
+                A + " " + A + "\n" + A + " " + A + "\n",
+                "not-a-policy-row\n"):
+            with self.subTest(policy=policy):
+                self.carrier_publisher_policy_text = policy
+                with patch.object(pub, "collect_source",
+                                  side_effect=AssertionError("private source read too early")):
+                    with self.assertRaises(pub.Denied):
+                        self.publish()
+                self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+                self.route_calls.clear()
+        self.carrier_publisher_policy_text = valid
+
+    def test_carrier_publisher_policy_blob_digest_must_match(self):
+        self.carrier_publisher_policy_sha = "f" * 40
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "publisher policy integrity failed"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+        self.carrier_publisher_policy_sha = None
+
+    def test_sealed_build_images_are_required_before_source_read(self):
+        valid = self.carrier_build_images_text
+        for policy in (
+                "",
+                "java21 sha256:" + "a" * 64 + "\n",
+                "java21 sha256:" + "a" * 64 + "\n"
+                "java21 sha256:" + "b" * 64 + "\n"
+                "java25 sha256:" + "c" * 64 + "\n",
+                "java21 not-a-digest\njava25 sha256:" + "b" * 64 + "\n"):
+            with self.subTest(policy=policy):
+                self.carrier_build_images_text = policy
+                with patch.object(pub, "collect_source",
+                                  side_effect=AssertionError("private source read too early")):
+                    with self.assertRaises(pub.Denied):
+                        self.publish()
+                self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+                self.route_calls.clear()
+        self.carrier_build_images_text = valid
+
+    def test_carrier_execution_profile_required_before_source_read(self):
+        valid = self.carrier_execution_profile_text
+        for policy in (
+                "",
+                "profile unknown\n"
+                f"trusted-pom-blob {self.trusted_pom_sha}\n"
+                f"workflow .github/workflows/oreslang-private-ci-gate.yml {W1}\n",
+                "profile docker-networkless-maven-v1\n"
+                "trusted-pom-blob not-a-sha\n"
+                f"workflow .github/workflows/oreslang-private-ci-gate.yml {W1}\n",
+                "profile docker-networkless-maven-v1\n"
+                f"trusted-pom-blob {self.trusted_pom_sha}\n"
+                f"workflow .github/workflows/oreslang-private-ci-gate.yml {W2}\n"):
+            with self.subTest(policy=policy):
+                self.carrier_execution_profile_text = policy
+                with patch.object(pub, "collect_source",
+                                  side_effect=AssertionError("private source read too early")):
+                    with self.assertRaises(pub.Denied):
+                        self.publish()
+                self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+                self.route_calls.clear()
+        self.carrier_execution_profile_text = valid
+
+    def test_carrier_execution_profile_blob_digest_must_match(self):
+        self.carrier_execution_profile_sha = "f" * 40
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "profile integrity failed"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_source_pom_must_match_execution_profile_before_source_read(self):
+        original = self.fake_api
+
+        def wrong_pom(route, method="GET", payload=None):
+            if route == f"repos/{pub.SOURCE_REPOSITORY}/git/trees/{self.expected_tree}":
+                response = original(route, method, payload)
+                response["tree"] = [dict(item) for item in response["tree"]]
+                for item in response["tree"]:
+                    if item.get("path") == "pom.xml":
+                        item["sha"] = E
+                return response
+            return original(route, method, payload)
+
+        with patch.object(pub, "gh_api", side_effect=wrong_pom):
+            with patch.object(pub, "collect_source",
+                              side_effect=AssertionError("private source read too early")):
+                with self.assertRaisesRegex(pub.Denied, "pom.xml differs"):
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                                self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_execution_profile_revocation_stops_next_write(self):
+        original = self.fake_api
+        revoked = [False]
+
+        def revoke(route, method="GET", payload=None):
+            result = original(route, method, payload)
+            if route == "repos/trusted/ci/git/blobs" and method == "POST":
+                revoked[0] = True
+            if (revoked[0] and route == pub.at_ref(
+                    "repos/trusted/ci/contents/"
+                    + pub.CARRIER_EXECUTION_PROFILE_PATH, A)):
+                raw = b"# revoked\n"
+                sha = hashlib.sha1(
+                    b"blob " + str(len(raw)).encode("ascii")
+                    + bytes([0]) + raw
+                ).hexdigest()
+                return {"type": "file", "encoding": "base64", "size": len(raw),
+                        "sha": sha,
+                        "content": base64.b64encode(raw).decode("ascii")}
+            return result
+
+        with patch.object(pub, "gh_api", side_effect=revoke):
+            with self.assertRaises(pub.Denied):
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                            self.root, self.expected_tree, D)
+        writes = [route for method, route, _ in self.route_calls if method == "POST"]
+        self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
+
+    def test_carrier_source_approval_revocation_stops_after_first_blob(self):
+        original = self.fake_api
+        def revoke(route, method="GET", payload=None):
+            response = original(route, method, payload)
+            if route == "repos/trusted/ci/git/blobs" and method == "POST":
+                self.set_carrier_reviewed_snapshot(tree=E)
+            return response
+        with patch.object(pub, "gh_api", side_effect=revoke):
+            with self.assertRaises(pub.Denied):
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                            self.root, self.expected_tree, D)
+        writes = [route for method, route, _ in self.route_calls if method == "POST"]
+        self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
+
+
+    def test_source_authorization_reads_are_bound_to_reviewed_main_commit(self):
+        self.publish()
+        sensitive = {
+            pub.at_ref(pub.PROTECTED_POLICY_ROUTE, A),
+            pub.at_ref(pub.REVIEWED_SNAPSHOTS_ROUTE, A),
+            pub.at_ref(pub.CODEOWNERS_ROUTE, A),
+            pub.at_ref(pub.CODEOWNERS_ERRORS_ROUTE, A),
+        }
+        requested = {route for method, route, _ in self.route_calls
+                     if method == "GET" and route in sensitive}
+        self.assertEqual(requested, sensitive)
+        self.assertFalse(any(
+            route.endswith("?ref=main")
+            for method, route, _ in self.route_calls
+            if method == "GET" and route.startswith(pub.SOURCE_METADATA_ROUTE + "/")))
+
+    def test_floating_source_snapshot_cannot_authorize_pinned_main(self):
+        original = self.fake_api
+        empty = b"# no source snapshots at reviewed commit\n"
+        empty_sha = hashlib.sha1(
+            b"blob " + str(len(empty)).encode("ascii") + b"\\0" + empty
+        ).hexdigest()
+
+        def split_source_main(route, method="GET", payload=None):
+            if route == pub.at_ref(pub.REVIEWED_SNAPSHOTS_ROUTE, A):
+                self.route_calls.append((method, route, payload))
+                return {"type": "file", "encoding": "base64",
+                        "size": len(empty), "sha": empty_sha,
+                        "content": base64.b64encode(empty).decode("ascii")}
+            if route == pub.REVIEWED_SNAPSHOTS_ROUTE + "?ref=main":
+                raise AssertionError("floating source main must never be consulted")
+            return original(route, method, payload)
+
+        with patch.object(pub, "gh_api", side_effect=split_source_main):
+            with patch.object(pub, "collect_source",
+                              side_effect=AssertionError("private source read too early")):
+                with self.assertRaisesRegex(
+                        pub.Denied, "immutable source snapshot is not independently approved"):
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                                self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_authorization_reads_are_bound_to_pinned_main_commit(self):
+        self.publish()
+        expected = {
+            pub.at_ref("repos/trusted/ci/contents/.github/CODEOWNERS", A),
+            pub.at_ref("repos/trusted/ci/codeowners/errors", A),
+            pub.at_ref("repos/trusted/ci/contents/" + pub.CARRIER_APPROVAL_PATH, A),
+        }
+        requested = {route for method, route, _ in self.route_calls
+                     if method == "GET" and route in expected}
+        self.assertEqual(requested, expected)
+        self.assertFalse(any(
+            route.endswith("?ref=main")
+            for method, route, _ in self.route_calls
+            if method == "GET" and route.startswith("repos/trusted/ci/")))
+
+    def test_floating_carrier_ledger_cannot_authorize_pinned_main(self):
+        original = self.fake_api
+        empty = b"# no carrier source approvals at reviewed commit\n"
+        empty_sha = hashlib.sha1(
+            b"blob " + str(len(empty)).encode("ascii") + b"\\0" + empty
+        ).hexdigest()
+        pinned = pub.at_ref(
+            "repos/trusted/ci/contents/" + pub.CARRIER_APPROVAL_PATH, A)
+
+        def split_carrier_main(route, method="GET", payload=None):
+            if route == pinned:
+                self.route_calls.append((method, route, payload))
+                return {"type": "file", "encoding": "base64",
+                        "size": len(empty), "sha": empty_sha,
+                        "content": base64.b64encode(empty).decode("ascii")}
+            if route == ("repos/trusted/ci/contents/" + pub.CARRIER_APPROVAL_PATH
+                         + "?ref=main"):
+                raise AssertionError("floating carrier main must never be consulted")
+            return original(route, method, payload)
+
+        with patch.object(pub, "gh_api", side_effect=split_carrier_main):
+            with patch.object(pub, "collect_source",
+                              side_effect=AssertionError("private source read too early")):
+                with self.assertRaisesRegex(
+                        pub.Denied, "has not independently approved"):
+                    pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                                self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
 
 
     def test_api_json_rejects_duplicate_repository_id(self):
@@ -2274,6 +3266,174 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             pub.strict_github_api_json('{"data":' + '[' * 10000 +
                                        '0' + ']' * 10000 + '}')
 
+
+
+
+
+    def test_carrier_fork_denied_before_source_read(self):
+        self.carrier_is_fork = [True] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "standalone repository"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_missing_action_sha_pinning_denied_before_source_read(self):
+        self.carrier_sha_pinning_required = [False] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "immutable Action SHA pins"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_all_actions_denied_before_source_read(self):
+        self.carrier_allowed_actions = ["all"] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "must not allow all third-party Actions"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_write_token_denied_before_source_read(self):
+        self.carrier_workflow_permissions = ["write"] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "GITHUB_TOKEN permissions are too broad"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_pr_approval_token_denied_before_source_read(self):
+        self.carrier_can_approve_pr_reviews = [True] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "GITHUB_TOKEN permissions are too broad"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_long_retention_denied_before_source_read(self):
+        self.carrier_retention_days = [30] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "retention exceeds security limit"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_private_forking_denied_before_source_read(self):
+        self.carrier_allow_forking = [True] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "disable private repository forking"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_actions_posture_change_denies_before_first_write(self):
+        # Initial admission passes; the first per-write recheck observes drift.
+        self.carrier_retention_days = [7, 30] + [30] * 98
+        with self.assertRaisesRegex(pub.Denied, "retention exceeds security limit"):
+            self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_selected_actions_must_be_github_owned_only(self):
+        self.carrier_verified_actions = [True] * 100
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "selected Actions policy is too broad"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+
+    def test_unlisted_carrier_workflow_denies_before_source_read(self):
+        self.carrier_extra_workflow = ".github/workflows/unreviewed.yml"
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "workflow surface differs"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_truncated_carrier_tree_denies_before_source_read(self):
+        self.carrier_tree_truncated = True
+        with patch.object(pub, "collect_source",
+                          side_effect=AssertionError("private source read too early")):
+            with self.assertRaisesRegex(pub.Denied, "recursive tree is unavailable or truncated"):
+                self.publish()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_carrier_workflow_manifest_drift_denies_before_first_write(self):
+        original = self.fake_api
+        calls = {"manifest": 0}
+        manifest_route = pub.at_ref(
+            "repos/trusted/ci/contents/" + pub.CARRIER_WORKFLOW_MANIFEST_PATH, A)
+
+        def drift(route, method="GET", payload=None):
+            if route == manifest_route:
+                calls["manifest"] += 1
+                if calls["manifest"] >= 2:
+                    self.route_calls.append((method, route, payload))
+                    raw = (
+                        ".github/workflows/oreslang-private-ci-gate.yml " + W1 + "\n"
+                    ).encode("utf-8")
+                    sha = hashlib.sha1(
+                        b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw
+                    ).hexdigest()
+                    return {"type": "file", "encoding": "base64", "size": len(raw),
+                            "sha": sha,
+                            "content": base64.b64encode(raw).decode("ascii")}
+            return original(route, method, payload)
+
+        with patch.object(pub, "gh_api", side_effect=drift):
+            with self.assertRaisesRegex(pub.Denied, "workflow manifest changed"):
+                pub.publish("trusted/ci", self.source, TEST_BRANCH,
+                            self.root, self.expected_tree, D)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+
+    def test_main_direct_invocation_requires_independent_bootstrap(self):
+        argv = [
+            "trusted/ci", "--source-dir", str(self.source),
+            "--branch", TEST_BRANCH,
+            "--expected-source-tree", self.expected_tree,
+            "--expected-source-commit", D,
+        ]
+        old_root = pub.__dict__.pop("_ORESLANG_VERIFIED_SOURCE_ROOT", None)
+        old_blob = pub.__dict__.pop("_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA", None)
+        try:
+            with patch.object(
+                    pub, "publish",
+                    side_effect=AssertionError("direct invocation must not publish")) as publish:
+                self.assertEqual(pub.main(argv), 1)
+                publish.assert_not_called()
+        finally:
+            if old_root is not None:
+                pub.__dict__["_ORESLANG_VERIFIED_SOURCE_ROOT"] = old_root
+            if old_blob is not None:
+                pub.__dict__["_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA"] = old_blob
+
+    def test_main_accepts_only_bootstrap_attested_execution_context(self):
+        argv = [
+            "trusted/ci", "--source-dir", str(self.source),
+            "--branch", TEST_BRANCH,
+            "--expected-source-tree", self.expected_tree,
+            "--expected-source-commit", D,
+        ]
+        sentinel = object()
+        old_root = pub.__dict__.get("_ORESLANG_VERIFIED_SOURCE_ROOT", sentinel)
+        old_blob = pub.__dict__.get("_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA", sentinel)
+        pub.__dict__["_ORESLANG_VERIFIED_SOURCE_ROOT"] = str(self.root)
+        pub.__dict__["_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA"] = "f" * 40
+        try:
+            with patch.object(pub, "publish", return_value=(A, 1)) as publish:
+                self.assertEqual(pub.main(argv), 0)
+                self.assertTrue(publish.called)
+                self.assertEqual(publish.call_args.args[3], self.root.resolve())
+        finally:
+            if old_root is sentinel:
+                pub.__dict__.pop("_ORESLANG_VERIFIED_SOURCE_ROOT", None)
+            else:
+                pub.__dict__["_ORESLANG_VERIFIED_SOURCE_ROOT"] = old_root
+            if old_blob is sentinel:
+                pub.__dict__.pop("_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA", None)
+            else:
+                pub.__dict__["_ORESLANG_VERIFIED_PUBLISHER_BLOB_SHA"] = old_blob
 
 
 if __name__ == "__main__":
