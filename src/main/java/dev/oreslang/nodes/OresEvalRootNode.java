@@ -846,35 +846,54 @@ public final class OresEvalRootNode extends RootNode {
             return new TailCallable(this, callable);
         }
 
-        private Invocation actorHandleStateInvocation(
-                OresObject actorObject,
-                List<Object> args) {
-            if (args.size() != 1 || !(args.getFirst() instanceof Invokable callback)) {
-                throw new IllegalArgumentException(
-                        "self.handle_state expects exactly one inline state callback");
+        private Object withActorStateLoan(
+                OresObject object,
+                Invokable callback) {
+            if (object.klass.actorKind() == Ast.ActorKind.NONE) {
+                throw new IllegalStateException(
+                        "actor state loan requires an actor instance");
             }
-            ActorStateLoanView view = ActorStateLoanView.open(actorObject);
-            return invokableInvocation(
-                    ignored -> {
-                        try {
-                            Object result = invoke(
-                                    invokableInvocation(
-                                            callback,
-                                            java.util.Collections.singletonList(view)));
-                            if (result instanceof OresFuture<?>) {
-                                throw new IllegalStateException(
-                                        "self.handle_state callback cannot suspend until suspension-safe state loans are implemented");
-                            }
-                            if (result != null) {
-                                throw new IllegalArgumentException(
-                                        "self.handle_state callback must return void");
-                            }
-                            return null;
-                        } finally {
-                            view.revoke();
-                        }
-                    },
-                    List.of());
+            if (object.stateLoanActive) {
+                throw new IllegalStateException(
+                        "nested actor state loans are not supported in M1");
+            }
+
+            LinkedHashSet<String> stateFields = new LinkedHashSet<>();
+            for (Ast.FieldDecl field :
+                    object.owner.effectiveFields(
+                            object.klass, new LinkedHashSet<>())) {
+                boolean stateField = field.annotations().stream()
+                        .anyMatch(annotation ->
+                                annotation.name().equals("__actor_state_schema"));
+                if (stateField) {
+                    if (field.bindingKind() != Ast.BindingKind.LET) {
+                        throw new IllegalStateException(
+                                "self.handle_state M1 cannot project immutable actor state field '"
+                                        + field.name() + "'");
+                    }
+                    stateFields.add(field.name());
+                }
+            }
+            if (stateFields.isEmpty()) {
+                throw new IllegalStateException(
+                        "self.handle_state requires an actor state { ... } schema");
+            }
+
+            ActorStateLoanValue loan =
+                    new ActorStateLoanValue(object.fields, stateFields);
+            object.stateLoanActive = true;
+            try {
+                Object result = invoke(
+                        invokableInvocation(callback, List.of(loan)));
+                if (result != null) {
+                    throw new IllegalStateException(
+                            "self.handle_state callback must return void");
+                }
+                return null;
+            } finally {
+                loan.revoke();
+                object.stateLoanActive = false;
+            }
         }
 
         private Runnable actorEndCleanup(List<Object> args) {
@@ -4668,6 +4687,26 @@ public final class OresEvalRootNode extends RootNode {
 
             if (receiver instanceof OresObject object) {
                 if (object.klass.actorKind() != Ast.ActorKind.NONE
+                        && member.member().equals("handle_state")) {
+                    if (args.size() != 1
+                            || !(args.getFirst() instanceof Invokable callback)) {
+                        throw new IllegalArgumentException(
+                                "self.handle_state expects exactly one inline callable");
+                    }
+                    return object.owner.invokableInvocation(
+                            ignored ->
+                                    object.owner.withActorStateLoan(
+                                            object, callback),
+                            List.of());
+                }
+                if (object.klass.actorKind() != Ast.ActorKind.NONE
+                        && object.stateLoanActive
+                        && (member.member().equals("end")
+                            || member.member().equals("endWithCleanup"))) {
+                    throw new IllegalStateException(
+                            "actor cannot terminate while a state loan is active");
+                }
+                if (object.klass.actorKind() != Ast.ActorKind.NONE
                         && member.member().equals("end")) {
                     if (!args.isEmpty()) {
                         throw new IllegalArgumentException(
@@ -4706,11 +4745,6 @@ public final class OresEvalRootNode extends RootNode {
                                 return null;
                             },
                             List.of());
-                }
-
-                if (object.klass.actorKind() != Ast.ActorKind.NONE
-                        && member.member().equals("handle_state")) {
-                    return object.owner.actorHandleStateInvocation(object, args);
                 }
 
                 Ast.MethodDecl method =
@@ -6366,6 +6400,26 @@ public final class OresEvalRootNode extends RootNode {
 
                 if (receiver instanceof OresObject object) {
                     if (object.klass.actorKind() != Ast.ActorKind.NONE
+                            && methodCall.member().equals("handle_state")) {
+                        if (args.size() != 1
+                                || !(args.getFirst() instanceof Invokable callback)) {
+                            throw new IllegalArgumentException(
+                                    "self.handle_state expects exactly one inline callable");
+                        }
+                        return object.owner.invokableInvocation(
+                                ignored ->
+                                        object.owner.withActorStateLoan(
+                                                object, callback),
+                                List.of());
+                    }
+                    if (object.klass.actorKind() != Ast.ActorKind.NONE
+                            && object.stateLoanActive
+                            && (methodCall.member().equals("end")
+                                || methodCall.member().equals("endWithCleanup"))) {
+                        throw new IllegalStateException(
+                                "actor cannot terminate while a state loan is active");
+                    }
+                    if (object.klass.actorKind() != Ast.ActorKind.NONE
                             && methodCall.member().equals("end")) {
                         if (!args.isEmpty()) {
                             throw new IllegalArgumentException(
@@ -6404,11 +6458,6 @@ public final class OresEvalRootNode extends RootNode {
                                     return null;
                                 },
                                 List.of());
-                    }
-
-                    if (object.klass.actorKind() != Ast.ActorKind.NONE
-                            && methodCall.member().equals("handle_state")) {
-                        return object.owner.actorHandleStateInvocation(object, args);
                     }
 
                     Ast.MethodDecl method = object.owner.findMethod(
@@ -6769,10 +6818,6 @@ public final class OresEvalRootNode extends RootNode {
                 if (assignment.target() instanceof Ast.MemberExpr target) {
                     Object receiver = eval(target.receiver(), env);
                     if (receiver instanceof OresMutex.Guard<?> guard) receiver = guard.value();
-                    if (receiver instanceof ActorStateLoanView loan) {
-                        loan.set(target.member(), value);
-                        return value;
-                    }
                     if (receiver instanceof OresObject object) {
                         if (!object.fields.containsKey(target.member())) {
                             throw new IllegalArgumentException("unknown field " + target.member());
@@ -7111,9 +7156,6 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object member(Object receiver, String name, Env env) {
-            if (receiver instanceof ActorStateLoanView loan) {
-                return loan.get(name);
-            }
             if (receiver instanceof String text) {
                 if (name.equals("split_literal")) {
                     return (Invokable) args -> {
@@ -7205,6 +7247,10 @@ public final class OresEvalRootNode extends RootNode {
                     };
                     case "write_text" -> (Invokable) fs::writeText;
                     case "write_text_atomic" -> (Invokable) fs::writeTextAtomic;
+                    case "write_text_atomic_durable" ->
+                            (Invokable) fs::writeTextAtomicDurable;
+                    case "append_text_durable" ->
+                            (Invokable) fs::appendTextDurable;
                     case "write_text_async" -> (Invokable) args -> {
                         List<Object> values = immutableIoStrings(args);
                         return context.nativeIo().submit(context, dev.oreslang.runtime.RuntimePermissions.Permission.WRITE,
@@ -9869,10 +9915,90 @@ public final class OresEvalRootNode extends RootNode {
      * static binding/borrow checker decides whether a particular reference may write.
      */
     /** Runtime tag for closed mutable struct values; never conflated with generic maps. */
-    private static final class MutableStructValue
+    private static class MutableStructValue
             extends LinkedHashMap<String, Object> {
         private MutableStructValue(Map<String, Object> initial) {
             super(initial);
+        }
+    }
+
+    /**
+     * Ephemeral mutable projection over an actor's sealed state slots.
+     * This is a view, not a copy. Every operation checks the revocation bit;
+     * once handle_state exits, a stale closure/reference cannot observe or
+     * mutate actor state even if a compiler/ownership bug let it escape.
+     */
+    private static final class ActorStateLoanValue
+            extends MutableStructValue {
+        private final Map<String, Object> backing;
+        private final Set<String> allowed;
+        private boolean active = true;
+
+        private ActorStateLoanValue(
+                Map<String, Object> backing,
+                Set<String> allowed) {
+            super(Map.of());
+            this.backing = Objects.requireNonNull(backing, "backing");
+            this.allowed = Set.copyOf(allowed);
+        }
+
+        private void requireActive() {
+            if (!active) {
+                throw new IllegalStateException(
+                        "actor state loan is no longer active");
+            }
+        }
+
+        private void requireAllowed(Object key) {
+            if (!(key instanceof String name) || !allowed.contains(name)) {
+                throw new IllegalArgumentException(
+                        "actor state loan does not expose field '" + key + "'");
+            }
+        }
+
+        private void revoke() {
+            active = false;
+        }
+
+        @Override public boolean containsKey(Object key) {
+            requireActive();
+            return key instanceof String name
+                    && allowed.contains(name)
+                    && backing.containsKey(name);
+        }
+
+        @Override public Object get(Object key) {
+            requireActive();
+            requireAllowed(key);
+            return backing.get(key);
+        }
+
+        @Override public Object put(String key, Object value) {
+            requireActive();
+            requireAllowed(key);
+            if (!backing.containsKey(key)) {
+                throw new IllegalStateException(
+                        "actor state backing slot disappeared: " + key);
+            }
+            return backing.put(key, value);
+        }
+
+        @Override public Set<Map.Entry<String, Object>> entrySet() {
+            requireActive();
+            LinkedHashMap<String, Object> snapshot = new LinkedHashMap<>();
+            for (String key : allowed) {
+                if (!backing.containsKey(key)) {
+                    throw new IllegalStateException(
+                            "actor state backing slot disappeared: " + key);
+                }
+                snapshot.put(key, backing.get(key));
+            }
+            return java.util.Collections.unmodifiableMap(snapshot).entrySet();
+        }
+
+        @Override public int size() {
+            requireActive();
+            return allowed.size();
         }
     }
 
@@ -9908,89 +10034,11 @@ public final class OresEvalRootNode extends RootNode {
         }
     }
 
-    private static boolean isActorStateSchemaField(Ast.FieldDecl field) {
-        return field.annotations().stream()
-                .anyMatch(annotation -> annotation.name().equals("__actor_state_schema"));
-    }
-
-    private static final class ActorStateLoanView {
-        private final OresObject object;
-        private final Set<String> fields;
-        private boolean active = true;
-
-        private ActorStateLoanView(OresObject object, Set<String> fields) {
-            this.object = Objects.requireNonNull(object, "actor state object");
-            this.fields = Set.copyOf(fields);
-            if (this.fields.isEmpty()) {
-                throw new IllegalArgumentException(
-                        "self.handle_state requires an actor with a state { ... } schema");
-            }
-        }
-
-        private static ActorStateLoanView open(OresObject object) {
-            LinkedHashSet<String> fields = new LinkedHashSet<>();
-            for (Ast.FieldDecl field : object.klass.fields()) {
-                if (isActorStateSchemaField(field)) fields.add(field.name());
-            }
-            return new ActorStateLoanView(object, fields);
-        }
-
-        private void requireActive() {
-            if (!active) {
-                throw new IllegalStateException(
-                        "actor state loan escaped its self.handle_state callback");
-            }
-        }
-
-        private Ast.FieldDecl requireField(String name) {
-            requireActive();
-            if (!fields.contains(name)) {
-                throw new IllegalArgumentException(
-                        "state loan exposes only declared state fields; unknown member " + name);
-            }
-            for (Ast.FieldDecl field : object.klass.fields()) {
-                if (field.name().equals(name) && isActorStateSchemaField(field)) {
-                    return field;
-                }
-            }
-            throw new IllegalStateException(
-                    "checked actor state field disappeared at runtime: " + name);
-        }
-
-        private Object get(String name) {
-            requireField(name);
-            Object value = object.fields.get(name);
-            if (value == Evaluator.UNINITIALIZED_FIELD) {
-                throw new IllegalArgumentException(
-                        "actor state field '" + object.klass.name() + "." + name
-                                + "' is read before initialization");
-            }
-            return value;
-        }
-
-        private void set(String name, Object value) {
-            Ast.FieldDecl field = requireField(name);
-            if (field.bindingKind() != Ast.BindingKind.LET) {
-                throw new IllegalArgumentException(
-                        "actor state field '" + object.klass.name() + "." + name
-                                + "' is immutable");
-            }
-            object.fields.put(name, value);
-        }
-
-        private void revoke() {
-            active = false;
-        }
-
-        @Override public String toString() {
-            return active ? "<actor-state-loan>" : "<revoked-actor-state-loan>";
-        }
-    }
-
     private static final class OresObject implements OresMutex.SharedState {
         private final Evaluator owner;
         private final Ast.ClassDecl klass;
         private final Map<String,Object> fields;
+        private boolean stateLoanActive;
         private OresObject(Evaluator owner, Ast.ClassDecl klass, Map<String,Object> fields) {
             this.owner = owner;
             this.klass = klass;
@@ -10324,6 +10372,30 @@ public final class OresEvalRootNode extends RootNode {
                     context,
                     requireString(args.get(0), "fs.write_text_atomic path"),
                     requireString(args.get(1), "fs.write_text_atomic value"));
+            return null;
+        }
+        private Object writeTextAtomicDurable(List<Object> args) {
+            requireTwo(args, "fs.write_text_atomic_durable");
+            NativeIo.writeTextAtomicDurable(
+                    context,
+                    requireString(
+                            args.get(0),
+                            "fs.write_text_atomic_durable path"),
+                    requireString(
+                            args.get(1),
+                            "fs.write_text_atomic_durable value"));
+            return null;
+        }
+        private Object appendTextDurable(List<Object> args) {
+            requireTwo(args, "fs.append_text_durable");
+            NativeIo.appendTextDurable(
+                    context,
+                    requireString(
+                            args.get(0),
+                            "fs.append_text_durable path"),
+                    requireString(
+                            args.get(1),
+                            "fs.append_text_durable value"));
             return null;
         }
         private Object appendText(List<Object> args) {
