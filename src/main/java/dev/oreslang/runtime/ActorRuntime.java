@@ -3438,7 +3438,77 @@ public final class ActorRuntime implements AutoCloseable {
                 ActorContext<Object> context) throws Exception {
             throw new ActorChildFailureException(notice);
         }
+
+        /**
+         * Compiler-declared hot-upgrade identities for one actor type. Only
+         * {@code codeSha256} may differ between generation N and N+1 of an
+         * in-place source upgrade. The default refuses: an executor that
+         * declares no state schema cannot be hot-upgraded.
+         */
+        default SourceUpgradeIdentity upgradeIdentity(String actorTypeName) {
+            throw new UnsupportedOperationException(
+                    "actor executor declares no hot-upgrade identity");
+        }
+
+        /**
+         * Bounded, deterministic checkpoint of actor-owned state. Runs on the
+         * actor's own turn with generation N drained; must not perform I/O,
+         * suspend, or serialize identities, capabilities, refs or handles.
+         */
+        default byte[] snapshotActorState(
+                String actorTypeName,
+                ActorOwnedGuestState state,
+                ActorContext<Object> context) throws Exception {
+            throw new UnsupportedOperationException(
+                    "actor executor does not support state snapshot");
+        }
+
+        /**
+         * Rebuild actor-owned state from a checkpoint produced under the same
+         * state schema, instead of running the candidate's initializer. The
+         * context reports the candidate code image.
+         */
+        default ActorOwnedGuestState restoreActorState(
+                String actorTypeName,
+                byte[] snapshot,
+                ActorContext<Object> context) throws Exception {
+            throw new UnsupportedOperationException(
+                    "actor executor does not support state restore");
+        }
     }
+
+    /**
+     * Identities a compiled source actor declares for hot upgrade: its code,
+     * its persistent state schema, its DATA message ABI, and its CONTROL
+     * contract with its supervisor (child-failure and teardown hooks). Each is
+     * a lowercase SHA-256 hex string.
+     */
+    public record SourceUpgradeIdentity(
+            String codeSha256,
+            String stateSchemaSha256,
+            String messageAbiSha256,
+            String controlContractSha256) {
+        public SourceUpgradeIdentity {
+            for (String digest : new String[]{
+                    codeSha256, stateSchemaSha256, messageAbiSha256, controlContractSha256}) {
+                if (digest == null || !digest.matches("[0-9a-f]{64}")) {
+                    throw new IllegalArgumentException(
+                            "hot-upgrade identity requires lowercase SHA-256 hex digests");
+                }
+            }
+        }
+
+        /** Null when compatible, else the first mismatching identity's name. */
+        String incompatibilityWith(SourceUpgradeIdentity candidate) {
+            if (!stateSchemaSha256.equals(candidate.stateSchemaSha256)) return "state schema";
+            if (!messageAbiSha256.equals(candidate.messageAbiSha256)) return "DATA message ABI";
+            if (!controlContractSha256.equals(candidate.controlContractSha256)) return "CONTROL contract";
+            return null;
+        }
+    }
+
+    /** Runtime bound on one source actor checkpoint. */
+    static final int MAX_SOURCE_CHECKPOINT_BYTES = 1 << 20;
 
     public interface ActorContext<M> {
         ActorRef<M> self();
@@ -11018,10 +11088,14 @@ public final class ActorRuntime implements AutoCloseable {
         private final IsolatePolicy policy;
         private final BehaviorFactory<M> behaviorFactory;
         private final boolean trustedFactory;
-        /** Exact immutable source image whitelisted for this actor, if any. */
-        private final SharedCodeImageStore.CodeImage codeImage;
+        /**
+         * Exact immutable source image whitelisted for this actor, if any.
+         * Replaced only by a committed source upgrade, on this actor's turn
+         * under lifecycleLock, together with codeExecutor and codeActorState.
+         */
+        private volatile SharedCodeImageStore.CodeImage codeImage;
         /** Shared compiler/interpreter code executor; never exposed to guest source. */
-        private final ActorCodeExecutor codeExecutor;
+        private volatile ActorCodeExecutor codeExecutor;
         /** Closed-world source actor declaration selected for this actor. */
         private final String codeActorType;
         /** Mutable source actor state, created on this actor's dispatcher. */
@@ -11269,10 +11343,13 @@ public final class ActorRuntime implements AutoCloseable {
 
         /** Host request: freeze, drain, then switch on this actor's own turn. */
         private OresFuture<ActorUpgrade.Result> requestUpgrade(ActorUpgrade<M> plan) {
-            if (codeExecutor != null) {
-                throw new UnsupportedOperationException(
-                        "hot upgrade of compiled source actors needs compiler-declared state schemas");
+            ActorCodeExecutor current = codeExecutor;
+            if ((current != null) != (plan.sourceCandidate != null)) {
+                throw new IllegalArgumentException(current != null
+                        ? "compiled source actors upgrade only through ActorUpgrade.sourceCheckpoint"
+                        : "ActorUpgrade.sourceCheckpoint applies only to compiled source actors");
             }
+            if (current != null) requireCompatibleSourceCandidate(current, plan.sourceCandidate);
             if (policy.adversarial()) {
                 throw new SecurityException("adversarial actors cannot be hot-upgraded");
             }
@@ -11318,9 +11395,137 @@ public final class ActorRuntime implements AutoCloseable {
             schedule(); // admission resumes
         }
 
+        /**
+         * Same actor type, same declared state schema, DATA ABI and CONTROL
+         * contract; the candidate is bound to its own whitelisted image.
+         * Returns the candidate's identity (codeSha256 may differ).
+         */
+        private SourceUpgradeIdentity requireCompatibleSourceCandidate(
+                ActorCodeExecutor current, ActorCodeExecutor candidate) {
+            if (candidate == current) {
+                throw new IllegalArgumentException(
+                        "source upgrade candidate is the installed executor");
+            }
+            SharedCodeImageStore.CodeImage candidateImage = candidate.codeImage();
+            if (candidateImage == null) {
+                throw new SecurityException(
+                        "source upgrade candidate must be identity-bound to a CodeImage");
+            }
+            SourceUpgradeIdentity installed = current.upgradeIdentity(codeActorType);
+            SourceUpgradeIdentity next = candidate.upgradeIdentity(codeActorType);
+            String mismatch = installed.incompatibilityWith(next);
+            if (mismatch != null) {
+                throw new IllegalArgumentException(
+                        "source upgrade of " + codeActorType + " changes its " + mismatch);
+            }
+            return next;
+        }
+
+        /**
+         * Source actor switch: checkpoint generation N's state with its own
+         * executor, restore it under the candidate, then publish executor,
+         * image and state together. Nothing is published on failure.
+         */
+        private void runSourceUpgrade(PendingUpgrade<M> pending, ActorContext<M> context) {
+            ActorCodeExecutor candidate = pending.plan.sourceCandidate;
+            ActorCodeExecutor previous = codeExecutor;
+            ActorOwnedGuestState previousState = codeActorState;
+            ActorOwnedGuestState restored = null;
+            @SuppressWarnings("unchecked")
+            ActorContext<Object> sourceContext = (ActorContext<Object>) (ActorContext<?>) context;
+            try {
+                requireCompatibleSourceCandidate(previous, candidate);
+                Objects.requireNonNull(previousState, "source actor state");
+                byte[] checkpoint = Objects.requireNonNull(
+                        previous.snapshotActorState(codeActorType, previousState, sourceContext),
+                        "source actor checkpoint");
+                if (checkpoint.length > MAX_SOURCE_CHECKPOINT_BYTES) {
+                    throw new IllegalStateException(
+                            "source actor checkpoint exceeds " + MAX_SOURCE_CHECKPOINT_BYTES + " bytes");
+                }
+                SharedCodeImageStore.CodeImage candidateImage = candidate.codeImage();
+                ActorContext<Object> restoreContext = new ActorContext<>() {
+                    @Override public ActorRef<Object> self() { return sourceContext.self(); }
+                    @Override public ActorRuntime runtime() { return sourceContext.runtime(); }
+                    @Override public IsolatePolicy policy() { return sourceContext.policy(); }
+                    @Override public ActorKind kind() { return sourceContext.kind(); }
+                    @Override public Optional<ActorMemorySlice> privateMemory() {
+                        return sourceContext.privateMemory();
+                    }
+                    @Override public Optional<SharedCodeImageStore.CodeImage> codeImage() {
+                        return Optional.of(candidateImage);
+                    }
+                };
+                restored = Objects.requireNonNull(
+                        candidate.restoreActorState(codeActorType, checkpoint.clone(), restoreContext),
+                        "restored source actor state");
+                if (!ref.id().equals(restored.ownerActorId())) {
+                    throw new SecurityException("restored source actor state names a different owner");
+                }
+            } catch (VirtualMachineError | ThreadDeath fatal) {
+                closeSourceStateQuietly(restored);
+                throw fatal;
+            } catch (Throwable failure) {
+                closeSourceStateQuietly(restored);
+                boolean terminated;
+                synchronized (lifecycleLock) {
+                    terminated = stopped.get() || finalized;
+                    runningUpgrade = null;
+                }
+                pending.settle(terminated ? ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED
+                        : ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
+                        terminated ? "" : failure.getClass().getName());
+                schedule();
+                return;
+            }
+            boolean settleNow = false;
+            boolean terminated;
+            synchronized (lifecycleLock) {
+                terminated = stopped.get() || finalized;
+                if (!terminated) {
+                    // Executor, image and state are published together.
+                    codeExecutor = candidate;
+                    codeImage = candidate.codeImage();
+                    codeActorState = restored;
+                    codeGeneration++;
+                    long queued;
+                    synchronized (mailboxAccountingLock) {
+                        queued = queuedUserMessages;
+                    }
+                    pending.heapMigrated = false;
+                    pending.generation = codeGeneration;
+                    upgradeFilterRemaining = queued;
+                    settleNow = queued == 0;
+                    filteringUpgrade = settleNow ? null : pending;
+                }
+                runningUpgrade = null;
+            }
+            if (terminated) {
+                closeSourceStateQuietly(restored);
+                pending.settle(ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, codeGeneration, false, "");
+                return;
+            }
+            // Generation N is drained, so nothing can still hold its state.
+            closeSourceStateQuietly(previousState);
+            if (settleNow) pending.settleCommitted();
+            schedule();
+        }
+
+        private void closeSourceStateQuietly(ActorOwnedGuestState state) {
+            if (state instanceof SealedActorStateRegion sealed) {
+                try { sealed.close(); }
+                catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
+                catch (Throwable failure) { recordFinalizationFailure(failure); }
+            }
+        }
+
         /** Runs on this actor's turn, with nothing of generation N in flight. */
         private void runUpgrade(PendingUpgrade<M> pending, ActorContext<M> context) {
             if (pending.deadline != null) pending.deadline.cancel(false);
+            if (pending.plan.sourceCandidate != null) {
+                runSourceUpgrade(pending, context);
+                return;
+            }
             ActorUpgrade<M> plan = pending.plan;
             ActorNativeArena fresh = null;
             Behavior<M> next;
@@ -12931,22 +13136,27 @@ public final class ActorRuntime implements AutoCloseable {
                             boolean actorTurnFailed = false;
                             try {
                                 if (codeExecutor != null) {
-                                    if (codeActorState == null
-                                            || !codeActorState.ownerActorId().equals(ref.id())) {
-                                        throw new SecurityException(
-                                                "source actor state lost actor ownership before mailbox dispatch");
+                                    // Mail queued under generation N reaches a
+                                    // restored N+1 only if the upgrade admits it;
+                                    // rejected mail goes to the plan's sink.
+                                    if (!rejectedByUpgrade(mail)) {
+                                        if (codeActorState == null
+                                                || !codeActorState.ownerActorId().equals(ref.id())) {
+                                            throw new SecurityException(
+                                                    "source actor state lost actor ownership before mailbox dispatch");
+                                        }
+                                        @SuppressWarnings("unchecked")
+                                        ActorInboxMail<Object> sourceMail =
+                                                (ActorInboxMail<Object>) (ActorInboxMail<?>) mail;
+                                        @SuppressWarnings("unchecked")
+                                        ActorContext<Object> sourceContext =
+                                                (ActorContext<Object>) (ActorContext<?>) context;
+                                        codeExecutor.receiveActor(
+                                                codeActorType,
+                                                codeActorState,
+                                                sourceMail,
+                                                sourceContext);
                                     }
-                                    @SuppressWarnings("unchecked")
-                                    ActorInboxMail<Object> sourceMail =
-                                            (ActorInboxMail<Object>) (ActorInboxMail<?>) mail;
-                                    @SuppressWarnings("unchecked")
-                                    ActorContext<Object> sourceContext =
-                                            (ActorContext<Object>) (ActorContext<?>) context;
-                                    codeExecutor.receiveActor(
-                                            codeActorType,
-                                            codeActorState,
-                                            sourceMail,
-                                            sourceContext);
                                 } else if (!rejectedByUpgrade(mail)) {
                                     behavior.onMessage(mail.value(), context);
                                 }
