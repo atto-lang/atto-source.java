@@ -29,12 +29,22 @@ public final class SqlCheckedStringExportV1 {
 
     public static List<Checked> checkAndPublish(Path destination, List<SqlQueryCheckerV1.Table> schema,
                                                 List<Occurrence> census) throws IOException {
+        return checkAndPublishInternal(destination,schema,census,false);
+    }
+    /** Persist original payload and canonical typed query descriptor together. */
+    public static List<Checked> checkAndPublishDescribed(Path destination,List<SqlQueryCheckerV1.Table> schema,
+                                                         List<Occurrence> census) throws IOException {
+        return checkAndPublishInternal(destination,schema,census,true);
+    }
+    private static List<Checked> checkAndPublishInternal(Path destination,List<SqlQueryCheckerV1.Table> schema,
+                                                         List<Occurrence> census,boolean described) throws IOException {
         if (schema == null || schema.isEmpty() || schema.size() > 128 || census == null || census.size() > CheckedStringBundleV1.MAX_ITEMS)
             throw new IllegalArgumentException("schema or census budget");
         var tables = List.copyOf(schema);
         String fingerprint = fingerprint(tables);
         var checker = new SqlQueryCheckerV1(tables);
         var entries = new ArrayList<CheckedStringBundleV1.Entry>();
+        var descriptors = new ArrayList<CheckedStringBundleV1.DescribedEntry>();
         var checked = new ArrayList<Checked>();
         var seen = new HashSet<String>();
         long total = 0;
@@ -44,10 +54,16 @@ public final class SqlCheckedStringExportV1 {
             var query = checker.check(literal.payload());
             byte[] bytes = encode(literal.payload());
             if ((total += bytes.length) > CheckedStringBundleV1.MAX_BYTES) throw new IllegalArgumentException("payload budget");
-            entries.add(new CheckedStringBundleV1.Entry(literal.id(),PROVIDER,fingerprint,OPTIONS,bytes));
+            var entry = new CheckedStringBundleV1.Entry(literal.id(),PROVIDER,fingerprint,OPTIONS,bytes);
+            if (described) {
+                byte[] metadata=SqlCheckedMetadataV1.encode(query);
+                if ((total += metadata.length) > CheckedStringBundleV1.MAX_BYTES) throw new IllegalArgumentException("descriptor budget");
+                descriptors.add(new CheckedStringBundleV1.DescribedEntry(entry,metadata));
+            } else entries.add(entry);
             checked.add(new Checked(literal.id(),query));
         }
-        CheckedStringBundleV1.publish(destination,entries);
+        if (described) CheckedStringBundleV1.publishDescribed(destination,descriptors);
+        else CheckedStringBundleV1.publish(destination,entries);
         return List.copyOf(checked);
     }
 
