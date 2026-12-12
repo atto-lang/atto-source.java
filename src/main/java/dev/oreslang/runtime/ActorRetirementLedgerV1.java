@@ -1,11 +1,13 @@
 package dev.oreslang.runtime;
 
 import java.util.IdentityHashMap;
+import java.nio.ByteBuffer;
+import java.util.function.IntFunction;
 
 /** Trusted host obligation ledger. Not a scheduler or an OS I/O fence. */
 final class ActorRetirementLedgerV1 {
     static final class Ticket { private Ticket() {} }
-    private enum Stage { HANDLER, IO, IO_CANCEL_REQUESTED, CALLBACK }
+    private enum Stage { HANDLER, ALLOCATING, IO, IO_CANCEL_REQUESTED, CALLBACK }
     record Stats(int handlers, int io, int callbacks, boolean closing, boolean retired) {}
     record IoBudget(long capacity, long used, long free) {}
     private static final class Entry {
@@ -47,6 +49,31 @@ final class ActorRetirementLedgerV1 {
     }
     synchronized Ticket launch_io(Ticket handler) { return launch_io(handler,0); }
     synchronized Ticket launch_io(Ticket handler,long bytes) { check_io_admission(handler,bytes); return add(Stage.IO,bytes); }
+    record Admission(Ticket ticket, ByteBuffer buffer) {}
+    Admission allocate_io(Ticket handler,int bytes) { return allocate_io(handler,bytes,ByteBuffer::allocate); }
+    // Trusted allocator seam. Allocation runs outside the monitor; the
+    // unpublished reservation remains charged until commit or rollback.
+    Admission allocate_io(Ticket handler,int bytes,IntFunction<ByteBuffer> allocator) {
+        final Ticket ticket;
+        synchronized (this) {
+            check_io_admission(handler,bytes);
+            ticket=add(Stage.ALLOCATING,bytes);
+        }
+        final Admission admitted;
+        try {
+            var buffer=allocator.apply(bytes);
+            if (buffer==null || buffer.capacity()!=bytes) throw new IllegalArgumentException("allocation extent");
+            admitted=new Admission(ticket,buffer);
+        } catch (RuntimeException | Error failure) {
+            synchronized (this) {
+                var entry=require(ticket,Stage.ALLOCATING);
+                live.remove(ticket); used_bytes-=entry.bytes;
+            }
+            throw failure;
+        }
+        synchronized (this) { require(ticket,Stage.ALLOCATING).stage=Stage.IO; }
+        return admitted;
+    }
     synchronized IoBudget io_budget() { return new IoBudget(byte_limit,used_bytes,byte_limit-used_bytes); }
     private Entry require_io(Ticket t) {
         var entry = live.get(t);
@@ -71,7 +98,7 @@ final class ActorRetirementLedgerV1 {
         int h = 0, i = 0, c = 0;
         for (var entry : live.values()) switch (entry.stage) {
             case HANDLER -> h++;
-            case IO, IO_CANCEL_REQUESTED -> i++;
+            case ALLOCATING, IO, IO_CANCEL_REQUESTED -> i++;
             case CALLBACK -> c++;
         }
         return new Stats(h, i, c, closing, retired);

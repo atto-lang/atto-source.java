@@ -17,12 +17,9 @@ final class ActorIoExecutionV1 {
 
     ActorIoExecutionV1(ActorRetirementLedgerV1 ledger, ActorRetirementLedgerV1.Ticket handler, int bytes) {
         this.ledger = ledger;
-        // Keep preflight, allocation and admission under the same monitor.
-        synchronized (ledger) {
-            ledger.check_io_admission(handler,bytes);
-            buffer = ByteBuffer.allocate(bytes);
-            ticket = ledger.launch_io(handler,bytes);
-        }
+        var admitted=ledger.allocate_io(handler,bytes);
+        buffer=admitted.buffer();
+        ticket=admitted.ticket();
     }
     boolean request_cancel() { return ledger.request_cancel(ticket); }
     // Shares the once-only gate; a late worker cannot access the buffer.
