@@ -1,0 +1,33 @@
+name: Owner completion free index and generation qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java'
+      - 'verification/java/dev/oreslang/runtime/OwnerCompletionFreeIndexTest.java'
+      - '.github/workflows/owner-completion-free-index.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head strict JVM tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/pump" src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java verification/java/dev/oreslang/runtime/OwnerCompletion{PumpHost,FreeIndex}Test.java
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/pump" dev.oreslang.runtime.OwnerCompletionPumpHostTest
+            timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/pump" dev.oreslang.runtime.OwnerCompletionFreeIndexTest | tee "$RUNNER_TEMP/$mode.txt"
+            grep -Fx 'JAVA_OWNER_FREE_INDEX_PASS reservations=65536 boundary_cases=3' "$RUNNER_TEMP/$mode.txt"
+          done
+          git diff --exit-code HEAD --
