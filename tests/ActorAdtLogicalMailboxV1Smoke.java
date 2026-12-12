@@ -38,6 +38,36 @@ public final class ActorAdtLogicalMailboxV1Smoke {
             check(seen.size()==128&&m.snapshot().retainedBytes()==0,"delivery credits");
             m.admit(new None());m.close();check(m.snapshot().retainedMessages()==0,"close discard");deny(()->m.admit(new None()));
         }
+        // Exercise the real logical-mailbox dispatch path under each outcome.
+        try (var m = new LogicalActorProxyMailboxV1(2, 8, 16)) {
+            check(m.pollDispatchOutcome().status() == LogicalActorProxyMailboxV1.DispatchStatus.EMPTY, "empty");
+            m.admit(new byte[]{1}); m.admit(new byte[]{2});
+            var freeze = m.freezeDispatchForUpgrade();
+            var frozen = m.snapshot();
+            check(m.pollDispatchOutcome().status() == LogicalActorProxyMailboxV1.DispatchStatus.FROZEN, "frozen");
+            check(m.snapshot().equals(frozen), "frozen poll mutated state");
+            check(m.pollDispatch() == null, "legacy frozen");
+            freeze.rollback();
+            var first = m.pollDispatchOutcome();
+            var second = m.pollDispatchOutcome();
+            check(first.status() == LogicalActorProxyMailboxV1.DispatchStatus.MESSAGE && first.envelope().payload()[0] == 1, "first");
+            check(second.status() == LogicalActorProxyMailboxV1.DispatchStatus.MESSAGE && second.envelope().payload()[0] == 2, "second");
+            m.complete(second.envelope().messageSequence());
+            m.admit(new byte[]{3});
+            var blocked = m.snapshot();
+            check(m.pollDispatchOutcome().status() == LogicalActorProxyMailboxV1.DispatchStatus.COMPLETION_WINDOW_FULL, "sparse gap");
+            check(m.snapshot().equals(blocked), "window poll mutated state");
+            m.complete(first.envelope().messageSequence());
+            var third = m.pollDispatchOutcome();
+            check(third.status() == LogicalActorProxyMailboxV1.DispatchStatus.MESSAGE && third.envelope().payload()[0] == 3, "unblocked FIFO");
+            check(m.snapshot().retainedMessages() == 1, "dispatch is not settlement");
+            m.close();
+            var closed = m.snapshot();
+            check(m.pollDispatchOutcome().status() == LogicalActorProxyMailboxV1.DispatchStatus.CLOSED, "closed");
+            check(m.snapshot().equals(closed), "closed poll mutated state");
+            deny(()->m.pollDispatch());
+            deny(()->m.complete(third.envelope().messageSequence()));
+        }
         System.out.println("JAVA_ADT_LOGICAL_MAILBOX_PASS|batch=yes|concurrent=256|admitted=128|guest=no");
     }
 }

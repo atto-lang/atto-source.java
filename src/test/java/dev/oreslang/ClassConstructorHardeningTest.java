@@ -84,6 +84,39 @@ final class ClassConstructorHardeningTest {
     }
 
     @Test
+    void constructorConditionalAndValueMatchPrefixGuestsExecuteBothPaths() throws Exception {
+        String output = run("""
+                define class Pair as
+                    val int a;
+                    val int b;
+                    constructor(bool flag) {
+                        if flag then
+                            self.a = 20;
+                        else
+                            self.a = 21;
+                        fi
+                        self.b = match<int> flag over
+                            on true -> ::
+                                val int initialized = self.a;
+                                return initialized + 2;
+                            end
+                            on false -> 21;
+                        end;
+                    }
+                    pub total(): int { return self.a + self.b; }
+                end
+                pub routine main(): void {
+                    val left = new Pair(true);
+                    val right = new Pair(false);
+                    stdio.stdout.write(left.total());
+                    stdio.stdout.write(right.total());
+                    return;
+                }
+                """);
+        assertEquals("4242", output);
+    }
+
+    @Test
     void omittedConstructorKeepsLegacySynthesizedFieldInitialization() throws Exception {
         String output = run("""
                 define class Legacy as

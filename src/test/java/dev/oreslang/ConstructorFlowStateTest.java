@@ -1,0 +1,143 @@
+package dev.oreslang;
+
+import dev.oreslang.ast.Ast;
+import dev.oreslang.parser.Parser;
+import dev.oreslang.types.ConstructorFlowState;
+import dev.oreslang.types.TypeChecker;
+import dev.oreslang.types.OwnershipChecker;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class ConstructorFlowStateTest {
+    // Concrete states encode two saturated assignment counts in base three.
+    private static final int LIMIT = 1 << 9;
+    private static final List<String> FIELDS = List.of("a", "b");
+    private static int count(int state, int field) {
+        return field == 0 ? state % 3 : state / 3;
+    }
+    private static ConstructorFlowState concrete(int state) {
+        var flow = ConstructorFlowState.blank(FIELDS);
+        for (int f = 0; f < 2; f++)
+            for (int i = 0; i < count(state, f); i++) flow = flow.write(FIELDS.get(f));
+        return flow;
+    }
+    private static void oracle(int paths, ConstructorFlowState flow) {
+        for (int f = 0; f < 2; f++) {
+            int min = 2, max = 0;
+            for (int s = 0; s < 9; s++) if ((paths & (1 << s)) != 0) {
+                min = Math.min(min, count(s, f));
+                max = Math.max(max, count(s, f));
+            }
+            var c = flow.count(FIELDS.get(f));
+            assertEquals(min, c.min());
+            assertEquals(max, c.max());
+            assertEquals(min == 1 && max == 1, c.exactlyOnce());
+        }
+        boolean complete = true, exact = true;
+        for (int s = 0; s < 9; s++) if ((paths & (1 << s)) != 0) {
+            complete &= count(s, 0) == 1 && count(s, 1) >= 1;
+            exact &= count(s, 0) == 1 && count(s, 1) == 1;
+        }
+        assertEquals(complete, flow.completeWithFixedFields(Set.of("a")));
+        assertEquals(exact, flow.completeExactlyOnce());
+    }
+    @Test void exhaustiveTwoFieldIntervalsAgreeWithConcretePaths() {
+        var states = new ConstructorFlowState[LIMIT];
+        for (int paths = 1; paths < LIMIT; paths++) {
+            ConstructorFlowState result = null;
+            for (int s = 0; s < 9; s++) if ((paths & (1 << s)) != 0)
+                result = result == null ? concrete(s) : result.join(concrete(s));
+            states[paths] = result;
+            oracle(paths, result);
+            for (int f = 0; f < 2; f++) {
+                int updated = 0;
+                for (int s = 0; s < 9; s++) if ((paths & (1 << s)) != 0) {
+                    int next = count(s, f) == 2 ? s : s + (f == 0 ? 1 : 3);
+                    updated |= 1 << next;
+                }
+                oracle(updated, result.write(FIELDS.get(f)));
+            }
+        }
+        int joins = 0;
+        for (int a = 1; a < LIMIT; a++) for (int b = 1; b < LIMIT; b++) {
+            assertEquals(states[a | b], states[a].join(states[b]));
+            joins++;
+        }
+        assertEquals(261121, joins);
+        System.out.println("CONSTRUCTOR_FLOW_ORACLE_PASS path_sets=511 joins="+joins+" writes=1022");
+    }
+
+    private static Ast.Program source(String body) {
+        return Parser.parse("""
+            define class Counter as
+                val int a;
+                val int b;
+                constructor(bool flag) {
+                    %s
+                }
+            end
+            """.formatted(body));
+    }
+    @Test void directAndBranchCompleteConstructorsPassBothCheckers() {
+        for (String body : List.of(
+                "self.a = 20; self.b = self.a + 22;",
+                "if flag then self.a = 20; else self.a = 21; fi self.b = self.a + 22;",
+                "if flag then self.a = 20; self.b = 22; return; else self.a = 21; self.b = 21; fi")) {
+            Ast.Program p = source(body);
+            assertDoesNotThrow(() -> TypeChecker.checkTypes(p), body);
+            assertDoesNotThrow(() -> OwnershipChecker.check(p), body);
+        }
+    }
+    @Test void valueMatchPrefixCannotReadBeforeFieldInitialization() {
+        Ast.Program invalid = source("""
+            self.b = match<int> flag over
+                on true -> ::
+                    val int before = self.a;
+                    return before;
+                end
+                on false -> 22;
+            end;
+            self.a = 20;
+            """);
+        Ast.ClassDecl klass = (Ast.ClassDecl) invalid.modules().getFirst().declarations().getFirst();
+        var direct = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.ConstructorValInitialization.check(klass));
+        assertTrue(direct.getMessage().contains("read before constructor initialization"), direct.getMessage());
+        var type = assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(invalid));
+        var ownership = assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(invalid));
+        assertTrue(type.getMessage().contains("read before constructor initialization"), type.getMessage());
+        assertTrue(ownership.getMessage().contains("read before constructor initialization"), ownership.getMessage());
+        Ast.Program valid = source("""
+            self.a = 20;
+            self.b = match<int> flag over
+                on true -> ::
+                    val int after = self.a;
+                    return after + 2;
+                end
+                on false -> 22;
+            end;
+            """);
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(valid));
+        assertDoesNotThrow(() -> OwnershipChecker.check(valid));
+    }
+
+    @Test void missingFieldsAndReadsAreStaticErrorsInBothCheckers() {
+        String[][] cases = {
+            {"self.a = 1;", "did not initialize field 'b'"},
+            {"if flag then self.a = 1; fi self.b = 2;", "did not initialize field 'a'"},
+            {"if flag then return; fi self.a = 1; self.b = 2;", "did not initialize field 'a'"},
+            {"self.b = self.a; self.a = 1;", "read before constructor initialization"},
+            {"if flag then self.a = 1; fi self.b = self.a;", "read before constructor initialization"},
+            {"loop { return; } self.a = 1; self.b = 2;", "did not initialize field 'a'"}
+        };
+        for (String[] row : cases) {
+            Ast.Program p = source(row[0]);
+            var t = assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(p), row[0]);
+            var o = assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(p), row[0]);
+            assertTrue(t.getMessage().contains(row[1]), t.getMessage());
+            assertTrue(o.getMessage().contains(row[1]), o.getMessage());
+        }
+    }
+}
