@@ -83,6 +83,7 @@ jobs:
                   "rejectsNoncallablesWrongArityAmbiguityAndCycles",
                   "projectedTypeCannotAcceptIncompatibleValue",
                   "projectionDoesNotExecuteNamedCallableAndRetainsResult",
+                  "sharedDirectCallableFixturesPreserveParameterOrderAndGrouping",
               },
               "dev.oreslang.AttoZeroArityLambdaSugarTest": {
                   "allHeadsNormalizeToExistingClosureNodes",
