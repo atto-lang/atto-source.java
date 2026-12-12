@@ -522,6 +522,7 @@ public final class OwnershipChecker {
     // refinement may permit mutually exclusive writes, but this checker must
     // never permit a fixed slot to be assigned twice along a path.
     private Set<String> constructorFixedFieldWrites;
+    private int repeatedConstructorExpressionDepth;
 
     private void checkClass(Ast.ClassDecl klass) {
         validateCopyPolicyAnnotations(klass.annotations(), "class " + klass.name());
@@ -1815,9 +1816,14 @@ public final class OwnershipChecker {
             // and permitted again on the next iteration.
             if (loop.initializer() != null) checkStatement(loop.initializer(), loopScope, returnType);
             Map<VarState,Boolean> before = movedSnapshot(scope);
-            if (loop.condition() != null) checkExpr(loop.condition(), loopScope, false);
-            checkLoopBlock(loop.body(), loopScope, returnType);
-            if (loop.update() != null) checkExpr(loop.update(), loopScope, false);
+            repeatedConstructorExpressionDepth++;
+            try {
+                if (loop.condition() != null) checkExpr(loop.condition(), loopScope, false);
+                checkLoopBlock(loop.body(), loopScope, returnType);
+                if (loop.update() != null) checkExpr(loop.update(), loopScope, false);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             rejectLoopMoves(before, scope);
             loopScope.close();
             return;
@@ -1825,7 +1831,12 @@ public final class OwnershipChecker {
         if (stmt instanceof Ast.DoWhileStmt loop) {
             Map<VarState,Boolean> before = movedSnapshot(scope);
             checkLoopBlock(loop.body(), scope, returnType);
-            checkExpr(loop.condition(), scope, false);
+            repeatedConstructorExpressionDepth++;
+            try {
+                checkExpr(loop.condition(), scope, false);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             rejectLoopMoves(before, scope);
             return;
         }
@@ -5212,7 +5223,7 @@ public final class OwnershipChecker {
                                 + "' is immutable; declare the field with let to permit mutation");
                     }
                     // The syntactic ledger cannot establish single execution at a backedge.
-                    if (loopDepth > 0) {
+                    if (loopDepth > 0 || repeatedConstructorExpressionDepth > 0) {
                         throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
                                 + "' is immutable; constructor initialization in a loop body requires a single-execution proof");
                     }
