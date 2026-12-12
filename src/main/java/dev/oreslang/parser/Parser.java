@@ -5817,7 +5817,8 @@ public final class Parser {
         if (operand instanceof Ast.BinaryExpr binary) {
             return switch (binary.operator()) {
                 case "+", "-", "*" -> "int";
-                case "eq", "neq", "<", "<=", ">", ">=", "&&", "||", "^^" -> "bool";
+                case "eq", "neq", "<", "<=", ">", ">=", "&&", "||" -> "bool";
+                case "^^" -> "int";
                 default -> null;
             };
         }
@@ -10088,15 +10089,7 @@ public final class Parser {
                 && adjacent(tokens.get(current), tokens.get(current + 1));
     }
 
-    private Ast.Expr parseLogicalXor() {
-        Ast.Expr expr = parseLogicalAnd();
-        // Canonical boolean XOR: both operands are evaluated once, left to right.
-        // Only an adjacent double caret is recognized; single '^' stays reserved.
-        while (matchAdjacentPair(CARET)) {
-            expr = new Ast.BinaryExpr("^^", expr, parseLogicalAnd());
-        }
-        return expr;
-    }
+    private Ast.Expr parseLogicalXor() { return parseLogicalAnd(); }
 
     private Ast.Expr parseLogicalAnd() {
         Ast.Expr expr = parseBitwiseOr();
@@ -10129,8 +10122,9 @@ public final class Parser {
 
     private Ast.Expr parseBitwiseXor() {
         Ast.Expr expr = parseBitwiseAnd();
+        while (matchAdjacentPair(CARET)) expr = new Ast.BinaryExpr("^^", expr, parseBitwiseAnd());
         if (matchSingleOperator(CARET)) throw error(previous(),
-                "'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)");
+                "E_OPERATOR_CARET: '^' is reserved; use ^^ or Integer.bitXor(a, b)");
         return expr;
     }
 
@@ -10271,7 +10265,7 @@ public final class Parser {
         Ast.Expr expr = parseWithUpdate();
         while (!compoundAssignmentAhead() && match(STAR, SLASH, PERCENT)) {
             if (previous().type() == PERCENT) {
-                throw error(previous(), "noncanonical '%' source operator; use named Integer.rem/mod");
+                throw error(previous(), "noncanonical '%' source operator: '%' is reserved; use named Integer.rem or Integer.mod");
             }
             if (previous().type() == PERCENT) throw error(previous(),
                     "'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b)");
