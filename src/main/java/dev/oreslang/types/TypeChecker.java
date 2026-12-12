@@ -3549,6 +3549,10 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.BindingStmt binding) {
+            if ("_".equals(binding.name())) {
+                throw new IllegalArgumentException(
+                        "E_WILDCARD_BINDING: '_' is a pattern wildcard, not a whole local binding");
+            }
             String inferredName = binding.inferredTypeName() != null
                     ? binding.inferredTypeName() : shortInferredTypeNames.get(binding);
             boolean namedInference = inferredName != null;
@@ -3896,7 +3900,21 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.ExprStmt expression) {
-            requireRuntimeValue(typeOf(expression.expression(), env, generics, self), "expression statement");
+            Type value = typeOf(expression.expression(), env, generics, self);
+            requireRuntimeValue(value, "expression statement");
+            // A checked Result is not an ordinary unused expression value.
+            // This is the direct statement gate; path-sensitive disposition
+            // of named locals, aggregate projections and transfers is separate.
+            // Assignment publishes the RHS to a binding/storage location.
+            // Its expression value is not a second error occurrence. A later
+            // path-sensitive pass must still reject unresolved overwrites.
+            if (!(expression.expression() instanceof Ast.AssignExpr)
+                    && value instanceof Named named && named.name().equals("Result")
+                    && named.arguments().size() == 2) {
+                throw new IllegalArgumentException(
+                        "fallible Result cannot be discarded as an expression statement; "
+                                + "handle or propagate it explicitly");
+            }
             return;
         }
         if (stmt instanceof Ast.DeferStmt defer) {
@@ -4509,6 +4527,10 @@ public final class TypeChecker {
             throw new UnresolvedValueDiagnostic(name.name());
         }
         if (expr instanceof Ast.AssignExpr assignment) {
+            if (assignment.target() instanceof Ast.NameExpr wildcard && "_".equals(wildcard.name())) {
+                throw new IllegalArgumentException(
+                        "E_WILDCARD_ASSIGNMENT: '_' is a pattern wildcard, not an assignment target");
+            }
             if (strictAttoEquality) {
                 requireStrictNumericSourceAssignment(
                         strictSourceRef(assignment.target(), env),
