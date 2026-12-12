@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java'
       - 'verification/java/dev/oreslang/runtime/OwnerCompletionFreeIndexTest.java'
+      - 'verification/java/dev/oreslang/runtime/OwnerCompletionSealTest.java'
       - '.github/workflows/owner-completion-free-index.yml'
 permissions:
   contents: read
@@ -22,12 +23,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/pump" src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java verification/java/dev/oreslang/runtime/OwnerCompletion{PumpHost,FreeIndex}Test.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/pump" src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java verification/java/dev/oreslang/runtime/OwnerCompletion{PumpHost,FreeIndex,Seal}Test.java
           for mode in default interpreted; do
             flags=()
             if test "$mode" = interpreted; then flags=(-Xint); fi
             timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/pump" dev.oreslang.runtime.OwnerCompletionPumpHostTest
             timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/pump" dev.oreslang.runtime.OwnerCompletionFreeIndexTest | tee "$RUNNER_TEMP/$mode.txt"
+            timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/pump" dev.oreslang.runtime.OwnerCompletionSealTest
             grep -Fx 'JAVA_OWNER_FREE_INDEX_PASS reservations=65536 boundary_cases=3' "$RUNNER_TEMP/$mode.txt"
           done
           git diff --exit-code HEAD --
