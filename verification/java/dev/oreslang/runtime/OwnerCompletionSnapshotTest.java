@@ -28,7 +28,8 @@ final class OwnerCompletionSnapshotTest {
         for(int r=0;r<32;r++){
             var q=new OwnerCompletionPump(8);var anchor=q.reserve();check(anchor!=null);
             var start=new CountDownLatch(1);
-            try(var pool=Executors.newFixedThreadPool(2)){
+            var pool=Executors.newFixedThreadPool(2);
+            try{
                 var tasks=new java.util.ArrayList<java.util.concurrent.Future<?>>();
                 for(int j=0;j<2;j++)tasks.add(pool.submit(()->{
                     start.await();
@@ -40,7 +41,7 @@ final class OwnerCompletionSnapshotTest {
                 start.countDown();
                 for(int i=0;i<1024;i++){if(i==512)q.seal();var s=q.resourceSnapshot();inv(s);check(!s.drained()&&s.reserved()>=1);}
                 for(var task:tasks)task.get(10,TimeUnit.SECONDS);
-            }
+            } finally {pool.shutdownNow();}
             expect(q,7,1,0,0,0,true,false);
             check(q.complete(anchor,1));
             check(q.runOne(0,v->expect(q,7,0,0,1,0,true,false))==OwnerCompletionPump.Result.RAN);
