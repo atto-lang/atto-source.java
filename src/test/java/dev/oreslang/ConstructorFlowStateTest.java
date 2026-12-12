@@ -181,6 +181,56 @@ final class ConstructorFlowStateTest {
         }
     }
 
+    private static String writes(int mask) {
+        return ((mask & 1) != 0 ? "self.a = 20;" : "")
+                + ((mask & 2) != 0 ? "self.b = 22;" : "");
+    }
+    private static String exit(int mode) {
+        return switch (mode) {
+            case 0 -> "";
+            case 1 -> "throw payload;";
+            case 2 -> "return;";
+            default -> throw new AssertionError(mode);
+        };
+    }
+    // Independent concrete branch oracle: aborted paths do not publish;
+    // returned paths must already be complete; normal paths execute the tail.
+    private static boolean acceptsPath(int mask, int mode, int tail) {
+        if (mode == 1) return true;
+        if (mode == 2) return mask == 3;
+        return (mask & tail) == 0 && (mask | tail) == 3;
+    }
+    @Test void exhaustiveAbruptAndNormalBranchPathsAgreeWithConcreteOracle() {
+        int checked = 0, accepted = 0;
+        for (int a = 0; a < 4; a++) for (int am = 0; am < 3; am++)
+        for (int b = 0; b < 4; b++) for (int bm = 0; bm < 3; bm++)
+        for (int tail = 0; tail < 4; tail++) {
+            String body = "if flag then " + writes(a) + exit(am)
+                    + " else " + writes(b) + exit(bm) + " fi " + writes(tail);
+            Ast.Program p = Parser.parse("""
+                define class Box as
+                    val int a;
+                    val int b;
+                    constructor(bool flag, Error payload) { %s }
+                end
+                """.formatted(body));
+            Ast.ClassDecl klass = (Ast.ClassDecl) p.modules().getFirst().declarations().stream()
+                    .filter(d -> d instanceof Ast.ClassDecl c && c.name().equals("Box")).findFirst().orElseThrow();
+            boolean valid = acceptsPath(a, am, tail) && acceptsPath(b, bm, tail);
+            if (valid) {
+                assertDoesNotThrow(() -> dev.oreslang.types.ConstructorValInitialization.check(klass), body);
+                accepted++;
+            } else {
+                assertThrows(IllegalArgumentException.class,
+                        () -> dev.oreslang.types.ConstructorValInitialization.check(klass), body);
+            }
+            checked++;
+        }
+        assertEquals(576, checked);
+        assertEquals(144, accepted);
+        System.out.println("JAVA_CONSTRUCTOR_ABRUPT_ORACLE_PASS paths="+checked+" accepted="+accepted);
+    }
+
     @Test void missingFieldsAndReadsAreStaticErrorsInBothCheckers() {
         String[][] cases = {
             {"self.a = 1;", "did not initialize field 'b'"},
