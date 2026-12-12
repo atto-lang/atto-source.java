@@ -90,6 +90,10 @@ final class OwnerCompletionPump {
         } finally {lock.unlock();}
     }
     void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
+    // Stable ledger predicate, not physical I/O retirement.
+    boolean sealedAndDrained(){
+        lock.lock();try{return sealed && live==0 && !active;}finally{lock.unlock();}
+    }
     // Advisory query only, not an execution lease.
     boolean canDispatchHere(){
         if(Thread.currentThread()!=owner)return false;
