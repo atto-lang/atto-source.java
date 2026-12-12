@@ -10386,13 +10386,19 @@ public final class Parser {
     }
 
     private boolean looksLikeTypedTaskBlock() {
+        return looksLikeTypedTaskSuffix(false);
+    }
+
+    private boolean looksLikeTypedTaskSuffix(boolean scheduling) {
         if (!checkNext(LT)) return false;
         int depth = 0;
         for (int i = current + 1; i < tokens.size() && i - current <= 256; i++) {
             Token.Type type = tokens.get(i).type();
             if (type == LT) depth++;
             else if (type == GT && --depth == 0)
-                return i + 1 < tokens.size() && tokens.get(i + 1).type() == LBRACE;
+                return i + 1 < tokens.size() && (scheduling
+                        ? tokens.get(i + 1).lexeme().equals("with")
+                        : tokens.get(i + 1).type() == LBRACE);
             else if (type == SEMICOLON || type == LBRACE || type == RBRACE || type == EOF)
                 return false;
         }
@@ -10514,19 +10520,28 @@ public final class Parser {
             return new Ast.AwaitExpr(operand);
         }
 
-        // Forward-port the typed task expression from #1781. Contextual
-        // names and generic calls remain distinct from task<T> { ... }.
-        if (check(IDENT) && peek().lexeme().equals("task") && (checkNext(LBRACE) || looksLikeTypedTaskBlock())) {
+        // Contextual names and generic calls remain distinct from task<T>.
+        // Only an exactly empty scheduling profile can use the existing AST.
+        if (check(IDENT) && peek().lexeme().equals("task")
+                && (checkNext(LBRACE) || looksLikeTypedTaskBlock()
+                    || (current + 1 < tokens.size() && tokens.get(current + 1).lexeme().equals("with"))
+                    || looksLikeTypedTaskSuffix(true))) {
             advance();
             Ast.TypeRef payload = null;
             if (match(LT)) {
                 payload = parseTypeRef();
                 consume(GT, "expected '>' after task payload");
-                // This incremental slice is deliberately primitive-only.
-                if (!payload.arguments().isEmpty() || payload.inferArguments()
-                        || !java.util.Set.of("int", "bool", "string", "String", "void").contains(payload.name()))
-                    throw error(previous(), "E_UNSUPPORTED: explicit task payload requires checked primitive lowering");
             }
+            if (isContextualIdentifier("with")) {
+                Token site = advance();
+                if (!match(LBRACE) || !match(RBRACE)) {
+                    throw error(site, "E_TASK_OPTIONS_UNSUPPORTED: nonempty task scheduling requires typed runtime admission");
+                }
+            }
+            // Empty options never widen the existing primitive-only payload profile.
+            if (payload != null && (!payload.arguments().isEmpty() || payload.inferArguments()
+                    || !java.util.Set.of("int", "bool", "string", "String", "void").contains(payload.name())))
+                throw error(previous(), "E_UNSUPPORTED: explicit task payload requires checked primitive lowering");
             return new Ast.TaskExpr(Ast.ExecutionDomain.CPU, parseBlock(), false,
                     false, false, null, null, List.of(), payload);
         }
@@ -11711,6 +11726,9 @@ public final class Parser {
             consume(LPAREN, "expected '(' after actor type");
             List<Ast.Expr> args = parseArgumentsUntil(RPAREN);
             consume(RPAREN, "expected ')' after actor spawn arguments");
+            if (isContextualIdentifier("with") && !checkNext(LBRACE)) {
+                throw error(peek(), "E_SPAWN_OPTIONS_UNSUPPORTED: typed scheduling policy requires runtime admission");
+            }
             // Grouped spawn options bind to spawn, not immutable with-update.
             // The empty profile has no requests or expressions to evaluate.
             // Preserve ordinary spawn defaults and all ordinary type/runtime checks.
@@ -13269,6 +13287,45 @@ public final class Parser {
         } while (!check(RBRACE));
         consume(RBRACE, "expected '}' after Record literal (fields require commas)");
         return new Ast.ObjectExpr(fields, Ast.ObjectKind.RECORD, List.of());
+    }
+
+    /** Parse a standalone scheduling clause for compiler analysis only.
+     * No task/spawn node is constructed; expression typing and lowering are separate. */
+    public static PlacementSyntax<Ast.Expr> parsePlacementPreview(
+            String source, PlacementSyntax.Target target) {
+        Parser parser = new Parser(new Lexer(source).scan());
+        PlacementSyntax<Ast.Expr> result = parser.parsePlacementClause(target);
+        parser.consume(EOF, "expected end of placement clause");
+        return result;
+    }
+
+    private PlacementSyntax<Ast.Expr> parsePlacementClause(PlacementSyntax.Target target) {
+        if (!isContextualIdentifier("with"))
+            throw error(peek(), "E_PLACEMENT_SYNTAX: expected with");
+        advance();
+        if (match(LBRACE)) {
+            var builder = new PlacementSyntax.Builder<Ast.Expr>(target);
+            if (!check(RBRACE)) {
+                do {
+                    if (check(RBRACE)) break; // optional trailing comma
+                    Token key = consume(IDENT, "expected scheduling field");
+                    PlacementSyntax.Field field;
+                    try { field = builder.field(key.lexeme()); }
+                    catch (IllegalArgumentException failure) { throw error(key, failure.getMessage()); }
+                    consume(COLON, "expected ':' after scheduling field");
+                    builder.add(field, parseExpression());
+                } while (match(COMMA));
+            }
+            consume(RBRACE, "expected '}' after scheduling fields");
+            return builder.finish();
+        }
+        if (match(LPAREN)) {
+            Ast.Expr policy = parseExpression();
+            consume(RPAREN, "expected ')' after scheduling policy");
+            return PlacementSyntax.named(policy);
+        }
+        return PlacementSyntax.named(new Ast.NameExpr(
+                consume(IDENT, "expected typed scheduling policy").lexeme()));
     }
 
     // Closed syntax-only shape: cannot enter executable Ast.Expr visitors.
