@@ -275,6 +275,9 @@ public final class ConstructorValInitialization {
         }
         if (node instanceof Ast.MatchValueArm item) {
             scan(item.guard(), state, required, klass, immediate);
+            // The lexical arm prefix executes before the ARM_RESULT. It must
+            // not be omitted from construction reads or hidden-write checks.
+            scan(item.prefixStatements(), state, required, klass, immediate);
             scan(item.value(), state, required, klass, immediate);
             return;
         }
