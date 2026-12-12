@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@21e0227d6eba91692dd317fe63d91a277fb691d2
     with:
-      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
+      tool_revision: '21e0227d6eba91692dd317fe63d91a277fb691d2'
       require_lock: true
   test:
     runs-on: ubuntu-latest
@@ -56,14 +56,30 @@ jobs:
           mvn -B -ntp -Dmaven.test.skip=true compile dependency:build-classpath \
             -Dmdep.outputFile=target/shared-stdlib-classpath
           cmp library/core/cmp.atto target/classes/dev/oreslang/lib/core/cmp.atto
-          classpath="$PWD/target/classes:$(cat target/shared-stdlib-classpath)"
-          for guest in core_cmp core_mem_align_edges java_core_cmp_extensions; do
-            status=0
-            java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false \
-              -cp "$classpath" dev.oreslang.launcher.OresMain "tests/atto_libraries/$guest.atto" || status=$?
-            test "$status" -eq 42
-            echo "PASS $guest.atto (exit $status)"
+          for unit in secure stats; do
+            cmp "library/alloc/$unit.atto" "target/classes/dev/oreslang/lib/alloc/$unit.atto"
           done
+          classpath="$PWD/target/classes:$(cat target/shared-stdlib-classpath)"
+          run_guest() {
+            java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false \
+              -cp "$classpath" dev.oreslang.launcher.OresMain "$1"
+          }
+          for guest in tests/atto_libraries/{core_cmp,core_mem_align_edges,java_core_cmp_extensions}.atto \
+                       tests/fixtures/alloc_foundations_smoke.atto; do
+            status=0
+            run_guest "$guest" || status=$?
+            test "$status" -eq 42
+            echo "PASS $guest (exit $status)"
+          done
+          expect_guest_failure() {
+            local output status=0
+            output="$(run_guest "tests/fixtures/$1.atto" 2>&1)" || status=$?
+            test "$status" -eq 1
+            grep -F "$2" <<< "$output"
+          }
+          expect_guest_failure alloc_foundations_negative_closed_read 'alloc/secure: closed or out-of-bounds read'
+          expect_guest_failure alloc_foundations_negative_secure_wipe 'alloc/secure: guaranteed zeroization requires backend support'
+          expect_guest_failure alloc_foundations_negative_stats_budget 'alloc/stats: live byte budget outside'
       - name: Verify JIT/JVM profile
         run: mvn -B -ntp -Dores.runtime.carriers=native verify
       - name: Execute linked core ownership guest tests on exact Java head
