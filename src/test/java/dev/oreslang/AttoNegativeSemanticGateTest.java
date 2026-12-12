@@ -34,7 +34,7 @@ final class AttoNegativeSemanticGateTest {
         new Case("removed-caret", "contracts/atto-scalar-v1/negative/removed-caret.atto",
                 "6889c7e83c8d94b906fbfe78723caee9580da6aa"),
         new Case("removed-double-caret", "contracts/atto-scalar-v1/negative/removed-double-caret.atto",
-                "7ee99948018e927cce74c9ad0edc1975e4251689"),
+                "a78edb7537287b93a42f415c352958c17e1936d8"),
         new Case("type-first-reassignment", "contracts/atto-scalar-v1/negative/type-first-reassignment.atto",
                 "b118f53e68565dcb9e6acd58deb8ee47dca67606"),
         new Case("typed-const-reassignment", "contracts/atto-scalar-v1/negative/typed-const-reassignment.atto",

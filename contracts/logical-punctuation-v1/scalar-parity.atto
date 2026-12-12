@@ -1,3 +1,6 @@
+// Boolean && / || truth tables and Boolean XOR via the explicit Xor(bool, bool)
+// call. `^^` is integer bitwise XOR only (atto-spec ch. 16, owner decision
+// 2026-11-20); its integer rows follow the bitwise operator contract BW-003.
 pub fnc main(): int {
   return (
     (false && false) == false &&
@@ -8,11 +11,13 @@ pub fnc main(): int {
     (false || true) == true &&
     (true || false) == true &&
     (true || true) == true &&
-    (false ^^ false) == false &&
-    (false ^^ true) == true &&
-    (true ^^ false) == true &&
-    (true ^^ true) == false &&
-    (true ^^ true ^^ true) == true &&
-    (false || true ^^ true && false) == true
+    Xor(false, false) == false &&
+    Xor(false, true) == true &&
+    Xor(true, false) == true &&
+    Xor(true, true) == false &&
+    Xor(Xor(true, true), true) == true &&
+    (false || Xor(true, true) && false) == false &&
+    (12 ^^ 10) == 6 &&
+    (5 ^^ 3 & 1) == 4
   ) ? 42 : 7;
 }
