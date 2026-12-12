@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "1fc6ececd738482e89a21f5dcda261dff7cd6fac",
-    "tree": "c3087d8a13a130086fb0f7f11e0485dce50d93db"
+    "commit": "d01f0d18c96e534d2b1bc6c58adc48f1b057f7a8",
+    "tree": "9138cfa41b360b03dcc69fb6fd796c8c8daae239"
   },
   "units": [
     {
@@ -68,6 +68,18 @@
       "source_sha256": "455b3eb9a9730cdd79155b229f450bbc38f3e798a4ee14592d53ef17e7924d47",
       "variant_reason": "Java preserves empty path components as identity for existing callers.",
       "output_sha256": "798aa86bbc53ecd86e1730ba6fcb24cbbff90a7b5ba274a8527d5368786f16e2"
+    },
+    {
+      "source": "stdlib/alloc/secure.atto",
+      "output": "library/alloc/secure.atto",
+      "source_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517",
+      "output_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517"
+    },
+    {
+      "source": "stdlib/alloc/stats.atto",
+      "output": "library/alloc/stats.atto",
+      "source_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45",
+      "output_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45"
     }
   ]
 }
