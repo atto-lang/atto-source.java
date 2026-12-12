@@ -102,7 +102,14 @@ public final class OresEvalRootNode extends RootNode {
                 && INVOKE_PUBLIC_COMMAND.equals(arguments[0])
                 && arguments[1] instanceof String functionName) {
             current.link();
-            return current.invokePublic(functionName, java.util.Arrays.copyOfRange(arguments, 2, arguments.length));
+            Object result = current.invokePublic(
+                    functionName, java.util.Arrays.copyOfRange(arguments, 2, arguments.length));
+            // A raw Java Future is not a valid Truffle interop return value.
+            // Only this host-invocation boundary adapts the scheduler-owned
+            // handle to an embedding-compatible guest value; ordinary guest
+            // dispatch still receives the exact OresFuture instance.
+            if (result instanceof OresFuture<?>) return context.env().asGuestValue(result);
+            return result;
         }
 
         // Backward-compatible single-source execution. Multi-file hosts use
@@ -142,6 +149,22 @@ public final class OresEvalRootNode extends RootNode {
             cleanupFailure.addSuppressed(pendingFailure);
         }
         return cleanupFailure;
+    }
+
+    /**
+     * Cancellation is not a guest-catchable exception, even when a nested
+     * finally/defer fails and replaces its throwable while preserving the
+     * cancellation as suppressed evidence. Ordinary errors raised by an
+     * already admitted cleanup block may still be handled by its own catch.
+     *
+     * The cancellation flag is published by the scheduler before its
+     * cancellation continuation can re-enter the source task.
+     */
+    static boolean shouldEnterSourceCatch(
+            Throwable failure, boolean cancellationRequested, boolean inCleanup) {
+        Objects.requireNonNull(failure, "failure");
+        return !(failure instanceof OresScheduler.TaskCancelledException)
+                && (!cancellationRequested || inCleanup);
     }
 
     private static final class Evaluator
@@ -869,7 +892,37 @@ public final class OresEvalRootNode extends RootNode {
          * current continuation is stored here and OresScheduler.Task returns
          * Await to unwind the carrier completely.
          */
-        private final class SourceTask implements OresScheduler.Task<Object> {
+        private final class SourceTask
+                implements OresScheduler.CancellationAwareTask<Object> {
+            private final ArrayDeque<SourceCleanupScope> activeScopes = new ArrayDeque<>();
+            private volatile boolean cancellationRequested;
+            private volatile OresScheduler.TaskCancelledException cancellationReason;
+            // Observed by cancellation admission on arbitrary host threads.
+            // Mutations remain exclusive to the owning scheduler/actor lane,
+            // but a plain int is a data race and may misclassify a suspended
+            // finally/defer await as normal work, discarding its cleanup.
+            private volatile int cleanupDepth;
+            private boolean awaitingCooperate;
+
+            @Override
+            public boolean cleanupInProgress() {
+                return cleanupDepth > 0;
+            }
+
+            @Override
+            public void cancellationRequested(
+                    OresScheduler.TaskCancelledException reason) {
+                cancellationReason = Objects.requireNonNull(reason, "reason");
+                cancellationRequested = true;
+            }
+
+            private SourceFlow cancellationFlow() {
+                OresScheduler.TaskCancelledException reason = cancellationReason;
+                if (reason == null) {
+                    throw new IllegalStateException("source cancellation missing scheduler reason");
+                }
+                return SourceFlow.throwing(reason);
+            }
             // The trampoline prevents recursive loop iterations from retaining
             // interpreter Java frames until a quantum is exhausted.
             private final SourceCooperationQuantum cooperationQuantum =
@@ -1001,14 +1054,25 @@ public final class OresEvalRootNode extends RootNode {
                 } else {
                     SourceValueCont continuation = awaitingContinuation;
                     awaitingContinuation = null;
-                    if (continuation == null) {
-                        throw new IllegalStateException(
-                                "source task resumed without a pending source continuation");
+                    boolean wasCooperating = awaitingCooperate;
+                    awaitingCooperate = false;
+                    if (resume.failure() instanceof OresScheduler.TaskCancelledException
+                            && wasCooperating) {
+                        pendingLoopContinuation = null;
+                        pendingLoopGuardEnv = null;
+                        SourceCleanupScope inner = activeScopes.peekFirst();
+                        if (inner == null) {
+                            throw new IllegalStateException(
+                                    "source cancellation has no live lexical scope");
+                        }
+                        inner.finish(cancellationFlow());
+                    } else {
+                        if (continuation == null) {
+                            throw new IllegalStateException(
+                                    "source task resumed without a pending source continuation");
+                        }
+                        continuation.accept(this, resume.value(), resume.failure());
                     }
-                    continuation.accept(
-                            this,
-                            resume.value(),
-                            resume.failure());
                 }
 
                 // Finish each source loop back-edge iteratively. The unexecuted
@@ -1053,7 +1117,20 @@ public final class OresEvalRootNode extends RootNode {
                     // cost. Clock reads happen at most once per 64 backedges.
                     boolean checkDue = cooperationQuantum.completedBackedgeNeedsCheck();
                     if (untrusted || checkDue) {
-                        // Untrusted fuel is still charged at EVERY backedge.
+                        if (cancellationRequested && cleanupDepth == 0
+                                && !guardEnv.hasLiveMutexGuards()) {
+                            pendingLoopContinuation = null;
+                            pendingLoopGuardEnv = null;
+                            SourceCleanupScope inner = activeScopes.peekFirst();
+                            if (inner == null) {
+                                throw new IllegalStateException(
+                                        "source cancellation has no live loop scope");
+                            }
+                            inner.finish(cancellationFlow());
+                            return;
+                        }
+                        // Untrusted fuel is charged at EVERY loop backedge, not
+                        // once per 32 iterations. Trusted tasks poll at 32.
                         context.schedulerSafepoint();
                         // Issue #402: an UNTRUSTED carrier handoff can currently
                         // mint a fresh physical-turn quota, so fail closed.
@@ -1081,6 +1158,7 @@ public final class OresEvalRootNode extends RootNode {
                     throw new IllegalStateException(
                             "source continuation attempted two terminal steps in one turn");
                 }
+                awaitingCooperate = false;
                 awaitingContinuation = continuation;
                 nextStep = OresScheduler.await(future);
             }
@@ -1091,6 +1169,7 @@ public final class OresEvalRootNode extends RootNode {
                     throw new IllegalStateException(
                             "source continuation attempted two terminal steps in one turn");
                 }
+                awaitingCooperate = true;
                 awaitingContinuation = continuation;
                 nextStep = OresScheduler.cooperate();
                 // Generator 'yield value' and awaited Futures never update
@@ -1614,6 +1693,43 @@ public final class OresEvalRootNode extends RootNode {
             return false;
         }
 
+        /**
+         * A heap-owned lexical scope is the unique finalization owner. A source
+         * cancellation suspended at a loop cooperate point can enter this frame
+         * directly without replaying the abandoned loop continuation.
+         */
+        private final class SourceCleanupScope {
+            private final SourceTask task;
+            private final Env env;
+            private final ArrayDeque<Ast.Expr> defers;
+            private final SourceFlowCont downstream;
+            private boolean claimed;
+
+            private SourceCleanupScope(SourceTask task, Env env,
+                    ArrayDeque<Ast.Expr> defers, SourceFlowCont downstream) {
+                this.task = task;
+                this.env = env;
+                this.defers = defers;
+                this.downstream = downstream;
+            }
+
+            private void finish(SourceFlow flow) {
+                if (claimed) {
+                    throw new IllegalStateException("lexical cleanup scope finalized twice");
+                }
+                claimed = true;
+                task.cleanupDepth++;
+                finishBlock(task, env, defers, flow, (resumed, completed) -> {
+                    if (task.activeScopes.peekFirst() != this) {
+                        throw new IllegalStateException("lexical cleanup stack lost scope ordering");
+                    }
+                    task.activeScopes.removeFirst();
+                    task.cleanupDepth--;
+                    downstream.accept(resumed, completed);
+                });
+            }
+        }
+
         private void runBlock(
                 SourceTask task,
                 List<Ast.Stmt> statements,
@@ -1621,14 +1737,21 @@ public final class OresEvalRootNode extends RootNode {
                 SourceFlowCont continuation) {
             Env env = new Env(parent);
             ArrayDeque<Ast.Expr> defers = new ArrayDeque<>();
-            runStatements(
-                    task,
-                    statements,
-                    env,
-                    defers,
-                    0,
-                    (ignored, flow) ->
-                            finishBlock(task, env, defers, flow, continuation));
+            SourceCleanupScope scope =
+                    new SourceCleanupScope(task, env, defers, continuation);
+            task.activeScopes.addFirst(scope);
+            runStatements(task, statements, env, defers, 0,
+                    (ignored, flow) -> scope.finish(flow));
+        }
+
+        /** The entire finally body is cleanup, including its awaited expressions. */
+        private void runFinallyBlock(SourceTask task,
+                List<Ast.Stmt> statements, Env parent, SourceFlowCont downstream) {
+            task.cleanupDepth++;
+            runBlock(task, statements, parent, (resumed, flow) -> {
+                task.cleanupDepth--;
+                downstream.accept(resumed, flow);
+            });
         }
 
         /**
@@ -1673,6 +1796,12 @@ public final class OresEvalRootNode extends RootNode {
                 SourceFlowCont continuation) {
             // Only runBlock owns finalization. These statements produce a flow;
             // the caller drains defers and releases live guards exactly once.
+            // No unrelated guest statements may run after cancellation; code
+            // within an already-admitted finally/defer retains cleanupDepth.
+            if (task.cancellationRequested && task.cleanupDepth == 0) {
+                continuation.accept(task, task.cancellationFlow());
+                return;
+            }
             if (index >= statements.size()) {
                 continuation.accept(task, SourceFlow.normal());
                 return;
@@ -2063,7 +2192,11 @@ public final class OresEvalRootNode extends RootNode {
                             attempted.body(),
                             env,
                             (t, flow) -> {
-                                if (flow.kind() == SourceFlowKind.THROW) {
+                                if (flow.kind() == SourceFlowKind.THROW
+                                        && shouldEnterSourceCatch(
+                                                flow.failure(),
+                                                t.cancellationRequested,
+                                                t.cleanupInProgress())) {
                                     Env caught = new Env(env);
                                     caught.define(
                                             attempted.errorName(),
@@ -2074,7 +2207,7 @@ public final class OresEvalRootNode extends RootNode {
                                             attempted.catchBody(),
                                             caught,
                                             (t2, catchFlow) ->
-                                                    runBlock(
+                                                    runFinallyBlock(
                                                             t2,
                                                             attempted.finallyBody(),
                                                             env,
@@ -2083,7 +2216,7 @@ public final class OresEvalRootNode extends RootNode {
                                                                             t3,
                                                                             mergeCleanupFlow(catchFlow, finallyFlow))));
                                 } else {
-                                    runBlock(
+                                    runFinallyBlock(
                                             t,
                                             attempted.finallyBody(),
                                             env,
