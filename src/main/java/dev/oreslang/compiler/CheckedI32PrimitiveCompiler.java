@@ -292,15 +292,9 @@ public final class CheckedI32PrimitiveCompiler {
             long v = ((Number)lit.value()).longValue();
             bound = Range.checked(v,v);
         } else if (right instanceof Ast.UnaryExpr unary && unary.operator().equals("-")
-                && unary.operand() instanceof Ast.LiteralExpr literal
-                && (literal.value() instanceof Byte || literal.value() instanceof Short
-                    || literal.value() instanceof Integer || literal.value() instanceof Long)) {
-            // Strict source represents negative decimal bounds as unary minus.
-            // Widen before negating, including the signed minimum magnitude;
-            // refuse other expressions rather than assuming a constant.
-            long magnitude = ((Number) literal.value()).longValue();
-            if (magnitude < 0 || magnitude > 2147483648L) return result;
-            long value = -magnitude;
+                && unary.operand() instanceof Ast.LiteralExpr literal) {
+            Long value = CheckedI32LiteralBounds.negatedMagnitude(literal.value());
+            if (value == null) return result;
             bound = Range.checked(value,value);
         } else return result;
         if (bound == null || bound.lo != bound.hi) return result;
