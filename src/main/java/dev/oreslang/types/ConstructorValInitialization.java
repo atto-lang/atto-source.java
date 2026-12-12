@@ -74,6 +74,14 @@ public final class ConstructorValInitialization {
 
     private static State statement(Ast.Stmt stmt, State state, Set<String> required, String klass) {
         if (stmt instanceof Ast.ExprStmt expression) {
+            // Parser lowers explicit abrupt effects to dedicated runtime
+            // operations. Only an unconditional statement is a terminal edge.
+            // Catch/recover/defer regions remain conservatively checked.
+            if (expression.expression() instanceof Ast.RuntimeCallExpr effect
+                    && Set.of("throw", "raise", "panic", "$caught_rethrow").contains(effect.operation())) {
+                scan(effect.arguments(), state, required, klass);
+                return null;
+            }
             if (expression.expression() instanceof Ast.AssignExpr assignment
                     && uninitializedFieldTarget(assignment.target(), required) != null) {
                 String field = uninitializedFieldTarget(assignment.target(), required);
@@ -163,9 +171,21 @@ public final class ConstructorValInitialization {
             return state;
         }
 
+        // The counted-loop initializer executes exactly once, even when the
+        // predicate is false on entry. Only this region may advance the proof.
+        if (stmt instanceof Ast.ForStmt loop) {
+            if (loop.initializer() != null) {
+                state = statement(loop.initializer(), state, required, klass);
+                if (state == null) return null;
+            }
+            scan(loop.condition(), state, required, klass);
+            scan(loop.body(), state, required, klass);
+            scan(loop.update(), state, required, klass);
+            return state;
+        }
         // A loop may execute zero times. Scan for reads, repeated writes and
         // early returns, but never promote a loop-body write to definite.
-        if (stmt instanceof Ast.ForStmt || stmt instanceof Ast.ForOfStmt
+        if (stmt instanceof Ast.ForOfStmt
                 || stmt instanceof Ast.ForOfDestructureStmt || stmt instanceof Ast.LoopStmt
                 || stmt instanceof Ast.DoWhileStmt) {
             scan(stmt, state, required, klass);
@@ -295,6 +315,42 @@ public final class ConstructorValInitialization {
         }
         if (node instanceof Ast.SpreadExpr item) {
             scan(item.expression(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.NamedArgExpr item) {
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.CaptureExpr item) {
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.WithExpr item) {
+            scan(item.source(), state, required, klass, immediate);
+            scan(item.changes(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.WithField item) {
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.LocalAggregateConstructExpr item) {
+            scan(item.positionalArguments(), state, required, klass, immediate);
+            scan(item.namedArguments(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.MapLiteralExpr item) {
+            scan(item.entries(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.MapLiteralEntry item) {
+            scan(item.key(), state, required, klass, immediate);
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.TypedEmptyAggregateExpr || node instanceof Ast.ContextualEmptyMapExpr) return;
+        if (node instanceof Ast.MemberExpr item) {
+            scan(item.receiver(), state, required, klass, immediate);
             return;
         }
         if (node instanceof Ast.CallExpr item) {

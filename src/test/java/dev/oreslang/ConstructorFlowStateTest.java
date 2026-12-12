@@ -123,6 +123,114 @@ final class ConstructorFlowStateTest {
         assertDoesNotThrow(() -> OwnershipChecker.check(valid));
     }
 
+    @Test void valueWrappersDoNotHideReadsAndAllowInitializedValues() {
+        // Direct proof tests use parsed source even for named calls whose
+        // independent callable admission gate may still reject the syntax.
+        for (String expression : List.of(
+                "consume(value: self.a)",
+                "Map.of<int,int>(self.a => 22)",
+                "Map.of<int,int>(22 => self.a)",
+                "self.a.member")) {
+            Ast.Program invalid = source("val value = " + expression + "; self.a = 20; self.b = 22;");
+            Ast.ClassDecl broken = (Ast.ClassDecl) invalid.modules().getFirst().declarations().getFirst();
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.types.ConstructorValInitialization.check(broken));
+            assertTrue(error.getMessage().contains("read before constructor initialization"), error.getMessage());
+            Ast.Program valid = source("self.a = 20; val value = " + expression + "; self.b = 22;");
+            Ast.ClassDecl complete = (Ast.ClassDecl) valid.modules().getFirst().declarations().getFirst();
+            assertDoesNotThrow(() -> dev.oreslang.types.ConstructorValInitialization.check(complete), expression);
+        }
+    }
+
+    @Test void countedLoopInitializerExecutesOnceEvenWhenBodyDoesNotRun() {
+        Ast.Program valid = source("for (self.a = 20; false;) {} self.b = self.a + 2;");
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(valid));
+        assertDoesNotThrow(() -> OwnershipChecker.check(valid));
+        for (String body : List.of(
+                "for (self.a = 20; false;) {} self.a = 21; self.b = 22;",
+                "for (self.a = 20; false; self.b = 22) {} self.b = 22;",
+                "for (self.a = self.b; false;) {} self.b = 22;")) {
+            Ast.Program invalid = source(body);
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(invalid), body);
+            assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(invalid), body);
+        }
+    }
+
+    @Test void abruptConstructorPathsDoNotRequireSuccessfulInitialization() {
+        for (String effect : List.of("throw", "raise", "panic")) {
+            String template = """
+                define class Box as
+                    val int a;
+                    val int b;
+                    constructor(bool flag, Error payload) {
+                        %s
+                    }
+                end
+                """;
+            for (String body : List.of(effect + " payload;",
+                    "if flag then " + effect + " payload; else self.a = 20; fi self.b = 22;")) {
+                Ast.Program p = Parser.parse(template.formatted(body));
+                assertDoesNotThrow(() -> TypeChecker.checkTypes(p), body);
+                assertDoesNotThrow(() -> OwnershipChecker.check(p), body);
+            }
+            Ast.Program incomplete = Parser.parse(template.formatted(
+                    "if flag then " + effect + " payload; fi self.b = 22;"));
+            var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(incomplete));
+            assertTrue(failure.getMessage().contains("did not initialize field 'a'"), failure.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(incomplete));
+        }
+    }
+
+    private static String writes(int mask) {
+        return ((mask & 1) != 0 ? "self.a = 20;" : "")
+                + ((mask & 2) != 0 ? "self.b = 22;" : "");
+    }
+    private static String exit(int mode) {
+        return switch (mode) {
+            case 0 -> "";
+            case 1 -> "throw payload;";
+            case 2 -> "return;";
+            default -> throw new AssertionError(mode);
+        };
+    }
+    // Independent concrete branch oracle: aborted paths do not publish;
+    // returned paths must already be complete; normal paths execute the tail.
+    private static boolean acceptsPath(int mask, int mode, int tail) {
+        if (mode == 1) return true;
+        if (mode == 2) return mask == 3;
+        return (mask & tail) == 0 && (mask | tail) == 3;
+    }
+    @Test void exhaustiveAbruptAndNormalBranchPathsAgreeWithConcreteOracle() {
+        int checked = 0, accepted = 0;
+        for (int a = 0; a < 4; a++) for (int am = 0; am < 3; am++)
+        for (int b = 0; b < 4; b++) for (int bm = 0; bm < 3; bm++)
+        for (int tail = 0; tail < 4; tail++) {
+            String body = "if flag then " + writes(a) + exit(am)
+                    + " else " + writes(b) + exit(bm) + " fi " + writes(tail);
+            Ast.Program p = Parser.parse("""
+                define class Box as
+                    val int a;
+                    val int b;
+                    constructor(bool flag, Error payload) { %s }
+                end
+                """.formatted(body));
+            Ast.ClassDecl klass = (Ast.ClassDecl) p.modules().getFirst().declarations().stream()
+                    .filter(d -> d instanceof Ast.ClassDecl c && c.name().equals("Box")).findFirst().orElseThrow();
+            boolean valid = acceptsPath(a, am, tail) && acceptsPath(b, bm, tail);
+            if (valid) {
+                assertDoesNotThrow(() -> dev.oreslang.types.ConstructorValInitialization.check(klass), body);
+                accepted++;
+            } else {
+                assertThrows(IllegalArgumentException.class,
+                        () -> dev.oreslang.types.ConstructorValInitialization.check(klass), body);
+            }
+            checked++;
+        }
+        assertEquals(576, checked);
+        assertEquals(144, accepted);
+        System.out.println("JAVA_CONSTRUCTOR_ABRUPT_ORACLE_PASS paths="+checked+" accepted="+accepted);
+    }
+
     @Test void missingFieldsAndReadsAreStaticErrorsInBothCheckers() {
         String[][] cases = {
             {"self.a = 1;", "did not initialize field 'b'"},

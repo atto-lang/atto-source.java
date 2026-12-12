@@ -117,6 +117,64 @@ final class ClassConstructorHardeningTest {
     }
 
     @Test
+    void abruptConstructorDoesNotReturnObjectAndLaterConstructionSucceeds() throws Exception {
+        String output = run("""
+                define class Box as
+                    val int value;
+                    constructor(bool fail) {
+                        if fail then
+                            throw new Error("construction failed");
+                        fi
+                        self.value = 42;
+                    }
+                    pub get():int { return self.value; }
+                end
+                pub routine main():void {
+                    try {
+                        val broken = new Box(true);
+                        stdio.stdout.write("unexpected|");
+                    } catch (err) {
+                        stdio.stdout.write("caught|");
+                    }
+                    val good = new Box(false);
+                    stdio.stdout.write(good.get());
+                    return;
+                }
+                """);
+        assertEquals("caught|42", output);
+    }
+
+    @Test
+    void constructorFailureRunsRegisteredDefersExactlyOnceInReverseOrder() throws Exception {
+        String output = run("""
+                define class Box as
+                    val int value;
+                    constructor(bool fail) {
+                        self.value = 42;
+                        defer stdio.stdout.write("first|");
+                        defer stdio.stdout.write("second|");
+                        if fail then
+                            throw new Error("construction failed");
+                        fi
+                    }
+                    pub get():int { return self.value; }
+                end
+                pub routine main():void {
+                    try {
+                        val broken = new Box(true);
+                        stdio.stdout.write("unexpected|");
+                    } catch (err) {
+                        stdio.stdout.write("caught|");
+                    }
+                    val good = new Box(false);
+                    stdio.stdout.write(good.get());
+                    return;
+                }
+                """);
+        assertEquals("second|first|caught|second|first|42", output);
+    }
+
+    @Test
     void omittedConstructorKeepsLegacySynthesizedFieldInitialization() throws Exception {
         String output = run("""
                 define class Legacy as
