@@ -41,4 +41,19 @@ final class PortableDiagnosticCheckV1Test {
         assertEquals(2,syntax.status());
         assertTrue(syntax.stderr().contains("\"code\":\"ATTO-E-CAPABILITY-UNSUPPORTED\""));
     }
+
+    @Test void malformedSourceTransportNeverQualifies() throws Exception {
+        String valid="pub fnc main(): int { return 42; }";
+        for(String source:new String[]{
+            "\uFEFF"+valid,
+            "// \0 comment\n"+valid,
+            "// \0 comment\npub fnc main(): int { return nonexistent_symbol; }"
+        }){
+            var result=run("invalid_transport.atto",source);
+            assertEquals(2,result.status());
+            assertTrue(result.stderr().contains("\"code\":\"ATTO-E-IO\""));
+            assertEquals(1,result.stderr().lines().count());
+            assertEquals(source,Files.readString(root.resolve("invalid_transport.atto")));
+        }
+    }
 }
