@@ -2453,7 +2453,7 @@ public final class OwnershipChecker {
                     }
                     yield source;
                 }
-                case "throw", "raise", "panic" -> {
+                case "throw", "raise", "panic", "$caught_rethrow" -> {
                     // The Error payload moves into the failure; it is not borrowed.
                     checkExpr(argument, scope, true);
                     yield new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
