@@ -52,6 +52,7 @@ public final class SqlQueryCheckerV1 {
     public record CheckedQuery(String sql, List<Param> params, List<ResultColumn> columns, boolean mutates) { }
 
     public static final class SqlCheckException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         private final String code;
         SqlCheckException(String code, String message) {
             super(code + ": " + message);
@@ -90,7 +91,7 @@ public final class SqlQueryCheckerV1 {
     private static final List<String> KEYWORDS = List.of(
             "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IS", "NULL", "LIKE", "IN", "ORDER", "BY", "ASC",
             "DESC", "LIMIT", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "JOIN", "INNER", "ON", "AS",
-            "TRUE", "FALSE", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS");
+            "TRUE", "FALSE", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "NATURAL", "USING");
 
     private static List<Tok> tokenize(String s) {
         List<Tok> out = new ArrayList<>();
