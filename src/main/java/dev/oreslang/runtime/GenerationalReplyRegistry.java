@@ -83,7 +83,6 @@ public final class GenerationalReplyRegistry implements AutoCloseable {
         }
     }
 
-    private static final long MAX_GENERATION = 0xffff_ffffL;
     private final Object runtime = new Object();
     private final IdentityHashMap<Endpoint, Boolean> liveEndpoints = new IdentityHashMap<>();
     private final Ticket<?>[] slots;
@@ -130,13 +129,16 @@ public final class GenerationalReplyRegistry implements AutoCloseable {
         }
         if (closed) throw new IllegalStateException("reply registry closed");
         // 32-bit generation exhaustion permanently retires the physical slot.
-        while (freeHead != -1 && generations[freeHead] == MAX_GENERATION) {
+        long generation = 0;
+        while (freeHead != -1) {
+            generation = CheckedProtocolIdentity.nextPackedGeneration(generations[freeHead]);
+            if (generation != 0) break;
             freeHead = next[freeHead];
         }
         if (freeHead == -1) throw new IllegalStateException("reply capacity exhausted");
         int index = freeHead;
         freeHead = next[index];
-        long generation = ++generations[index];
+        generations[index] = generation;
         Ticket<R> ticket = new Ticket<>(this, caller, callee, replyType, index, generation);
         slots[index] = ticket;
         active++;
