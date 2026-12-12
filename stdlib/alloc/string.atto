@@ -12,6 +12,10 @@ define module alloc_string as
     return bytes.get_copy(index).unwrap_or(-1);
   }
 
+  fnc copy_at(borrow Array<int> bytes, int index) -> Option<int> {
+    return bytes.get_copy(index);
+  }
+
   pub fnc valid_scalar(int scalar) -> bool {
     if scalar < 0 || scalar > 1114111; do
       return false;
@@ -152,7 +156,7 @@ define module alloc_string as
     }
 
     pub byte_copy(int index) -> Option<int> {
-      return self.bytes.get_copy(index);
+      return copy_at(self.bytes, index);
     }
 
     // Commit only after all byte copies and encoded scalar writes complete.
