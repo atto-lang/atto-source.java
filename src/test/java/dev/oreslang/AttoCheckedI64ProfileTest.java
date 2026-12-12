@@ -371,4 +371,57 @@ final class AttoCheckedI64ProfileTest {
             assertTrue(failure.getMessage().contains("checked-i64-v1"));
         }
     }
+
+    @TestFactory
+    Stream<DynamicTest> canonicalAttoCheckedAddPreservesParenthesizedEvaluation() {
+        long[][] triples = {
+                {Long.MAX_VALUE, 1, -1}, {-1, 1, Long.MAX_VALUE},
+                {Long.MIN_VALUE, -1, 1}, {1, -1, Long.MIN_VALUE},
+                {Long.MAX_VALUE, 0, 1}, {Long.MIN_VALUE, 0, -1},
+                {Long.MAX_VALUE, Long.MAX_VALUE, Long.MIN_VALUE},
+                {Long.MIN_VALUE, Long.MIN_VALUE, Long.MAX_VALUE},
+                {Long.MAX_VALUE, -Long.MAX_VALUE, 42},
+                {Long.MIN_VALUE, Long.MAX_VALUE, 1}, {40, 1, 1}, {0, 0, 0}
+        };
+        List<DynamicTest> tests = new ArrayList<>();
+        int values = 0, intermediate = 0, last = 0;
+        for (long[] t : triples) {
+            long a = t[0], b = t[1], c = t[2];
+            var x = java.math.BigInteger.valueOf(a);
+            var y = java.math.BigInteger.valueOf(b);
+            var z = java.math.BigInteger.valueOf(c);
+            var total = x.add(y).add(z);
+            for (boolean right : new boolean[]{false, true}) {
+                var middle = right ? y.add(z) : x.add(y);
+                boolean midTrap = middle.bitLength() > 63;
+                boolean finalTrap = total.bitLength() > 63;
+                boolean trap = midTrap || finalTrap;
+                if (midTrap) intermediate++; else if (finalTrap) last++; else values++;
+                String expr = right ? "a+(b+c)" : "(a+b)+c";
+                String code = "fnc sum3(int a,int b,int c): int { return " + expr + "; }\n"
+                        + "pub fnc main(): int { return sum3(" + boundaryLiteral(a)
+                        + "," + boundaryLiteral(b) + "," + boundaryLiteral(c) + "); }\n";
+                String id = a + "," + b + "," + c + ":" + expr;
+                tests.add(DynamicTest.dynamicTest(id, () -> {
+                    try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
+                        Source source = Source.newBuilder("ores", code, "checked-add-order.atto").build();
+                        if (trap) {
+                            PolyglotException error = assertThrows(PolyglotException.class,
+                                    () -> context.eval(source), id);
+                            assertTrue(error.getMessage().contains("ORES_I64_OVERFLOW"), error::getMessage);
+                        } else {
+                            Value value = context.eval(source);
+                            assertTrue(value.fitsInLong(), id);
+                            assertEquals(total.longValueExact(), value.asLong(), id);
+                        }
+                    }
+                }));
+            }
+        }
+        assertEquals(24, tests.size());
+        assertEquals(12, values);
+        assertEquals(7, intermediate);
+        assertEquals(5, last);
+        return tests.stream();
+    }
 }
