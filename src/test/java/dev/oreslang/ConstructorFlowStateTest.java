@@ -142,6 +142,20 @@ final class ConstructorFlowStateTest {
         }
     }
 
+    @Test void countedLoopInitializerExecutesOnceEvenWhenBodyDoesNotRun() {
+        Ast.Program valid = source("for (self.a = 20; false;) {} self.b = self.a + 2;");
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(valid));
+        assertDoesNotThrow(() -> OwnershipChecker.check(valid));
+        for (String body : List.of(
+                "for (self.a = 20; false;) {} self.a = 21; self.b = 22;",
+                "for (self.a = 20; false; self.b = 22) {} self.b = 22;",
+                "for (self.a = self.b; false;) {} self.b = 22;")) {
+            Ast.Program invalid = source(body);
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(invalid), body);
+            assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(invalid), body);
+        }
+    }
+
     @Test void missingFieldsAndReadsAreStaticErrorsInBothCheckers() {
         String[][] cases = {
             {"self.a = 1;", "did not initialize field 'b'"},
