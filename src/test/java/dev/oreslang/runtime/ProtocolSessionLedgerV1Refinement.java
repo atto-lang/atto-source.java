@@ -168,9 +168,51 @@ public final class ProtocolSessionLedgerV1Refinement {
         check(cases == 43);
         System.out.println("PASS restart matrix cases=" + cases + " HOST_ONLY");
     }
+    private static void ordinalMatrix() {
+        int cases = 0;
+        for (long limit = 1; limit <= 4; limit++) {
+            for (boolean terminal : new boolean[] {false, true}) {
+                var l = new ProtocolSessionLedgerV1("Start", "End", 2, limit,
+                        new ProtocolSessionLedgerV1.Rule("Start", "Read", "Start", Closed.class),
+                        new ProtocolSessionLedgerV1.Rule("Start", "Close", "End", Closed.class));
+                var h = l.open().orElseThrow();
+                ProtocolSessionLedgerV1.Pending previous = null;
+                for (long i = 1; i <= limit; i++) {
+                    var p = l.prepare(h, terminal && i == limit ? "Close" : "Read").orElseThrow();
+                    check(!l.abort(h) && l.admit(p) && l.commit(p));
+                    check(l.reply(previous, new Closed()).isEmpty() && !l.cancel(previous));
+                    h = l.reply(p, new Closed()).orElseThrow(); previous = p;
+                }
+                check(l.reply(previous, new Closed()).isEmpty() && !l.cancel(previous));
+                if (terminal) { check(l.complete(h) && !l.complete(h)); }
+                else {
+                    check(l.prepare(h, "Unknown").isEmpty());
+                    check(l.prepare(h, "Read").isEmpty());
+                    check(!l.abort(h) && !l.complete(h));
+                }
+                var fresh = l.open(); check(fresh.isPresent() == (limit > 1));
+                if (fresh.isPresent()) {
+                    var p = l.prepare(fresh.orElseThrow(), "Close").orElseThrow();
+                    check(l.admit(p) && l.commit(p)); check(l.complete(l.reply(p, new Closed()).orElseThrow()));
+                }
+                cases++;
+            }
+            var l = new ProtocolSessionLedgerV1("Start", "End", 1, limit,
+                    new ProtocolSessionLedgerV1.Rule("Start", "Read", "Start", Closed.class));
+            var h = l.open().orElseThrow();
+            for (long i = 1; i <= limit; i++) {
+                var p = l.prepare(h, "Read").orElseThrow(); check(l.admit(p) && l.commit(p)); h = l.reply(p, new Closed()).orElseThrow();
+            }
+            check(l.prepare(h, "Unknown").isEmpty() && l.abort(h) && !l.abort(h));
+            cases++;
+        }
+        check(cases == 12);
+        System.out.println("PASS ordinal matrix cases=" + cases + " HOST_ONLY");
+    }
     public static void main(String[] args) {
         boundary();
         restartMatrix();
+        ordinalMatrix();
         var events = new ArrayList<Event>();
         for (int i = 0; i < 2; i++) for (Op op : Op.values()) if (op != Op.RESTART) events.add(new Event(i, op));
         events.add(new Event(0, Op.RESTART));
