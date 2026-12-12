@@ -1,0 +1,52 @@
+name: Spin scalar policy linked guest
+on:
+  pull_request:
+    paths:
+      - 'stdlib/alloc/budget_growth_v2.atto'
+      - 'stdlib/core/utf8_width_v1.atto'
+      - 'stdlib/std/html_text_width_v1.atto'
+      - 'tests/fixtures/alloc-budget-growth*.atto'
+      - 'tests/fixtures/html-text-width-v1.atto'
+      - 'tests/fixtures/escape-reserve-composition-v7.atto'
+      - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
+      - 'src/test/java/dev/oreslang/SpinScalarPolicyGuestTest.java'
+      - 'pom.xml'
+      - '.github/workflows/spin-scalar-policy-guest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  spin-scalar-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo "JAVA_HEAD=$EXPECTED_HEAD"
+          echo "JAVA_TREE=$(git rev-parse 'HEAD^{tree}')"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ github.token }}
+      - name: Compile Java and execute actual registered Atto guest imports
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=SpinScalarPolicyGuestTest -DfailIfNoTests=true clean test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('target/surefire-reports/TEST-dev.oreslang.SpinScalarPolicyGuestTest.xml').getroot()
+          assert all(root.attrib[k] == '0' for k in ('errors','failures','skipped'))
+          assert {x.attrib['name'] for x in root.findall('testcase')} == {'explicitRegistryPackagesOriginalSourceBytes','allSharedPolicyFixturesExecuteWithActualImports'}
+          print('SPIN_SCALAR_REGISTERED_JVM_GUEST_PASS')
+          PY

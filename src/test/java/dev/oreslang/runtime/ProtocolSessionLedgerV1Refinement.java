@@ -124,8 +124,53 @@ public final class ProtocolSessionLedgerV1Refinement {
         check(l.complete(closed) && !l.complete(closed));
         check(l.restart() && !l.restart() && l.open().isEmpty());
     }
+    private static void restartMatrix() {
+        int cases = 0;
+        for (long limit = 1; limit <= 4; limit++) {
+            for (int phase = 0; phase < 4; phase++) {
+                for (long generation = 1; generation <= limit; generation++) {
+                    var l = new ProtocolSessionLedgerV1("Start", "End", 1, limit,
+                            new ProtocolSessionLedgerV1.Rule("Start", "Close", "End", Closed.class));
+                    for (long g = 1; g < generation; g++) check(l.restart());
+                    for (long id = 1; id < limit; id++) check(l.abort(l.open().orElseThrow()));
+                    var h = l.open().orElseThrow();
+                    ProtocolSessionLedgerV1.Pending p = null;
+                    if (phase >= 1) p = l.prepare(h, "Close").orElseThrow();
+                    if (phase >= 2) check(l.admit(p));
+                    if (phase >= 3) check(l.commit(p));
+                    check(l.restart() == (generation < limit));
+                    var fresh = l.open();
+                    check(fresh.isPresent() == (generation < limit));
+                    ProtocolSessionLedgerV1.Pending next = null;
+                    if (fresh.isPresent()) {
+                        next = l.prepare(fresh.orElseThrow(), "Close").orElseThrow();
+                        check(l.admit(next) && l.commit(next));
+                    }
+                    check(l.prepare(h, "Close").isEmpty() && !l.abort(h) && !l.complete(h));
+                    check(!l.admit(p) && !l.commit(p) && !l.cancel(p) && l.reply(p, new Closed()).isEmpty());
+                    if (next != null) {
+                        var terminal = l.reply(next, new Closed()).orElseThrow();
+                        check(l.complete(terminal) && !l.complete(terminal));
+                    }
+                    if (generation == limit) check(!l.restart() && l.open().isEmpty());
+                    cases++;
+                }
+            }
+        }
+        // Retirement must deny new sessions even with unused session IDs.
+        for (long limit = 2; limit <= 4; limit++) {
+            var l = new ProtocolSessionLedgerV1("Start", "End", 1, limit,
+                    new ProtocolSessionLedgerV1.Rule("Start", "Close", "End", Closed.class));
+            for (long g = 1; g < limit; g++) check(l.restart());
+            check(!l.restart() && l.open().isEmpty() && !l.restart());
+            cases++;
+        }
+        check(cases == 43);
+        System.out.println("PASS restart matrix cases=" + cases + " HOST_ONLY");
+    }
     public static void main(String[] args) {
         boundary();
+        restartMatrix();
         var events = new ArrayList<Event>();
         for (int i = 0; i < 2; i++) for (Op op : Op.values()) if (op != Op.RESTART) events.add(new Event(i, op));
         events.add(new Event(0, Op.RESTART));
