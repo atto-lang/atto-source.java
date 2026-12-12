@@ -1,0 +1,10 @@
+// expect-exit: 42
+import module cmp from "atto.core/cmp";
+import module option from "atto.core/option";
+
+pub fnc main(): int {
+  val int edge = cmp.compare_bool(false, true) + cmp.compare_int(9, 4);
+  val int range = cmp.valid_range(1, 2, 3) ? 25 : 0;
+  val int clamp = option.unwrap_or(cmp.clamp_int(42, 2, 8), 0);
+  return edge + range + clamp + cmp.min_int(4, 9) + cmp.max_int(5, 3);
+}
