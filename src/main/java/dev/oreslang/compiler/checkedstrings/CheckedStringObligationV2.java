@@ -33,6 +33,17 @@ public final class CheckedStringObligationV2 {
         }
         return CheckedStringReceiptGate.complete(obligations,receipts);
     }
+    /** Require both exact published bytes and complete trusted receipts for the same census.
+     * Caller must keep the directory and receipt list quiescent during admission.
+     */
+    public static boolean completePublished(java.nio.file.Path destination,List<CheckedStringBundleV1.DescribedEntry> census,
+                                            Context context,List<CheckedStringReceiptGate.Receipt> receipts) {
+        if(destination==null || census==null || census.size()>CheckedStringBundleV1.MAX_ITEMS) return false;
+        try {
+            var snapshot=List.copyOf(census);
+            return complete(snapshot,context,receipts) && CheckedStringBundleV1.matchesDescribed(destination,snapshot);
+        } catch(IllegalArgumentException | NullPointerException e) {return false;}
+    }
     private static String hash(byte[] bytes) {
         try {return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
         catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
