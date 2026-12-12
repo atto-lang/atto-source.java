@@ -90,6 +90,39 @@ final class ConstructorFlowStateTest {
             assertDoesNotThrow(() -> OwnershipChecker.check(p), body);
         }
     }
+    @Test void valueMatchPrefixCannotReadBeforeFieldInitialization() {
+        Ast.Program invalid = source("""
+            self.b = match<int> flag over
+                on true -> ::
+                    val int before = self.a;
+                    return before;
+                end
+                on false -> 22;
+            end;
+            self.a = 20;
+            """);
+        Ast.ClassDecl klass = (Ast.ClassDecl) invalid.modules().getFirst().declarations().getFirst();
+        var direct = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.ConstructorValInitialization.check(klass));
+        assertTrue(direct.getMessage().contains("read before constructor initialization"), direct.getMessage());
+        var type = assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(invalid));
+        var ownership = assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(invalid));
+        assertTrue(type.getMessage().contains("read before constructor initialization"), type.getMessage());
+        assertTrue(ownership.getMessage().contains("read before constructor initialization"), ownership.getMessage());
+        Ast.Program valid = source("""
+            self.a = 20;
+            self.b = match<int> flag over
+                on true -> ::
+                    val int after = self.a;
+                    return after + 2;
+                end
+                on false -> 22;
+            end;
+            """);
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(valid));
+        assertDoesNotThrow(() -> OwnershipChecker.check(valid));
+    }
+
     @Test void missingFieldsAndReadsAreStaticErrorsInBothCheckers() {
         String[][] cases = {
             {"self.a = 1;", "did not initialize field 'b'"},
