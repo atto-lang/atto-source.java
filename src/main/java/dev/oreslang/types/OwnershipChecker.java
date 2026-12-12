@@ -4960,7 +4960,17 @@ public final class OwnershipChecker {
                             && runtime.arguments().size() == 1;
                     boolean forwarded = argument instanceof Ast.NameExpr name
                             && isIncomingBorrow(scope.lookup(name.name()));
-                    if (structuralRead || explicit || forwarded) {
+                    // A plain owner accepted at a borrowed formal must also
+                    // reserve its call-scoped loan until later arguments have
+                    // been evaluated. A retained lexical loan already owns
+                    // that reservation, and must not be leased twice.
+                    VarState named = argument instanceof Ast.NameExpr name
+                            ? scope.lookup(name.name()) : null;
+                    boolean implicitOwner = param.type().isBorrow() && named != null
+                            && named.kind != ValueKind.IMM_BORROW
+                            && named.kind != ValueKind.MUT_BORROW
+                            && named.type != null && !named.type.isBorrow();
+                    if (structuralRead || explicit || forwarded || implicitOwner) {
                         beginPersistentBorrow(loanOwner, mutable);
                         activeLoans.add(new CallArgumentLoan(ownershipRoot(loanOwner), mutable));
                     }
