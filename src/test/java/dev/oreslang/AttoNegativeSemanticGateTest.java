@@ -135,6 +135,25 @@ final class AttoNegativeSemanticGateTest {
     private static boolean intendedDiagnostic(Case c, String message) {
         if (message == null || message.isBlank() || message.length() > 65536) return false;
         String d = message.toLowerCase(Locale.ROOT);
+        // Reject trailing source excerpts, multiline messages and literal escaped
+        // line breaks before examining diagnostic text. Do not search across lines.
+        if (d.contains("\\n") || d.contains("\\r") || d.indexOf('\n') >= 0
+                || d.indexOf('\r') >= 0) return false;
+        // The linked compiler wraps positioned parser errors. Credit only the
+        // exact dedicated diagnostic payload, never arbitrary parser text.
+        var positioned = java.util.regex.Pattern.compile(
+                "^oreslang source unit '[^'\\r\\n]+': oreslang parse error at [0-9]+:[0-9]+: (.+)$")
+                .matcher(d);
+        if (positioned.matches()) {
+            String payload = positioned.group(1);
+            return switch (c.id()) {
+                case "removed-modulo" -> payload.equals("noncanonical '%' source operator; use named integer.rem/mod");
+                case "removed-caret" -> payload.equals("'^' is reserved and is not attolang source syntax; use a ^^ b or integer.bitxor(a, b)");
+                case "critical-suspends-modifier", "suspends-critical-modifier" ->
+                        payload.equals("e_callable_modifiers: critical suspends callable is forbidden");
+                default -> false;
+            };
+        }
         // No generic lexing/parser failures, missing-symbol diagnostics, or crashes.
         if (any(d, "syntax error", "parse error", "unexpected token",
                 "unexpected character", "unsupported character",
@@ -219,6 +238,21 @@ final class AttoNegativeSemanticGateTest {
                             CASES[i].id() + " accepted " + CASES[j].id());
                 }
             }
+        }
+    }
+
+    @Test
+    void positionedDedicatedDiagnosticsAndSourceEchoControls() {
+        String prefix = "Oreslang source unit '/tmp/case.atto': Oreslang parse error at 1:32: ";
+        assertTrue(intendedDiagnostic(CASES[0], prefix + "noncanonical '%' source operator; use named Integer.rem/mod"));
+        assertTrue(intendedDiagnostic(CASES[1], prefix + "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bitXor(a, b)"));
+        assertTrue(intendedDiagnostic(CASES[6], prefix + "E_CALLABLE_MODIFIERS: critical suspends callable is forbidden"));
+        assertTrue(intendedDiagnostic(CASES[7], prefix + "E_CALLABLE_MODIFIERS: critical suspends callable is forbidden"));
+        assertFalse(intendedDiagnostic(CASES[2], prefix + "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bitXor(a, b)"));
+        for (Case c : CASES) {
+            assertFalse(intendedDiagnostic(c, prefix + "unexpected token; E_CALLABLE_MODIFIERS: critical suspends callable is forbidden"));
+            assertFalse(intendedDiagnostic(c, prefix + "unexpected token\nsource: noncanonical '%' source operator; use named Integer.rem/mod"));
+            assertFalse(intendedDiagnostic(c, "error: immutable binding\nsource: x cannot assign"));
         }
     }
 
