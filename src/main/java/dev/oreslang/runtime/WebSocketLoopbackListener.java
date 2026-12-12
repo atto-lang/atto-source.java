@@ -579,6 +579,7 @@ final class WebSocketLoopbackListener implements AutoCloseable {
                     WebSocketFrameCodec.encodeTextUtf8(text, maxFrameBytes));
         }
 
+
         OresFuture<Void> sendBinaryAsync(byte[] payload) {
             return sendUser(WebSocketFrameCodec.OPCODE_BINARY,
                     Objects.requireNonNull(payload, "payload"));
