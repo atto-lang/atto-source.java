@@ -1,0 +1,6 @@
+# Draft: Measure JVM and Native Image compiler cost separately
+
+Instrument actual compiler invocation phases (parse, resolve, type/ownership check, MIR, emit/link), allocation/GC and process-tree RSS; report JVM startup and persistent warm compilation separately. Pin JDK/GraalVM, heap limits, GC flags, Native Image build mode, identical corpus and flags. Do not assume GraalVM is slower or faster; measure before rewriting. Integrate with incremental import work #2530 rather than creating another cache. Validate each candidate against a clean full build, real guest exit/output and rejection diagnostics. Include 2-core 2/7 GiB runs; no GC-free claim for JVM. First code task: phase timing adapter and reproducible command manifest; test errors, timeout and absent AOT toolchain as non-pass.
+
+## Dependencies and gates
+Use [benchmark protocol](https://github.com/atto-lang/atto-benchmarks/pull/16), [migration replay](https://github.com/atto-lang/atto-compilers-parity-testing/pull/89) and [evidence admission](https://github.com/atto-lang/atto-platform-conformance/pull/1264). Compare like-for-like target profiles; record exact SHA and real execution. Coordinate with existing Atto and legacy PRs before implementation. This design is not implementation or tested support.

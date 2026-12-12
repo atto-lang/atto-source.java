@@ -129,6 +129,9 @@ public final class SqliteCommandPersistence implements AutoCloseable {
             execute("CREATE TABLE IF NOT EXISTS command_v2_heads(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(tenant,actor,slot))");
             execute("CREATE TABLE IF NOT EXISTS command_v2_events(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,op_id TEXT NOT NULL,schema INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
             execute("CREATE TABLE IF NOT EXISTS command_v2_receipts(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op_id TEXT NOT NULL,command_hash TEXT NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_count INTEGER NOT NULL,result_bytes BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op_id))");
+            execute("CREATE TABLE IF NOT EXISTS command_v2_receipt_proofs(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op_id TEXT NOT NULL,events_digest TEXT NOT NULL,result_digest TEXT NOT NULL,PRIMARY KEY(tenant,actor,slot,op_id))");
+            execute("CREATE TRIGGER IF NOT EXISTS command_v2_receipt_proof_no_delete BEFORE DELETE ON command_v2_receipt_proofs BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_PROOF'); END");
+            execute("CREATE TRIGGER IF NOT EXISTS command_v2_receipt_proof_no_update BEFORE UPDATE ON command_v2_receipt_proofs BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_PROOF'); END");
             // Versioned event checksums are separate to fail closed on older
             // draft databases; never manufacture hashes for untrusted history.
             execute("CREATE TABLE IF NOT EXISTS command_v2_event_digests(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
@@ -192,19 +195,48 @@ public final class SqliteCommandPersistence implements AutoCloseable {
             bind(q,id); try (ResultSet rows=q.executeQuery()) { return rows.next()?rows.getLong(1):0; }
         }
     }
-    private Receipt lookup(Identity id, String operationId, byte[] commandBytes) throws SQLException {
-        try (PreparedStatement q=db.prepareStatement("SELECT command_hash,first_version,last_version,event_count,result_bytes FROM command_v2_receipts WHERE tenant=? AND actor=? AND slot=? AND op_id=?")) {
-            bind(q,id); q.setString(4,operationId);
+    private record VerifiedReceipt(Receipt receipt,String eventsDigest,String resultDigest) {}
+    private VerifiedReceipt lookup(Identity id, String operationId, byte[] commandBytes) throws SQLException {
+        long first,last;
+        int count;
+        byte[] result;
+        String batchHash,resultHash;
+        try (PreparedStatement q=db.prepareStatement("SELECT r.command_hash,r.first_version,r.last_version,r.event_count,length(r.result_bytes),r.result_bytes,p.events_digest,p.result_digest FROM command_v2_receipts r LEFT JOIN command_v2_receipt_proofs p ON p.tenant=r.tenant AND p.actor=r.actor AND p.slot=r.slot AND p.op_id=r.op_id WHERE r.tenant=? AND r.actor=? AND r.slot=? AND r.op_id=?")) {
+            bind(q,id);q.setString(4,operationId);
             try (ResultSet rows=q.executeQuery()) {
-                if (!rows.next()) return null;
-                if (!digest(commandBytes).equals(rows.getString(1))) fail("OP_ID_CONFLICT");
-                long first=rows.getLong(2),last=rows.getLong(3);
-                int count=rows.getInt(4);
-                if (first<1 || last<first || count<1 || last-first+1!=count || last>head(id))
+                if(!rows.next())return null;
+                String commandHash=rows.getString(1);
+                if(!CommandReplayProof.valid(commandHash))fail("CORRUPT_COMMAND_RECORD");
+                if(commandBytes!=null&&!digest(commandBytes).equals(commandHash))fail("OP_ID_CONFLICT");
+                first=rows.getLong(2);last=rows.getLong(3);count=rows.getInt(4);
+                long length=rows.getLong(5);
+                if(first<1||last<first||last>head(id)||count<1||count>MAX_EVENT_COUNT||last-first+1!=count||rows.wasNull()||length<0||length>MAX_COMMAND_BYTES)
                     fail("CORRUPT_COMMAND_RECORD");
-                return new Receipt(operationId,first,last,count,rows.getBytes(5),true);
+                result=rows.getBytes(6);
+                batchHash=rows.getString(7);resultHash=rows.getString(8);
+                if(!CommandReplayProof.valid(batchHash)||!CommandReplayProof.valid(resultHash))fail("UNVERIFIED_COMMAND_RECORD");
+                if(result==null||result.length!=length||!digest(result).equals(resultHash))fail("CORRUPT_COMMAND_RESULT");
             }
         }
+        List<byte[]> events=new ArrayList<>();
+        int schema=0;
+        long total=0;
+        try(PreparedStatement q=db.prepareStatement("SELECT e.version,e.schema,e.op_id,length(e.payload),e.payload,d.digest FROM command_v2_events e LEFT JOIN command_v2_event_digests d ON d.tenant=e.tenant AND d.actor=e.actor AND d.slot=e.slot AND d.version=e.version WHERE e.tenant=? AND e.actor=? AND e.slot=? AND e.version BETWEEN ? AND ? ORDER BY e.version")) {
+            bind(q,id);q.setLong(4,first);q.setLong(5,last);
+            try(ResultSet r=q.executeQuery()){
+                while(r.next()){
+                    long version=r.getLong(1);int rowSchema=r.getInt(2);String op=r.getString(3);long length=r.getLong(4);
+                    if(events.size()>=count||version!=first+events.size()||rowSchema<1||!operationId.equals(op)||r.wasNull()||length<0||length>MAX_COMMAND_BYTES-total)fail("INCOMPLETE_COMMAND_JOURNAL");
+                    if(schema==0)schema=rowSchema;
+                    if(schema!=rowSchema)fail("INCOMPLETE_COMMAND_JOURNAL");
+                    byte[] payload=r.getBytes(5);
+                    if(payload==null||payload.length!=length||!eventDigest(id,version,op,schema,payload).equals(r.getString(6)))fail("CORRUPT_JOURNAL_PAYLOAD");
+                    total+=length;events.add(payload);
+                }
+            }
+        }
+        if(events.size()!=count||!CommandReplayProof.eventsDigest(schema,events).equals(batchHash))fail("INCOMPLETE_COMMAND_JOURNAL");
+        return new VerifiedReceipt(new Receipt(operationId,first,last,count,result,true),batchHash,resultHash);
     }
     /** Trusted host-only epoch grant. No guest can mint or advance an epoch. */
     public synchronized void grantEpoch(String actor, long epoch) throws SQLException {
@@ -226,8 +258,12 @@ public final class SqliteCommandPersistence implements AutoCloseable {
         try {
             Identity id=input.identity();
             if (epoch(id)!=input.epoch()) fail("STALE_EPOCH");
-            Receipt prior=lookup(id,input.operationId(),input.commandBytes);
-            if (prior!=null) { commit();return prior; }
+            VerifiedReceipt prior=lookup(id,input.operationId(),input.commandBytes);
+            if(prior!=null){
+                if(!prior.eventsDigest().equals(CommandReplayProof.eventsDigest(input.schemaVersion(),input.events))||
+                   !prior.resultDigest().equals(digest(input.resultBytes)))fail("OP_ID_CONFLICT");
+                commit();return prior.receipt();
+            }
             long version=head(id);
             if (version!=input.expectedVersion()) fail("VERSION_CONFLICT");
             if (input.events.size()>Long.MAX_VALUE-version) fail("VERSION_EXHAUSTED");
@@ -254,6 +290,10 @@ public final class SqliteCommandPersistence implements AutoCloseable {
                 q.setLong(6,version+1);q.setLong(7,newVersion);q.setInt(8,i);
                 q.setBytes(9,input.resultBytes);q.executeUpdate();
             }
+            try(PreparedStatement q=db.prepareStatement("INSERT INTO command_v2_receipt_proofs VALUES(?,?,?,?,?,?)")){
+                bind(q,id);q.setString(4,input.operationId());
+                q.setString(5,CommandReplayProof.eventsDigest(input.schemaVersion(),input.events));q.setString(6,digest(input.resultBytes));q.executeUpdate();
+            }
             commit();
             return new Receipt(input.operationId(),version+1,newVersion,i,input.resultBytes,false);
         } catch (SQLException | RuntimeException error) { rollback();throw error; }
@@ -266,8 +306,8 @@ public final class SqliteCommandPersistence implements AutoCloseable {
         begin();
         try {
             if (epoch(id)!=epoch) fail("STALE_EPOCH");
-            Receipt receipt=lookup(id,operationId,commandBytes);
-            commit();return receipt;
+            VerifiedReceipt proof=lookup(id,operationId,commandBytes);
+            commit();return proof==null?null:proof.receipt();
         } catch (SQLException | RuntimeException error) { rollback();throw error; }
     }
     /** Coherent, bounded replay; no snapshot/compaction support in this v2 Java slice yet. */
@@ -278,6 +318,7 @@ public final class SqliteCommandPersistence implements AutoCloseable {
             if (epoch(id)!=epoch) fail("STALE_EPOCH");
             long version=head(id),cursor=0,replayedBytes=0;
             ArrayList<Event> events=new ArrayList<>();
+            java.util.Set<String> commandIds=new java.util.LinkedHashSet<>();
             try (PreparedStatement q=db.prepareStatement(
                     "SELECT e.version,e.op_id,e.schema,e.payload,d.digest,length(e.payload) "
                     + "FROM command_v2_events e LEFT JOIN command_v2_event_digests d "
@@ -294,6 +335,7 @@ public final class SqliteCommandPersistence implements AutoCloseable {
                         // Every replayed event must have one durable command receipt.
                         String op=rows.getString(2);
                         if (!receiptCovers(id,op,next)) fail("UNINDEXED_JOURNAL");
+                        commandIds.add(op);
                         long length=rows.getLong(6);
                         if (rows.wasNull() || length < 0 ||
                                 length > replayByteLimit-replayedBytes)
@@ -312,6 +354,7 @@ public final class SqliteCommandPersistence implements AutoCloseable {
                 }
             }
             if (cursor!=version) fail("JOURNAL_GAP");
+            for(String op:commandIds)if(lookup(id,op,null)==null)fail("UNINDEXED_JOURNAL");
             commit();return new Recovery(version,events);
         } catch (SQLException | RuntimeException error) { rollback();throw error; }
     }

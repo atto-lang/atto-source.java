@@ -1,0 +1,31 @@
+name: Shared relational Java scalar guest execution
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/fixtures/shared-relational-v1/**'
+      - '.github/workflows/shared-relational-jvm-v1.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Verify immutable source and execute Java guest tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse 'HEAD^{tree}'
+          java -version
+          mvn -B -ntp -Dtest=SharedRelationalScalarGuestTest -Dsurefire.failIfNoSpecifiedTests=true test

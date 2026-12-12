@@ -10,6 +10,10 @@ printf '// source-free fixture\n' > "$tmpdir/work/examples/replay-video-disconne
 cat > "$tmpdir/work/target/ores-aot" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == "--build-info" ]]; then
+  printf '%s\n' '{"build_mode":"aot","default_execution_mode":"aot","managed_reference_mode":"compressed32","guest_execution":"interpreter-no-jit","full_guest_aot_proven":false,"zero_guest_tracing_gc_proven":false,"zero_process_gc_proven":false}'
+  exit 0
+fi
 [[ "$*" == *'--mode=aot --platform=linux'* ]] || exit 20
 [[ "$*" == *'examples/replay-video-disconnect-smoke.atto'* ]] || exit 21
 if [[ "$*" == *' --check '* ]]; then

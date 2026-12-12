@@ -23,6 +23,7 @@ import dev.oreslang.runtime.NativeHttp;
 import dev.oreslang.runtime.HttpResponseDraft;
 import dev.oreslang.runtime.OutboundHttpRequest;
 import dev.oreslang.runtime.OresMutex;
+import dev.oreslang.runtime.NominalEnumValue;
 import dev.oreslang.runtime.AtomicI64Cell;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
@@ -116,7 +117,45 @@ public final class OresEvalRootNode extends RootNode {
 
     @Override
     public Object execute(VirtualFrame frame) {
-        return executeBoundary(OresContext.get(this), frame.getArguments());
+        try {
+            return executeBoundary(OresContext.get(this), frame.getArguments());
+        } catch (RuntimeException failure) {
+            // The root scheduler reports a failed Future through one
+            // CompletionException. Source-call diagnostics add stackless
+            // SourceBoundaryTrace markers. Neither is a host fault by itself.
+            // Do not traverse arbitrary cause chains or discard cleanup errors.
+            SequenceIndexDenial denial = classifiedSequenceDenial(failure);
+            if (denial == null) throw failure;
+            var guest = new SequenceIndexGuestException(denial.getMessage());
+            for (Throwable trace : denial.getSuppressed()) guest.addSuppressed(trace);
+            throw guest;
+        }
+    }
+
+    private static SequenceIndexDenial classifiedSequenceDenial(RuntimeException failure) {
+        Throwable candidate = failure;
+        if (failure.getClass() == java.util.concurrent.CompletionException.class) {
+            if (failure.getSuppressed().length != 0) return null;
+            candidate = failure.getCause();
+        }
+        if (!(candidate instanceof SequenceIndexDenial denial) || denial.getCause() != null) {
+            return null;
+        }
+        for (Throwable trace : denial.getSuppressed()) {
+            if (!(trace instanceof dev.oreslang.runtime.SourceBoundaryTrace)) return null;
+        }
+        return denial;
+    }
+
+    /** Ordinary internal range denial; existing evaluator catch/trap policy is preserved. */
+    private static final class SequenceIndexDenial extends IllegalArgumentException {
+        private SequenceIndexDenial(String message) { super(message); }
+    }
+
+    /** Guest-facing classification only; not a new typed Error or arithmetic trap. */
+    private static final class SequenceIndexGuestException
+            extends com.oracle.truffle.api.exception.AbstractTruffleException {
+        private SequenceIndexGuestException(String message) { super(message); }
     }
 
     @TruffleBoundary
@@ -243,6 +282,37 @@ public final class OresEvalRootNode extends RootNode {
         private void releaseWrite() {
             if (!accessState.compareAndSet(-1, 0)) {
                 throw new IllegalStateException("unbalanced collection write loan");
+            }
+        }
+
+        // No comparator callbacks or backing-array replacement. Validate the
+        // complete bounded domain under a single nonparking writer admission.
+        private void sortSignedI64(boolean descending) {
+            acquireWrite();
+            try {
+                if (!kind.equals("Array") || super.size() > 16) {
+                    throw new IllegalArgumentException("bounded sort requires Array<int> of at most 16 elements");
+                }
+                int n = super.size();
+                for (int i = 0; i < n; i++) {
+                    Object value = super.get(i);
+                    if (!(value instanceof Long || value instanceof Integer
+                            || value instanceof Short || value instanceof Byte)) {
+                        throw new IllegalArgumentException("bounded sort requires signed integer elements");
+                    }
+                }
+                for (int pass = 1; pass < n; pass++) {
+                    for (int j = 0; j < n - pass; j++) {
+                        Object left = super.get(j), right = super.get(j + 1);
+                        long a = ((Number) left).longValue(), b = ((Number) right).longValue();
+                        if (descending ? a < b : a > b) {
+                            super.set(j, right);
+                            super.set(j + 1, left);
+                        }
+                    }
+                }
+            } finally {
+                releaseWrite();
             }
         }
 
@@ -1644,7 +1714,9 @@ public final class OresEvalRootNode extends RootNode {
                         loan = source.owner.checkedReadonlyShapeLoan(source, readonlyTarget, env);
                     } else if (value instanceof MutableStructValue source && param.structural()) {
                         loan = new ReadonlyShapeLoan(source, readonlyTarget, this);
-                    } else if (value instanceof ReadonlyRecordValue source && param.structural()) {
+                    } else if (value instanceof ReadonlyRecordValue source
+                            && (param.structural() || param.type().isReadonlyRecordType())) {
+                        // Declared readonly records use the same scoped, generation-checked loan.
                         loan = new ReadonlyShapeLoan(source, readonlyTarget, this);
                     } else {
                         throw new IllegalArgumentException(
@@ -5557,6 +5629,10 @@ public final class OresEvalRootNode extends RootNode {
                                     return;
                                 }
                                 try {
+                                    if (cast.mode() == Ast.CastMode.STATIC_CALLABLE) {
+                                        continuation.accept(t, value, null);
+                                        return;
+                                    }
                                     boolean matches =
                                             oresTypeMatches(
                                                     value,
@@ -7207,19 +7283,20 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("array/list index must be an integer");
             }
             long raw = ((Number) value).longValue();
-            try {
-                return Math.toIntExact(raw);
-            } catch (ArithmeticException overflow) {
-                throw new IllegalArgumentException(
-                        "array/list index outside supported signed 32-bit range: " + raw,
-                        overflow);
+            // Index admission is an ordinary range denial, not checked guest
+            // arithmetic overflow. Do not attach an internal ArithmeticException:
+            // the catch/trap classifier must keep actual arithmetic faults terminal.
+            if (raw < Integer.MIN_VALUE || raw > Integer.MAX_VALUE) {
+                throw new SequenceIndexDenial(
+                        "array/list index outside supported signed 32-bit range: " + raw);
             }
+            return (int) raw;
         }
 
         private static int checkedSequenceIndex(Object value, int length) {
             int index = sequenceIndex(value);
             if (index < 0 || index >= length) {
-                throw new IllegalArgumentException(
+                throw new SequenceIndexDenial(
                         "array/list/tuple index " + index + " outside length " + length);
             }
             return index;
@@ -9909,6 +9986,13 @@ public final class OresEvalRootNode extends RootNode {
 
         private Object applyRuntimeOwnership(String operation, Object value) {
             return switch (operation) {
+                case "$caught_rethrow" -> {
+                    if (value instanceof dev.oreslang.runtime.GuestErrorValue error)
+                        throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(error);
+                    // Do not reconstruct a raw host failure as an ordinary guest Error.
+                    if (value instanceof RuntimeException failure) throw failure;
+                    throw new IllegalStateException("strict rethrow requires an original typed Error");
+                }
                 case "throw" -> throw new GuestThrow(value);
                 case "raise" -> throw new GuestRaise(value);
                 case "panic" -> throw new OresPanic(guestErrorMessage(value));
@@ -10298,6 +10382,7 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.CastExpr cast) {
                 Object value = eval(cast.value(), env);
+                if (cast.mode() == Ast.CastMode.STATIC_CALLABLE) return value;
                 boolean matches = oresTypeMatches(value, cast.targetType());
                 if (cast.mode() == Ast.CastMode.OPTIONAL) {
                     return new OptionValue(matches, matches ? value : null);
@@ -12473,6 +12558,29 @@ public final class OresEvalRootNode extends RootNode {
                         // Only the immutable scalar VALUE crosses this call;
                         // no interior array pointer or ReadLoan escapes.
                         return new OptionValue(true, ((Number) value).longValue());
+                    };
+                    case "sort", "sort_desc" -> (Invokable) args -> {
+                        requireZero(args, "Array<int>." + name);
+                        if (!(rawList instanceof NativeAttoSequence sequence)) {
+                            throw new IllegalArgumentException("bounded sort requires native owned Array<int> storage");
+                        }
+                        sequence.sortSignedI64(name.equals("sort_desc"));
+                        return null;
+                    };
+                    case "appended", "prepended", "updated" -> (Invokable) args -> {
+                        List<Object> copy = new ArrayList<>(rawList);
+                        if (name.equals("updated")) {
+                            requireTwo(args, "List.updated");
+                            long index = ((Number) args.getFirst()).longValue();
+                            if (index < 0 || index >= copy.size()) {
+                                throw new IndexOutOfBoundsException("List.updated index " + index + " out of bounds");
+                            }
+                            copy.set((int) index, args.get(1));
+                        } else {
+                            requireOne(args, "List." + name);
+                            if (name.equals("appended")) copy.add(args.getFirst()); else copy.add(0, args.getFirst());
+                        }
+                        return copy;
                     };
                     case "add" -> (Invokable) args -> {
                         requireOne(args, "List.add");
@@ -15540,6 +15648,8 @@ public final class OresEvalRootNode extends RootNode {
         private static final String TRUNCATED = "<truncated>";
 
         private static boolean isPreludeProduct(OresObject object) {
+            if (!(object.klass.name().equals("Pair") || object.klass.name().equals("Entry"))
+                    || object.fields.size() != 2) return false;
             List<String> names = List.copyOf(object.fields.keySet());
             return (object.klass.name().equals("Pair") && names.equals(List.of("first", "second")))
                     || (object.klass.name().equals("Entry") && names.equals(List.of("key", "value")));
@@ -15570,7 +15680,12 @@ public final class OresEvalRootNode extends RootNode {
 
             private void append(Object value, int depth) {
                 if (output.length() >= MAX_CHARS) return;
-                if (depth > MAX_DEPTH || ++nodes > MAX_NODES) {
+                if (nodes >= MAX_NODES) {
+                    write(TRUNCATED);
+                    return;
+                }
+                ++nodes;
+                if (depth > MAX_DEPTH) {
                     write(TRUNCATED);
                     return;
                 }
@@ -15595,17 +15710,26 @@ public final class OresEvalRootNode extends RootNode {
                         write(object.klass.name());
                         write("(");
                         boolean first = true;
-                        for (Object field : object.fields.values()) {
+                        var fields = object.fields.values().iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !fields.hasNext()) break;
+                            Object field = fields.next();
                             if (!first) write(", ");
                             first = false;
                             append(field, depth + 1);
+                            if (output.length() >= MAX_CHARS) break;
                         }
                         write(")");
                     } else if (value instanceof OresObject object) {
                         write(object.klass.name());
                         write("{");
                         boolean first = true;
-                        for (Map.Entry<String, Object> entry : object.fields.entrySet()) {
+                        var entries = object.fields.entrySet().iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !entries.hasNext()) break;
+                            Map.Entry<String, Object> entry = entries.next();
                             if (!first) write(", ");
                             first = false;
                             write(entry.getKey());
@@ -15633,11 +15757,17 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof Map<?, ?> map) {
                         write("{");
                         boolean first = true;
-                        for (Map.Entry<?, ?> entry : map.entrySet()) {
+                        var entries = map.entrySet().iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !entries.hasNext()) break;
+                            Map.Entry<?, ?> entry = entries.next();
                             if (!first) write(", ");
                             first = false;
                             append(entry.getKey(), depth + 1);
                             write("=");
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS) break;
                             append(entry.getValue(), depth + 1);
                             if (output.length() >= MAX_CHARS) break;
                         }
@@ -15645,7 +15775,11 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof TupleList tupleList) {
                         write("(");
                         boolean first = true;
-                        for (Object element : tupleList) {
+                        var elements = tupleList.iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !elements.hasNext()) break;
+                            Object element = elements.next();
                             if (!first) write(", ");
                             first = false;
                             append(element, depth + 1);
@@ -15655,7 +15789,11 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof List<?> list) {
                         write("[");
                         boolean first = true;
-                        for (Object element : list) {
+                        var elements = list.iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !elements.hasNext()) break;
+                            Object element = elements.next();
                             if (!first) write(", ");
                             first = false;
                             append(element, depth + 1);
@@ -15665,7 +15803,11 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof Set<?> set) {
                         write("[");
                         boolean first = true;
-                        for (Object element : set) {
+                        var elements = set.iterator();
+                        while (true) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS || !elements.hasNext()) break;
+                            Object element = elements.next();
                             if (!first) write(", ");
                             first = false;
                             append(element, depth + 1);
@@ -15675,6 +15817,8 @@ public final class OresEvalRootNode extends RootNode {
                     } else if (value instanceof Object[] array) {
                         write("[");
                         for (int i = 0; i < array.length; i++) {
+                            if (nodes >= MAX_NODES) { write(TRUNCATED); break; }
+                            if (output.length() >= MAX_CHARS) break;
                             if (i != 0) write(", ");
                             append(array[i], depth + 1);
                             if (output.length() >= MAX_CHARS) break;
@@ -15919,29 +16063,6 @@ public final class OresEvalRootNode extends RootNode {
             return false;
         }
     }
-    private record NominalEnumValue(
-            String ownerUnitId,
-            String enumName,
-            String variant,
-            int tag,
-            Object payload) implements OresMutex.SharedState {
-        private NominalEnumValue {
-            Objects.requireNonNull(ownerUnitId, "ownerUnitId");
-            Objects.requireNonNull(enumName, "enumName");
-            Objects.requireNonNull(variant, "variant");
-            if (tag < 1) {
-                throw new IllegalArgumentException("invalid nominal enum tag");
-            }
-        }
-        @Override public Iterable<?> sharedStateChildren() {
-            return payload == null ? List.of() : List.of(payload);
-        }
-        @Override public String toString() {
-            String name = enumName + "." + variant;
-            return payload == null ? name : name + "(" + payload + ")";
-        }
-    }
-
     private record OptionValue(boolean present, Object value) implements OresMutex.SharedState {
         @Override public Iterable<?> sharedStateChildren(){return present ? List.of(value) : List.of();}
         @Override public String toString(){return CycleSafeDisplay.render(this);}

@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tests/actor-arena-lifetime-reference.mjs'
+      - 'tests/actor-arena-two-phase-reference.mjs'
       - '.github/workflows/actor-arena-lifetime-reference.yml'
       - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
   merge_group:
@@ -12,7 +13,7 @@ permissions:
 jobs:
   model:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -31,4 +32,10 @@ jobs:
           actual="$(node tests/actor-arena-lifetime-reference.mjs)"
           printf '%s\n' "$actual"
           test "$actual" = '{"states":403,"edges":1332,"retryEdges":296,"admissionEdges":104,"invariantViolations":0}'
+          test "$(git hash-object tests/actor-arena-two-phase-reference.mjs)" = adeba016dbad51b89b58c519d3cadf05d3a25882
+          actual="$(timeout 240s node tests/actor-arena-two-phase-reference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"states":256507,"edges":3017649,"physicalFailures":642438,"accountingFailures":642438,"accountingCompletions":642438,"negativeControls":3,"invariantViolations":0}'
           git diff --exit-code
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

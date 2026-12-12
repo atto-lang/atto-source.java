@@ -251,13 +251,24 @@ public final class OresContext implements AutoCloseable {
             this.asyncRuntime = async;
             this.garbageCollector = gc;
         } catch (RuntimeException | Error failure) {
+            Throwable finalFailure = failure;
             if (async != null) {
-                try { async.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                try { async.close(); }
+                catch (RuntimeException | Error cleanup) {
+                    finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanup);
+                }
             }
             // VM owns the admitted actor runtime and retires it before CONTROL.
-            try { vm.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
-            try { asyncStdio.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
-            throw failure;
+            try { vm.close(); }
+            catch (RuntimeException | Error cleanup) {
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanup);
+            }
+            try { asyncStdio.close(); }
+            catch (RuntimeException | Error cleanup) {
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanup);
+            }
+            CleanupFailurePrecedence.throwUnchecked(finalFailure);
+            throw new AssertionError("unreachable");
         }
         CorePerf.end(CorePerf.CONTEXT_STARTUP, contextPerf);
     }
@@ -658,30 +669,28 @@ public final class OresContext implements AutoCloseable {
     static void joinActorsAndNativeIo(ActorRuntime actors, AsyncNativeIo nativeIo) {
         java.util.Objects.requireNonNull(actors);
         java.util.Objects.requireNonNull(nativeIo);
-        RuntimeException failure = null;
+        Throwable failure = null;
         try {
             actors.sealShutdownAdmission();
-        } catch (RuntimeException sealFailure) {
-            failure = sealFailure;
+        } catch (RuntimeException | Error sealFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, sealFailure);
         }
         try {
             nativeIo.requestShutdown();
-        } catch (RuntimeException revokeFailure) {
-            if (failure == null) failure = revokeFailure;
-            else if (failure != revokeFailure) failure.addSuppressed(revokeFailure);
+        } catch (RuntimeException | Error revokeFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, revokeFailure);
         }
         try {
             actors.close();
-        } catch (RuntimeException actorFailure) {
-            if (failure == null) failure = actorFailure;
-            else if (failure != actorFailure) failure.addSuppressed(actorFailure);
+        } catch (RuntimeException | Error actorFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, actorFailure);
         }
         try {
             nativeIo.close();
-        } catch (RuntimeException ioFailure) {
-            if (failure == null) failure = ioFailure;
-            else if (failure != ioFailure) failure.addSuppressed(ioFailure);
+        } catch (RuntimeException | Error ioFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, ioFailure);
         }
+        if (failure instanceof Error fatal) throw fatal;
         if (failure != null) {
             throw new IllegalStateException(
                     "Oreslang actor and native I/O retirement incomplete", failure);
@@ -721,46 +730,58 @@ public final class OresContext implements AutoCloseable {
         try {
             joinActorsAndNativeIo(actors, nativeIo);
             vm.confirmOwnedActorRetirement(actors);
-        } catch (RuntimeException incomplete) {
+        } catch (RuntimeException | Error incomplete) {
             // Physical retirement is incomplete: reject new output without
             // waiting for (or re-entering) the potentially blocked sink.
             // Quarantine retains the context, native I/O, actors, and worker.
-            asyncStdio.sealAdmission();
+            Throwable finalFailure = incomplete;
+            try {
+                asyncStdio.sealAdmission();
+            } catch (RuntimeException | Error sealingFailure) {
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, sealingFailure);
+            }
             // A blocked async writer owns PrintWriter's monitor; do not re-enter
             // that lock on an already-failed physical retirement path.
+            if (finalFailure instanceof Error fatal) throw fatal;
             throw new IllegalStateException(
                     "Oreslang context cleanup incomplete; physical state quarantined",
-                    incomplete);
+                    finalFailure);
         }
-        RuntimeException failure = null;
+        Throwable failure = null;
         try {
             http.close();
-        } catch (RuntimeException httpFailure) {
-            failure = httpFailure;
+        } catch (RuntimeException | Error httpFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, httpFailure);
         }
         try {
             asyncRuntime.close();
-        } catch (RuntimeException asyncFailure) {
-            if (failure == null) failure = asyncFailure;
-            else if (failure != asyncFailure) failure.addSuppressed(asyncFailure);
+        } catch (RuntimeException | Error asyncFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, asyncFailure);
         }
         // Both actor/native-I/O joins completed, and all auxiliary producers
         // were asked to stop. Only now close stdout admission and drain the
         // accepted records. The seal and timed join never acquire writer locks.
         // On a stalled sink, preserve the context quarantine.
-        asyncStdio.sealAdmission();
+        //
+        // Sealing is a cleanup action too: if it fails, retain that failure,
+        // continue with the bounded drain and VM close, and preserve any
+        // already-observed fatal failure as the primary throwable.
+        try {
+            asyncStdio.sealAdmission();
+        } catch (RuntimeException | Error sealingFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, sealingFailure);
+        }
         try {
             asyncStdio.close();
-        } catch (RuntimeException stdioFailure) {
-            if (failure == null) failure = stdioFailure;
-            else if (failure != stdioFailure) failure.addSuppressed(stdioFailure);
+        } catch (RuntimeException | Error stdioFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, stdioFailure);
         }
         try {
             vm.close();
-        } catch (RuntimeException vmFailure) {
-            if (failure == null) failure = vmFailure;
-            else if (failure != vmFailure) failure.addSuppressed(vmFailure);
+        } catch (RuntimeException | Error vmFailure) {
+            failure = CleanupFailurePrecedence.merge(failure, vmFailure);
         }
+        if (failure instanceof Error fatal) throw fatal;
         if (failure != null) {
             // Never attempt synchronous reflush after a failed bounded drain.
             throw new IllegalStateException(

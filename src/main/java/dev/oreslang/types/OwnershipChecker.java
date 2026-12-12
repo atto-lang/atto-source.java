@@ -1194,7 +1194,24 @@ public final class OwnershipChecker {
         return false;
     }
 
+    /** Trusted source-task backedges can hand off even without explicit await.
+     * The runtime defers that handoff while a MutexGuard is live; untrusted
+     * actors charge fuel without implicit carrier migration. Check the outer
+     * scope, not iteration-local loans whose lexical scope ends first.
+     */
     private void checkLoopBlock(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
+        boolean sourceTask = currentParkingCallable instanceof Ast.FunctionDecl fn
+                && !fn.generator() && (fn.async() || fn.suspends());
+        if (currentParkingCallable instanceof Ast.MethodDecl method
+                && currentInstanceMethodOwner != null
+                && currentInstanceMethodOwner.actorKind() != Ast.ActorKind.NONE
+                && currentInstanceMethodOwner.actorKind() != Ast.ActorKind.UNTRUSTED
+                && method.name().equals("receive")) {
+            sourceTask = true;
+        }
+        if (sourceTask && mutexCriticalSectionDepth == 0 && !parent.hasLiveMutexGuard()) {
+            checkSuspensionBorrows(parent, "implicitly cooperate at a loop backedge");
+        }
         loopDepth++;
         try {
             checkBlock(body, parent, returnType);
@@ -1733,6 +1750,15 @@ public final class OwnershipChecker {
                 throw error(E_LOAN_SUSPEND, "cannot suspend for async iteration while a borrow or MutexGuard is live");
             }
             ValueInfo iterable = checkExpr(loop.iterable(), scope, false);
+            Ast.TypeRef concreteIterable = iterable.type.isBorrow()
+                    ? iterable.type.borrowedTarget() : iterable.type;
+            // Synchronous generator pulls may resume a suspended producer.
+            // Ordinary array/list iteration is not itself a parking operation.
+            if (!loop.asyncIteration()
+                    && Set.of("Iterator", "Generator").contains(concreteIterable.name())) {
+                checkSuspensionBorrows(scope, "resume synchronous generator iteration");
+                rejectRetainedOperandLoan(iterable, "borrowed generator iterable");
+            }
             Ast.TypeRef elementType = iterableElementType(iterable.type, loop.asyncIteration());
             Map<VarState,Boolean> before = movedSnapshot(scope);
             Scope loopScope = new Scope(scope);
@@ -1758,6 +1784,15 @@ public final class OwnershipChecker {
                 throw error(E_LOAN_SUSPEND, "cannot suspend for async iteration while a borrow or MutexGuard is live");
             }
             ValueInfo iterable = checkExpr(loop.iterable(), scope, false);
+            Ast.TypeRef concreteIterable = iterable.type.isBorrow()
+                    ? iterable.type.borrowedTarget() : iterable.type;
+            // Synchronous generator pulls may resume a suspended producer.
+            // Ordinary array/list iteration is not itself a parking operation.
+            if (!loop.asyncIteration()
+                    && Set.of("Iterator", "Generator").contains(concreteIterable.name())) {
+                checkSuspensionBorrows(scope, "resume synchronous generator iteration");
+                rejectRetainedOperandLoan(iterable, "borrowed generator iterable");
+            }
             Ast.TypeRef elementType = iterableElementType(iterable.type, loop.asyncIteration());
             Map<VarState,Boolean> before = movedSnapshot(scope);
             Scope loopScope = new Scope(scope);
@@ -1812,7 +1847,7 @@ public final class OwnershipChecker {
                 && !("self".equals(state.debugName) && isActorConfinedBorrow(state) && state.immutableBorrows == 0 && !state.mutableBorrowed)
                 && (state.kind == ValueKind.IMM_BORROW || state.kind == ValueKind.MUT_BORROW
                     || state.immutableBorrows > 0 || state.mutableBorrowed
-                    || containsBorrowType(state.type)))) {
+                    || (!state.captureFreeCallbackSignature && containsBorrowType(state.type))))) {
             return "cannot " + operation + " while an ordinary borrow is live; end the lexical borrow before suspension";
         }
         return null;
@@ -1897,6 +1932,22 @@ public final class OwnershipChecker {
             placeholder.type = binding.declaredType() == null ? value.type : binding.declaredType();
             placeholder.kind = value.kind;
             placeholder.borrowSource = value.borrowSource;
+            // A directly checked, non-rebindable, capture-free callback with an
+            // explicit void-returning signature has no acquired loan merely
+            // because its FUTURE invocation accepts borrowed parameters.
+            // Do not infer this for incoming/captured/rebindable function
+            // values, containers, aliases, or nonlexical callback shapes.
+            Ast.LambdaExpr lambda = (Ast.LambdaExpr) binding.initializer();
+            Ast.TypeRef signature = binding.declaredType();
+            placeholder.captureFreeCallbackSignature =
+                    !placeholder.rebindable
+                    && value.kind == ValueKind.MOVE_ONLY && value.borrowSource == null
+                    && signature != null && !signature.isBorrow()
+                    && (signature.name().equals("Fnc") || signature.name().equals("Function"))
+                    && signature.arguments().size() == lambda.parameters().size() + 1
+                    && signature.arguments().getLast().equals(Ast.TypeRef.simple("void"))
+                    && !lambda.nonLexical() && !scope.descendantsNonLexical()
+                    && collectCaptures(lambda, scope, binding.name()).values.isEmpty();
             return;
         }
 
@@ -2402,7 +2453,7 @@ public final class OwnershipChecker {
                     }
                     yield source;
                 }
-                case "throw", "raise", "panic" -> {
+                case "throw", "raise", "panic", "$caught_rethrow" -> {
                     // The Error payload moves into the failure; it is not borrowed.
                     checkExpr(argument, scope, true);
                     yield new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
@@ -2565,6 +2616,16 @@ public final class OwnershipChecker {
             return new ValueInfo(Ast.TypeRef.simple("stdio." + member.member()), ValueKind.COPY, null);
         }
         if (expr instanceof Ast.MemberExpr member) {
+            if (Set.of("sort", "sort_desc").contains(member.member())) {
+                Ast.TypeRef type = receiverType(member.receiver(), scope);
+                if (type != null) {
+                    Ast.TypeRef target = type.isBorrow() ? type.borrowedTarget() : type;
+                    if (Set.of("Array", "List", "Vector").contains(target.name())
+                            && findClass(target.name()) == null && !hasLocalTypeAliasNamed(target.name())) {
+                        throw error(E_UNSUPPORTED, "bounded collection sort is direct-call-only");
+                    }
+                }
+            }
             if (member.receiver() instanceof Ast.NameExpr qualifier
                     && (qualifier.name().equals(dev.oreslang.parser.Parser.IMPORTS_NAMESPACE)
                             || qualifier.name().equals(dev.oreslang.parser.Parser.PKG_ROOT_NAMESPACE))) {
@@ -3681,8 +3742,31 @@ public final class OwnershipChecker {
             // add/set or Vector's push/pop/reserve entry points. Reserve is
             // also a write effect because it can relocate backing storage.
             boolean mutatingCollectionMember = java.util.Set.of(
-                    "add", "set", "push", "pop", "reserve").contains(member.member());
+                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc").contains(member.member());
             Ast.TypeRef memberReceiverType = receiverType(member.receiver(), scope);
+            if (Set.of("sort", "sort_desc").contains(member.member())
+                    && memberReceiverType != null) {
+                Ast.TypeRef target = memberReceiverType.isBorrow()
+                        ? memberReceiverType.borrowedTarget() : memberReceiverType;
+                if (Set.of("Array", "List", "Vector").contains(target.name())
+                        && findClass(target.name()) == null && !hasLocalTypeAliasNamed(target.name())) {
+                    if (!(member.receiver() instanceof Ast.NameExpr name)
+                            || memberReceiverType.isBorrow()
+                            || !target.name().equals("Array")
+                            || target.arguments().size() != 1
+                            || !target.arguments().getFirst().name().equals("int")
+                            || !target.arguments().getFirst().arguments().isEmpty()
+                            || !call.arguments().isEmpty() || call.typeArgumentsPresent()) {
+                        throw error(E_UNSUPPORTED, "bounded sort requires a named mutable owned Array<int> receiver and no arguments");
+                    }
+                    VarState owner = requireState(scope, name.name());
+                    if (owner.kind == ValueKind.IMM_BORROW || owner.kind == ValueKind.MUT_BORROW) {
+                        throw error(E_BORROW, "bounded sort requires an owned receiver");
+                    }
+                    ensureMutableReceiver(member.receiver(), scope, "bounded collection sort");
+                    return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+                }
+            }
             // First compiler-owned Copy<int> access path. The value is owned,
             // not a ReadLoan, and the receiver must have a stable named root.
             // Reserve a shared loan across index-argument evaluation so a
@@ -4116,7 +4200,16 @@ public final class OwnershipChecker {
                     recordRuntimeParkingCall(method, scope, method.name());
                     recordUnresolvedRuntimeParkingCall(scope, "unresolved instance dispatch " + method.name());
                 }
-                if (method.suspends()) checkSuspensionBorrows(scope, "suspends call " + method.name());
+                if (method.suspends()) {
+                    checkSuspensionBorrows(scope, "suspends call " + method.name());
+                    // Ordinary instance calls retain an implicit self loan,
+                    // even if the caller has not declared a separate view.
+                    // Actor-self continuation ownership is a different domain.
+                    if (target.owner().actorKind() == Ast.ActorKind.NONE && !method.isStatic()) {
+                        throw error(E_LOAN_SUSPEND, "method " + method.name()
+                                + " cannot suspend while an ordinary receiver borrow is live");
+                    }
+                }
                 if (method.explicitReceiverType() != null
                         && method.explicitReceiverType().isBorrow()
                         && method.explicitReceiverType().mutableBorrow()
@@ -5020,6 +5113,13 @@ public final class OwnershipChecker {
                     // implicit borrow! (implicit-argument-borrow-v1) with the
                     // same loan proof as the explicit spelling; it is not a move.
                     validateBorrow(state, mutable);
+                    // A writable owner alone is not an explicit exclusive-loan
+                    // request. Keep explicitly declared borrowed formals
+                    // and existing borrowed-value forwarding separate.
+                    if (mutable && isImplicitBorrowParam(param)) {
+                        throw error(E_BORROW, callable + " argument " + position
+                                + " requires an explicit mutable borrow for an inferred exclusive loan");
+                    }
                     return;
                 }
                 if (mutable && state.kind != ValueKind.MUT_BORROW) {
@@ -5323,6 +5423,25 @@ public final class OwnershipChecker {
                 if (element.name().equals("$infer$") || element.isBorrow())
                     throw error(E_UNSUPPORTED, "projected borrow index requires a known owned element type");
                 return new BorrowPlace(receiver.owner(), element);
+            }
+            // Formatting may conservatively lease the entire known owner of
+            // a finite homogeneous scalar collection. This does not admit
+            // explicit projected borrows, repeated shapes or heterogeneous
+            // dynamic projections, and never relaxes the whole-owner loan.
+            if (wholeOwnerForUnlinked
+                    && (type.name().equals("FixedArray") || type.name().equals("FixedList"))
+                    && findClass(type.name()) == null && !hasLocalTypeAliasNamed(type.name())
+                    && !type.inferArguments() && type.arguments().size() == 1
+                    && type.arguments().getFirst().isSequenceShape()) {
+                List<Ast.TypeRef> slots = type.arguments().getFirst().arguments();
+                if (!slots.isEmpty()) {
+                    Ast.TypeRef element = slots.getFirst();
+                    if (isPrimitiveCopyType(element) && isCopyType(element)
+                            && !element.inferArguments()
+                            && slots.stream().allMatch(element::equals)) {
+                        return new BorrowPlace(receiver.owner(), element);
+                    }
+                }
             }
             if (!((type.name().equals("Array") || type.name().equals("List"))
                     && type.arguments().size() == 1)) {
@@ -6327,6 +6446,8 @@ public final class OwnershipChecker {
         else if (pattern instanceof Ast.TypePattern typed && typed.binding() != null) names.add(typed.binding());
         else if (pattern instanceof Ast.StructuralPattern structural && structural.binding() != null) {
             names.add(structural.binding());
+        } else if (pattern instanceof Ast.RecordPattern fields) {
+            for (Ast.RecordFieldPattern field : fields.fields()) collectPatternBindingNames(field.value(), names);
         } else if (pattern instanceof Ast.TuplePattern tuple) {
             for (Ast.Pattern nested : tuple.elements()) collectPatternBindingNames(nested, names);
         } else if (pattern instanceof Ast.ConstructorPattern constructor) {
@@ -6714,9 +6835,14 @@ public final class OwnershipChecker {
                 "generic call");
         GenericCallArguments.requireBound(explicitGenericNames, bindings, "generic call");
         List<Ast.Param> specialized = parameters.stream()
-                .map(param -> new Ast.Param(
-                        substituteType(param.type(), bindings),
-                        param.name(), param.structural(), param.mutable()))
+                .map(param -> {
+                    // Preserve declaration identity when specialization changes no type.
+                    // Equal-looking formals in separate functions may have different
+                    // inferred ownership decisions; value fallback cannot distinguish them.
+                    Ast.TypeRef type = substituteType(param.type(), bindings);
+                    if (type.equals(param.type())) return param;
+                    return new Ast.Param(type, param.name(), param.structural(), param.mutable());
+                })
                 .toList();
         return new CallSignature(specialized, substituteType(result, bindings));
     }
@@ -8404,6 +8530,8 @@ public final class OwnershipChecker {
         private boolean mutableBorrowed;
         private VarState borrowSource;
         private boolean borrowLease;
+        /** Only set for a checked direct non-rebindable capture-free void callback binding. */
+        private boolean captureFreeCallbackSignature;
         /** Narrowing/pattern alias: ownership operations are forwarded to this root place. */
         private VarState aliasSource;
         /** Synthetic aggregate aliases, currently used by the implicit arguments tuple. */
