@@ -150,11 +150,8 @@ public final class TypeChecker {
     // Only an actual constructor may initialize an otherwise fixed, initially
     // absent class field. Class methods never inherit constructor privileges.
     private Ast.ClassDecl currentConstructorOwner;
-    // Conservative constructor-initialization ledger. A fixed field without
-    // a declaration initializer may be assigned syntactically at most once
-    // in a constructor, even across alternative CFG arms. Until this ledger
-    // is promoted to a path-sensitive may-initialize lattice, reject
-    // ambiguous multi-write constructors rather than permit double writes.
+    // Possible writes to initially absent fixed fields. If arms have independent
+    // ledgers and join by union. Other regions remain conservative.
     private Set<String> constructorFixedFieldWrites;
     private int repeatedConstructorExpressionDepth;
     // Unlike private-member access, declaration origin must survive nlex.
@@ -2829,6 +2826,7 @@ public final class TypeChecker {
             lexicalClassOrigin = klass;
             try {
                 checkBlock(constructor.body(), constructorEnv, classGenerics, Primitive.VOID, self);
+                ConstructorValInitialization.check(klass);
             } finally {
                 currentActorKind = previousActorKind;
                 currentClassOwner = previousClassOwner;
@@ -3979,21 +3977,34 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.IfStmt conditional) {
+            boolean trackFixed = currentConstructorOwner != null && constructorFixedFieldWrites != null;
+            Set<String> entryFixed = trackFixed ? new HashSet<>(constructorFixedFieldWrites) : null;
+            Set<String> joinedFixed = trackFixed ? new HashSet<>(entryFixed) : null;
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             List<Map<Env.Binding, Set<String>>> exits = new ArrayList<>();
             for (Ast.IfBranch branch : conditional.branches()) {
                 env.restoreInitialization(before);
+                if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
                 dev.oreslang.ast.ConditionCaptures.validate(branch.condition());
                 Env conditionEnv = new Env(env);
                 conditionEnv.conditionCaptures = true;
                 requireAssignable(typeOfCondition(branch.condition(), conditionEnv, generics, self), Primitive.BOOL, "if condition");
                 Env branchEnv = new Env(conditionEnv);
                 defineConditionBindings(branch.condition(), branchEnv, conditionEnv, generics, self);
+                if (trackFixed && !constructorFixedFieldWrites.equals(entryFixed)) {
+                    throw new IllegalArgumentException("fixed constructor field initialization in an if condition is not supported");
+                }
                 checkBlock(branch.body(), branchEnv, generics, expectedReturn, self);
+                if (trackFixed) joinedFixed.addAll(constructorFixedFieldWrites);
                 exits.add(env.initializationSnapshot());
             }
             env.restoreInitialization(before);
+            if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
             checkBlock(conditional.elseBody(), env, generics, expectedReturn, self);
+            if (trackFixed) {
+                joinedFixed.addAll(constructorFixedFieldWrites);
+                constructorFixedFieldWrites = joinedFixed;
+            }
             exits.add(env.initializationSnapshot());
             env.mergeInitialization(exits);
             return;
