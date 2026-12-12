@@ -6,6 +6,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Literal test vectors generated from atto-spec schema-header-v1.json blob 97176d2bfb6104c577dcff61054b0003314ddc82. */
 public final class SchemaHeaderInspectionTest {
+    @Test void boundedSchemaBodyTokens() {
+        SchemaBodyTokenTest.main(new String[0]);
+    }
+
+    @Test void sharedBodyPreviewThroughLexer() {
+        // Shared spec fixture blob 69f6be5d4da86da9ba2e2549b4d025e697f4a9c0.
+        var ids = List.of(new SchemaBody.Identity("b", "name"), new SchemaBody.Identity("a", "age"));
+        String source = "define schema user as optional nullable string name; i64 age; end";
+        assertEquals("{\"objects\":[{\"fields\":[{\"id\":\"a\",\"name\":\"age\",\"nullable\":false,\"required\":true,\"type\":\"i64\"},{\"id\":\"b\",\"name\":\"name\",\"nullable\":true,\"required\":false,\"type\":\"string\"}],\"id\":\"u\",\"kind\":\"record\",\"name\":\"user\"}],\"profile\":\"data\",\"schema\":\"atto.schema-ir.scalar.v1\"}", SchemaHeaderInspection.canonicalBody(source, "u", "user", ids));
+        assertEquals("{\"objects\":[{\"fields\":[{\"id\":\"a\",\"name\":\"age\",\"nullable\":false,\"required\":true,\"type\":\"i64\"},{\"id\":\"b\",\"name\":\"name\",\"nullable\":true,\"required\":false,\"type\":\"string\"}],\"id\":\"u\",\"kind\":\"record\",\"name\":\"user\"}],\"profile\":\"data\",\"schema\":\"atto.schema-ir.scalar.v1\"}", SchemaHeaderInspection.canonicalBody("define schema user as i64 age; optional nullable string name; end", "u", "user", ids.reversed()));
+        assertThrows(IllegalArgumentException.class, () -> SchemaHeaderInspection.canonicalBody(source.replace(" as ", " conforms c as "), "u", "user", ids));
+        assertThrows(IllegalArgumentException.class, () -> SchemaHeaderInspection.canonicalBody(source + " end", "u", "user", ids));
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse(source));
+    }
+
     @Test void boundedFieldContractEntailment() {
         SchemaFieldContractsTest.main(new String[0]);
     }
