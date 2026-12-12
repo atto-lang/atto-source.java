@@ -15,6 +15,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e8b77f53b81b9bf45cd339c8822b196af4a34c1
+    with:
+      tool_revision: '8e8b77f53b81b9bf45cd339c8822b196af4a34c1'
+      upstream_ref: refs/remotes/origin/feat/atto-shared-stdlib-wave2-20261210
+      require_lock: true
   test:
     runs-on: ubuntu-latest
     steps:
@@ -48,12 +54,17 @@ jobs:
       - name: Verify pinned library sources and run JVM library guests
         run: |
           set -euo pipefail
-          python3 tools/shared-stdlib.py check
           mvn -B -ntp -Dmaven.test.skip=true compile dependency:build-classpath \
             -Dmdep.outputFile=target/shared-stdlib-classpath
           cmp library/core/cmp.atto target/classes/dev/oreslang/lib/core/cmp.atto
-          python3 tests/atto_libraries_v1.py --backend java \
-            --launcher "java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false -cp $PWD/target/classes:$(cat target/shared-stdlib-classpath) dev.oreslang.launcher.OresMain"
+          classpath="$PWD/target/classes:$(cat target/shared-stdlib-classpath)"
+          for guest in core_cmp core_mem_align_edges java_core_cmp_extensions; do
+            status=0
+            java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false \
+              -cp "$classpath" dev.oreslang.launcher.OresMain "tests/atto_libraries/$guest.atto" || status=$?
+            test "$status" -eq 42
+            echo "PASS $guest.atto (exit $status)"
+          done
       - name: Verify JIT/JVM profile
         run: mvn -B -ntp -Dores.runtime.carriers=native verify
       - name: Execute linked core ownership guest tests on exact Java head
