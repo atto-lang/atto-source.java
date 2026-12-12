@@ -1,0 +1,25 @@
+name: Actor retirement obligation ledger (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
+      - 'tests/ActorRetirementLedgerV1Smoke.java'
+      - '.github/workflows/actor-retirement-ledger-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          javac -version
+          mkdir -p "$RUNNER_TEMP/ledger"
+          javac -d "$RUNNER_TEMP/ledger" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java tests/ActorRetirementLedgerV1Smoke.java
+          java -cp "$RUNNER_TEMP/ledger" dev.oreslang.runtime.ActorRetirementLedgerV1Smoke

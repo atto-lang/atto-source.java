@@ -19,7 +19,7 @@ import java.util.Objects;
  * interpolation path in this checker. Execution/binding and dialect compatibility
  * must be qualified separately.
  *
- * <p>Supported subset: SELECT (columns or *, one optional INNER JOIN ... ON,
+ * <p>Supported subset: SELECT (columns or *, bounded chained equality joins,
  * WHERE, ORDER BY, LIMIT), INSERT ... VALUES, UPDATE ... SET ... WHERE and
  * DELETE ... WHERE. WHERE supports AND/OR/NOT, comparisons, IS [NOT] NULL,
  * LIKE (text only), IN (...) and parentheses. Anything else fails closed
@@ -52,6 +52,7 @@ public final class SqlQueryCheckerV1 {
     public record CheckedQuery(String sql, List<Param> params, List<ResultColumn> columns, boolean mutates) { }
 
     public static final class SqlCheckException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         private final String code;
         SqlCheckException(String code, String message) {
             super(code + ": " + message);
@@ -90,7 +91,7 @@ public final class SqlQueryCheckerV1 {
     private static final List<String> KEYWORDS = List.of(
             "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IS", "NULL", "LIKE", "IN", "ORDER", "BY", "ASC",
             "DESC", "LIMIT", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "JOIN", "INNER", "ON", "AS",
-            "TRUE", "FALSE");
+            "TRUE", "FALSE", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "NATURAL", "USING");
 
     private static List<Tok> tokenize(String s) {
         List<Tok> out = new ArrayList<>();
@@ -351,6 +352,17 @@ public final class SqlQueryCheckerV1 {
             return new CheckedQuery(q.sql(), canonical, q.columns(), q.mutates());
         }
 
+        // Scope holds per-alias copies, never modify the declared schema or other aliases.
+        private Table nullExtend(Table table) {
+            return new Table(table.name(), table.columns().stream()
+                    .map(c -> new Column(c.name(), c.type(), true, c.hasDefault())).toList());
+        }
+
+        private boolean startsJoin() {
+            return isKw("JOIN") || isKw("INNER") || isKw("LEFT") || isKw("RIGHT")
+                    || isKw("FULL") || isKw("CROSS");
+        }
+
         private CheckedQuery select() {
             kw("SELECT");
             int listStart = p;
@@ -367,15 +379,32 @@ public final class SqlQueryCheckerV1 {
             sql.setLength(0);
             kw("FROM");
             bindTable();
-            if (isKw("INNER") || isKw("JOIN")) {
-                if (isKw("INNER")) kw("INNER");
+            int joins = 0;
+            while (startsJoin()) {
+                if (++joins > 32) throw err("E_SQL_SYNTAX", "join count exceeds 32");
+                boolean extendLeft = isKw("RIGHT") || isKw("FULL");
+                boolean extendRight = isKw("LEFT") || isKw("FULL");
+                boolean cross = isKw("CROSS");
+                if (!isKw("JOIN")) {
+                    kw(peek().text());
+                    if ((extendLeft || extendRight) && isKw("OUTER")) kw("OUTER");
+                }
                 kw("JOIN");
+                // Snapshot the entire left input; inherited nullability survives.
+                List<String> leftAliases = List.copyOf(scope.keySet());
                 bindTable();
-                kw("ON");
-                Column a = columnRef();
-                sym("=");
-                Column b = columnRef();
-                requireComparable(a, b);
+                String rightAlias = null;
+                for (String alias : scope.keySet()) rightAlias = alias;
+                if (!cross) {
+                    kw("ON");
+                    Column a = columnRef();
+                    sym("=");
+                    Column b = columnRef();
+                    requireComparable(a, b);
+                }
+                if (extendLeft) for (String alias : leftAliases)
+                    scope.put(alias, nullExtend(scope.get(alias)));
+                if (extendRight) scope.put(rightAlias, nullExtend(scope.get(rightAlias)));
             }
             String fromPart = sql.toString();
             sql.setLength(0);

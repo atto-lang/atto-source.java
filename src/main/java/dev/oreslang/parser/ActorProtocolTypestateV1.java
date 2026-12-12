@@ -33,6 +33,64 @@ public final class ActorProtocolTypestateV1 {
         }
     }
 
+    // Declaration-scoped unary graph. This is not package-resolved identity
+    // or executable authority, and stream cardinality is never erased.
+    public enum Direction {
+        SEND, RECEIVE;
+        Direction dual() { return this == SEND ? RECEIVE : SEND; }
+    }
+    public sealed interface SessionNode permits StateNode, PendingNode { }
+    public record StateNode(String protocol, String state) implements SessionNode { }
+    public record PendingNode(StateNode from, String request) implements SessionNode { }
+    public record SessionEdge(SessionNode from, Direction direction, String message, SessionNode to) { }
+    public record UnaryGraph(StateNode initial, Set<StateNode> terminals, Set<SessionEdge> edges) {
+        public UnaryGraph {
+            terminals = Set.copyOf(terminals);
+            edges = Set.copyOf(edges);
+        }
+        public UnaryGraph dual() {
+            var result = new LinkedHashSet<SessionEdge>();
+            for (var e : edges)
+                result.add(new SessionEdge(e.from(), e.direction().dual(), e.message(), e.to()));
+            return new UnaryGraph(initial, terminals, result);
+        }
+    }
+
+    /** Build static metadata from a checked source catalog; never mint handles. */
+    public static UnaryGraph unaryGraph(Catalog catalog, String protocolName) {
+        var p = catalog.protocols().stream().filter(x -> x.name().equals(protocolName))
+                .findFirst().orElseThrow(() -> error("E_PROTOCOL_UNKNOWN", protocolName));
+        if (p.states().size() > MAX_STATES || p.transitions().size() > MAX_TRANSITIONS)
+            throw error("E_PROTOCOL_LIMIT", "graph exceeds budget");
+        var edges = new LinkedHashSet<SessionEdge>();
+        var terminals = new LinkedHashSet<StateNode>();
+        var responses = new java.util.HashMap<String, String>();
+        var payloads = new java.util.HashMap<String, String>();
+        var seen = new LinkedHashSet<java.util.List<String>>();
+        for (String terminal : p.terminalStates()) terminals.add(new StateNode(p.name(), terminal));
+        for (var t : p.transitions()) {
+            if (t.mode() != Mode.UNARY)
+                throw error("E_PROTOCOL_RESPONSE_MODE", "stream is not a unary reply");
+            if (!p.states().contains(t.from()) || !p.states().contains(t.to()) || p.terminalStates().contains(t.from()))
+                throw error("E_PROTOCOL_UNKNOWN_STATE", "invalid graph edge");
+            if (!seen.add(List.of(t.from(), t.message())))
+                throw error("E_PROTOCOL_DUPLICATE", "duplicate state/message");
+            String old = responses.putIfAbsent(t.message(), t.responseType());
+            if (old != null && !old.equals(t.responseType()))
+                throw error("E_PROTOCOL_RESPONSE_TYPE", "inconsistent reply");
+            if (payloads.containsKey(t.message()) &&
+                    !java.util.Objects.equals(payloads.get(t.message()), t.parameterType()))
+                throw error("E_PROTOCOL_MESSAGE_PAYLOAD", "inconsistent payload");
+            payloads.put(t.message(), t.parameterType());
+            var from = new StateNode(p.name(), t.from());
+            var to = new StateNode(p.name(), t.to());
+            var pending = new PendingNode(from, t.message());
+            edges.add(new SessionEdge(from, Direction.SEND, t.message(), pending));
+            edges.add(new SessionEdge(pending, Direction.RECEIVE, t.responseType(), to));
+        }
+        return new UnaryGraph(new StateNode(p.name(), p.initial()), terminals, edges);
+    }
+
     public record ActorBinding(String actor, String protocol) { }
 
     /** Compiler-resolved nominal marker; never inferred from a response method. */
@@ -251,6 +309,25 @@ public final class ActorProtocolTypestateV1 {
 
     private static Protocol parseProtocol(Cursor c) {
         String name = c.ident();
+        Set<String> sends = new LinkedHashSet<>();
+        Set<String> receives = new LinkedHashSet<>();
+        boolean hasHeader = false;
+        while (word(c.peek(), "sends") || word(c.peek(), "receives")) {
+            boolean outgoing = c.takeWord("sends");
+            if (!outgoing) c.requireWord("receives");
+            hasHeader = true;
+            Set<String> inventory = outgoing ? sends : receives;
+            do {
+                String message = c.ident();
+                if (message.equals("sends") || message.equals("receives"))
+                    throw error("E_PROTOCOL_SYNTAX", "expected message name after direction");
+                if (!inventory.add(message))
+                    throw error("E_PROTOCOL_DUPLICATE", "duplicate header message " + message);
+                if (sends.size() + receives.size() > 2 * MAX_TRANSITIONS)
+                    throw error("E_PROTOCOL_LIMIT", "header inventory exceeds budget");
+            } while (c.take(Token.Type.COMMA));
+            c.take(Token.Type.SEMICOLON);
+        }
         c.require(Token.Type.AS, "'as' after protocol name");
         c.requireWord("initial");
         String initial = c.ident();
@@ -274,7 +351,16 @@ public final class ActorProtocolTypestateV1 {
             if (!seen.add(state)) throw error("E_PROTOCOL_DUPLICATE", "duplicate state " + state);
             states.add(state);
             c.require(Token.Type.AS, "'as' after state");
+            if (c.takeWord("terminal")) {
+                c.take(Token.Type.SEMICOLON);
+                if (!c.take(Token.Type.END))
+                    throw error("E_PROTOCOL_TERMINAL", "terminal marker must be the sole state item");
+                terminal.add(state);
+                continue;
+            }
             while (!c.take(Token.Type.END)) {
+                if (c.takeWord("terminal"))
+                    throw error("E_PROTOCOL_TERMINAL", "terminal marker must be the sole item of a state");
                 c.requireWord("on");
                 if (transitions.size() >= MAX_TRANSITIONS)
                     throw error("E_PROTOCOL_LIMIT", "transition count exceeds " + MAX_TRANSITIONS);
@@ -327,6 +413,16 @@ public final class ActorProtocolTypestateV1 {
         } while (changed);
         if (canTerminate.size() != states.size())
             throw error("E_PROTOCOL_UNTERMINATED", "state has no path to terminal");
+        if (hasHeader) {
+            Set<String> graphSends = new LinkedHashSet<>();
+            Set<String> graphReceives = new LinkedHashSet<>();
+            for (Transition t : transitions) {
+                graphSends.add(t.message());
+                graphReceives.add(t.responseType());
+            }
+            if (!sends.equals(graphSends) || !receives.equals(graphReceives))
+                throw error("E_PROTOCOL_HEADER_MISMATCH", "client inventory must match transition graph");
+        }
         return new Protocol(name, initial, states, terminal, transitions);
     }
 }
