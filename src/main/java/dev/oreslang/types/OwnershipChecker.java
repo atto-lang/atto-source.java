@@ -518,10 +518,10 @@ public final class OwnershipChecker {
     }
 
     private Ast.ClassDecl initializingClass;
-    // A deliberately conservative one-write constructor ledger. A later CFG
-    // refinement may permit mutually exclusive writes, but this checker must
-    // never permit a fixed slot to be assigned twice along a path.
+    // Possible writes to initially absent fixed slots. Mutually exclusive if
+    // arms join by union; all other flow remains conservative.
     private Set<String> constructorFixedFieldWrites;
+    private int repeatedConstructorExpressionDepth;
 
     private void checkClass(Ast.ClassDecl klass) {
         validateCopyPolicyAnnotations(klass.annotations(), "class " + klass.name());
@@ -593,6 +593,7 @@ public final class OwnershipChecker {
             constructorFixedFieldWrites = new HashSet<>();
             try {
                 checkBlock(constructor.body(), scope, Ast.TypeRef.simple("void"));
+                ConstructorValInitialization.check(klass);
             } finally {
                 initializingClass = previousInitializingClass;
                 constructorFixedFieldWrites = previousFixedWrites;
@@ -1474,12 +1475,16 @@ public final class OwnershipChecker {
             return;
         }
         if (stmt instanceof Ast.IfStmt conditional) {
+            boolean trackFixed = initializingClass != null && constructorFixedFieldWrites != null;
+            Set<String> entryFixed = trackFixed ? new HashSet<>(constructorFixedFieldWrites) : null;
+            Set<String> joinedFixed = trackFixed ? new HashSet<>(entryFixed) : null;
             Map<VarState, StateSnapshot> base = stateSnapshot(scope);
             List<Map<VarState, StateSnapshot>> exits = new ArrayList<>();
             Map<VarState, StateSnapshot> falsePath = base;
 
             for (Ast.IfBranch branch : conditional.branches()) {
                 restoreState(falsePath);
+                if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
                 Scope conditionScope = new Scope(scope);
                 checkExpr(branch.condition(), conditionScope, false);
                 Map<VarState, StateSnapshot> afterCondition = stateSnapshot(scope);
@@ -1493,7 +1498,11 @@ public final class OwnershipChecker {
                 }
                 Scope branchScope = new Scope(conditionScope);
                 defineConditionAliases(branch.condition(), branchScope, conditionScope);
+                if (trackFixed && !constructorFixedFieldWrites.equals(entryFixed)) {
+                    throw error(E_MUTABILITY, "fixed constructor field initialization in an if condition is not supported");
+                }
                 checkBlock(branch.body(), branchScope, returnType);
+                if (trackFixed) joinedFixed.addAll(constructorFixedFieldWrites);
                 branchScope.close();
                 conditionScope.close();
                 // Current main excludes definitely-returning arms from the join.
@@ -1502,6 +1511,7 @@ public final class OwnershipChecker {
             }
 
             restoreState(falsePath);
+            if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
             if (!conditional.elseBody().isEmpty()) {
                 checkBlock(conditional.elseBody(), scope, returnType);
                 if (!definitelyReturns(conditional.elseBody())) exits.add(stateSnapshot(scope));
@@ -1509,6 +1519,10 @@ public final class OwnershipChecker {
                 exits.add(falsePath); // condition may be false with no else
             }
 
+            if (trackFixed) {
+                joinedFixed.addAll(constructorFixedFieldWrites);
+                constructorFixedFieldWrites = joinedFixed;
+            }
             mergeBranchState(base, exits);
             return;
         }
@@ -1815,9 +1829,14 @@ public final class OwnershipChecker {
             // and permitted again on the next iteration.
             if (loop.initializer() != null) checkStatement(loop.initializer(), loopScope, returnType);
             Map<VarState,Boolean> before = movedSnapshot(scope);
-            if (loop.condition() != null) checkExpr(loop.condition(), loopScope, false);
-            checkLoopBlock(loop.body(), loopScope, returnType);
-            if (loop.update() != null) checkExpr(loop.update(), loopScope, false);
+            repeatedConstructorExpressionDepth++;
+            try {
+                if (loop.condition() != null) checkExpr(loop.condition(), loopScope, false);
+                checkLoopBlock(loop.body(), loopScope, returnType);
+                if (loop.update() != null) checkExpr(loop.update(), loopScope, false);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             rejectLoopMoves(before, scope);
             loopScope.close();
             return;
@@ -1825,7 +1844,12 @@ public final class OwnershipChecker {
         if (stmt instanceof Ast.DoWhileStmt loop) {
             Map<VarState,Boolean> before = movedSnapshot(scope);
             checkLoopBlock(loop.body(), scope, returnType);
-            checkExpr(loop.condition(), scope, false);
+            repeatedConstructorExpressionDepth++;
+            try {
+                checkExpr(loop.condition(), scope, false);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             rejectLoopMoves(before, scope);
             return;
         }
@@ -5210,6 +5234,11 @@ public final class OwnershipChecker {
                     if (!initializingFixedSlot) {
                         throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
                                 + "' is immutable; declare the field with let to permit mutation");
+                    }
+                    // The syntactic ledger cannot establish single execution at a backedge.
+                    if (loopDepth > 0 || repeatedConstructorExpressionDepth > 0) {
+                        throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
+                                + "' is immutable; constructor initialization in a loop body requires a single-execution proof");
                     }
                     if (constructorFixedFieldWrites == null
                             || !constructorFixedFieldWrites.add(member.member())) {
