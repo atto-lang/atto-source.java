@@ -1,0 +1,13 @@
+fnc index():int{return 0;}
+pub fnc main():void{
+ let mut Array<int> v = new Array<int>();
+ val int chosen=index();
+ v.add(-9223372036854775808);
+ stdio.println(v.size);
+ v.add(7);
+ v.add(9223372036854775807);
+ v.set(chosen,42);
+ stdio.println(v.get(chosen));
+ stdio.println(v.size);
+ return;
+}
