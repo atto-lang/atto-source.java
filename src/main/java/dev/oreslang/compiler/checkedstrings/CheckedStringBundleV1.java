@@ -43,17 +43,20 @@ public final class CheckedStringBundleV1 {
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
     public static void publish(Path destination, List<Entry> census) throws IOException {
-        publishInternal(destination,census,null);
+        publishFiles(destination,build(census,null));
     }
     public static void publishDescribed(Path destination,List<DescribedEntry> census) throws IOException {
+        publishFiles(destination,buildDescribed(census));
+    }
+    private static TreeMap<String,byte[]> buildDescribed(List<DescribedEntry> census) {
         if (census == null || census.size() > MAX_ITEMS) throw new IllegalArgumentException("census");
         var entries = List.copyOf(census);
         var metadata = new TreeMap<String,byte[]>();
         for (var item:entries)
             if (metadata.putIfAbsent(item.entry().literal(),item.metadata) != null) throw new IllegalArgumentException("duplicate");
-        publishInternal(destination,entries.stream().map(DescribedEntry::entry).toList(),metadata);
+        return build(entries.stream().map(DescribedEntry::entry).toList(),metadata);
     }
-    private static void publishInternal(Path destination,List<Entry> census,TreeMap<String,byte[]> metadata) throws IOException {
+    private static TreeMap<String,byte[]> build(List<Entry> census,TreeMap<String,byte[]> metadata) {
         if (census == null || census.size() > MAX_ITEMS) throw new IllegalArgumentException("census");
         var entries = List.copyOf(census);
         if (entries.size() > MAX_ITEMS) throw new IllegalArgumentException("census");
@@ -78,13 +81,39 @@ public final class CheckedStringBundleV1 {
                     .append("\",\"size\":").append(e.payload.length).append('}');
         }
         manifest.append("],\"version\":").append(metadata == null ? 1 : 2).append("}\n");
+        var files = new TreeMap<String,byte[]>();
+        for (Entry e : ordered.values()) files.put(e.literal()+".payload",e.payload);
+        if (metadata != null) for (var item:metadata.entrySet()) files.put(item.getKey()+".metadata",item.getValue());
+        files.put("manifest.json",manifest.toString().getBytes(StandardCharsets.US_ASCII));
+        return files;
+    }
+    private static void publishFiles(Path destination,TreeMap<String,byte[]> files) throws IOException {
         Files.createDirectory(destination, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        for (Entry e : ordered.values())
-            Files.write(destination.resolve(e.literal()+".payload"),e.payload,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
-        if (metadata != null) for (var item:metadata.entrySet())
-            Files.write(destination.resolve(item.getKey()+".metadata"),item.getValue(),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+        for (var item:files.entrySet()) if (!item.getKey().equals("manifest.json"))
+            Files.write(destination.resolve(item.getKey()),item.getValue(),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
         Path temporary = destination.resolve(".manifest.tmp");
-        Files.writeString(temporary,manifest,StandardCharsets.US_ASCII,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+        Files.write(temporary,files.get("manifest.json"),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
         Files.move(temporary,destination.resolve("manifest.json"),StandardCopyOption.ATOMIC_MOVE);
+    }
+    /** Exact comparison under a trusted parent and quiescent directory. */
+    public static boolean matchesDescribed(Path destination,List<DescribedEntry> census) {
+        var expected=buildDescribed(census);
+        try {
+            if (!Files.isDirectory(destination,java.nio.file.LinkOption.NOFOLLOW_LINKS) || !namesMatch(destination,expected)) return false;
+            for (var item:expected.entrySet()) {
+                Path path=destination.resolve(item.getKey());
+                var attrs=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if (!attrs.isRegularFile() || attrs.size()!=item.getValue().length) return false;
+                try(var in=Files.newInputStream(path,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    if (!java.util.Arrays.equals(in.readNBytes(item.getValue().length+1),item.getValue())) return false;
+                }
+            }
+            return namesMatch(destination,expected);
+        } catch(IOException e) {return false;}
+    }
+    private static boolean namesMatch(Path destination,TreeMap<String,byte[]> expected)throws IOException {
+        try(var paths=Files.list(destination)) {
+            return paths.limit(expected.size()+1L).map(p->p.getFileName().toString()).collect(java.util.stream.Collectors.toSet()).equals(expected.keySet());
+        }
     }
 }

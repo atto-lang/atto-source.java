@@ -14,7 +14,63 @@ final class OwnerCompletionSnapshotTest {
         var s=p.resourceSnapshot();inv(s);
         check(s.equals(new OwnerCompletionPump.ResourceSnapshot(s.capacity(),free,reserved,ready,running,retired,sealed,drained)));
     }
+    private static final class CallbackFault extends RuntimeException {
+        private static final long serialVersionUID=1L;
+    }
+    private static void await(CountDownLatch latch){
+        try{check(latch.await(5,TimeUnit.SECONDS));}
+        catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}
+    }
+    private static void activeOverlap()throws Exception{
+        int cases=0;
+        var pool=Executors.newSingleThreadExecutor();
+        try{
+            for(int n:new int[]{1,2,4})for(boolean last:new boolean[]{false,true})
+            for(boolean fault:new boolean[]{false,true})for(boolean seal:new boolean[]{false,true})
+            for(int round=0;round<64;round++){
+                var p=OwnerCompletionPump.withSeed(n,last?-2L:0);
+                var first=p.reserve();check(first!=null&&p.complete(first,7));
+                var entry=new CountDownLatch(1);var done=new CountDownLatch(1);
+                var producer=pool.submit(()->{
+                    try{
+                        await(entry);
+                        expect(p,n-1,0,0,1,0,false,false);
+                        check(p.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.FOREIGN);
+                        var tickets=new java.util.ArrayList<OwnerCompletionPump.Ticket>();
+                        for(int i=1;i<n;i++){var t=p.reserve();check(t!=null);tickets.add(t);}
+                        expect(p,0,n-1,0,1,0,false,false);
+                        check(p.reserve()==null&&!p.cancel(first)&&!p.complete(first,99));
+                        if(seal)p.seal();
+                        for(int i=0;i<tickets.size();i++)check(p.complete(tickets.get(i),8+i));
+                        expect(p,0,0,n-1,1,0,seal,false);
+                        return null;
+                    }finally{done.countDown();}
+                });
+                try{
+                    var r=p.runOne(0,v->{
+                        check(v==7);entry.countDown();await(done);
+                        expect(p,0,0,n-1,1,0,seal,false);
+                        check(p.reserve()==null);
+                        try{check(p.runOne(0,x->{throw new AssertionError();})==OwnerCompletionPump.Result.BUSY);}
+                        catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}
+                        if(fault)throw new CallbackFault();
+                    });
+                    check(!fault&&r==OwnerCompletionPump.Result.RAN);
+                }catch(CallbackFault expected){check(fault);}
+                finally{entry.countDown();}
+                producer.get(5,TimeUnit.SECONDS);
+                expect(p,last?0:1,0,n-1,0,last?1:0,seal,seal&&n==1);
+                check(!p.complete(first,99)&&!p.cancel(first));
+                for(int i=1;i<n;i++){long expected=7+i;check(p.runOne(0,v->check(v==expected))==OwnerCompletionPump.Result.RAN);}
+                p.seal();expect(p,last?0:n,0,0,0,last?n:0,true,true);
+                cases++;
+            }
+        }finally{pool.shutdownNow();}
+        check(cases==1536);
+        System.out.println("JAVA_ACTIVE_SNAPSHOT_OVERLAP_PASS cases="+cases);
+    }
     public static void main(String[] args)throws Exception{
+        activeOverlap();
         var p=OwnerCompletionPump.withSeed(2,-2L);
         expect(p,2,0,0,0,0,false,false);
         var a=p.reserve();var b=p.reserve();check(a!=null&&b!=null);
