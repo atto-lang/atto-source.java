@@ -225,7 +225,7 @@ final class ColonClassFieldInitializerTest {
                 """;
         assertDoesNotThrow(() -> TypeChecker.checkTypes(Parser.parse(ambiguous)));
         assertDoesNotThrow(() -> dev.oreslang.types.OwnershipChecker.check(Parser.parse(ambiguous)));
-        String afterJoin = ambiguous.replace("fi", "fi self.value = 3;");
+        String afterJoin = ambiguous.replace("fi\n", "fi\n    self.value = 3;\n");
         Ast.Program parsed = Parser.parse(afterJoin);
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(parsed));
         assertThrows(IllegalArgumentException.class, () -> dev.oreslang.types.OwnershipChecker.check(parsed));
