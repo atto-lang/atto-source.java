@@ -11,5 +11,29 @@ pub fnc main(): int {
      text.byte_copy(4).unwrap_or(-1) != 128 then return 5; fi
   if text.append_scalar(55296) || text.append_scalar(1114112) then return 6; fi
   if text.byte_len() != 5 || text.chars().unwrap_or(-1) != 2 then return 7; fi
+  let mut boundary = alloc_string.new_string();
+  if !boundary.append_scalar(127); do return 8; fi
+  if !boundary.append_scalar(128); do return 9; fi
+  if !boundary.append_scalar(2047); do return 10; fi
+  if !boundary.append_scalar(2048); do return 11; fi
+  if !boundary.append_scalar(55295); do return 12; fi
+  if !boundary.append_scalar(57344); do return 13; fi
+  if !boundary.append_scalar(65535); do return 14; fi
+  if !boundary.append_scalar(65536); do return 15; fi
+  if !boundary.append_scalar(1114111); do return 16; fi
+  val Array<int> expected = arr[127, 194, 128, 223, 191, 224, 160, 128, 237, 159, 191, 238, 128, 128, 239, 191, 191, 240, 144, 128, 128, 244, 143, 191, 191];
+  if boundary.byte_len() != expected.size || boundary.chars().unwrap_or(-1) != 9; do return 17; fi
+  let mut int i = 0;
+  while i < expected.size do
+    if boundary.byte_copy(i).unwrap_or(-1) != expected.get_copy(i).unwrap_or(-2); do return 18; fi
+    i = i + 1;
+  done
+  if boundary.append_scalar(-1) || boundary.append_scalar(57343); do return 19; fi
+  if boundary.byte_len() != expected.size || boundary.chars().unwrap_or(-1) != 9; do return 20; fi
+  i = 0;
+  while i < expected.size do
+    if boundary.byte_copy(i).unwrap_or(-1) != expected.get_copy(i).unwrap_or(-2); do return 21; fi
+    i = i + 1;
+  done
   return 0;
 }
