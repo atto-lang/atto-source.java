@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Literal test vectors generated from atto-spec schema-header-v1.json blob 97176d2bfb6104c577dcff61054b0003314ddc82. */
 public final class SchemaHeaderInspectionTest {
+    @Test void inheritedSchemaFieldPreservation() {
+        SchemaInheritedFieldsTest.main(new String[0]);
+    }
+
     @Test void boundedSchemaBodyTokens() {
         SchemaBodyTokenTest.main(new String[0]);
     }
