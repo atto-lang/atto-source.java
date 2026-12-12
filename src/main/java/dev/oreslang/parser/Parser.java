@@ -3038,10 +3038,12 @@ public final class Parser {
             Token clause = advance();
             Ast.TypeRef declared = parseTypeRef();
             if (clause.lexeme().equals("receives")) {
-                if (receives != null) throw error(clause, "duplicate actor receives clause");
+                if (receives != null) throw error(clause, "E_ACTOR_CONTRACT: duplicate actor receives clause");
                 receives = declared;
             } else {
-                if (sends != null) throw error(clause, "duplicate actor sends clause");
+                if (sends != null) throw error(clause, "E_ACTOR_CONTRACT: duplicate actor sends clause");
+                if (declared.name().equals("void"))
+                    throw error(clause, "E_ACTOR_SEND_CONTRACT: sends void is invalid; use sends never for an empty DATA effect");
                 sends = declared;
             }
         }
