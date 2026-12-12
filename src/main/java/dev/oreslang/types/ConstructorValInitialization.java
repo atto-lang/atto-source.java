@@ -297,6 +297,42 @@ public final class ConstructorValInitialization {
             scan(item.expression(), state, required, klass, immediate);
             return;
         }
+        if (node instanceof Ast.NamedArgExpr item) {
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.CaptureExpr item) {
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.WithExpr item) {
+            scan(item.source(), state, required, klass, immediate);
+            scan(item.changes(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.WithField item) {
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.LocalAggregateConstructExpr item) {
+            scan(item.positionalArguments(), state, required, klass, immediate);
+            scan(item.namedArguments(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.MapLiteralExpr item) {
+            scan(item.entries(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.MapLiteralEntry item) {
+            scan(item.key(), state, required, klass, immediate);
+            scan(item.value(), state, required, klass, immediate);
+            return;
+        }
+        if (node instanceof Ast.TypedEmptyAggregateExpr || node instanceof Ast.ContextualEmptyMapExpr) return;
+        if (node instanceof Ast.MemberExpr item) {
+            scan(item.receiver(), state, required, klass, immediate);
+            return;
+        }
         if (node instanceof Ast.CallExpr item) {
             if (item.callee() instanceof Ast.MemberExpr method
                     && method.receiver() instanceof Ast.NameExpr receiver
