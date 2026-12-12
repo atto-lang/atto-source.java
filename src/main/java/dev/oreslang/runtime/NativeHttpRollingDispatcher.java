@@ -66,6 +66,14 @@ public final class NativeHttpRollingDispatcher implements AutoCloseable {
         submit(this::acceptOne);
     }
 
+    /** Advisory preflight only; final publication remains authoritative. */
+    boolean preflightPublication(long expectedEpoch) {
+        requireSupervisor();
+        if (closed.get() || !started.get())
+            throw new IllegalStateException("rolling dispatcher not serving");
+        return routes.preflightPublication(expectedEpoch);
+    }
+
     /**
      * Stage the target by starting all its pooled workers and awaiting each
      * real actor get_ready() receipt. A failed stage cannot update the route.
@@ -100,8 +108,12 @@ public final class NativeHttpRollingDispatcher implements AutoCloseable {
                             if (!promoted) replacement.stopUnpublishedPool();
                             outcome.completeFromRuntime(promoted);
                         } catch (RuntimeException | Error failure) {
-                            replacement.stopUnpublishedPool();
-                            outcome.failFromRuntime(failure);
+                            // A cleanup failure must not strand the outcome
+                            // (and the coordinator's bounded staging permit).
+                            try { replacement.stopUnpublishedPool(); }
+                            catch (RuntimeException | Error cleanupFailure) {
+                                if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
+                            } finally { outcome.failFromRuntime(failure); }
                         } finally {
                             staged.remove(replacement);
                         }
