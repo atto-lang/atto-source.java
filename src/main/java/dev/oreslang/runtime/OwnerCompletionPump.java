@@ -94,6 +94,16 @@ final class OwnerCompletionPump {
     boolean sealedAndDrained(){
         lock.lock();try{return sealed && live==0 && !active;}finally{lock.unlock();}
     }
+    // Coherent diagnostic snapshot; free credits are not admission authority.
+    record ResourceSnapshot(int capacity,int free,int reserved,int ready,int running,int retired,boolean sealed,boolean drained) {}
+    ResourceSnapshot resourceSnapshot(){
+        lock.lock();
+        try {
+            int running=active?1:0;
+            return new ResourceSnapshot(phases.length,freeCount,live-count-running,count,running,
+                phases.length-freeCount-live,sealed,sealed&&live==0&&!active);
+        } finally {lock.unlock();}
+    }
     // Advisory query only, not an execution lease.
     boolean canDispatchHere(){
         if(Thread.currentThread()!=owner)return false;
