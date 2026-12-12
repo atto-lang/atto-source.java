@@ -47,7 +47,7 @@ final class AttoScalarV1GuestTest {
         new Fixture("eager-unused-overflow", "negative", "ff0c520f2bc2efcc3daf032eb61fddc8f0c91d48"),
         new Fixture("removed-modulo", "negative", "45d5794870e93074d9b11b90833a849e96aaa4c1"),
         new Fixture("removed-caret", "negative", "6889c7e83c8d94b906fbfe78723caee9580da6aa"),
-        new Fixture("removed-double-caret", "negative", "7ee99948018e927cce74c9ad0edc1975e4251689")
+        new Fixture("removed-double-caret", "negative", "a78edb7537287b93a42f415c352958c17e1936d8")
     };
 
     private static String gitBlob(byte[] bytes) {
@@ -85,7 +85,7 @@ final class AttoScalarV1GuestTest {
     @Test
     void allNineteenExactSourcesAndManifestArePinnedWithoutGuestClaims() throws Exception {
         Path m=reviewed("contracts/atto-scalar-v1/cases.json");
-        assertEquals("43c4d295a237e483f70722bd90ec10d273b73854",
+        assertEquals("b4f981517b28259f478aac1f005fb9dea6ff009b",
                 gitBlob(Files.readAllBytes(m)), "noncanonical common-source inventory");
         assertEquals(19,CASES.length);
         long positives=Stream.of(CASES).filter(c->c.kind().equals("positive")).count();

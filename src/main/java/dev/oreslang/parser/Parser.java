@@ -4602,6 +4602,12 @@ public final class Parser {
                 visibilitySeen = true;
                 visibility = Ast.Visibility.PRIVATE;
             } else if (match(ASYNC)) {
+                // The explicitly canonical Atto profile uses the suspension
+                // effect marker, not the legacy async callable modifier.
+                // Preserve the unversioned migration parser's Task/Future
+                // semantics; never silently rewrite async into susp.
+                if (canonicalAttoSource)
+                    throw error(previous(), "E_LEGACY_ASYNC: async modifier is forbidden in canonical Atto; use susp or suspends");
                 if (asyncSeen) throw error(previous(), "duplicate 'async' modifier");
                 asyncSeen = true;
                 async = true;
@@ -5816,8 +5822,8 @@ public final class Parser {
         if (colonSwitchInteger(operand) != null) return "int";
         if (operand instanceof Ast.BinaryExpr binary) {
             return switch (binary.operator()) {
-                case "+", "-", "*" -> "int";
-                case "eq", "neq", "<", "<=", ">", ">=", "&&", "||", "^^" -> "bool";
+                case "+", "-", "*", "^^" -> "int";
+                case "eq", "neq", "<", "<=", ">", ">=", "&&", "||" -> "bool";
                 default -> null;
             };
         }
@@ -10073,9 +10079,9 @@ public final class Parser {
     }
 
     private Ast.Expr parseLogicalOr() {
-        Ast.Expr expr = parseLogicalXor();
+        Ast.Expr expr = parseLogicalAnd();
         while (current != delimitedSubjectEnd && !isChannelCallbackDelimiter() && matchAdjacentPair(PIPE)) {
-            expr = new Ast.BinaryExpr("||", expr, parseLogicalXor());
+            expr = new Ast.BinaryExpr("||", expr, parseLogicalAnd());
         }
         return expr;
     }
@@ -10086,16 +10092,6 @@ public final class Parser {
                 && tokens.get(current + 1).type() == PIPE
                 && tokens.get(current + 2).type() == ARROW
                 && adjacent(tokens.get(current), tokens.get(current + 1));
-    }
-
-    private Ast.Expr parseLogicalXor() {
-        Ast.Expr expr = parseLogicalAnd();
-        // Canonical boolean XOR: both operands are evaluated once, left to right.
-        // Only an adjacent double caret is recognized; single '^' stays reserved.
-        while (matchAdjacentPair(CARET)) {
-            expr = new Ast.BinaryExpr("^^", expr, parseLogicalAnd());
-        }
-        return expr;
     }
 
     private Ast.Expr parseLogicalAnd() {
@@ -10127,10 +10123,20 @@ public final class Parser {
                 && call.operation().equals("spawn");
     }
 
+    /**
+     * Integer bitwise XOR (atto-spec ch. 16 / bitwise-and-stream-operators-v1,
+     * owner decision 2026-11-20): {@code bit_or = bit_xor { "|" bit_xor }},
+     * {@code bit_xor = bit_and { "^^" bit_and }}. Only an adjacent double
+     * caret is recognized; a single infix '^' stays reserved. Boolean XOR is
+     * the explicit {@code Xor(bool, bool)} call, never {@code ^^}.
+     */
     private Ast.Expr parseBitwiseXor() {
         Ast.Expr expr = parseBitwiseAnd();
+        while (matchAdjacentPair(CARET)) {
+            expr = new Ast.BinaryExpr("^^", expr, parseBitwiseAnd());
+        }
         if (matchSingleOperator(CARET)) throw error(previous(),
-                "'^' is reserved and is not AttoLang source syntax; use Integer.bitXor(a, b)");
+                "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bitXor(a, b)");
         return expr;
     }
 

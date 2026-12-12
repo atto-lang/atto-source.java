@@ -4881,9 +4881,14 @@ public final class TypeChecker {
             requireRuntimeValue(right, "binary right operand");
             return switch (binary.operator()) {
                 case "^^" -> {
-                    requireAssignable(left, Primitive.BOOL, "logical operand");
-                    requireAssignable(right, Primitive.BOOL, "logical operand");
-                    yield Primitive.BOOL;
+                    // Owner decision 2026-11-20: ^^ is integer XOR only.
+                    if (left == Primitive.BOOL || right == Primitive.BOOL) {
+                        throw new IllegalArgumentException(
+                                "boolean '^^' operator is not allowed: '^^' is integer XOR; use Xor(bool, bool)");
+                    }
+                    requireInteger(left, "integer XOR left operand");
+                    requireInteger(right, "integer XOR right operand");
+                    yield Primitive.INT;
                 }
                 case "&", "|", "^", "<<<", ">>>", "ashr" -> {
                     requireInteger(left, "bitwise left operand");
@@ -13133,6 +13138,7 @@ public final class TypeChecker {
                     case "+" -> Math.addExact(a, b);
                     case "-" -> Math.subtractExact(a, b);
                     case "*" -> Math.multiplyExact(a, b);
+                    case "^^" -> a ^ b;
                     case "eq", "==" -> a.longValue() == b.longValue();
                     case "neq", "!=" -> a.longValue() != b.longValue();
                     case "<" -> a < b;
@@ -13146,7 +13152,6 @@ public final class TypeChecker {
                 return switch (operator) {
                     case "&&" -> a && b;
                     case "||" -> a || b;
-                    case "^^" -> a ^ b;
                     case "eq", "==" -> a.equals(b);
                     case "neq", "!=" -> !a.equals(b);
                     default -> null;
