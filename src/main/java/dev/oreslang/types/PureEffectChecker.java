@@ -49,6 +49,19 @@ public final class PureEffectChecker {
         for (Ast.Stmt statement : body) statement(statement);
     }
 
+    // The v1 admission walk uses lexical binding membership, not a union of
+    // names seen in sibling or exited scopes. Preserve the caller's environment
+    // even when checking a nested body raises a diagnostic.
+    private void inScope(Runnable body) {
+        Set<String> before = new HashSet<>(locals);
+        try {
+            body.run();
+        } finally {
+            locals.clear();
+            locals.addAll(before);
+        }
+    }
+
     private void statement(Ast.Stmt statement) {
         if (statement instanceof Ast.ReturnStmt returned) {
             if (returned.value() != null) expr(returned.value());
@@ -67,17 +80,19 @@ public final class PureEffectChecker {
         } else if (statement instanceof Ast.IfStmt conditional) {
             for (Ast.IfBranch branch : conditional.branches()) {
                 expr(branch.condition());
-                statements(branch.body());
+                inScope(() -> statements(branch.body()));
             }
-            statements(conditional.elseBody());
+            inScope(() -> statements(conditional.elseBody()));
         } else if (statement instanceof Ast.BlockStmt block) {
-            statements(block.body());
+            inScope(() -> statements(block.body()));
         } else if (statement instanceof Ast.MatchStmt matched) {
             expr(matched.subject());
             for (Ast.MatchArm arm : matched.arms()) {
-                bindPattern(arm.pattern());
-                if (arm.guard() != null) expr(arm.guard());
-                statements(arm.body());
+                inScope(() -> {
+                    bindPattern(arm.pattern());
+                    if (arm.guard() != null) expr(arm.guard());
+                    statements(arm.body());
+                });
             }
         } else {
             throw reject("use statement " + statement.getClass().getSimpleName());
@@ -119,10 +134,12 @@ public final class PureEffectChecker {
         if (expr instanceof Ast.MatchExpr matched) {
             expr(matched.subject());
             for (Ast.MatchValueArm arm : matched.arms()) {
-                bindPattern(arm.pattern());
-                if (arm.guard() != null) expr(arm.guard());
-                statements(arm.prefixStatements());
-                expr(arm.value());
+                inScope(() -> {
+                    bindPattern(arm.pattern());
+                    if (arm.guard() != null) expr(arm.guard());
+                    statements(arm.prefixStatements());
+                    expr(arm.value());
+                });
             }
             return;
         }

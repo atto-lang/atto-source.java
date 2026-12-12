@@ -251,4 +251,27 @@ final class CanonicalSelectJoinCurrentMainTest {
                 }
                 """));
     }
+
+    @Test
+    void exactChannelStaticAndDynamicSelectWritesPreserveNumericWidth() {
+        for (String write : new String[] {
+                "do select { case writech incoming, number: {} default: {} }",
+                "val choice = SelectCase.write(incoming, number);"
+        }) {
+            String source = """
+                    fnc compute(): void {
+                        val Channel<int> incoming = Channel.new<int>(1);
+                        val i32 number = 7;
+                        %s
+                    }
+                    """.formatted(write);
+            var mismatch = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+            assertTrue(mismatch.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                    mismatch.getMessage());
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
+                    source.replace("val i32 number", "val int number")));
+        }
+    }
+
 }
