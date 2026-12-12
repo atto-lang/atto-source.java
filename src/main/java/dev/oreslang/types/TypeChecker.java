@@ -10359,6 +10359,13 @@ public final class TypeChecker {
                                             + "field '" + field.owner().name() + "." + field.field().name()
                                             + "' is immutable/final; cannot reassign fixed class field");
                         }
+                        // A single syntactic write may execute repeatedly at a loop backedge.
+                        // Until constructor CFG initialization is checked, do not admit it.
+                        if (loopDepth > 0) {
+                            throw new IllegalArgumentException(
+                                    "field '" + field.owner().name() + "." + field.field().name()
+                                            + "' is immutable/final; constructor initialization in a loop body requires a single-execution proof");
+                        }
                         if (constructorFixedFieldWrites == null
                                 || !constructorFixedFieldWrites.add(field.field().name())) {
                             throw new IllegalArgumentException(
