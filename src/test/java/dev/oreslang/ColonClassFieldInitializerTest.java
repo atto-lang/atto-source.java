@@ -210,7 +210,7 @@ final class ColonClassFieldInitializerTest {
     }
 
     @Test
-    void constructorRejectsConservativeCrossBranchSecondFixedWrite() {
+    void constructorAllowsExclusiveBranchFixedWrites() {
         String ambiguous = """
                 define class Foo as
                   val int value;
@@ -223,10 +223,12 @@ final class ColonClassFieldInitializerTest {
                   }
                 end
                 """;
-        assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.checkTypes(Parser.parse(ambiguous)));
-        assertThrows(IllegalArgumentException.class,
-                () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse(ambiguous)));
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(Parser.parse(ambiguous)));
+        assertDoesNotThrow(() -> dev.oreslang.types.OwnershipChecker.check(Parser.parse(ambiguous)));
+        String afterJoin = ambiguous.replace("fi", "fi self.value = 3;");
+        Ast.Program parsed = Parser.parse(afterJoin);
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(parsed));
+        assertThrows(IllegalArgumentException.class, () -> dev.oreslang.types.OwnershipChecker.check(parsed));
     }
 
     @Test
