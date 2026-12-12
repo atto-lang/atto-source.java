@@ -18,6 +18,11 @@ public final class Parser {
 
     public enum AttoCallableVersion { V1, V2 }
 
+    /** Explicit schema/query inspection, not an executable AST or guest authority. */
+    public static SqlSourceInspectionV1.Inspection inspectSqlSource(String source) {
+        return SqlSourceInspectionV1.inspect(source);
+    }
+
     public record SyntaxWarning(int line, int column, String message) { }
 
     public record ParseResult(Ast.Program program, List<SyntaxWarning> warnings) {
