@@ -1,0 +1,46 @@
+name: Actual Java replay contract and ACK-order proof
+on:
+  pull_request:
+    paths:
+      - 'examples/native-replay-stream-contract.atto'
+      - 'stdlib/replay_stream.atto'
+      - 'scripts/run-replay-contract-smoke.sh'
+      - 'formal/ReplayAckOrder.smt2'
+      - '.github/workflows/replay-contract-ack-order.yml'
+permissions:
+  contents: read
+jobs:
+  replay-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact ACK proof and actual guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object stdlib/replay_stream.atto)" = 'd223d1ac27c0684214173a8d87429f5aae5484ec'
+          test "$(git hash-object examples/native-replay-stream-contract.atto)" = '6dad3f021a681379ebab8735a705cff28273a9da'
+          test "$(git hash-object scripts/run-replay-contract-smoke.sh)" = 'a83d89aab4e6177b188f6dbfb13c5cf51292367c'
+          test "$(git hash-object formal/ReplayAckOrder.smt2)" = '65e65999bb4509a694942c3fa8371f02d0caec2f'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          actual="$(timeout 30s z3 -smt2 formal/ReplayAckOrder.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          bash scripts/run-replay-contract-smoke.sh
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
