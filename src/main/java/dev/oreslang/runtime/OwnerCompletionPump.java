@@ -29,15 +29,29 @@ final class OwnerCompletionPump {
     private int freeCount;
     private int head, tail, count, live;
     private boolean sealed, active;
-    OwnerCompletionPump(int capacity) {this(capacity,Long.MAX_VALUE);}
+    OwnerCompletionPump(int capacity) {this(capacity,-1L,0);}
+    // Preserve the historical positive signed generation-limit overload.
     OwnerCompletionPump(int capacity,long generationLimit) {
+        this(capacity,checkedLimit(generationLimit),0);
+    }
+    private static long checkedLimit(long limit){
+        if(limit<1)throw new IllegalArgumentException("generation limit");
+        return limit;
+    }
+    // Explicit unsigned seed, distinct from the existing limit overload.
+    static OwnerCompletionPump withSeed(int capacity,long initialGeneration){
+        return new OwnerCompletionPump(capacity,-1L,initialGeneration);
+    }
+    private OwnerCompletionPump(int capacity,long generationLimit,long initialGeneration) {
         if(capacity<1 || capacity>65536)throw new IllegalArgumentException("capacity");
-        if(generationLimit<1)throw new IllegalArgumentException("generation limit");
+        if(Long.compareUnsigned(initialGeneration,generationLimit)>0)throw new IllegalArgumentException("generation seed");
         this.generationLimit=generationLimit;
         phases=new byte[capacity]; generations=new long[capacity];
-        values=new long[capacity]; ready=new int[capacity];
-        free=new int[capacity];freeCount=capacity;
-        for(int i=0;i<capacity;i++)free[i]=capacity-1-i;
+        values=new long[capacity]; ready=new int[capacity]; free=new int[capacity];
+        for(int i=0;i<capacity;i++){
+            generations[i]=initialGeneration;
+            if(initialGeneration!=generationLimit)free[freeCount++]=capacity-1-i;
+        }
     }
     private int advance(int i){return i+1==phases.length?0:i+1;}
     private boolean valid(Ticket t){
@@ -46,9 +60,9 @@ final class OwnerCompletionPump {
     }
     private void release(int i){
         phases[i]=FREE; values[i]=0; --live;
-        if(generations[i]<generationLimit)free[freeCount++]=i;
+        if(generations[i]!=generationLimit)free[freeCount++]=i;
     }
-    // Null is backpressure or sealed/exhausted. Signed generation never wraps.
+    // Null is backpressure or sealed/exhausted. Unsigned generation never wraps.
     // The ticket object allocates; this is not a zero-GC implementation.
     Ticket reserve(){
         lock.lock();
@@ -76,6 +90,11 @@ final class OwnerCompletionPump {
         } finally {lock.unlock();}
     }
     void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
+    // Advisory query only, not an execution lease.
+    boolean canDispatchHere(){
+        if(Thread.currentThread()!=owner)return false;
+        lock.lock();try{return !active;}finally{lock.unlock();}
+    }
     Result runOne(long timeoutMillis,LongConsumer consumer)throws InterruptedException{
         if(Thread.currentThread()!=owner)return Result.FOREIGN;
         if(timeoutMillis<0)throw new IllegalArgumentException("timeout");
