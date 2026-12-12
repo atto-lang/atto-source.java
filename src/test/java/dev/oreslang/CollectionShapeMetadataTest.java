@@ -317,6 +317,36 @@ final class CollectionShapeMetadataTest {
         assertTrue(capacity.getMessage().contains("runtime instance state"));
     }
 
+    @Test
+    void compactAndExplicitTupleRankMetadataAgree() {
+        for (int rank : new int[] {1, 2, 32}) {
+            String explicit = """
+                    pub fnc main(): void {
+                      val pair: Tuple<rank=%d>[int, string] = (7, "seven");
+                      return;
+                    }
+                    """.formatted(rank);
+            String compact = """
+                    pub fnc main(): void {
+                      @NamedParams<rank=%d>
+                      val pair: [int, string] = (7, "seven");
+                      return;
+                    }
+                    """.formatted(rank);
+            if (rank == 1) {
+                assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(explicit)));
+                assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(compact)));
+            } else {
+                for (String source : List.of(explicit, compact)) {
+                    Ast.Program parsed = Parser.parse(source);
+                    IllegalArgumentException error = assertThrows(
+                            IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+                    assertTrue(error.getMessage().contains("requires rank=1"), error::getMessage);
+                }
+            }
+        }
+    }
+
     private static Ast.TypeRef bindingType(Ast.Program program, String name) {
         for (Ast.ModuleDecl module : program.modules()) {
             for (Ast.Decl declaration : module.declarations()) {

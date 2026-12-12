@@ -1,0 +1,29 @@
+name: Actual Java continuation ledger refinement
+on:
+  pull_request:
+    paths: ['verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', '.github/workflows/java-continuation-ledger-refinement.yml']
+  push:
+    branches: [main]
+    paths: ['verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', '.github/workflows/java-continuation-ledger-refinement.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile production ledger and execute independent bounded oracle
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java verification/ActorContinuationLedgerRefinement.java
+          java -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.ActorContinuationLedgerRefinement | tee "$RUNNER_TEMP/ledger.log"
+          grep -Ex 'JAVA_LEDGER_REFINEMENT_PASS histories=31104 operations=155520 admission_probes=62208 accepted=[1-9][0-9]* denied=[1-9][0-9]* failures=[1-9][0-9]* replays=[1-9][0-9]* release_races=2' "$RUNNER_TEMP/ledger.log"
+          git diff --exit-code HEAD --

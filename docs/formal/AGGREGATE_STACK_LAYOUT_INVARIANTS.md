@@ -1,0 +1,7 @@
+# Aggregate stack layout: local correctness argument
+
+The logical allocation candidate uses half-open temporal intervals and byte ranges. Admission requires a separate proof that every represented lifetime encompasses all reads, loans, destructor operations, and that suspension does not invalidate frame ownership. The planner does not infer those facts.
+
+Induction on deterministic start order: remove only intervals whose end is at or before the new begin. They cannot overlap the new lifetime. Every remaining interval is active at the new begin. By the induction hypothesis, their byte ranges are pairwise disjoint. Sort them by byte offset. A candidate aligned start is either before the next active interval with sufficient gap, or advanced to at least its end. Advancing is monotonic, so all preceding intervals remain disjoint; later intervals cannot precede the chosen gap. Thus inserting a new slot preserves non-aliasing of simultaneously live storage. Record the maximum extent and round the enclosing object to its maximum alignment. Rejection is conservative: the first-fit policy need not find an optimal layout.
+
+All arithmetic in this candidate is bounded by the 65536-byte logical budget and maximum alignment 64; additions occur only on admitted extents or a bounded alignment quantum. The SMT file checks local mathematical obligations (12 UNSAT queries and 3 SAT controls). It does not mechanically establish correspondence to Java integer expressions, native stack usage, destructor safety, or compiler-generated lifetime facts.

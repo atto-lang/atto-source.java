@@ -1,0 +1,23 @@
+; Abstract ordered handler summaries; 0 means absent, -1 unknown, positive known identity.
+; Admission, actual handler matching and runtime execution are outside this model.
+(set-logic QF_LIA)
+(declare-const a Int)
+(declare-const b Int)
+(declare-const c Int)
+(declare-const o Int)
+(declare-const r Int)
+(define-fun first ((x Int) (y Int)) Int (ite (= x 0) y x))
+(define-fun throw-route ((ordinary Int) (recover Int)) Int (first ordinary recover))
+(define-fun raise-route ((ordinary Int) (recover Int)) Int recover)
+(push)(assert (distinct (first (first a b) c) (first a (first b c))))(check-sat)(pop)
+(push)(assert (distinct (first a 0) a))(check-sat)(pop)
+(push)(assert (distinct (first 0 a) a))(check-sat)(pop)
+(push)(assert (distinct a 0))(assert (distinct (first a b) a))(check-sat)(pop)
+(push)(assert (= o -1))(assert (> r 0))(assert (distinct (throw-route o r) -1))(check-sat)(pop)
+(push)(assert (> o 0))(assert (distinct (throw-route o r) o))(check-sat)(pop)
+(push)(assert (distinct (raise-route o r) r))(check-sat)(pop)
+(push)(assert (= o 0))(assert (> r 0))(assert (= (throw-route o r) r))(check-sat)(pop)
+; Mutation controls: right-biased, skipping unknown, or catching raise.
+(push)(assert (> a 0))(assert (> b 0))(assert (distinct a b))(assert (distinct (first a b) (first b a)))(check-sat)(pop)
+(push)(assert (= o -1))(assert (> r 0))(assert (distinct (throw-route o r) r))(check-sat)(pop)
+(push)(assert (> o 0))(assert (= r 0))(assert (distinct (raise-route o r) (throw-route o r)))(check-sat)(pop)

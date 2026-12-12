@@ -1,0 +1,47 @@
+; Canonical signed-i64 XOR: width decomposition and signed interpretation.
+; Reference only: no parser, lowering, runtime or concurrency refinement.
+(set-logic QF_BV)
+(set-option :timeout 10000)
+(declare-const a (_ BitVec 64))
+(declare-const b (_ BitVec 64))
+(declare-const p (_ BitVec 32))
+(declare-const q (_ BitVec 32))
+(define-fun x () (_ BitVec 64) (bvxor a b))
+; Independent low/high 32-bit lanes reassemble the full result.
+(push)
+(assert (distinct x (concat (bvxor ((_ extract 63 32) a) ((_ extract 63 32) b))
+                            (bvxor ((_ extract 31 0) a) ((_ extract 31 0) b)))))
+(check-sat)
+(pop)
+; Sign extension commutes with XOR when both operands originate at width 32.
+(push)
+(assert (distinct (bvxor ((_ sign_extend 32) p) ((_ sign_extend 32) q))
+                  ((_ sign_extend 32) (bvxor p q))))
+(check-sat)
+(pop)
+; The analogous zero-extension result does not depend on signedness.
+(push)
+(assert (distinct (bvxor ((_ zero_extend 32) p) ((_ zero_extend 32) q))
+                  ((_ zero_extend 32) (bvxor p q))))
+(check-sat)
+(pop)
+; Result is negative exactly when operand signs differ.
+(push)
+(assert (distinct (bvslt x #x0000000000000000)
+                  (xor (bvslt a #x0000000000000000) (bvslt b #x0000000000000000))))
+(check-sat)
+(pop)
+; Nonvacuity: an upper-lane-only bit survives XOR.
+(push)
+(assert (= a #x0000000100000000))
+(assert (= b #x0000000000000000))
+(assert (distinct x ((_ zero_extend 32) ((_ extract 31 0) x))))
+(check-sat)
+(pop)
+; Negative control: sign-extending the low lane can invent high bits.
+(push)
+(assert (= a #x0000000080000000))
+(assert (= b #x0000000000000000))
+(assert (distinct x ((_ sign_extend 32) ((_ extract 31 0) x))))
+(check-sat)
+(pop)

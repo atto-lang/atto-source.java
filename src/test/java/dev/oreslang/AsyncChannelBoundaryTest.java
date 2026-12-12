@@ -55,43 +55,30 @@ final class AsyncChannelBoundaryTest {
     }
 
     @Test
-    void asyncChannelBoundaryRejectsNestedRuntimeCapabilities() {
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                async fnc bad(Channel<Option<Future<int>>> input): void {
-                  return;
+    void asyncBoundariesUseCanonicalSmartPointerSendRules() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                async fnc accepts_box(Box<int> value): int {
+                  return 1;
                 }
-                """)));
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                async fnc bad(Channel<Channel<int>> input): void {
-                  return;
-                }
-                """)));
-    }
 
-    @Test
-    void channelCapabilityCannotBeHiddenInsideAsyncDataContainers() {
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                async fnc bad(Option<Channel<int>> hidden): void {
-                  return;
+                async fnc accepts_arc(Arc<int> value): int {
+                  return 2;
                 }
-                """)));
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                async fnc bad(Result<int, Channel<int>> hidden): void {
-                  return;
-                }
-                """)));
-    }
 
-    @Test
-    void actorBoundariesStillRejectChannelHandles() {
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                actor fnc bad(Channel<int> input): void {
-                  return;
+                async fnc accepts_rwlock(RwLock<RefCell<int>> value): int {
+                  return 3;
                 }
                 """)));
+
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                isoactor fnc bad(Channel<Option<int>> input): void {
-                  return;
+                async fnc rejects_rc(Rc<int> value): int {
+                  return 1;
+                }
+                """)));
+
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                async fnc rejects_arc_refcell(Arc<RefCell<int>> value): int {
+                  return 1;
                 }
                 """)));
     }

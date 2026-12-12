@@ -1,0 +1,31 @@
+name: Typed Java sealed field batch
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/types/ActorSealedField*.java'
+      - 'ci/formal/ActorSealedFieldBatchMain.java'
+      - '.github/workflows/typed-sealed-field-batch.yml'
+permissions:
+  contents: read
+jobs:
+  batch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact typed helper
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test -z "$(git status --porcelain)"
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          "$JAVA_HOME_21_X64/bin/javac" --release 21 -Xlint:all -Werror -d "$out" src/main/java/dev/oreslang/types/ActorSealedFieldObligation.java src/main/java/dev/oreslang/types/ActorSealedFieldBatch.java ci/formal/ActorSealedFieldBatchMain.java
+          "$JAVA_HOME_21_X64/bin/java" -cp "$out" dev.oreslang.types.ActorSealedFieldBatchMain | tee "$out/actual"
+          printf '%s\n' 'SEALED_FIELD_JAVA_BATCH cases=159993 accepted=202 rejected=159791' > "$out/expected"
+          diff -u "$out/expected" "$out/actual"
+          test -z "$(git status --porcelain)"

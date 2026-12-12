@@ -1,0 +1,47 @@
+name: Compiled managed host-backed Array guest
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java','src/main/java/dev/atto/runtime/memory/*V1.java','verification/managed-array-guest-v1/**','.github/workflows/managed-compiled-array.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java','src/main/java/dev/atto/runtime/memory/*V1.java','verification/managed-array-guest-v1/**','.github/workflows/managed-compiled-array.yml']
+permissions:
+  contents: read
+jobs:
+  corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile actual Atto source and execute independent corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java')" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java')" = 5dc8f513ec1bfff83cafecd74d692140fc8ac628
+          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java')" = 8bec25da51bbfdb70aa1d99b90e3974eff7e6b12
+          test "$(git hash-object 'src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java')" = 7627cc5384c36758516a8dd50d63d3e082e5b80e
+          test "$(git hash-object 'verification/managed-array-guest-v1/corpus.mjs')" = 82c95d16096831ae92a4ee32d5645b28c8fb53d4
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          j=/usr/lib/jvm/java-21-openjdk-amd64/bin
+          "$j/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/emitter" src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java
+          d="$RUNNER_TEMP/guest"
+          node verification/managed-array-guest-v1/corpus.mjs java "$d" "$j/java" -cp "$RUNNER_TEMP/emitter" dev.oreslang.compiler.GrowingArrayGuestEmitterV1
+          "$j/javac" --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java "$d"/*.java
+          for mode in tiered interpreted; do
+           flags=()
+           if [ "$mode" = interpreted ]; then flags=(-Xint); fi
+           "$j/java" --enable-preview "${flags[@]}" -cp "$RUNNER_TEMP/classes" Driver < "$d/requests.txt" > "$RUNNER_TEMP/$mode.out"
+           diff -u "$d/expected.txt" "$RUNNER_TEMP/$mode.out"
+           echo "MANAGED_COMPILED_ARRAY_PASS mode=$mode"
+          done
+          cat "$d/counts.txt"
+          node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1])); if(c.programs!==36||c.runs!==11556||c.rejected!==14||c.success+c.indexErrors+c.budgetErrors!==c.runs)process.exit(1)' "$d/counts.txt"
+          git diff --exit-code HEAD --

@@ -1,0 +1,44 @@
+name: Shared conditional selector JVM guest parity
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'contracts/conditional-return-v1/**'
+      - '.github/workflows/conditional-selector-corpus.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute exact shared JVM guest corpus and regressions
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree}
+          root=contracts/conditional-return-v1
+          test "$(git hash-object "$root/conditional-return-selector-corpus.mjs")" = f65c58970c2e23335c03660e8fe96a0bf2b94b58
+          test "$(git hash-object "$root/conditional-return-selector-corpus.test.mjs")" = e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70
+          node --test "$root/conditional-return-selector-corpus.test.mjs"
+          export ATTO_SELECTOR_CORPUS_TSV="$RUNNER_TEMP/selectors.tsv"
+          node "$root/prepare-selector-corpus.mjs" "$ATTO_SELECTOR_CORPUS_TSV"
+          mvn -B -ntp -Dtest=ConditionalReturnSharedCorpusTest,ConditionalReturnScalarTest,AttoCheckedI64ProfileTest,StaticSelectReturnModeAdmissionTest -Dsurefire.failIfNoSpecifiedTests=true test | tee "$RUNNER_TEMP/selector-log"
+          grep -Fx 'JVM_SELECTOR_CORPUS_PASS accepted=314 rejected=4' "$RUNNER_TEMP/selector-log"
+          git diff --exit-code HEAD --
