@@ -123,6 +123,25 @@ final class ConstructorFlowStateTest {
         assertDoesNotThrow(() -> OwnershipChecker.check(valid));
     }
 
+    @Test void valueWrappersDoNotHideReadsAndAllowInitializedValues() {
+        // Direct proof tests use parsed source even for named calls whose
+        // independent callable admission gate may still reject the syntax.
+        for (String expression : List.of(
+                "consume(value: self.a)",
+                "Map.of<int,int>(self.a => 22)",
+                "Map.of<int,int>(22 => self.a)",
+                "self.a.member")) {
+            Ast.Program invalid = source("val value = " + expression + "; self.a = 20; self.b = 22;");
+            Ast.ClassDecl broken = (Ast.ClassDecl) invalid.modules().getFirst().declarations().getFirst();
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.types.ConstructorValInitialization.check(broken));
+            assertTrue(error.getMessage().contains("read before constructor initialization"), error.getMessage());
+            Ast.Program valid = source("self.a = 20; val value = " + expression + "; self.b = 22;");
+            Ast.ClassDecl complete = (Ast.ClassDecl) valid.modules().getFirst().declarations().getFirst();
+            assertDoesNotThrow(() -> dev.oreslang.types.ConstructorValInitialization.check(complete), expression);
+        }
+    }
+
     @Test void missingFieldsAndReadsAreStaticErrorsInBothCheckers() {
         String[][] cases = {
             {"self.a = 1;", "did not initialize field 'b'"},
