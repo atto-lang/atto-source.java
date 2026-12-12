@@ -16,9 +16,9 @@ public final class OresCompiler {
     }
 
     /**
-     * Opt-in, STOP-only source supervisor compilation. This does not change
-     * general program admission, which still rejects unlowered on_panic hooks.
-     * The result is a compiler-validated CONTROL policy, not an actor method.
+     * Opt-in, STOP-only source supervisor compilation. An empty supervisor
+     * declaration receives a generated STOP decision for its current failure.
+     * General source admission still rejects unlowered supervisors.
      */
     public static SourceSupervisorLowering.StopOnlySupervisor compileStopOnlySupervisor(
             String source) {
