@@ -63,6 +63,26 @@ final class SharedNestedRecoveryV3Test {
         System.out.println("JAVA_SHARED_V3_PASS values=8 divide_zero=2");
     }
 
+    @Test void unsupportedThrowsRemainDenied() {
+        for (String source : new String[] {
+                "pub fnc main():int{throw 42;}",
+                "pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}",
+                "pub fnc main():int{try{return 1/0;}catch(e){throw e;}finally{}}",
+                "pub fnc main():int{try{return 1/0;}catch(e){if e is type Error{return 73;}else{throw e;}}finally{}}",
+                "pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e.message;}}finally{}}"
+        }) {
+            var failure = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(source), source);
+            assertTrue(failure.getMessage().contains("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED"), failure::getMessage);
+        }
+    }
+
+    @Test void internalRethrowCannotBeSpelledInSource() {
+        assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheckStrictAtto(
+                    "pub fnc main():int{rt $caught_rethrow(42);return 0;}"));
+    }
+
     @Test void explicitReturnIsNotRethrow() throws Exception {
         assertEquals(99L, run("pub fnc main():int{try{return 1/0;}catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}}finally{}}", "explicit-return"));
     }
