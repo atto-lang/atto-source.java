@@ -74,6 +74,14 @@ public final class ConstructorValInitialization {
 
     private static State statement(Ast.Stmt stmt, State state, Set<String> required, String klass) {
         if (stmt instanceof Ast.ExprStmt expression) {
+            // Parser lowers explicit abrupt effects to dedicated runtime
+            // operations. Only an unconditional statement is a terminal edge.
+            // Catch/recover/defer regions remain conservatively checked.
+            if (expression.expression() instanceof Ast.RuntimeCallExpr effect
+                    && Set.of("throw", "raise", "panic", "$caught_rethrow").contains(effect.operation())) {
+                scan(effect.arguments(), state, required, klass);
+                return null;
+            }
             if (expression.expression() instanceof Ast.AssignExpr assignment
                     && uninitializedFieldTarget(assignment.target(), required) != null) {
                 String field = uninitializedFieldTarget(assignment.target(), required);
