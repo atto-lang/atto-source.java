@@ -25,15 +25,21 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java')" = 316cf61e29f7dc42355d9d99633d376d560cac5c
           test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java')" = 5dc8f513ec1bfff83cafecd74d692140fc8ac628
-          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java')" = 8bec25da51bbfdb70aa1d99b90e3974eff7e6b12
+          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java')" = 808ed568a5c402a516cebb0564168f178ee45082
           test "$(git hash-object 'verification/growing-array-backing/GrowingArrayBackingCheck.java')" = 8f26e8ac7005e8e4d983db2a02ed8a5a2a7ce69b
+          test "$(git hash-object 'verification/growing-array-backing/GrowingArrayFailureCheck.java')" = 1bc38eaaf393072a7eb0f8a2dd5ff6fb4c0c35b4
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless z3
+          test "$(git hash-object 'verification/growing-array-backing/GrowingArrayGeometry.smt2')" = 1fed202c4b087f526e566c5550ba7e21692c92f2
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/geometry.expected"
+          z3 -T:60 verification/growing-array-backing/GrowingArrayGeometry.smt2 | diff -u "$RUNNER_TEMP/geometry.expected" -
           j=/usr/lib/jvm/java-21-openjdk-amd64/bin
-          "$j/javac" --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java verification/growing-array-backing/GrowingArrayBackingCheck.java
+          "$j/javac" --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java verification/growing-array-backing/GrowingArrayBackingCheck.java verification/growing-array-backing/GrowingArrayFailureCheck.java
           for mode in tiered interpreted; do
            flags=()
            if [ "$mode" = interpreted ]; then flags=(-Xint); fi
            "$j/java" --enable-preview "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.atto.runtime.memory.GrowingArrayBackingCheck | tee "$RUNNER_TEMP/$mode.out"
            grep -Fx 'MANAGED_ARRAY_BACKING_PASS cases=482 adds=2752 denials=482 foreign=964' "$RUNNER_TEMP/$mode.out"
+           "$j/java" --enable-preview "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.atto.runtime.memory.GrowingArrayFailureCheck | tee "$RUNNER_TEMP/$mode.failure.out"
+           grep -Fx 'MANAGED_ARRAY_FAILURE_PASS faults=482 retries=482 pressure=2' "$RUNNER_TEMP/$mode.failure.out"
           done
