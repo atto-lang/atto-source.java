@@ -163,9 +163,21 @@ public final class ConstructorValInitialization {
             return state;
         }
 
+        // The counted-loop initializer executes exactly once, even when the
+        // predicate is false on entry. Only this region may advance the proof.
+        if (stmt instanceof Ast.ForStmt loop) {
+            if (loop.initializer() != null) {
+                state = statement(loop.initializer(), state, required, klass);
+                if (state == null) return null;
+            }
+            scan(loop.condition(), state, required, klass);
+            scan(loop.body(), state, required, klass);
+            scan(loop.update(), state, required, klass);
+            return state;
+        }
         // A loop may execute zero times. Scan for reads, repeated writes and
         // early returns, but never promote a loop-body write to definite.
-        if (stmt instanceof Ast.ForStmt || stmt instanceof Ast.ForOfStmt
+        if (stmt instanceof Ast.ForOfStmt
                 || stmt instanceof Ast.ForOfDestructureStmt || stmt instanceof Ast.LoopStmt
                 || stmt instanceof Ast.DoWhileStmt) {
             scan(stmt, state, required, klass);
