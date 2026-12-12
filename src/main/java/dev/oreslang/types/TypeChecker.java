@@ -165,6 +165,7 @@ public final class TypeChecker {
     private Type currentReturnScope;
     private boolean currentMaySuspend;
     private boolean canonicalStdoutCheckOnly;
+    private final IdentityHashMap<Ast.TrapExpr, dev.oreslang.ast.CheckedTrapPlansV2.Mode> checkedTrapPlans = new IdentityHashMap<>();
     private boolean canonicalStdoutWildcardImport;
     private final Set<Ast.CallExpr> canonicalStdoutSites = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private int loopDepth;
@@ -508,6 +509,7 @@ public final class TypeChecker {
                     checker.canonicalStdoutSites);
         } else {
             CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+            dev.oreslang.ast.CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
         }
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
@@ -1010,6 +1012,7 @@ public final class TypeChecker {
         checker.validateSerializableClasses();
         checker.validate(program);
         CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
+        dev.oreslang.ast.CheckedTrapPlansV2.publish(program, checker.checkedTrapPlans);
         return new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames);
     }
 
@@ -4815,7 +4818,36 @@ public final class TypeChecker {
             if (inner instanceof Borrow)
                 throw new IllegalArgumentException(
                         "trap cannot wrap a borrowed value without a proven Result loan lifetime");
-            return trapResultType(inner);
+            // A generic or unresolved success shape cannot select a default
+            // normalization plan from its expected result or a runtime tag.
+            Type staticSuccess = inner instanceof Named r && r.name().equals("Result")
+                    && r.arguments().size() == 2 ? r.arguments().getFirst() : inner;
+            if (!trapped.preserveOptionalSuccess()
+                    && (staticSuccess instanceof Generic || staticSuccess == Unknown.INSTANCE))
+                throw new IllegalArgumentException(
+                        "E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED: unresolved success type requires a specialization-specific plan");
+            var mode = dev.oreslang.ast.CheckedTrapPlansV2.Mode.LEGACY;
+            Type resultType = trapResultType(inner);
+            if (trapHasOptionalSuccess(inner)) {
+                boolean outerResult = inner instanceof Named result && result.name().equals("Result");
+                Type success = outerResult ? ((Named) inner).arguments().getFirst() : inner;
+                boolean bounded = ((Named) success).arguments().getFirst() == Primitive.INT
+                        && (!outerResult || ((Named) inner).arguments().get(1).equals(TRAP_ERROR));
+                if (bounded && !strictAttoEquality && !canonicalStdoutCheckOnly) {
+                    mode = trapped.preserveOptionalSuccess() ? dev.oreslang.ast.CheckedTrapPlansV2.Mode.PRESERVE_INT_OPTION
+                            : outerResult ? dev.oreslang.ast.CheckedTrapPlansV2.Mode.RESULT_OPTION_INT
+                            : dev.oreslang.ast.CheckedTrapPlansV2.Mode.OPTION_INT;
+                    if (!trapped.preserveOptionalSuccess())
+                        resultType = new Named("Result", List.of(Primitive.INT, TRAP_ERROR));
+                } else if (!trapped.preserveOptionalSuccess()) {
+                    throw new IllegalArgumentException(
+                            "E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED: only compatibility Option<int> / Result<Option<int>,Error> has a checked normalization plan");
+                }
+            }
+            var previous = checkedTrapPlans.putIfAbsent(trapped, mode);
+            if (previous != null && previous != mode)
+                throw new IllegalArgumentException("E_TRAP_OPTION_NORMALIZATION_UNSUPPORTED: conflicting generic trap modes");
+            return resultType;
         }
         if (expr instanceof Ast.UnaryExpr unary) {
             Type operand = typeOf(unary.operand(), env, generics, self);
@@ -14541,6 +14573,14 @@ public final class TypeChecker {
     }
 
     private static final Named TRAP_ERROR = new Named("Error", List.of());
+
+    private boolean trapHasOptionalSuccess(Type inner) {
+        Type success = inner;
+        if (inner instanceof Named result && result.name().equals("Result")
+                && result.arguments().size() == 2) success = result.arguments().getFirst();
+        return success instanceof Named option && option.name().equals("Option")
+                && option.arguments().size() == 1;
+    }
 
     private Type trapResultType(Type inner) {
         if (inner instanceof Named named && named.name().equals("Result")
