@@ -1,0 +1,45 @@
+define actor Holder as
+  receive(ActorMail<SharedMutex<int>> mail): void {
+    val lock_guard = await mail.value.lock_async();
+    stdio.println("holder-ready");
+    lock_guard.release();
+    self.end();
+    return;
+  }
+end
+
+pub suspends fnc main(): void {
+  val gate = SharedMutex.new(0);
+  val listener = await network.listen_async("127.0.0.1", 16397);
+  stdio.println(await listener.local_port_async());
+  val socket = await listener.accept_async();
+  val holder = spawn Holder();
+  await holder.get_ready();
+  holder.send(gate);
+  task scope {
+    await socket.read_bytes_async(1);
+    let Future<int> cancelled = task {
+      critical gate {
+        return -1;
+      }
+    };
+    val Future<int> waiting = task {
+      let int value = 19;
+      critical gate {
+        value = value + 23;
+        return value;
+      }
+    };
+    val request = await socket.read_bytes_async(1);
+    if !cancelled.cancel() then rt fail("critical waiter completed before cancellation"); fi
+    val outcome = await cancelled.get_done();
+    await process.sleep_async(15);
+    await socket.write_bytes_async(request);
+    val int answer = await waiting;
+    await holder.get_done();
+    stdio.println("answer:", answer, "|", outcome);
+  }
+  await socket.close_async();
+  await listener.close_async();
+  return;
+}

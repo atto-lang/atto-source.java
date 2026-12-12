@@ -2,6 +2,7 @@ package dev.oreslang.runtime;
 
 import java.util.Objects;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,6 +36,7 @@ public final class OresVM implements AutoCloseable {
     // Do not allow a malformed/hostile runtime property to request an
     // unbounded number of eagerly created platform threads.
     private static final int MAX_CONTROL_PARALLELISM = 128;
+    public static final int MAX_ROOT_PARALLELISM = 10;
     private static final int DEFAULT_QUEUE_CAPACITY = 65_536;
     // Resource revokers may block. They must never occupy the CONTROL pool.
     // One bounded, VM-owned executor serves all actors and supervisors.
@@ -110,6 +112,8 @@ public final class OresVM implements AutoCloseable {
     private final ThreadPoolExecutor physicalStopExecutor;
     private final OresScheduler rootScheduler;
     private final NioReadinessGroup nioReadiness;
+    private final OresTimers guestTimers;
+    private final ReadyQueuePolicies readyQueues;
     /**
      * VM-owned NIO2 completion carriers for AsyncNioTcp. Created on first use,
      * bounded, named and marked as NIO workers: completion handlers only
@@ -130,17 +134,20 @@ public final class OresVM implements AutoCloseable {
     private boolean ownedActorsRetired;
     private volatile StartupState startupState = StartupState.NEW;
 
-    private OresVM(int controlParallelism, OresScheduler.TurnExecutor turnExecutor,
-            Executor rootAdmission) {
-        this(controlParallelism, turnExecutor, rootAdmission,
+    private OresVM(int controlParallelism, int rootParallelism,
+            OresScheduler.TurnExecutor turnExecutor, Executor rootAdmission) {
+        this(controlParallelism, rootParallelism, turnExecutor, rootAdmission,
+                ReadyQueuePolicies.configured(System.getProperty(ReadyQueuePolicies.PROPERTY)),
                 Integer.getInteger("ores.runtime.physical-stop.parallelism",
                         DEFAULT_PHYSICAL_STOP_PARALLELISM),
                 Integer.getInteger("ores.runtime.physical-stop.queue-capacity",
                         DEFAULT_PHYSICAL_STOP_QUEUE_CAPACITY));
     }
 
-    private OresVM(int controlParallelism, OresScheduler.TurnExecutor turnExecutor,
-            Executor rootAdmission, int physicalParallelism, int physicalQueue) {
+    private OresVM(int controlParallelism, int rootParallelism,
+            OresScheduler.TurnExecutor turnExecutor, Executor rootAdmission,
+            ReadyQueuePolicies readyQueues, int physicalParallelism, int physicalQueue) {
+        this.readyQueues = readyQueues;
         ActorHeapAdmission.requireSupportedJvmMode(
                 System.getProperty("ores.runtime.gc.mode", "hybrid"));
         ActorHeapAdmission.requireSupportedTenantIsolationMode(
@@ -158,8 +165,15 @@ public final class OresVM implements AutoCloseable {
                 .unstarted(LogicalStackQuota.carrierBody(
                         LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
 
-        this.controlExecutor = new LocalityCarrierPool(
-                controlParallelism, DEFAULT_QUEUE_CAPACITY, factory);
+        boolean sharedSelector = !"false".equalsIgnoreCase(
+                System.getProperty("ores.runtime.nio.shared-selector"));
+        this.nioReadiness = sharedSelector
+                ? new NioReadinessGroup(this::signalNioWork) : new NioReadinessGroup();
+        this.guestTimers = new OresTimers(nioReadiness.timerClock());
+        this.controlExecutor = new LocalityCarrierPool(controlParallelism,
+                DEFAULT_QUEUE_CAPACITY, factory,
+                sharedSelector && rootAdmission != null ? nioReadiness : null,
+                readyQueues.control());
 
         // Limits are fixed at VM startup; no mutable global/test properties
         // may affect physical STOP capacity after admission.
@@ -179,20 +193,23 @@ public final class OresVM implements AutoCloseable {
                 physicalFactory,
                 new ThreadPoolExecutor.AbortPolicy());
 
-        // Strict isolates retain their caller-owned admission queue. Ordinary
-        // VMs serialize ROOT turns on one bounded, independent carrier.
+        // Strict isolates retain their caller-owned admission queue. A trusted
+        // VM's ROOT pool admits independent tasks on its own bounded carriers.
+        AtomicInteger rootCarrierId = new AtomicInteger();
         ThreadFactory rootFactory = runnable -> Thread.ofPlatform()
-                .daemon(true).name("ores-root-process-0")
+                .daemon(true).name("ores-root-process-" + rootCarrierId.getAndIncrement())
                 .stackSize(LogicalStackQuota.CARRIER_STACK_BYTES)
                 .unstarted(LogicalStackQuota.carrierBody(
                         LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
         this.rootExecutor = rootAdmission == null
-                ? new LocalityCarrierPool(1, DEFAULT_QUEUE_CAPACITY, rootFactory) : null;
+                ? new LocalityCarrierPool(rootParallelism, DEFAULT_QUEUE_CAPACITY, rootFactory,
+                        sharedSelector ? nioReadiness : null, readyQueues.root())
+                : null;
         OresScheduler initializedRoot = null;
         OresScheduler initializedControl;
         try {
             initializedRoot = OresScheduler.runtimeOwned(
-                    "ores-root-scheduler", 1,
+                    "ores-root-scheduler", rootParallelism,
                     rootAdmission == null ? rootExecutor : rootAdmission, turnExecutor);
             initializedControl = OresScheduler.runtimeOwned(
                     "ores-control-scheduler", rootAdmission == null ? controlParallelism : 1,
@@ -209,9 +226,6 @@ public final class OresVM implements AutoCloseable {
         }
         this.rootScheduler = initializedRoot;
         this.controlScheduler = initializedControl;
-        // Construction owns no selector or reactor thread. The first accepted
-        // readiness watch starts the VM-owned reactor lazily.
-        this.nioReadiness = new NioReadinessGroup();
         try {
             startup();
         } catch (RuntimeException | Error failure) {
@@ -249,24 +263,41 @@ public final class OresVM implements AutoCloseable {
         return requested;
     }
 
+    static int configuredRootParallelism(String configured) {
+        if (configured == null) return Math.min(2, Runtime.getRuntime().availableProcessors());
+        try {
+            int requested = Integer.parseInt(configured);
+            if (requested >= 1 && requested <= MAX_ROOT_PARALLELISM) return requested;
+        } catch (NumberFormatException malformed) {
+            throw new IllegalArgumentException(
+                    "ores.runtime.root.parallelism must be a decimal integer in [1,"
+                            + MAX_ROOT_PARALLELISM + "]", malformed);
+        }
+        throw new IllegalArgumentException(
+                "ores.runtime.root.parallelism must be in [1," + MAX_ROOT_PARALLELISM + "]");
+    }
+
     static OresVM create(OresScheduler.TurnExecutor turnExecutor) {
         return create(turnExecutor, null);
     }
 
     static OresVM create(OresScheduler.TurnExecutor turnExecutor, Executor rootAdmission) {
         return createConfigured(turnExecutor, rootAdmission,
-                System.getProperty("ores.runtime.control.parallelism"));
+                System.getProperty("ores.runtime.control.parallelism"),
+                System.getProperty("ores.runtime.root.parallelism"));
     }
 
-    /**
-     * Shared production factory path, with explicit configuration for
-     * deterministic tests; no test needs to change process-wide properties.
-     */
+    /** Keep the ROOT worker count fixed for tests of CONTROL admission. */
     static OresVM createConfigured(OresScheduler.TurnExecutor turnExecutor,
             Executor rootAdmission, String configuredControl) {
-        return new OresVM(
-                configuredControlParallelism(configuredControl),
-                turnExecutor, rootAdmission);
+        return createConfigured(turnExecutor, rootAdmission, configuredControl, "1");
+    }
+
+    static OresVM createConfigured(OresScheduler.TurnExecutor turnExecutor,
+            Executor rootAdmission, String configuredControl, String configuredRoot) {
+        int rootParallelism = configuredRootParallelism(configuredRoot);
+        return new OresVM(configuredControlParallelism(configuredControl),
+                rootAdmission == null ? rootParallelism : 1, turnExecutor, rootAdmission);
     }
 
     /** Test-only deterministic executor limits; no global property mutation. */
@@ -274,8 +305,9 @@ public final class OresVM implements AutoCloseable {
         return new OresVM(
                 configuredControlParallelism(
                         System.getProperty("ores.runtime.control.parallelism")),
-                Runnable::run,
-                null, parallelism, queueCapacity);
+                1, Runnable::run,
+                null, ReadyQueuePolicies.configured(System.getProperty(ReadyQueuePolicies.PROPERTY)),
+                parallelism, queueCapacity);
     }
 
     /**
@@ -291,7 +323,7 @@ public final class OresVM implements AutoCloseable {
                 Objects.requireNonNull(policy, "policy"),
                 Objects.requireNonNull(config, "config"),
                 Objects.requireNonNull(turn, "turn"),
-                this::executeControl, this::executePhysicalStop);
+                this::executeControl, this::executePhysicalStop, null, readyQueues);
         ownedActors = runtime;
         return runtime;
     }
@@ -335,7 +367,7 @@ public final class OresVM implements AutoCloseable {
             }
             if (rootExecutor != null) {
                 rootExecutor.prestartAll();
-                if (rootExecutor.liveCarriers() != 1) {
+                if (rootExecutor.liveCarriers() != rootExecutor.carrierCount()) {
                     throw new IllegalStateException("ROOT dispatcher bootstrap incomplete");
                 }
             }
@@ -362,10 +394,27 @@ public final class OresVM implements AutoCloseable {
         return rootExecutor == null ? 0 : rootExecutor.liveCarriers();
     }
 
+    private void signalNioWork() {
+        (rootExecutor == null ? controlExecutor : rootExecutor).signalExternalWork();
+    }
+
     /** Trusted runtime-only shared readiness domain; guest access is permission-gated above it. */
     NioReadinessGroup nioReadiness() {
         if (!started()) throw new IllegalStateException("Oreslang VM is not running");
         return nioReadiness;
+    }
+
+    Map<String, String> readyQueueDiagnostics() {
+        return Map.of(
+                "root_ready_queue", rootExecutor == null ? "caller" : rootExecutor.algorithmLabel(),
+                "control_ready_queue", rootExecutor == null ? "caller" : controlExecutor.algorithmLabel(),
+                "shared_ready_queue", readyQueues.actor(ReadyQueuePolicies.Pool.SHARED).label(),
+                "isolated_ready_queue", readyQueues.actor(ReadyQueuePolicies.Pool.ISOLATED).label(),
+                "untrusted_ready_queue", readyQueues.actor(ReadyQueuePolicies.Pool.UNTRUSTED).label());
+    }
+
+    OresTimers guestTimers() {
+        return guestTimers;
     }
 
     int nioReactorCount() {
@@ -536,7 +585,7 @@ public final class OresVM implements AutoCloseable {
     }
 
     /**
-     * Fence readiness admission and prove the selector has physically exited
+     * Fence readiness admission and prove the selector has physically retired
      * before actor/root CONTROL teardown. Return the failure so the remaining
      * VM-owned executors are still retired even when NIO quiescence fails.
      */
@@ -618,6 +667,7 @@ public final class OresVM implements AutoCloseable {
         if (OresScheduler.current() != null
                 || OresScheduler.isSchedulerCarrierThread()
                 || onNioWorker()
+                || MonotonicTimerDriver.settlingTimer()
                 || ActorRuntime.inActorExecution()
                 || ActorRuntime.inActorGroupMailmanExecution()) {
             throw new IllegalStateException(
@@ -642,6 +692,7 @@ public final class OresVM implements AutoCloseable {
                 startupState = StartupState.CLOSED;
                 closed.set(true);
             }
+            guestTimers.close();
             RuntimeException nioFailure = closeNioReadiness();
             try {
                 try {
@@ -662,8 +713,11 @@ public final class OresVM implements AutoCloseable {
                 } finally {
                     // Even a broken discard observer cannot prevent CONTROL
                     // carrier teardown or poison later shutdown attempts.
-                    controlExecutor.shutdownNow();
-                    if (rootExecutor != null) rootExecutor.shutdownNow();
+                    try {
+                        OresScheduler.stopCarrierPool(controlExecutor);
+                    } finally {
+                        if (rootExecutor != null) OresScheduler.stopCarrierPool(rootExecutor);
+                    }
                 }
                 try {
                     boolean physicalDone =

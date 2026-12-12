@@ -1,0 +1,6 @@
+pub fnc main(): void {
+  stdio.println(process.descriptor.root_ready_queue, "|", process.descriptor.control_ready_queue,
+    "|", process.descriptor.shared_ready_queue, "|", process.descriptor.isolated_ready_queue,
+    "|", process.descriptor.untrusted_ready_queue);
+  return;
+}

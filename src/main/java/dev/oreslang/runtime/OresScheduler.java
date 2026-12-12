@@ -13,7 +13,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -163,7 +162,7 @@ public final class OresScheduler implements AutoCloseable {
          */
         default SuspensionReason potentialSuspensionReason() {
             if (this instanceof Done<?>) return SuspensionReason.NONE;
-            if (this instanceof Await<?>) return SuspensionReason.FUTURE_WAIT;
+            if (this instanceof Await<?> await) return await.reason();
             if (this instanceof Sleep<?>) return SuspensionReason.TIMER_WAIT;
             if (this instanceof StdioAdmission<?>) return SuspensionReason.BACKPRESSURE;
             if (this instanceof Cooperate<?>) return SuspensionReason.COOPERATIVE_YIELD;
@@ -191,9 +190,16 @@ public final class OresScheduler implements AutoCloseable {
      * The async task is suspended on a Future. The scheduler, not the Future,
      * owns the continuation placement.
      */
-    public record Await<T>(OresFuture<?> future) implements Step<T> {
+    public record Await<T>(OresFuture<?> future, SuspensionReason reason) implements Step<T> {
+        public Await(OresFuture<?> future) {
+            this(future, SuspensionReason.FUTURE_WAIT);
+        }
+
         public Await {
             Objects.requireNonNull(future, "future");
+            if (reason != SuspensionReason.FUTURE_WAIT && reason != SuspensionReason.LOCK_WAIT) {
+                throw new IllegalArgumentException("unsupported Future wait reason");
+            }
         }
     }
 
@@ -495,6 +501,22 @@ public final class OresScheduler implements AutoCloseable {
 
     public int parallelism() {
         return parallelism;
+    }
+
+    /** Package-private test observation only; no guest API or hot-path hook.
+     * Used after a same-carrier barrier while the external peer withholds data.
+     */
+    boolean hasReleasedPendingAwaitForTest(Object taskDomain) {
+        for (TaskRunner<?> runner : tasks) {
+            if (runner.executionContext == taskDomain
+                    && runner.phase.get() == TaskRunner.WAITING
+                    && !runner.executing.get()
+                    && runner.activeAwaitRegistration.get() != null
+                    && runner.pendingResume.get() == null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Number of physical dispatch turns flagged by the independent watchdog. */
@@ -884,6 +906,25 @@ public final class OresScheduler implements AutoCloseable {
         else executor.execute(carrierTurn);
     }
 
+    /** The schedulers must revoke guest authority before stopping their carrier pool. */
+    static void stopCarrierPool(ExecutorService pool) {
+        Throwable discardFailure = null;
+        for (Runnable pending : pool.shutdownNow()) {
+            if (pending instanceof LocalityCarrierPool.DiscardableTurn dispatch) {
+                // The executor returned the wrapper as never started. No
+                // carrier can retire its dispatch reservation now.
+                try {
+                    dispatch.discard();
+                } catch (RuntimeException | Error failure) {
+                    if (discardFailure == null) discardFailure = failure;
+                    else if (discardFailure != failure) discardFailure.addSuppressed(failure);
+                }
+            }
+        }
+        if (discardFailure instanceof Error error) throw error;
+        if (discardFailure instanceof RuntimeException error) throw error;
+    }
+
     private void ensureTaskAdmissionOpen() {
         ensureOpen();
         if (actorStopSealed.get()) {
@@ -928,7 +969,7 @@ public final class OresScheduler implements AutoCloseable {
         // scheduler-confirmed quiescence, including during shutdown.
 
         if (ownedExecutor != null) {
-            ownedExecutor.shutdownNow();
+            stopCarrierPool(ownedExecutor);
             // A terminal Future listener runs after CURRENT has been cleared
             // but may still be executing on this executor's physical carrier.
             // Waiting for our own thread to terminate would deadlock/time out.
@@ -1303,7 +1344,7 @@ public final class OresScheduler implements AutoCloseable {
                 }
 
                 if (step instanceof Await<?> await) {
-                    armAwait(await.future(), SuspensionReason.FUTURE_WAIT);
+                    armAwait(await.future(), await.reason());
                     return;
                 }
 

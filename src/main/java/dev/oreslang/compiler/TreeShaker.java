@@ -751,6 +751,10 @@ public final class TreeShaker {
                 return List.of(new Ast.DeferStmt(
                         rewriteExpression(deferred.expression(), module, locals)));
             }
+            if (statement instanceof Ast.CriticalStmt critical) {
+                return List.of(new Ast.CriticalStmt(critical.gateName(),
+                        rewriteStatements(critical.body(), module, new LinkedHashMap<>(locals))));
+            }
             if (statement instanceof Ast.BlockStmt block) {
                 return List.of(new Ast.BlockStmt(
                         rewriteStatements(block.body(), module, new LinkedHashMap<>(locals))));
@@ -1355,6 +1359,9 @@ public final class TreeShaker {
                     scanExpression(module, expression.expression(), locals);
                 } else if (statement instanceof Ast.DeferStmt deferred) {
                     scanExpression(module, deferred.expression(), locals);
+                } else if (statement instanceof Ast.CriticalStmt critical) {
+                    scanExpression(module, new Ast.NameExpr(critical.gateName()), locals);
+                    scanStatements(module, critical.body(), new LinkedHashSet<>(locals));
                 } else if (statement instanceof Ast.BlockStmt block) {
                     scanStatements(module, block.body(), new LinkedHashSet<>(locals));
                 } else if (statement instanceof Ast.TaskScopeStmt scope) {
