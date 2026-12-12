@@ -1460,6 +1460,26 @@ public final class ActorRuntime implements AutoCloseable {
     public DispatcherConfig dispatcherConfig() { return dispatcherConfig; }
     public int maxActors() { return dispatcherConfig.maxActors(); }
 
+    /** Typed local lifecycle invocation kind; unknown legacy policy is recovery-only. */
+    public enum RootControlEffectKind { STOP, RESTART, ESCALATE, LEGACY_POLICY_UNKNOWN }
+
+    /** A policy value, not authority to execute a lifecycle operation. */
+    public enum RootControlDecision { ACKNOWLEDGE, STOP, RESTART, ESCALATE }
+
+    /**
+     * Opaque process-local invocation identity retained across observation retries.
+     * Neither a transport token nor evidence of execution. Never guest-visible.
+     */
+    public static final class RootControlEffectAttempt {
+        private final RootControlEffectKind kind;
+
+        RootControlEffectAttempt(RootControlEffectKind kind) {
+            this.kind = Objects.requireNonNull(kind, "kind");
+        }
+
+        public RootControlEffectKind kind() { return kind; }
+    }
+
     /**
      * Host-owned root CONTROL lease. Polling never acknowledges implicitly:
      * the supervisor must durably handle then ack, or retry. Closing an
@@ -1479,6 +1499,92 @@ public final class ActorRuntime implements AutoCloseable {
             return notice;
         }
 
+        /**
+         * True if a preceding supervisor's policy callback was admitted but
+         * no authoritative settlement was observed before transfer. The
+         * notice remains an observation, not permission to repeat a lifecycle
+         * effect. Retry redelivers the same uncertainty, not execution authority.
+         */
+        public boolean requiresReconciliation() {
+            requireSupervisorContext("inspect root CONTROL disposition");
+            return rootSupervisionControl.requiresReconciliation(delivery);
+        }
+
+        /**
+         * Strict host-only admission before invoking any lifecycle effect.
+         * A duplicate call or unresolved prior effect is rejected. This
+         * records uncertainty, not physical execution or a durable receipt.
+         */
+        public RootControlEffectAttempt beginEffect(RootControlEffectKind kind) {
+            requireSupervisorContext("begin root supervisor CONTROL effect");
+            return rootSupervisionControl.beginEffect(delivery, kind);
+        }
+
+        /**
+         * Submit a decision computed outside the ledger. Strict mode only.
+         * ACKNOWLEDGE settles the observation; other decisions return a
+         * reserved invocation for a trusted executor, without executing it.
+         * A decision cannot resolve an earlier uncertain invocation.
+         */
+        public Optional<RootControlEffectAttempt> submitDecision(RootControlDecision decision) {
+            requireSupervisorContext("submit root supervisor CONTROL decision");
+            Objects.requireNonNull(decision, "decision");
+            if (decision != RootControlDecision.ACKNOWLEDGE) {
+                return rootSupervisionControl.submitDecision(delivery, decision);
+            }
+            if (!settled.compareAndSet(false, true)) {
+                throw new IllegalStateException("root CONTROL lease already settled");
+            }
+            try {
+                return rootSupervisionControl.submitDecision(delivery, decision);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
+        /** Exact original invocation identity, including after observation reoffer. */
+        public Optional<RootControlEffectAttempt> pendingEffect() {
+            requireSupervisorContext("inspect root CONTROL effect");
+            return rootSupervisionControl.pendingEffect(delivery);
+        }
+
+        /**
+         * Trusted host asserts authoritative applied disposition of this
+         * exact notice and recovery attempt. Not a network ACK API.
+         */
+        public void confirmApplied(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("confirm applied root CONTROL effect");
+            settleReconciliation(attempt, true);
+        }
+
+        /**
+         * Trusted host asserts nonapplication AND that the old invocation
+         * cannot execute or commit later. Timeout is not a fence. The next
+         * offer gets a fresh attempt; no physical fencing is implemented here.
+         */
+        public void confirmFencedNotApplied(RootControlEffectAttempt attempt) {
+            requireSupervisorContext("confirm fenced nonapplication of root CONTROL effect");
+            settleReconciliation(attempt, false);
+        }
+
+        private void settleReconciliation(RootControlEffectAttempt attempt, boolean applied) {
+            if (!settled.compareAndSet(false, true)) {
+                throw new IllegalStateException("root CONTROL lease already settled");
+            }
+            try {
+                if (applied) rootSupervisionControl.confirmApplied(delivery, attempt);
+                else rootSupervisionControl.confirmFencedNotApplied(delivery, attempt);
+            } catch (RuntimeException failure) {
+                settled.set(false);
+                throw failure;
+            }
+        }
+
+        // Legacy host acknowledgement settles observation delivery only.
+        // Strict mode additionally rejects ACK of unresolved effects.
+        // It is not evidence of a committed STOP/restart/escalation; no
+        // remote execution or acknowledgement adapter may infer it as such.
         public void ack() {
             requireSupervisorContext("ack root supervisor CONTROL");
             if (!settled.compareAndSet(false, true)) {
@@ -1516,6 +1622,18 @@ public final class ActorRuntime implements AutoCloseable {
     public Optional<RootControlLease> pollRootSupervisionControl() {
         requireSupervisorContext("poll root supervisor CONTROL events");
         return rootSupervisionControl.pollMapped(RootControlLease::new);
+    }
+
+    /**
+     * Irreversibly enable strict root settlement on this runtime, even if the
+     * ledger is empty. Existing legacy leases must settle before switching.
+     * A strict lease must beginEffect before external lifecycle execution;
+     * after uncertainty, only explicit trusted reconciliation can clear it.
+     * Legacy polling is rejected after the switch.
+     */
+    public Optional<RootControlLease> pollRootSupervisionControlStrict() {
+        requireSupervisorContext("poll strict root supervisor CONTROL events");
+        return rootSupervisionControl.pollStrictMapped(RootControlLease::new);
     }
 
     public ActorControlStats rootSupervisionStats() {
@@ -3214,6 +3332,23 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
+     * Opt-in host parent policy. Only the implemented local dispositions
+     * are selectable. STOP/RESTART require a separate lifecycle executor.
+     * No ActorContext or delivery authority is supplied to the policy hook.
+     * Host implementations are trusted; this is not a JVM purity sandbox.
+     */
+    public enum ParentControlDecision { ACKNOWLEDGE, ESCALATE }
+
+    public interface DecisionBehavior<M> extends Behavior<M> {
+        ParentControlDecision decideChildFailure(ActorFailureNotice notice) throws Exception;
+
+        @Override
+        default void onChildFailure(ActorFailureNotice notice, ActorContext<M> context) {
+            throw new IllegalStateException("typed supervisor must use decision admission");
+        }
+    }
+
+    /**
      * Compiler/interpreter callback for a one-shot source-level actor callable.
      * Guest code never receives this host callback object.
      */
@@ -3291,7 +3426,77 @@ public final class ActorRuntime implements AutoCloseable {
                 ActorContext<Object> context) throws Exception {
             throw new ActorChildFailureException(notice);
         }
+
+        /**
+         * Compiler-declared hot-upgrade identities for one actor type. Only
+         * {@code codeSha256} may differ between generation N and N+1 of an
+         * in-place source upgrade. The default refuses: an executor that
+         * declares no state schema cannot be hot-upgraded.
+         */
+        default SourceUpgradeIdentity upgradeIdentity(String actorTypeName) {
+            throw new UnsupportedOperationException(
+                    "actor executor declares no hot-upgrade identity");
+        }
+
+        /**
+         * Bounded, deterministic checkpoint of actor-owned state. Runs on the
+         * actor's own turn with generation N drained; must not perform I/O,
+         * suspend, or serialize identities, capabilities, refs or handles.
+         */
+        default byte[] snapshotActorState(
+                String actorTypeName,
+                ActorOwnedGuestState state,
+                ActorContext<Object> context) throws Exception {
+            throw new UnsupportedOperationException(
+                    "actor executor does not support state snapshot");
+        }
+
+        /**
+         * Rebuild actor-owned state from a checkpoint produced under the same
+         * state schema, instead of running the candidate's initializer. The
+         * context reports the candidate code image.
+         */
+        default ActorOwnedGuestState restoreActorState(
+                String actorTypeName,
+                byte[] snapshot,
+                ActorContext<Object> context) throws Exception {
+            throw new UnsupportedOperationException(
+                    "actor executor does not support state restore");
+        }
     }
+
+    /**
+     * Identities a compiled source actor declares for hot upgrade: its code,
+     * its persistent state schema, its DATA message ABI, and its CONTROL
+     * contract with its supervisor (child-failure and teardown hooks). Each is
+     * a lowercase SHA-256 hex string.
+     */
+    public record SourceUpgradeIdentity(
+            String codeSha256,
+            String stateSchemaSha256,
+            String messageAbiSha256,
+            String controlContractSha256) {
+        public SourceUpgradeIdentity {
+            for (String digest : new String[]{
+                    codeSha256, stateSchemaSha256, messageAbiSha256, controlContractSha256}) {
+                if (digest == null || !digest.matches("[0-9a-f]{64}")) {
+                    throw new IllegalArgumentException(
+                            "hot-upgrade identity requires lowercase SHA-256 hex digests");
+                }
+            }
+        }
+
+        /** Null when compatible, else the first mismatching identity's name. */
+        String incompatibilityWith(SourceUpgradeIdentity candidate) {
+            if (!stateSchemaSha256.equals(candidate.stateSchemaSha256)) return "state schema";
+            if (!messageAbiSha256.equals(candidate.messageAbiSha256)) return "DATA message ABI";
+            if (!controlContractSha256.equals(candidate.controlContractSha256)) return "CONTROL contract";
+            return null;
+        }
+    }
+
+    /** Runtime bound on one source actor checkpoint. */
+    static final int MAX_SOURCE_CHECKPOINT_BYTES = 1 << 20;
 
     public interface ActorContext<M> {
         ActorRef<M> self();
@@ -6069,6 +6274,7 @@ public final class ActorRuntime implements AutoCloseable {
 
         private void leaveId(ActorId actorId) {
             ActorGroupColumnarEpoch revoked = null;
+            final Runnable subscriptionCleanup;
             synchronized (groupMembershipLock) {
                 if (!members.remove(actorId)) return;
                 Set<ActorGroupId> joined = groupMemberships.get(actorId);
@@ -6080,12 +6286,23 @@ public final class ActorRuntime implements AutoCloseable {
                 if (epoch != null && epoch.expects(actorId) && epoch.abort()) {
                     revoked = epoch;
                 }
-                // Rejoin must not overtake subscription draining for the old
-                // membership and inadvertently inherit a previous channel.
-                eventBus.removeActor(actorId);
+                // Detach under the membership fence; callbacks run after unlock.
+                subscriptionCleanup = eventBus.detachActorSubscriptions(actorId);
             }
-            if (revoked != null) revoked.fail(new IllegalStateException(
-                    "ActorGroup member left or terminated during columnar epoch"));
+            Throwable cleanupFailure = null;
+            try { subscriptionCleanup.run(); }
+            catch (Throwable failure) { cleanupFailure = failure; }
+            if (revoked != null) {
+                try { revoked.fail(new IllegalStateException(
+                        "ActorGroup member left or terminated during columnar epoch")); }
+                catch (Throwable failure) {
+                    if (cleanupFailure == null) cleanupFailure = failure;
+                    else if (cleanupFailure != failure) cleanupFailure.addSuppressed(failure);
+                }
+            }
+            if (cleanupFailure instanceof RuntimeException failure) throw failure;
+            if (cleanupFailure instanceof Error failure) throw failure;
+            if (cleanupFailure != null) throw new IllegalStateException("ActorGroup leave cleanup failed", cleanupFailure);
         }
 
         private void actorTerminated(ActorId actorId) {
@@ -10857,10 +11074,14 @@ public final class ActorRuntime implements AutoCloseable {
         private final IsolatePolicy policy;
         private final BehaviorFactory<M> behaviorFactory;
         private final boolean trustedFactory;
-        /** Exact immutable source image whitelisted for this actor, if any. */
-        private final SharedCodeImageStore.CodeImage codeImage;
+        /**
+         * Exact immutable source image whitelisted for this actor, if any.
+         * Replaced only by a committed source upgrade, on this actor's turn
+         * under lifecycleLock, together with codeExecutor and codeActorState.
+         */
+        private volatile SharedCodeImageStore.CodeImage codeImage;
         /** Shared compiler/interpreter code executor; never exposed to guest source. */
-        private final ActorCodeExecutor codeExecutor;
+        private volatile ActorCodeExecutor codeExecutor;
         /** Closed-world source actor declaration selected for this actor. */
         private final String codeActorType;
         /** Mutable source actor state, created on this actor's dispatcher. */
@@ -10917,6 +11138,9 @@ public final class ActorRuntime implements AutoCloseable {
         private volatile long codeGeneration = 1;
         /** Guarded by lifecycleLock: a requested upgrade waiting for generation N to drain. */
         private PendingUpgrade<M> pendingUpgrade;
+        // Reserved from scheduler selection through migration and publication.
+        // Guarded by lifecycleLock, including host admission and finalization.
+        private PendingUpgrade<M> runningUpgrade;
         /** Guarded by lifecycleLock: a committed upgrade still filtering mail queued under N. */
         private PendingUpgrade<M> filteringUpgrade;
         private long upgradeFilterRemaining;
@@ -11105,17 +11329,20 @@ public final class ActorRuntime implements AutoCloseable {
 
         /** Host request: freeze, drain, then switch on this actor's own turn. */
         private OresFuture<ActorUpgrade.Result> requestUpgrade(ActorUpgrade<M> plan) {
-            if (codeExecutor != null) {
-                throw new UnsupportedOperationException(
-                        "hot upgrade of compiled source actors needs compiler-declared state schemas");
+            ActorCodeExecutor current = codeExecutor;
+            if ((current != null) != (plan.sourceCandidate != null)) {
+                throw new IllegalArgumentException(current != null
+                        ? "compiled source actors upgrade only through ActorUpgrade.sourceCheckpoint"
+                        : "ActorUpgrade.sourceCheckpoint applies only to compiled source actors");
             }
+            if (current != null) requireCompatibleSourceCandidate(current, plan.sourceCandidate);
             if (policy.adversarial()) {
                 throw new SecurityException("adversarial actors cannot be hot-upgraded");
             }
             PendingUpgrade<M> pending = new PendingUpgrade<>(plan);
             synchronized (lifecycleLock) {
                 if (stopped.get() || finalized) throw terminated(ref);
-                if (pendingUpgrade != null || filteringUpgrade != null) {
+                if (pendingUpgrade != null || runningUpgrade != null || filteringUpgrade != null) {
                     throw new IllegalStateException("actor " + ref.id() + " already has an upgrade in progress");
                 }
                 pendingUpgrade = pending;
@@ -11154,9 +11381,137 @@ public final class ActorRuntime implements AutoCloseable {
             schedule(); // admission resumes
         }
 
+        /**
+         * Same actor type, same declared state schema, DATA ABI and CONTROL
+         * contract; the candidate is bound to its own whitelisted image.
+         * Returns the candidate's identity (codeSha256 may differ).
+         */
+        private SourceUpgradeIdentity requireCompatibleSourceCandidate(
+                ActorCodeExecutor current, ActorCodeExecutor candidate) {
+            if (candidate == current) {
+                throw new IllegalArgumentException(
+                        "source upgrade candidate is the installed executor");
+            }
+            SharedCodeImageStore.CodeImage candidateImage = candidate.codeImage();
+            if (candidateImage == null) {
+                throw new SecurityException(
+                        "source upgrade candidate must be identity-bound to a CodeImage");
+            }
+            SourceUpgradeIdentity installed = current.upgradeIdentity(codeActorType);
+            SourceUpgradeIdentity next = candidate.upgradeIdentity(codeActorType);
+            String mismatch = installed.incompatibilityWith(next);
+            if (mismatch != null) {
+                throw new IllegalArgumentException(
+                        "source upgrade of " + codeActorType + " changes its " + mismatch);
+            }
+            return next;
+        }
+
+        /**
+         * Source actor switch: checkpoint generation N's state with its own
+         * executor, restore it under the candidate, then publish executor,
+         * image and state together. Nothing is published on failure.
+         */
+        private void runSourceUpgrade(PendingUpgrade<M> pending, ActorContext<M> context) {
+            ActorCodeExecutor candidate = pending.plan.sourceCandidate;
+            ActorCodeExecutor previous = codeExecutor;
+            ActorOwnedGuestState previousState = codeActorState;
+            ActorOwnedGuestState restored = null;
+            @SuppressWarnings("unchecked")
+            ActorContext<Object> sourceContext = (ActorContext<Object>) (ActorContext<?>) context;
+            try {
+                requireCompatibleSourceCandidate(previous, candidate);
+                Objects.requireNonNull(previousState, "source actor state");
+                byte[] checkpoint = Objects.requireNonNull(
+                        previous.snapshotActorState(codeActorType, previousState, sourceContext),
+                        "source actor checkpoint");
+                if (checkpoint.length > MAX_SOURCE_CHECKPOINT_BYTES) {
+                    throw new IllegalStateException(
+                            "source actor checkpoint exceeds " + MAX_SOURCE_CHECKPOINT_BYTES + " bytes");
+                }
+                SharedCodeImageStore.CodeImage candidateImage = candidate.codeImage();
+                ActorContext<Object> restoreContext = new ActorContext<>() {
+                    @Override public ActorRef<Object> self() { return sourceContext.self(); }
+                    @Override public ActorRuntime runtime() { return sourceContext.runtime(); }
+                    @Override public IsolatePolicy policy() { return sourceContext.policy(); }
+                    @Override public ActorKind kind() { return sourceContext.kind(); }
+                    @Override public Optional<ActorMemorySlice> privateMemory() {
+                        return sourceContext.privateMemory();
+                    }
+                    @Override public Optional<SharedCodeImageStore.CodeImage> codeImage() {
+                        return Optional.of(candidateImage);
+                    }
+                };
+                restored = Objects.requireNonNull(
+                        candidate.restoreActorState(codeActorType, checkpoint.clone(), restoreContext),
+                        "restored source actor state");
+                if (!ref.id().equals(restored.ownerActorId())) {
+                    throw new SecurityException("restored source actor state names a different owner");
+                }
+            } catch (VirtualMachineError | ThreadDeath fatal) {
+                closeSourceStateQuietly(restored);
+                throw fatal;
+            } catch (Throwable failure) {
+                closeSourceStateQuietly(restored);
+                boolean terminated;
+                synchronized (lifecycleLock) {
+                    terminated = stopped.get() || finalized;
+                    runningUpgrade = null;
+                }
+                pending.settle(terminated ? ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED
+                        : ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
+                        terminated ? "" : failure.getClass().getName());
+                schedule();
+                return;
+            }
+            boolean settleNow = false;
+            boolean terminated;
+            synchronized (lifecycleLock) {
+                terminated = stopped.get() || finalized;
+                if (!terminated) {
+                    // Executor, image and state are published together.
+                    codeExecutor = candidate;
+                    codeImage = candidate.codeImage();
+                    codeActorState = restored;
+                    codeGeneration++;
+                    long queued;
+                    synchronized (mailboxAccountingLock) {
+                        queued = queuedUserMessages;
+                    }
+                    pending.heapMigrated = false;
+                    pending.generation = codeGeneration;
+                    upgradeFilterRemaining = queued;
+                    settleNow = queued == 0;
+                    filteringUpgrade = settleNow ? null : pending;
+                }
+                runningUpgrade = null;
+            }
+            if (terminated) {
+                closeSourceStateQuietly(restored);
+                pending.settle(ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, codeGeneration, false, "");
+                return;
+            }
+            // Generation N is drained, so nothing can still hold its state.
+            closeSourceStateQuietly(previousState);
+            if (settleNow) pending.settleCommitted();
+            schedule();
+        }
+
+        private void closeSourceStateQuietly(ActorOwnedGuestState state) {
+            if (state instanceof SealedActorStateRegion sealed) {
+                try { sealed.close(); }
+                catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
+                catch (Throwable failure) { recordFinalizationFailure(failure); }
+            }
+        }
+
         /** Runs on this actor's turn, with nothing of generation N in flight. */
         private void runUpgrade(PendingUpgrade<M> pending, ActorContext<M> context) {
             if (pending.deadline != null) pending.deadline.cancel(false);
+            if (pending.plan.sourceCandidate != null) {
+                runSourceUpgrade(pending, context);
+                return;
+            }
             ActorUpgrade<M> plan = pending.plan;
             ActorNativeArena fresh = null;
             Behavior<M> next;
@@ -11177,14 +11532,23 @@ public final class ActorRuntime implements AutoCloseable {
             } catch (Throwable failure) {
                 // Copy-then-switch: generation N and its heap were never touched.
                 retireQuietly(fresh);
-                pending.settle(ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
-                        failure.getClass().getName());
+                boolean terminated;
+                synchronized (lifecycleLock) {
+                    terminated = stopped.get() || finalized;
+                    runningUpgrade = null;
+                }
+                pending.settle(terminated ? ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED
+                        : ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
+                        terminated ? "" : failure.getClass().getName());
                 schedule();
                 return;
             }
             ActorNativeArena retired = null;
-            boolean settleNow;
+            boolean settleNow = false;
+            boolean terminated;
             synchronized (lifecycleLock) {
+                terminated = stopped.get() || finalized;
+                if (!terminated) {
                 // Behavior, heap and generation are published together.
                 behavior = next;
                 if (fresh != null) {
@@ -11201,6 +11565,13 @@ public final class ActorRuntime implements AutoCloseable {
                 upgradeFilterRemaining = queued;
                 settleNow = queued == 0;
                 filteringUpgrade = settleNow ? null : pending;
+                }
+                runningUpgrade = null;
+            }
+            if (terminated) {
+                retireQuietly(fresh);
+                pending.settle(ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, codeGeneration, false, "");
+                return;
             }
             // Generation N is drained, so nothing can still hold the old heap.
             retireQuietly(retired);
@@ -11231,12 +11602,19 @@ public final class ActorRuntime implements AutoCloseable {
         private void abortUpgradesLocked() {
             PendingUpgrade<M> waiting = pendingUpgrade;
             PendingUpgrade<M> filtering = filteringUpgrade;
+            PendingUpgrade<M> running = runningUpgrade;
             pendingUpgrade = null;
+            runningUpgrade = null;
             filteringUpgrade = null;
             long generation = codeGeneration;
             if (waiting != null) {
                 if (waiting.deadline != null) waiting.deadline.cancel(false);
                 ActorUpgrade.TIMERS.execute(() -> waiting.settle(
+                        ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, generation, false, ""));
+            }
+            if (running != null) {
+                if (running.deadline != null) running.deadline.cancel(false);
+                ActorUpgrade.TIMERS.execute(() -> running.settle(
                         ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, generation, false, ""));
             }
             if (filtering != null) {
@@ -11745,7 +12123,13 @@ public final class ActorRuntime implements AutoCloseable {
                                     + ": activeTurns=" + activeTurns);
                 }
                 activeTurns = 0;
-                if (stopped.get()) finalizeStopLocked();
+                if (stopped.get()) {
+                    // A local callback can no longer execute on this turn.
+                    // External effects may still be outstanding; preserve the
+                    // original invocation as unresolved if it was not settled.
+                    childControl.transferPublishedTo(rootSupervisionControl, true);
+                    finalizeStopLocked();
+                }
                 lifecycleLock.notifyAll();
             }
         }
@@ -12584,6 +12968,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 if (envelope == null && pendingUpgrade != null
                                         && generationDrainedLocked()) {
                                     upgradeToRun = pendingUpgrade;
+                                    runningUpgrade = upgradeToRun;
                                     pendingUpgrade = null;
                                 }
                                 if (fairnessYield && envelope != null) {
@@ -12612,18 +12997,41 @@ public final class ActorRuntime implements AutoCloseable {
                                     codeActorState,
                                     controlNotice,
                                     typedContext);
+                        } else if (behavior instanceof DecisionBehavior<?> policy) {
+                            // The policy runs on the parent carrier, outside
+                            // both lifecycle and CONTROL ledger monitors.
+                            var decision = Objects.requireNonNull(
+                                    policy.decideChildFailure(controlNotice), "parent CONTROL decision");
+                            if (decision == ParentControlDecision.ESCALATE) {
+                                // Materialize the cause-free wrapper before
+                                // committing the typed invocation. STOP wins
+                                // if it has already closed lifecycle admission.
+                                var escalation = new ActorChildFailureException(controlNotice);
+                                synchronized (lifecycleLock) {
+                                    if (stopped.get()) break;
+                                    childControl.admitParentEscalation(controlDelivery);
+                                    // Publish the cause in the same admission
+                                    // critical section so a concurrent STOP
+                                    // cannot finalize a clean disposition.
+                                    ref.terminationCause.compareAndSet(null, escalation);
+                                }
+                                throw escalation; // existing fail-stop executor
+                            }
+                            // ACKNOWLEDGE falls through to the local settlement.
                         } else {
                             behavior.onChildFailure(controlNotice, context);
                         }
                         synchronized (lifecycleLock) {
-                            if (!stopped.get()) {
-                                childControl.ack(controlDelivery);
-                                rootSupervisionControl.retireGracefully(
-                                        controlNotice.actor(),
-                                        controlNotice.generation());
-                                if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
-                                    consecutiveSupervisorControls++;
-                                }
+                            // STOP retains this local delivery while the turn
+                            // owns it. A normal synchronous callback return is
+                            // the existing local policy disposition, not a
+                            // receipt for any asynchronous external effect.
+                            childControl.ack(controlDelivery);
+                            rootSupervisionControl.retireGracefully(
+                                    controlNotice.actor(),
+                                    controlNotice.generation());
+                            if (consecutiveSupervisorControls < MAX_SUPERVISOR_CONTROL_BURST) {
+                                consecutiveSupervisorControls++;
                             }
                         }
                         processed++;
@@ -12714,22 +13122,27 @@ public final class ActorRuntime implements AutoCloseable {
                             boolean actorTurnFailed = false;
                             try {
                                 if (codeExecutor != null) {
-                                    if (codeActorState == null
-                                            || !codeActorState.ownerActorId().equals(ref.id())) {
-                                        throw new SecurityException(
-                                                "source actor state lost actor ownership before mailbox dispatch");
+                                    // Mail queued under generation N reaches a
+                                    // restored N+1 only if the upgrade admits it;
+                                    // rejected mail goes to the plan's sink.
+                                    if (!rejectedByUpgrade(mail)) {
+                                        if (codeActorState == null
+                                                || !codeActorState.ownerActorId().equals(ref.id())) {
+                                            throw new SecurityException(
+                                                    "source actor state lost actor ownership before mailbox dispatch");
+                                        }
+                                        @SuppressWarnings("unchecked")
+                                        ActorInboxMail<Object> sourceMail =
+                                                (ActorInboxMail<Object>) (ActorInboxMail<?>) mail;
+                                        @SuppressWarnings("unchecked")
+                                        ActorContext<Object> sourceContext =
+                                                (ActorContext<Object>) (ActorContext<?>) context;
+                                        codeExecutor.receiveActor(
+                                                codeActorType,
+                                                codeActorState,
+                                                sourceMail,
+                                                sourceContext);
                                     }
-                                    @SuppressWarnings("unchecked")
-                                    ActorInboxMail<Object> sourceMail =
-                                            (ActorInboxMail<Object>) (ActorInboxMail<?>) mail;
-                                    @SuppressWarnings("unchecked")
-                                    ActorContext<Object> sourceContext =
-                                            (ActorContext<Object>) (ActorContext<?>) context;
-                                    codeExecutor.receiveActor(
-                                            codeActorType,
-                                            codeActorState,
-                                            sourceMail,
-                                            sourceContext);
                                 } else if (!rejectedByUpgrade(mail)) {
                                     behavior.onMessage(mail.value(), context);
                                 }
@@ -13005,10 +13418,10 @@ public final class ActorRuntime implements AutoCloseable {
                                 this::sourceTaskCleanupQuiesced);
                 Throwable asyncSendFailure = cause == null ? terminated(ref) : cause;
                 failAsyncSendWaiters = sealAsyncSendAdmission(asyncSendFailure);
-                // Once a parent is stopping, it cannot safely invoke another
-                // child-failure callback. Move every already-published event
-                // into its independently pre-reserved root fallback slot.
-                childControl.transferPublishedTo(rootSupervisionControl);
+                // STOP closes new CONTROL admission. Queued notices can move
+                // now; an admitted local callback retains its original lease
+                // until endTurn. No root consumer may race that callback.
+                childControl.transferPublishedTo(rootSupervisionControl, activeTurns == 0);
                 // Detach pending observers under the actor monitor. Settling an
                 // OresFuture invokes runtime callbacks inline, so never settle
                 // one while holding lifecycleLock.

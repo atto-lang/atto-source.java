@@ -850,6 +850,111 @@ public final class OresEvalRootNode extends RootNode {
             return image;
         }
 
+        // ---- In-place source actor hot upgrade (ActorUpgrade.sourceCheckpoint) ----
+
+        /**
+         * Code identity: this linked unit's program. State schema: the actor's
+         * effective persistent fields (v1 scalars only). DATA ABI: the
+         * receive(ActorMail<T>) parameter and result types. CONTROL contract:
+         * declared kind, serial receive, teardown hook and child-failure policy
+         * (source actors escalate; no source supervisor lowering yet).
+         */
+        @Override
+        public ActorRuntime.SourceUpgradeIdentity upgradeIdentity(String actorTypeName) {
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            String tag = actorTypeName + "#" + klass.actorKind();
+            Ast.MethodDecl receive = findMethod(klass, CallableSelector.instance("receive", 1));
+            if (receive == null || receive.parameters().size() != 1) {
+                throw new IllegalStateException("source actor '" + actorTypeName
+                        + "' requires exactly one receive parameter");
+            }
+            Ast.MethodDecl teardown = findMethod(klass, CallableSelector.instance("tear_down", 0));
+            return new ActorRuntime.SourceUpgradeIdentity(
+                    SourceActorCheckpointCodecV1.digest("atto-source-actor-code-v1\n"
+                            + codeUnitId + "\n" + program),
+                    SourceActorCheckpointCodecV1.schemaSha256(tag, checkpointFields(klass)),
+                    SourceActorCheckpointCodecV1.digest("atto-source-actor-message-v1\n" + tag + "\n"
+                            + canonicalUpgradeType(receive.parameters().getFirst().type()) + "\n"
+                            + canonicalUpgradeType(receive.returnType()) + "\n"),
+                    SourceActorCheckpointCodecV1.digest("atto-source-actor-control-v1\n" + tag + "\n"
+                            + "serial_receive=" + klass.actorConcurrency().serialReceive() + "\n"
+                            + "tear_down=" + (teardown != null) + "\n"
+                            + "child_failure=escalate\n"));
+        }
+
+        @Override
+        public byte[] snapshotActorState(
+                String actorTypeName,
+                ActorRuntime.ActorOwnedGuestState rawState,
+                ActorRuntime.ActorContext<Object> actorContext) {
+            Objects.requireNonNull(actorContext, "actorContext");
+            if (!(rawState instanceof SourceActorState state)
+                    || state.object().owner != this
+                    || !state.ownerActorId().equals(actorContext.self().id())
+                    || !state.actorTypeName().equals(actorTypeName)) {
+                throw new SecurityException("source actor checkpoint state/evaluator ownership mismatch");
+            }
+            if (actorContext.codeImage().orElse(null) != codeImage()) {
+                throw new SecurityException(
+                        "source actor checkpoint must run under its own code image");
+            }
+            return SourceActorCheckpointCodecV1.encode(
+                    checkpointFields(state.object().klass), state.object().fields);
+        }
+
+        @Override
+        public ActorRuntime.ActorOwnedGuestState restoreActorState(
+                String actorTypeName,
+                byte[] snapshot,
+                ActorRuntime.ActorContext<Object> actorContext) {
+            Objects.requireNonNull(actorContext, "actorContext");
+            Objects.requireNonNull(snapshot, "snapshot");
+            if (actorContext.codeImage().orElse(null) != codeImage()) {
+                throw new SecurityException(
+                        "source actor restore must run under the candidate code image");
+            }
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            requireSupportedActorExecutionPolicy(klass);
+            LinkedHashMap<String, Object> fields =
+                    SourceActorCheckpointCodecV1.decode(checkpointFields(klass), snapshot);
+            return new SourceActorState(
+                    actorContext.self().id(), actorTypeName, new OresObject(this, klass, fields));
+        }
+
+        private List<SourceActorCheckpointCodecV1.Field> checkpointFields(Ast.ClassDecl klass) {
+            ArrayList<SourceActorCheckpointCodecV1.Field> fields = new ArrayList<>();
+            for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
+                fields.add(new SourceActorCheckpointCodecV1.Field(
+                        field.name(), checkpointScalarType(field.type())));
+            }
+            return List.copyOf(fields);
+        }
+
+        private static String checkpointScalarType(Ast.TypeRef type) {
+            if (type == null || !type.arguments().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "v1 hot-upgrade checkpoint supports only scalar actor fields");
+            }
+            return switch (type.name()) {
+                case "int" -> "int";
+                case "bool", "boolean" -> "bool";
+                case "string", "String" -> "string";
+                default -> throw new IllegalArgumentException(
+                        "v1 hot-upgrade checkpoint does not support actor field type " + type.name());
+            };
+        }
+
+        private static String canonicalUpgradeType(Ast.TypeRef type) {
+            if (type == null) return "<none>";
+            if (type.arguments().isEmpty()) return type.name();
+            StringBuilder out = new StringBuilder(type.name()).append('<');
+            for (int i = 0; i < type.arguments().size(); i++) {
+                if (i != 0) out.append(',');
+                out.append(canonicalUpgradeType(type.arguments().get(i)));
+            }
+            return out.append('>').toString();
+        }
+
         @Override
         public ActorRuntime.ActorOwnedGuestState initializeActor(
                 String actorTypeName,
@@ -9986,6 +10091,13 @@ public final class OresEvalRootNode extends RootNode {
 
         private Object applyRuntimeOwnership(String operation, Object value) {
             return switch (operation) {
+                case "$caught_rethrow" -> {
+                    if (value instanceof dev.oreslang.runtime.GuestErrorValue error)
+                        throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(error);
+                    // Do not reconstruct a raw host failure as an ordinary guest Error.
+                    if (value instanceof RuntimeException failure) throw failure;
+                    throw new IllegalStateException("strict rethrow requires an original typed Error");
+                }
                 case "throw" -> throw new GuestThrow(value);
                 case "raise" -> throw new GuestRaise(value);
                 case "panic" -> throw new OresPanic(guestErrorMessage(value));
@@ -12559,6 +12671,21 @@ public final class OresEvalRootNode extends RootNode {
                         }
                         sequence.sortSignedI64(name.equals("sort_desc"));
                         return null;
+                    };
+                    case "appended", "prepended", "updated" -> (Invokable) args -> {
+                        List<Object> copy = new ArrayList<>(rawList);
+                        if (name.equals("updated")) {
+                            requireTwo(args, "List.updated");
+                            long index = ((Number) args.getFirst()).longValue();
+                            if (index < 0 || index >= copy.size()) {
+                                throw new IndexOutOfBoundsException("List.updated index " + index + " out of bounds");
+                            }
+                            copy.set((int) index, args.get(1));
+                        } else {
+                            requireOne(args, "List." + name);
+                            if (name.equals("appended")) copy.add(args.getFirst()); else copy.add(0, args.getFirst());
+                        }
+                        return copy;
                     };
                     case "add" -> (Invokable) args -> {
                         requireOne(args, "List.add");
