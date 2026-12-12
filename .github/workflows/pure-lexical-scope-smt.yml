@@ -21,15 +21,28 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Execute reference model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          source_tree="$(git rev-parse HEAD^{tree})"
+          printf 'SOURCE_HEAD_TREE_BEFORE %s %s\n' "$EXPECTED_HEAD" "$source_tree"
+          test "$(git hash-object formal/PureLexicalScope.expected.txt)" = 661e4ac22b4108ab1efe0c75fa1e6e161dea647a
           test "$(git hash-object formal/PureLexicalScope.smt2)" = 15c570b6cdf5c7053b77cdf22594e785fc97ecfd
           test "$(git hash-object src/main/java/dev/oreslang/types/PureEffectChecker.java)" = 88cba954d807025c3dc5af3e80b77521a5271c27
           sudo apt-get update -qq
           sudo apt-get install -y z3
           z3 -version
-          z3 formal/PureLexicalScope.smt2 > "$RUNNER_TEMP/pure-scope.actual"
+          timeout 60s z3 -smt2 formal/PureLexicalScope.smt2 > "$RUNNER_TEMP/pure-scope.actual"
           diff -u formal/PureLexicalScope.expected.txt "$RUNNER_TEMP/pure-scope.actual"
           cat "$RUNNER_TEMP/pure-scope.actual"
-          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$source_tree"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'SOURCE_HEAD_TREE_AFTER %s %s\n' "$EXPECTED_HEAD" "$source_tree"

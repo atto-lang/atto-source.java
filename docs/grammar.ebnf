@@ -1,7 +1,10 @@
 (* Oreslang v0.6 concrete grammar. Semantic restrictions are described in LANGUAGE.md. *)
 
 source          = [ namespace_decl ] { import_decl } { top_level_item } EOF ;
-namespace_decl  = [ "use" ] "namespace" IDENT ";" ;
+namespace_decl  = [ "use" ] "namespace" IDENT { "." IDENT } ";"
+                | "use" "default" "namespace" [ "(" INT_LITERAL ")" ] ";" ;
+(* Default namespace depth is an integer from 1 to 32. A namespace
+   header establishes source identity, not a runtime module or an import. *)
 (* Canonical: "use namespace x;" only at the source-file header.
    "use" is contextual and DOES NOT import module members into lexical scope;
    an imported module requires "import module Name from \"./file.atto\";".
@@ -480,13 +483,15 @@ logic_or        = logic_xor { "||" logic_xor } ;
 logic_xor       = logic_and { "^^" logic_and } ;
 logic_and       = equality { "&&" equality } ;
 equality        = comparison { ( "eq" | "neq" | "!eq" | "==" | "!=" | "is" ) comparison } ;
-comparison      = additive
-                  { ( "<" | "<=" | ">" | ">=" ) additive
+comparison      = shift
+                  { ( "<" | "<=" | ">" | ">=" ) shift
                   | "is" "type" type_ref [ IDENT ]
                   | "matches" pattern
                   | "as" [ "?" ] type_ref
                   | "as" "let" IDENT        (* condition-local value capture *)
                   } ;
+(* Canonical shifts; channel << and >> are not scalar shifts. *)
+shift           = additive { ( "<<<" | ">>>" | "ashr" ) additive } ;
 additive        = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative  = unary { ( "*" | "/" | "%" ) unary } ;
 unary           = [ "!" | "-" | "+" | "await" ] postfix

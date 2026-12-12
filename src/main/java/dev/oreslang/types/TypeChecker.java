@@ -14768,6 +14768,11 @@ public final class TypeChecker {
                         actual,
                         expected,
                         "argument " + (i + 1));
+                if (strictAttoEquality && unique.isEmpty() && callerGenerics.isEmpty()
+                        && argument.expression() != null) {
+                    requireKnownChannelAssignmentWidth(params.get(i).type(),
+                            argument.expression(), env, "argument " + (i + 1));
+                }
             } catch (IllegalArgumentException mismatch) {
                 throw new IllegalArgumentException(mismatch.getMessage() + " in call to " + label, mismatch);
             }

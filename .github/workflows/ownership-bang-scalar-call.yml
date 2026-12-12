@@ -1,0 +1,47 @@
+name: Ownership bang scalar-call guest qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'src/test/java/dev/oreslang/OwnershipBang*Test.java'
+      - 'src/test/resources/atto/ownership-bang-v1/**'
+      - '.github/workflows/ownership-bang-scalar-call.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='%H %T'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute parser and real guest regressions
+        run: mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=OwnershipBangAliasesTest,OwnershipBangGuestTest clean test
+      - name: Require scalar guest receipts
+        run: |
+          set -euo pipefail
+          report=target/surefire-reports/TEST-dev.oreslang.OwnershipBangGuestTest.xml
+          test -s "$report"
+          grep -F 'name="scalarMutableBorrowCanonicalCallAndTake"' "$report"
+          grep -F 'name="scalarMutableBorrowCompatibilityCallAndTake"' "$report"
+          grep -F 'tests="5"' "$report"
+          grep -F 'failures="0"' "$report"
+          grep -F 'errors="0"' "$report"
+          grep -F 'skipped="0"' "$report"
+          git diff --exit-code
