@@ -5211,6 +5211,11 @@ public final class OwnershipChecker {
                         throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
                                 + "' is immutable; declare the field with let to permit mutation");
                     }
+                    // The syntactic ledger cannot establish single execution at a backedge.
+                    if (loopDepth > 0) {
+                        throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
+                                + "' is immutable; constructor initialization in a loop body requires a single-execution proof");
+                    }
                     if (constructorFixedFieldWrites == null
                             || !constructorFixedFieldWrites.add(member.member())) {
                         throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
