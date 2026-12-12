@@ -29,6 +29,7 @@ import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.ChannelRuntime;
+import dev.oreslang.runtime.BoundedQueueRuntime;
 import dev.oreslang.runtime.CountedTaskSelection;
 import dev.oreslang.runtime.OresKeyedMap;
 import dev.oreslang.runtime.Awaitable;
@@ -7252,6 +7253,10 @@ public final class OresEvalRootNode extends RootNode {
             Ast.MemberExpr member =
                     (Ast.MemberExpr) call.callee();
 
+            if (receiver instanceof BoundedQueueFactory factory) {
+                return invokableInvocation(values -> factory.create(call, member.member(), values), args);
+            }
+
             if (receiver instanceof OptionValue option
                     && member.member().equals("unwrap_all")) {
                 int depth = checkedOptionDepth(call);
@@ -9481,6 +9486,10 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 List<Object> args = evaluateArguments(call.arguments(), env);
 
+                if (receiver instanceof BoundedQueueFactory factory) {
+                    return invokableInvocation(values -> factory.create(call, methodCall.member(), values), args);
+                }
+
                 if (receiver instanceof OptionValue option
                         && methodCall.member().equals("unwrap_all")) {
                     int depth = checkedOptionDepth(call);
@@ -10260,6 +10269,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("SharedMutex")) return new MutexFactory(true, context);
                 if (name.name().equals("Atomic")) return AtomicFactory.INSTANCE;
                 if (name.name().equals("Channel")) return new ChannelFactory();
+                if (name.name().equals("BoundedQueue") && findClass("BoundedQueue") == null) return new BoundedQueueFactory();
                 if (name.name().equals("Bytes")) return BytesFactory.INSTANCE;
                 if (name.name().equals("ByteBuffer")) return ByteBufferFactory.INSTANCE;
                 if (name.name().equals("SelectCase")) return new SelectCaseFactory();
@@ -12318,6 +12328,106 @@ public final class OresEvalRootNode extends RootNode {
                     throw new IllegalArgumentException("unknown Channel factory member " + name);
                 }
                 return (Invokable) factory::create;
+            }
+            if (receiver instanceof BoundedQueueFactory) {
+                throw new IllegalArgumentException("BoundedQueue.new<T> is direct-call-only");
+            }
+            if (receiver instanceof LocalScalarQueue local) {
+                BoundedQueueRuntime<Object> queue = local.queue();
+                return switch (name) {
+                    case "new_ticket" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.new_ticket");
+                        return queue.newTicket();
+                    };
+                    case "try_push" -> (Invokable) args -> {
+                        requireTwo(args, "BoundedQueue.try_push");
+                        if (!(args.get(1) instanceof BoundedQueueRuntime.Ticket ticket)) {
+                            throw new IllegalArgumentException(
+                                    "BoundedQueue.try_push expects QueueTicket as second argument");
+                        }
+                        Object payload = args.getFirst();
+                        local.requirePayload(payload);
+                        return queue.tryPush(payload, ticket);
+                    };
+                    case "try_pop" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.try_pop");
+                        return queue.tryPop();
+                    };
+                    case "close" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.close");
+                        return queue.closeQueue();
+                    };
+                    case "is_closed" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.is_closed");
+                        return queue.isClosed();
+                    };
+                    case "capacity" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.capacity");
+                        return (long) queue.capacity();
+                    };
+                    case "generation" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.generation");
+                        return queue.generation();
+                    };
+                    case "pending_registrations" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.pending_registrations");
+                        return (long) queue.pendingRegistrations();
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown BoundedQueue member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.Ticket ticket) {
+                return switch (name) {
+                    case "cancel" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.cancel");
+                        return ticket.cancel();
+                    };
+                    case "is_cancelled" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.is_cancelled");
+                        return ticket.isCancelled();
+                    };
+                    case "is_settled" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.is_settled");
+                        return ticket.isSettled();
+                    };
+                    case "generation" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.generation");
+                        return ticket.generation();
+                    };
+                    case "id" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.id");
+                        return ticket.sequence();
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueueTicket member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.PushResult<?> pushed) {
+                return switch (name) {
+                    case "status" -> pushed.status().symbol();
+                    case "take_value" -> (Invokable) args -> {
+                        requireZero(args, "QueuePush.take_value");
+                        return pushed.status() == BoundedQueueRuntime.PushStatus.ADMITTED
+                                ? new OptionValue(false, null)
+                                : new OptionValue(true, pushed.rejectedValue());
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePush member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.PopResult<?> popped) {
+                return switch (name) {
+                    case "status" -> popped.status().symbol();
+                    case "take_value" -> (Invokable) args -> {
+                        requireZero(args, "QueuePop.take_value");
+                        return popped.status() == BoundedQueueRuntime.PopStatus.VALUE
+                                ? new OptionValue(true, popped.value())
+                                : new OptionValue(false, null);
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePop member " + name);
+                };
             }
             if (receiver instanceof SelectCaseFactory factory) {
                 return switch (name) {
@@ -15974,6 +16084,58 @@ public final class OresEvalRootNode extends RootNode {
             }
             int capacity = Math.toIntExact(number.longValue());
             return new ChannelRuntime.Channel<>(capacity);
+        }
+    }
+
+    private enum LocalQueueKind {
+        INT, BOOL, STRING;
+        static LocalQueueKind from(Ast.TypeRef type) {
+            if (type.isBorrow() || type.inferArguments() || !type.arguments().isEmpty())
+                throw new IllegalArgumentException("invalid local queue payload type");
+            return switch (type.name()) {
+                case "int" -> INT;
+                case "bool" -> BOOL;
+                case "string", "String" -> STRING;
+                default -> throw new IllegalArgumentException("unsupported local queue payload type");
+            };
+        }
+    }
+
+    private record LocalScalarQueue(LocalQueueKind kind, BoundedQueueRuntime<Object> queue) {
+        void requirePayload(Object payload) {
+            boolean valid = switch (kind) {
+                case INT -> payload instanceof Long || payload instanceof Integer
+                        || payload instanceof Short || payload instanceof Byte;
+                case BOOL -> payload instanceof Boolean;
+                case STRING -> payload instanceof String;
+            };
+            if (!valid) throw new IllegalArgumentException("BoundedQueue payload does not match its construction type");
+        }
+    }
+
+    private static final class BoundedQueueFactory {
+        private Object create(Ast.CallExpr call, String member, List<Object> args) {
+            if (!member.equals("new") || !call.typeArgumentsPresent() || call.typeArguments().size() != 1)
+                throw new IllegalArgumentException("BoundedQueue.new<T> requires a direct explicit type argument");
+            LocalQueueKind kind = LocalQueueKind.from(call.typeArguments().getFirst());
+            if (args.size() < 1 || args.size() > 2) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> expects capacity and optional max_pending");
+            }
+            if (!(args.getFirst() instanceof Number capacityValue) || !(capacityValue instanceof Long || capacityValue instanceof Integer || capacityValue instanceof Short || capacityValue instanceof Byte)) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> capacity must be an integer");
+            }
+            int capacity = Math.toIntExact(capacityValue.longValue());
+            if (args.size() == 1) {
+                return new LocalScalarQueue(kind, new BoundedQueueRuntime<>(capacity));
+            }
+            if (!(args.get(1) instanceof Number maxPendingValue) || !(maxPendingValue instanceof Long || maxPendingValue instanceof Integer || maxPendingValue instanceof Short || maxPendingValue instanceof Byte)) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> max_pending must be an integer");
+            }
+            int maxPending = Math.toIntExact(maxPendingValue.longValue());
+            return new LocalScalarQueue(kind, new BoundedQueueRuntime<>(capacity, maxPending));
         }
     }
 
