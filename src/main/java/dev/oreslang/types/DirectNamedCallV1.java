@@ -1,0 +1,56 @@
+package dev.oreslang.types;
+
+import dev.oreslang.ast.Ast;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Bounded direct named-call profile. Immutable compiler plans carry whole
+ * source items; argument expressions are evaluated in lexical order before
+ * ABI placement. No dynamic label lookup, spread, defaults or virtual dispatch. */
+public final class DirectNamedCallV1 {
+    private DirectNamedCallV1() {}
+    public static boolean hasNamed(Ast.CallExpr call) {
+        return call.arguments().stream().anyMatch(Ast.NamedArgExpr.class::isInstance);
+    }
+    public static IllegalArgumentException unsupported() {
+        return new IllegalArgumentException("NAMED_CALL_BINDING_UNSUPPORTED: named arguments require a checked local direct Copy scalar/Tuple call");
+    }
+    private static boolean copyType(Ast.TypeRef type, int depth) {
+        if (depth > 32 || type == null || type.inferArguments() || type.isBorrow()) return false;
+        if (type.isTupleType()) return type.arguments().size() <= 64
+                && type.arguments().stream().allMatch(t -> copyType(t, depth + 1));
+        return type.arguments().isEmpty() && (type.name().equals("int") || type.name().equals("bool"));
+    }
+    public static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target) {
+        if (call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent() || !hasNamed(call)
+                || !(call.callee() instanceof Ast.NameExpr name) || !name.name().equals(target.name())
+                || target.actorKind() != Ast.ActorKind.NONE || target.async() || target.suspends()
+                || target.generator() || target.trapped() || target.structural() || target.nonLexical()
+                || !target.genericParameters().isEmpty() || target.parameters().size() > 64
+                || !copyType(target.returnType(), 0)
+                || target.parameters().stream().anyMatch(p -> p.mutable() || p.structural() || p.consuming()
+                        || !copyType(p.type(), 0))) throw unsupported();
+        var inputs = new ArrayList<CheckedCallPlan.InputSlot>();
+        for (int i = 0; i < call.arguments().size(); i++) {
+            Ast.Expr item = call.arguments().get(i);
+            if (item instanceof Ast.SpreadExpr) throw unsupported();
+            if (item instanceof Ast.NamedArgExpr named) {
+                if (named.value() instanceof Ast.SpreadExpr) throw unsupported();
+                inputs.add(CheckedCallPlan.InputSlot.named(named.name(), i));
+            } else inputs.add(CheckedCallPlan.InputSlot.positional(i));
+        }
+        return CheckedCallPlan.required(target.parameters().stream().map(Ast.Param::name).toList(), inputs);
+    }
+    public static List<Ast.Expr> sourceArguments(Ast.CallExpr call) {
+        return call.arguments().stream().map(a -> a instanceof Ast.NamedArgExpr n ? n.value() : a).toList();
+    }
+    public static List<Ast.Param> sourceParameters(Ast.FunctionDecl target, CheckedCallPlan plan) {
+        return plan.sourceOrder().stream().map(slot -> target.parameters().get(slot.parameterIndex())).toList();
+    }
+    public static <T> List<T> abiValues(CheckedCallPlan plan, List<T> sourceValues) {
+        if (sourceValues.size() != plan.suppliedCount() || plan.omittedCount() != 0) {
+            throw new IllegalStateException("direct named call value count disagrees with checked plan");
+        }
+        return plan.abiToSource().stream().map(sourceValues::get).toList();
+    }
+}

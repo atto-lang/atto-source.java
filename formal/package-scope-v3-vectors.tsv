@@ -1,0 +1,77 @@
+unit	package_id	mode	kind	key
+app/a.atto	pkg:shop_app	OMIT	FILE	app/a.atto
+app/a.atto	pkg:shop_app	FILE	FILE	app/a.atto
+app/a.atto	pkg:shop_app	FOLDER	FOLDER	
+app/a.atto	pkg:shop_app	ROOT	NAMED	shop_app
+app/a.atto	pkg:shop_app	NET	NAMED	net
+app/a.atto	pkg:shop_app	SHOP	NAMED	shop_app
+app/a.atto	pkg:shop_app	D1	REJECT	
+app/a.atto	pkg:shop_app	D2	REJECT	
+app/net/a.atto	pkg:shop_app	OMIT	FILE	app/net/a.atto
+app/net/a.atto	pkg:shop_app	FILE	FILE	app/net/a.atto
+app/net/a.atto	pkg:shop_app	FOLDER	FOLDER	net
+app/net/a.atto	pkg:shop_app	ROOT	NAMED	shop_app
+app/net/a.atto	pkg:shop_app	NET	NAMED	net
+app/net/a.atto	pkg:shop_app	SHOP	NAMED	shop_app
+app/net/a.atto	pkg:shop_app	D1	NAMED	net
+app/net/a.atto	pkg:shop_app	D2	REJECT	
+app/net/b.atto	pkg:shop_app	OMIT	FILE	app/net/b.atto
+app/net/b.atto	pkg:shop_app	FILE	FILE	app/net/b.atto
+app/net/b.atto	pkg:shop_app	FOLDER	FOLDER	net
+app/net/b.atto	pkg:shop_app	ROOT	NAMED	shop_app
+app/net/b.atto	pkg:shop_app	NET	NAMED	net
+app/net/b.atto	pkg:shop_app	SHOP	NAMED	shop_app
+app/net/b.atto	pkg:shop_app	D1	NAMED	net
+app/net/b.atto	pkg:shop_app	D2	REJECT	
+app/net/http/c.atto	pkg:shop_app	OMIT	FILE	app/net/http/c.atto
+app/net/http/c.atto	pkg:shop_app	FILE	FILE	app/net/http/c.atto
+app/net/http/c.atto	pkg:shop_app	FOLDER	FOLDER	net/http
+app/net/http/c.atto	pkg:shop_app	ROOT	NAMED	shop_app
+app/net/http/c.atto	pkg:shop_app	NET	NAMED	net
+app/net/http/c.atto	pkg:shop_app	SHOP	NAMED	shop_app
+app/net/http/c.atto	pkg:shop_app	D1	NAMED	http
+app/net/http/c.atto	pkg:shop_app	D2	NAMED	net.http
+app/db/net/d.atto	pkg:shop_app	OMIT	FILE	app/db/net/d.atto
+app/db/net/d.atto	pkg:shop_app	FILE	FILE	app/db/net/d.atto
+app/db/net/d.atto	pkg:shop_app	FOLDER	FOLDER	db/net
+app/db/net/d.atto	pkg:shop_app	ROOT	NAMED	shop_app
+app/db/net/d.atto	pkg:shop_app	NET	NAMED	net
+app/db/net/d.atto	pkg:shop_app	SHOP	NAMED	shop_app
+app/db/net/d.atto	pkg:shop_app	D1	NAMED	net
+app/db/net/d.atto	pkg:shop_app	D2	NAMED	db.net
+app/vendor/json/a.atto	pkg:json	OMIT	FILE	app/vendor/json/a.atto
+app/vendor/json/a.atto	pkg:json	FILE	FILE	app/vendor/json/a.atto
+app/vendor/json/a.atto	pkg:json	FOLDER	FOLDER	
+app/vendor/json/a.atto	pkg:json	ROOT	NAMED	json
+app/vendor/json/a.atto	pkg:json	NET	NAMED	net
+app/vendor/json/a.atto	pkg:json	SHOP	NAMED	shop_app
+app/vendor/json/a.atto	pkg:json	D1	REJECT	
+app/vendor/json/a.atto	pkg:json	D2	REJECT	
+app/vendor/json/net/b.atto	pkg:json	OMIT	FILE	app/vendor/json/net/b.atto
+app/vendor/json/net/b.atto	pkg:json	FILE	FILE	app/vendor/json/net/b.atto
+app/vendor/json/net/b.atto	pkg:json	FOLDER	FOLDER	net
+app/vendor/json/net/b.atto	pkg:json	ROOT	NAMED	json
+app/vendor/json/net/b.atto	pkg:json	NET	NAMED	net
+app/vendor/json/net/b.atto	pkg:json	SHOP	NAMED	shop_app
+app/vendor/json/net/b.atto	pkg:json	D1	NAMED	net
+app/vendor/json/net/b.atto	pkg:json	D2	REJECT	
+app2/net/a.atto	pkg:other	OMIT	FILE	app2/net/a.atto
+app2/net/a.atto	pkg:other	FILE	FILE	app2/net/a.atto
+app2/net/a.atto	pkg:other	FOLDER	FOLDER	net
+app2/net/a.atto	pkg:other	ROOT	NAMED	other
+app2/net/a.atto	pkg:other	NET	NAMED	net
+app2/net/a.atto	pkg:other	SHOP	NAMED	shop_app
+app2/net/a.atto	pkg:other	D1	NAMED	net
+app2/net/a.atto	pkg:other	D2	REJECT	
+loose/a.atto	file:loose/a.atto	OMIT	FILE	loose/a.atto
+loose/a.atto	file:loose/a.atto	FILE	FILE	loose/a.atto
+loose/a.atto	file:loose/a.atto	FOLDER	FOLDER	loose
+loose/a.atto	file:loose/a.atto	ROOT	FILE	loose/a.atto
+loose/a.atto	file:loose/a.atto	NET	NAMED	net
+loose/a.atto	file:loose/a.atto	SHOP	NAMED	shop_app
+loose/b.atto	file:loose/b.atto	OMIT	FILE	loose/b.atto
+loose/b.atto	file:loose/b.atto	FILE	FILE	loose/b.atto
+loose/b.atto	file:loose/b.atto	FOLDER	FOLDER	loose
+loose/b.atto	file:loose/b.atto	ROOT	FILE	loose/b.atto
+loose/b.atto	file:loose/b.atto	NET	NAMED	net
+loose/b.atto	file:loose/b.atto	SHOP	NAMED	shop_app
