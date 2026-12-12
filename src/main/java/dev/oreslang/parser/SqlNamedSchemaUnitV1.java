@@ -1,0 +1,59 @@
+package dev.oreslang.parser;
+
+import dev.oreslang.compiler.sql.SqlNamedSchemaExportV1;
+import dev.oreslang.compiler.sql.SqlSourceCensusV1;
+import dev.oreslang.compiler.sql.SqlQueryCheckerV1;
+import dev.oreslang.compiler.sql.SqlCheckedStringExportV1;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/** Restricted named-schema source unit, not a general AttoLang parser. */
+public final class SqlNamedSchemaUnitV1 {
+    private SqlNamedSchemaUnitV1() { }
+    private static final String WS="[ \\t\\r\\n]*";
+    private static final Pattern HEADER=Pattern.compile("sql<"+WS+"schema"+WS+"="+WS+"([a-z_][a-z0-9_]{0,127})"+WS+"(?:,"+WS+"trim"+WS+"="+WS+"(true|false)"+WS+")?>");
+    public static List<SqlCheckedStringExportV1.Checked> export(Path destination,String pkg,String path,byte[] source,
+            Map<String,List<SqlQueryCheckerV1.Table>> schemas)throws IOException {
+        if(source==null || source.length>65536)throw new IllegalArgumentException("source budget");
+        byte[] bytes=source.clone();String text;
+        try{text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();}
+        catch(CharacterCodingException e){throw new IllegalArgumentException("source UTF-8",e);}
+        var identity=new SqlSourceCensusV1.Source(pkg,path,bytes);
+        var census=new ArrayList<SqlNamedSchemaExportV1.Literal>();
+        var header=HEADER.matcher(text);
+        int cursor=0,offset=0;
+        while(cursor<text.length()) {
+            while(cursor<text.length() && space(text.charAt(cursor))){cursor++;offset++;}
+            if(cursor==text.length())break;
+            int start=cursor;
+            if(census.size()>=4096 || !header.region(cursor,text.length()).lookingAt())throw new IllegalArgumentException("schema header");
+            String schema=header.group(1);boolean trim="true".equals(header.group(2));
+            cursor=header.end();int quote=cursor;
+            while(quote<text.length() && text.charAt(quote)=='|')quote++;
+            if(quote==text.length())throw new IllegalArgumentException("literal opener");
+            char q=text.charAt(quote);
+            if(q!='\'' && q!='"' && (quote==cursor || q!='`'))throw new IllegalArgumentException("literal opener");
+            String payload;
+            if(quote>cursor){var span=RawStringFence.scan(text,cursor,quote);payload=text.substring(span.payloadStart(),span.payloadEnd());cursor=span.end();}
+            else{
+                int body=++cursor;
+                while(cursor<text.length() && text.charAt(cursor)!=q){if(text.charAt(cursor)=='\\')throw new IllegalArgumentException("ordinary escapes unsupported");cursor++;}
+                if(cursor==text.length())throw new IllegalArgumentException("unterminated literal");
+                payload=text.substring(body,cursor++);
+            }
+            int end=offset+text.substring(start,cursor).getBytes(StandardCharsets.UTF_8).length;
+            census.add(new SqlNamedSchemaExportV1.Literal(identity.identity(offset,end),schema,payload,trim));offset=end;
+            while(cursor<text.length() && space(text.charAt(cursor))){cursor++;offset++;}
+            if(cursor==text.length() || text.charAt(cursor)!=';')throw new IllegalArgumentException("semicolon");cursor++;offset++;
+        }
+        return SqlNamedSchemaExportV1.publish(destination,schemas,census);
+    }
+    private static boolean space(char c){return c==' '||c=='\t'||c=='\r'||c=='\n';}
+}

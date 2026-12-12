@@ -518,9 +518,8 @@ public final class OwnershipChecker {
     }
 
     private Ast.ClassDecl initializingClass;
-    // A deliberately conservative one-write constructor ledger. A later CFG
-    // refinement may permit mutually exclusive writes, but this checker must
-    // never permit a fixed slot to be assigned twice along a path.
+    // Possible writes to initially absent fixed slots. Mutually exclusive if
+    // arms join by union; all other flow remains conservative.
     private Set<String> constructorFixedFieldWrites;
     private int repeatedConstructorExpressionDepth;
 
@@ -594,6 +593,7 @@ public final class OwnershipChecker {
             constructorFixedFieldWrites = new HashSet<>();
             try {
                 checkBlock(constructor.body(), scope, Ast.TypeRef.simple("void"));
+                ConstructorValInitialization.check(klass);
             } finally {
                 initializingClass = previousInitializingClass;
                 constructorFixedFieldWrites = previousFixedWrites;
@@ -1475,12 +1475,16 @@ public final class OwnershipChecker {
             return;
         }
         if (stmt instanceof Ast.IfStmt conditional) {
+            boolean trackFixed = initializingClass != null && constructorFixedFieldWrites != null;
+            Set<String> entryFixed = trackFixed ? new HashSet<>(constructorFixedFieldWrites) : null;
+            Set<String> joinedFixed = trackFixed ? new HashSet<>(entryFixed) : null;
             Map<VarState, StateSnapshot> base = stateSnapshot(scope);
             List<Map<VarState, StateSnapshot>> exits = new ArrayList<>();
             Map<VarState, StateSnapshot> falsePath = base;
 
             for (Ast.IfBranch branch : conditional.branches()) {
                 restoreState(falsePath);
+                if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
                 Scope conditionScope = new Scope(scope);
                 checkExpr(branch.condition(), conditionScope, false);
                 Map<VarState, StateSnapshot> afterCondition = stateSnapshot(scope);
@@ -1494,7 +1498,11 @@ public final class OwnershipChecker {
                 }
                 Scope branchScope = new Scope(conditionScope);
                 defineConditionAliases(branch.condition(), branchScope, conditionScope);
+                if (trackFixed && !constructorFixedFieldWrites.equals(entryFixed)) {
+                    throw error(E_MUTABILITY, "fixed constructor field initialization in an if condition is not supported");
+                }
                 checkBlock(branch.body(), branchScope, returnType);
+                if (trackFixed) joinedFixed.addAll(constructorFixedFieldWrites);
                 branchScope.close();
                 conditionScope.close();
                 // Current main excludes definitely-returning arms from the join.
@@ -1503,6 +1511,7 @@ public final class OwnershipChecker {
             }
 
             restoreState(falsePath);
+            if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
             if (!conditional.elseBody().isEmpty()) {
                 checkBlock(conditional.elseBody(), scope, returnType);
                 if (!definitelyReturns(conditional.elseBody())) exits.add(stateSnapshot(scope));
@@ -1510,6 +1519,10 @@ public final class OwnershipChecker {
                 exits.add(falsePath); // condition may be false with no else
             }
 
+            if (trackFixed) {
+                joinedFixed.addAll(constructorFixedFieldWrites);
+                constructorFixedFieldWrites = joinedFixed;
+            }
             mergeBranchState(base, exits);
             return;
         }

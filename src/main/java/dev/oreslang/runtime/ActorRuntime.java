@@ -9270,7 +9270,7 @@ public final class ActorRuntime implements AutoCloseable {
         private final LongSupplier wallClock;
         private final LongSupplier cpuClock;
         private long fuelRemaining;
-        private long cpuUsedNanos;
+        private final LogicalCpuBudget cpuDebt;
         private long segmentCpuStarted = -1L;
         // Identity, not just an active bit: a foreign carrier must not
         // sample its unrelated CPU clock or release the current segment.
@@ -9305,7 +9305,7 @@ public final class ActorRuntime implements AutoCloseable {
             this.wallBudgetNanos = wallBudgetNanos;
             this.fuelRemaining = fuelRemaining;
             this.startedNanos = startedNanos;
-            this.cpuUsedNanos = initialCpuNanos;
+            this.cpuDebt = new LogicalCpuBudget(wallBudgetNanos, initialCpuNanos);
             this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
             this.cpuClock = Objects.requireNonNull(cpuClock, "cpuClock");
         }
@@ -9361,8 +9361,7 @@ public final class ActorRuntime implements AutoCloseable {
                         UntrustedActorQuotaExceededException.Resource.WALL_TIME,
                         "untrusted logical task exceeded wall-time budget");
             }
-            long cpu = accruedCpu();
-            if (cpu > wallBudgetNanos) {
+            if (cpuBudgetExceeded()) {
                 throw new UntrustedActorQuotaExceededException(
                         UntrustedActorQuotaExceededException.Resource.CPU_TIME,
                         "untrusted logical task exceeded CPU-time budget");
@@ -9374,7 +9373,7 @@ public final class ActorRuntime implements AutoCloseable {
             try {
                 long now = cpuClock.getAsLong();
                 if (segmentCpuStarted >= 0 && now >= segmentCpuStarted) {
-                    cpuUsedNanos = saturatingSum(cpuUsedNanos, now - segmentCpuStarted);
+                    cpuDebt.charge(now - segmentCpuStarted);
                 }
             } finally {
                 // Even an unexpected JVM CPU-counter failure must not strand
@@ -9384,12 +9383,13 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
-        private long accruedCpu() {
+        private boolean cpuBudgetExceeded() {
             long current = cpuClock.getAsLong();
             if (segmentCpuStarted < 0 || current < segmentCpuStarted) {
-                return cpuUsedNanos; // CPU clock unavailable: fuel/wall still enforced.
+                // CPU clock unavailable: preserve settled debt; fuel/wall still enforced.
+                return cpuDebt.exceedsWithPending(0);
             }
-            return saturatingSum(cpuUsedNanos, current - segmentCpuStarted);
+            return cpuDebt.exceedsWithPending(current - segmentCpuStarted);
         }
 
         private void requireActive() {
@@ -9399,9 +9399,6 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
-        private static long saturatingSum(long a, long b) {
-            return a > Long.MAX_VALUE - b ? Long.MAX_VALUE : a + b;
-        }
     }
 
     private static long untrustedFuelBudget(IsolatePolicy policy) {
