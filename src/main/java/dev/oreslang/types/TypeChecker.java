@@ -2826,6 +2826,7 @@ public final class TypeChecker {
             lexicalClassOrigin = klass;
             try {
                 checkBlock(constructor.body(), constructorEnv, classGenerics, Primitive.VOID, self);
+                ConstructorValInitialization.check(klass);
             } finally {
                 currentActorKind = previousActorKind;
                 currentClassOwner = previousClassOwner;
