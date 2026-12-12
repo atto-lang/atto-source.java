@@ -156,6 +156,31 @@ final class ConstructorFlowStateTest {
         }
     }
 
+    @Test void abruptConstructorPathsDoNotRequireSuccessfulInitialization() {
+        for (String effect : List.of("throw", "raise", "panic")) {
+            String template = """
+                define class Box as
+                    val int a;
+                    val int b;
+                    constructor(bool flag, Error payload) {
+                        %s
+                    }
+                end
+                """;
+            for (String body : List.of(effect + " payload;",
+                    "if flag then " + effect + " payload; else self.a = 20; fi self.b = 22;")) {
+                Ast.Program p = Parser.parse(template.formatted(body));
+                assertDoesNotThrow(() -> TypeChecker.checkTypes(p), body);
+                assertDoesNotThrow(() -> OwnershipChecker.check(p), body);
+            }
+            Ast.Program incomplete = Parser.parse(template.formatted(
+                    "if flag then " + effect + " payload; fi self.b = 22;"));
+            var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(incomplete));
+            assertTrue(failure.getMessage().contains("did not initialize field 'a'"), failure.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(incomplete));
+        }
+    }
+
     @Test void missingFieldsAndReadsAreStaticErrorsInBothCheckers() {
         String[][] cases = {
             {"self.a = 1;", "did not initialize field 'b'"},
