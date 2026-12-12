@@ -142,54 +142,54 @@ define module alloc_string as
 
   define pub class Utf8String as
     let mut Array<int> bytes = new Array<int>();
+
+    pub byte_len() -> int {
+      return self.bytes.size;
+    }
+
+    pub chars() -> Option<int> {
+      return char_count(self.bytes);
+    }
+
+    pub byte_copy(int index) -> Option<int> {
+      return self.bytes.get_copy(index);
+    }
+
+    // Commit only after all byte copies and encoded scalar writes complete.
+    // This avoids a partially updated *receiver* if the allocator fails.
+    pub append_scalar(mut self)(int scalar) -> bool {
+      if !valid_scalar(scalar) || !valid_utf8(self.bytes); do
+        return false;
+      fi
+      let int n = self.bytes.size;
+      let mut int width = 1;
+      if scalar > 127; do
+        width = 2;
+      fi
+      if scalar > 2047; do
+        width = 3;
+      fi
+      if scalar > 65535; do
+        width = 4;
+      fi
+      if n > 9223372036854775807 - width; do
+        return false;
+      fi
+      let mut Array<int> staged = new Array<int>();
+      let mut int i = 0;
+      while i < n do
+        staged.add(byte_at(self.bytes, i));
+        i = i + 1;
+      done
+      if !append_encoded_scalar_unchecked(borrow! mut staged, scalar); do
+        return false;
+      fi
+      self.bytes = take! staged;
+      return true;
+    }
   end
 
   pub fnc new_string() -> Utf8String {
     return new Utf8String();
-  }
-
-  pub mtd (Utf8String self) byte_len() -> int {
-    return self.bytes.size;
-  }
-
-  pub mtd (Utf8String self) chars() -> Option<int> {
-    return char_count(self.bytes);
-  }
-
-  pub mtd (Utf8String self) byte_copy(int index) -> Option<int> {
-    return self.bytes.get_copy(index);
-  }
-
-  // Commit only after all byte copies and encoded scalar writes complete.
-  // This avoids a partially updated *receiver* if the allocator fails.
-  pub mtd (mut self: Utf8String) append_scalar(int scalar) -> bool {
-    if !valid_scalar(scalar) || !valid_utf8(self.bytes); do
-      return false;
-    fi
-    let int n = self.bytes.size;
-    let mut int width = 1;
-    if scalar > 127; do
-      width = 2;
-    fi
-    if scalar > 2047; do
-      width = 3;
-    fi
-    if scalar > 65535; do
-      width = 4;
-    fi
-    if n > 9223372036854775807 - width; do
-      return false;
-    fi
-    let mut Array<int> staged = new Array<int>();
-    let mut int i = 0;
-    while i < n do
-      staged.add(byte_at(self.bytes, i));
-      i = i + 1;
-    done
-    if !append_encoded_scalar_unchecked(borrow! mut staged, scalar); do
-      return false;
-    fi
-    self.bytes = take! staged;
-    return true;
   }
 end

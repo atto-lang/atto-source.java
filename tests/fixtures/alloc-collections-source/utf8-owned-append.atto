@@ -1,0 +1,15 @@
+import module alloc_string from "atto.alloc/string";
+
+pub fnc main(): int {
+  let mut text = alloc_string.new_string();
+  if text.byte_len() != 0 then return 1; fi
+  if !text.append_scalar(0) then return 2; fi
+  if !text.append_scalar(128512) then return 3; fi
+  if text.byte_len() != 5 || text.chars().unwrap_or(-1) != 2 then return 4; fi
+  if text.byte_copy(0).unwrap_or(-1) != 0 || text.byte_copy(1).unwrap_or(-1) != 240 ||
+     text.byte_copy(2).unwrap_or(-1) != 159 || text.byte_copy(3).unwrap_or(-1) != 152 ||
+     text.byte_copy(4).unwrap_or(-1) != 128 then return 5; fi
+  if text.append_scalar(55296) || text.append_scalar(1114112) then return 6; fi
+  if text.byte_len() != 5 || text.chars().unwrap_or(-1) != 2 then return 7; fi
+  return 0;
+}
