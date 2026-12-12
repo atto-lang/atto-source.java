@@ -234,7 +234,8 @@ final class ColonClassFieldInitializerTest {
         for (String loop : new String[] {
                 "loop { self.value = 1; break; }",
                 "do { self.value = 1; } while (false);",
-                "for n of [1, 2] { self.value = n; }"
+                "for val n of [1, 2] { self.value = n; }",
+                "for (let int n = 0; n < 2; self.value = n) { n = n + 1; }"
         }) {
             String source = """
                     define class Foo as
