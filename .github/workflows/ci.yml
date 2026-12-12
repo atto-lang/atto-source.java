@@ -15,6 +15,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
+  shared-source:
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@060ccb5a5f66d2f57a621776317b89d1cf85a369
+    with:
+      tool_revision: '060ccb5a5f66d2f57a621776317b89d1cf85a369'
+      require_lock: true
   test:
     runs-on: ubuntu-latest
     steps:
@@ -45,6 +50,20 @@ jobs:
         run: |
           java --version
           native-image --version
+      - name: Verify pinned library sources and run JVM library guests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dmaven.test.skip=true compile dependency:build-classpath \
+            -Dmdep.outputFile=target/shared-stdlib-classpath
+          cmp library/core/cmp.atto target/classes/dev/oreslang/lib/core/cmp.atto
+          classpath="$PWD/target/classes:$(cat target/shared-stdlib-classpath)"
+          for guest in core_cmp java_core_cmp_extensions; do
+            status=0
+            java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false \
+              -cp "$classpath" dev.oreslang.launcher.OresMain "tests/atto_libraries/$guest.atto" || status=$?
+            test "$status" -eq 42
+            echo "PASS $guest.atto (exit $status)"
+          done
       - name: Verify JIT/JVM profile
         run: mvn -B -ntp -Dores.runtime.carriers=native verify
       - name: Execute linked core ownership guest tests on exact Java head
