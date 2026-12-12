@@ -30,32 +30,59 @@ public final class CheckedStringBundleV1 {
         }
         @Override public byte[] payload() { return payload.clone(); }
     }
+    /** Version 2 adds an opaque, byte-exact metadata sidecar for every entry. */
+    public record DescribedEntry(Entry entry, byte[] metadata) {
+        public DescribedEntry {
+            if (entry == null || metadata == null || metadata.length > 1048576) throw new IllegalArgumentException("metadata");
+            metadata = metadata.clone();
+        }
+        @Override public byte[] metadata() { return metadata.clone(); }
+    }
     private static String hash(byte[] bytes) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
     public static void publish(Path destination, List<Entry> census) throws IOException {
+        publishInternal(destination,census,null);
+    }
+    public static void publishDescribed(Path destination,List<DescribedEntry> census) throws IOException {
+        if (census == null || census.size() > MAX_ITEMS) throw new IllegalArgumentException("census");
+        var entries = List.copyOf(census);
+        var metadata = new TreeMap<String,byte[]>();
+        for (var item:entries)
+            if (metadata.putIfAbsent(item.entry().literal(),item.metadata) != null) throw new IllegalArgumentException("duplicate");
+        publishInternal(destination,entries.stream().map(DescribedEntry::entry).toList(),metadata);
+    }
+    private static void publishInternal(Path destination,List<Entry> census,TreeMap<String,byte[]> metadata) throws IOException {
         if (census == null || census.size() > MAX_ITEMS) throw new IllegalArgumentException("census");
         var entries = List.copyOf(census);
         if (entries.size() > MAX_ITEMS) throw new IllegalArgumentException("census");
         var ordered = new TreeMap<String,Entry>();
         long total = 0;
         for (Entry e : entries) {
-            if ((total += e.payload.length) > MAX_BYTES || ordered.putIfAbsent(e.literal(),e) != null)
+            if ((total += e.payload.length + (metadata == null ? 0 : metadata.get(e.literal()).length)) > MAX_BYTES || ordered.putIfAbsent(e.literal(),e) != null)
                 throw new IllegalArgumentException("duplicate or budget");
         }
         var manifest = new StringBuilder("{\"entries\":[");
         for (Entry e : ordered.values()) {
             if (manifest.length() > "{\"entries\":[".length()) manifest.append(',');
             manifest.append("{\"file\":\"").append(e.literal()).append(".payload\",\"literal\":\"").append(e.literal())
-                    .append("\",\"options\":\"").append(e.options()).append("\",\"payload\":\"").append(hash(e.payload))
+                    .append('"');
+            if (metadata != null) {
+                byte[] bytes=metadata.get(e.literal());
+                manifest.append(",\"metadata\":\"").append(hash(bytes)).append("\",\"metadata_file\":\"").append(e.literal())
+                        .append(".metadata\",\"metadata_size\":").append(bytes.length);
+            }
+            manifest.append(",\"options\":\"").append(e.options()).append("\",\"payload\":\"").append(hash(e.payload))
                     .append("\",\"provider\":\"").append(e.provider()).append("\",\"schema\":\"").append(e.schema())
                     .append("\",\"size\":").append(e.payload.length).append('}');
         }
-        manifest.append("],\"version\":1}\n");
+        manifest.append("],\"version\":").append(metadata == null ? 1 : 2).append("}\n");
         Files.createDirectory(destination, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         for (Entry e : ordered.values())
             Files.write(destination.resolve(e.literal()+".payload"),e.payload,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+        if (metadata != null) for (var item:metadata.entrySet())
+            Files.write(destination.resolve(item.getKey()+".metadata"),item.getValue(),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
         Path temporary = destination.resolve(".manifest.tmp");
         Files.writeString(temporary,manifest,StandardCharsets.US_ASCII,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
         Files.move(temporary,destination.resolve("manifest.json"),StandardCopyOption.ATOMIC_MOVE);
