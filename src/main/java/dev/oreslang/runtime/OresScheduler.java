@@ -906,25 +906,6 @@ public final class OresScheduler implements AutoCloseable {
         else executor.execute(carrierTurn);
     }
 
-    /** The schedulers must revoke guest authority before stopping their carrier pool. */
-    static void stopCarrierPool(ExecutorService pool) {
-        Throwable discardFailure = null;
-        for (Runnable pending : pool.shutdownNow()) {
-            if (pending instanceof LocalityCarrierPool.DiscardableTurn dispatch) {
-                // The executor returned the wrapper as never started. No
-                // carrier can retire its dispatch reservation now.
-                try {
-                    dispatch.discard();
-                } catch (RuntimeException | Error failure) {
-                    if (discardFailure == null) discardFailure = failure;
-                    else if (discardFailure != failure) discardFailure.addSuppressed(failure);
-                }
-            }
-        }
-        if (discardFailure instanceof Error error) throw error;
-        if (discardFailure instanceof RuntimeException error) throw error;
-    }
-
     private void ensureTaskAdmissionOpen() {
         ensureOpen();
         if (actorStopSealed.get()) {
@@ -969,7 +950,7 @@ public final class OresScheduler implements AutoCloseable {
         // scheduler-confirmed quiescence, including during shutdown.
 
         if (ownedExecutor != null) {
-            stopCarrierPool(ownedExecutor);
+            ownedExecutor.shutdownNow();
             // A terminal Future listener runs after CURRENT has been cleared
             // but may still be executing on this executor's physical carrier.
             // Waiting for our own thread to terminate would deadlock/time out.
