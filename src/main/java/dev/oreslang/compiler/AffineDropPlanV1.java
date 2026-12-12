@@ -101,7 +101,7 @@ public final class AffineDropPlanV1 {
         });
         Plan plan = new Plan(owners, booleans, builder.returnsOwner
                 ? builder.returnType.arguments().getFirst().name() : null, entry);
-        AffineDropPlanVerifierV1.verify(plan);
+        CbcAffinePlanBridgeV1.validate(plan);
         return plan;
     }
 
