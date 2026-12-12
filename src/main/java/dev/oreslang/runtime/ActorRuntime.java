@@ -3980,13 +3980,22 @@ public final class ActorRuntime implements AutoCloseable {
                     throw new IllegalStateException(
                             "cannot transfer worker after stop/cancellation was admitted");
                 }
+                // Ownership transfer must be authorized by the exact runtime-issued
+                // reference, not by a caller-supplied ID/generation tuple.
+                // Validate inside the same authority lock as the owner CAS:
+                // a forged ref must not clear the real actor's ownership token
+                // while leaving its managedWorkers entry behind.
+                ActorCell<?> cell = requireExactLiveActorCell(worker);
                 if (!managedWorkers.containsKey(worker.id())) return false;
                 if (virtualActorFences.bound(worker.id()))
                     throw new IllegalStateException(
                             "cannot transfer a worker while it owns a virtual actor activation");
-                ActorCell<?> cell = actors.get(worker.id());
                 if (cell == null || cell.stopped.get()) {
                     throw new IllegalStateException("cannot transfer a stopped worker");
+                }
+                if (managedWorkers.get(worker.id()) != worker) {
+                    throw new ActorInvalidReferenceException(
+                            "ActorGroup worker must match its original managed reference");
                 }
                 if (!cell.managedByGroup.compareAndSet(id, null)) {
                     throw new IllegalStateException("worker lifecycle owner changed unexpectedly");
@@ -4305,10 +4314,19 @@ public final class ActorRuntime implements AutoCloseable {
             if (caller != null && !caller.equals(ref.id())) {
                 throw new SecurityException("actor code may only join itself to an ActorGroup");
             }
-            joinId(ref.id(), capability);
+            // Caller-supplied reference identity is authority; a UUID is not.
+            // Check again under the membership lock to cover concurrent joins.
+            joinId(ref.id(), capability, ref);
         }
 
         private void joinId(ActorId actorId, ActorGroupJoinCapability capability) {
+            joinId(actorId, capability, null);
+        }
+
+        private void joinId(
+                ActorId actorId,
+                ActorGroupJoinCapability capability,
+                ActorRef<?> expectedRef) {
             // One admission boundary across ALL groups, including creator
             // auto-memberships. Never reserve a slot on duplicate join.
             synchronized (groupMembershipLock) {
@@ -4316,6 +4334,10 @@ public final class ActorRuntime implements AutoCloseable {
                     requireOpen();
                     requireCapabilityLocked(capability);
                     ActorCell<?> cell = actors.get(actorId);
+                    if (cell != null && expectedRef != null && cell.ref != expectedRef) {
+                        throw new ActorInvalidReferenceException(
+                                "stale or forged ActorRef cannot join an ActorGroup");
+                    }
                     if (cell == null || cell.stopped.get()) {
                         throw new IllegalStateException("actor is not alive: " + actorId);
                     }
@@ -4354,7 +4376,10 @@ public final class ActorRuntime implements AutoCloseable {
             Objects.requireNonNull(ref, "ref");
             requireObserver("inspect ActorGroup membership");
             if (!ref.ownedBy(ActorRuntime.this)) return false;
-            return members.contains(ref.id());
+            synchronized (groupMembershipLock) {
+                requireExactLiveActorCell(ref);
+                return members.contains(ref.id());
+            }
         }
 
         private void requireObserver(String operation) {
@@ -6609,7 +6634,9 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     private boolean forceCancelInternal(ActorRef<?> ref) {
-        ActorCell<?> cell = actors.get(ref.id());
+        // This private sink is also called by a host control handle.
+        // Reject same-ID forged refs before fencing or revoking a live actor.
+        ActorCell<?> cell = requireExactLiveActorCell(ref);
         if (cell == null || cell.finalized()) return false;
 
         ForceCancellationAttempt attempt =
