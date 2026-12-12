@@ -45,7 +45,10 @@ public final class CheckedI32PrimitiveCompiler {
             return new Range(lo, hi);
         }
         Range union(Range other) {
-            return new Range(Math.min(lo, other.lo), Math.max(hi, other.hi));
+            var bounds = CheckedI32IntervalMeet.hull(
+                    new CheckedI32IntervalMeet.Bounds(lo, hi),
+                    new CheckedI32IntervalMeet.Bounds(other.lo, other.hi));
+            return new Range(bounds.lo(), bounds.hi());
         }
     }
 
@@ -291,6 +294,11 @@ public final class CheckedI32PrimitiveCompiler {
                     || lit.value() instanceof Integer || lit.value() instanceof Long)) {
             long v = ((Number)lit.value()).longValue();
             bound = Range.checked(v,v);
+        } else if (right instanceof Ast.UnaryExpr unary && unary.operator().equals("-")
+                && unary.operand() instanceof Ast.LiteralExpr literal) {
+            Long value = CheckedI32LiteralBounds.negatedMagnitude(literal.value());
+            if (value == null) return result;
+            bound = Range.checked(value,value);
         } else return result;
         if (bound == null || bound.lo != bound.hi) return result;
         if (!truth) op = switch(op) {
@@ -299,20 +307,11 @@ public final class CheckedI32PrimitiveCompiler {
             case "eq","==" -> "neq"; case "neq","!=" -> "eq";
             default -> "";
         };
-        long k = bound.lo, lo = current.lo, hi = current.hi;
-        switch(op) {
-            case "<" -> hi = Math.min(hi,k-1);
-            case "<=" -> hi = Math.min(hi,k);
-            case ">" -> lo = Math.max(lo,k+1);
-            case ">=" -> lo = Math.max(lo,k);
-            case "eq","==" -> { lo = Math.max(lo,k); hi = Math.min(hi,k); }
-            case "neq","!=" -> {
-                if (lo == k) lo++;
-                if (hi == k) hi--;
-            }
-            default -> { return result; }
-        }
-        if (lo <= hi) result.put(name.name(),Range.checked(lo,hi));
+        // Explicit bottom is available, but retain conservative validation of
+        // unreachable source until a separate structural/effect pass exists.
+        CheckedI32IntervalMeet.restrict(
+                new CheckedI32IntervalMeet.Bounds(current.lo,current.hi), bound.lo, op)
+                .ifPresent(r -> result.put(name.name(),Range.checked(r.lo(),r.hi())));
         return result;
     }
 

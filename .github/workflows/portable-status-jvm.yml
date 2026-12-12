@@ -1,0 +1,42 @@
+name: JVM portable checked scalar reference
+on:
+  pull_request:
+    paths:
+      - 'verification/portable-status/**'
+      - '.github/workflows/portable-status-jvm.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head JVM reference and allocation census
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/portable-status/PortableStatusReference.java)" = e6225c9c192ae66ec151cf5d2636d8bedb498452
+          test "$(git hash-object verification/portable-status/PortableStatusAllocationProbe.java)" = a7c3074a97aaf06aa8959db12f1f1ce983761e0a
+          test "$(git hash-object verification/portable-status/portable-mul-high-v1.smt2)" = 180855a0209e37ecb7a13f9a0f5700c1cc8281ee
+          java -version
+          javac -version
+          mkdir -p "$RUNNER_TEMP/portable-status"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/portable-status" verification/portable-status/*.java
+          for mode in interpreter jit compiled; do
+            case "$mode" in
+              interpreter) flags=(-Xint);;
+              jit) flags=(-Xbatch -XX:CompileThreshold=100);;
+              compiled) flags=(-Xcomp -Xbatch);;
+            esac
+            java "${flags[@]}" -cp "$RUNNER_TEMP/portable-status" PortableStatusReference | grep -Fx 'JAVA_PORTABLE_STATUS_PASS observations=115155 success=96111 overflow=19005 divzero=39 invalid=37 mutants=4'
+            java "${flags[@]}" -cp "$RUNNER_TEMP/portable-status" PortableStatusAllocationProbe | grep -Fx 'JAVA_PORTABLE_STATUS_ALLOCATION_PASS calls=1000000 bytes=0'
+          done

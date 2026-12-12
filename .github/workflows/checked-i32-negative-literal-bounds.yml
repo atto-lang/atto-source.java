@@ -1,0 +1,74 @@
+name: Checked i32 negative literal bound replay
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/CheckedI32*.java'
+      - 'verification/CheckedI32LiteralBoundsReplay.java'
+      - 'verification/CheckedI32IntervalDomainReplay.java'
+      - 'formal/CheckedI32IntervalDomain.smt2'
+      - 'formal/CheckedI32IntervalMonotonicity.smt2'
+      - 'formal/CheckedI32NegativeLiteralBounds.smt2'
+      - 'formal/CheckedI32SharedGuardProfile.smt2'
+      - 'formal/CheckedI32IntervalReachability.smt2'
+      - '.github/workflows/checked-i32-negative-literal-bounds.yml'
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Verify exact head and execute the pure helper
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32LiteralBounds.java)" = 97348e3b0fb21394842c7a8ee912630cd69d0d53
+          test "$(git hash-object verification/CheckedI32LiteralBoundsReplay.java)" = 4abdc73503c5263dc57dad101d2403e9b2537831
+          javac -d "$RUNNER_TEMP/literal-bounds" src/main/java/dev/oreslang/compiler/CheckedI32LiteralBounds.java verification/CheckedI32LiteralBoundsReplay.java
+          java -cp "$RUNNER_TEMP/literal-bounds" dev.oreslang.compiler.CheckedI32LiteralBoundsReplay | tee "$RUNNER_TEMP/bounds.log"
+          grep -Fx 'CHECKED_I32_LITERAL_BOUNDS_HOST_PASS cases=65814' "$RUNNER_TEMP/bounds.log"
+      - name: Replay mathematical contract
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/CheckedI32NegativeLiteralBounds.smt2)" = 457ec3544a87edf458e69f0d8a02d4bc587be419
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 formal/CheckedI32NegativeLiteralBounds.smt2 > "$RUNNER_TEMP/proof.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.log"
+          test "$(git hash-object formal/CheckedI32SharedGuardProfile.smt2)" = 5ecf7dd96863a282861f4ec10595b60fd33553f7
+          timeout 60s z3 formal/CheckedI32SharedGuardProfile.smt2 > "$RUNNER_TEMP/shared-guard.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/shared-guard.log"
+          test "$(git hash-object formal/CheckedI32IntervalReachability.smt2)" = 2a576f4d41c7b5bbd5e98103f29951e8e8f89851
+          timeout 60s z3 formal/CheckedI32IntervalReachability.smt2 > "$RUNNER_TEMP/reachability.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/reachability.log"
+          test "$(git hash-object formal/CheckedI32IntervalDomain.smt2)" = 98e64dae78c5279659c588677d1cd26f30f90058
+          timeout 60s z3 formal/CheckedI32IntervalDomain.smt2 > "$RUNNER_TEMP/interval-domain.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/interval-domain.log"
+          test "$(git hash-object formal/CheckedI32IntervalMonotonicity.smt2)" = 83072da3e393e43b5d0805b5c4ba37ce078d7717
+          timeout 60s z3 formal/CheckedI32IntervalMonotonicity.smt2 > "$RUNNER_TEMP/monotonicity.log" 2> "$RUNNER_TEMP/monotonicity.err"
+          test ! -s "$RUNNER_TEMP/monotonicity.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/monotonicity.log"
+          git diff --exit-code HEAD --
+      - name: Execute bottom-aware interval domain differential replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32IntervalDomain.java)" = d4bef540946716e67d7703f170f6a4fb56d16e52
+          test "$(git hash-object verification/CheckedI32IntervalDomainReplay.java)" = 9c8c78ea89b79036ee076a13a27061da7a9b606f
+          javac -d "$RUNNER_TEMP/interval-domain" src/main/java/dev/oreslang/compiler/CheckedI32IntervalDomain.java verification/CheckedI32IntervalDomainReplay.java
+          java -cp "$RUNNER_TEMP/interval-domain" dev.oreslang.compiler.CheckedI32IntervalDomainReplay | tee "$RUNNER_TEMP/interval-domain-replay.log"
+          grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152 exact_hulls=14352' "$RUNNER_TEMP/interval-domain-replay.log"
+          java -Xint -cp "$RUNNER_TEMP/interval-domain" dev.oreslang.compiler.CheckedI32IntervalDomainReplay | grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152 exact_hulls=14352'
+          git diff --exit-code HEAD --
