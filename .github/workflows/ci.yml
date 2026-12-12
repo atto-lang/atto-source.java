@@ -57,7 +57,7 @@ jobs:
             -Dmdep.outputFile=target/shared-stdlib-classpath
           cmp library/core/cmp.atto target/classes/dev/oreslang/lib/core/cmp.atto
           classpath="$PWD/target/classes:$(cat target/shared-stdlib-classpath)"
-          for guest in core_cmp java_core_cmp_extensions; do
+          for guest in core_cmp core_mem_align_edges java_core_cmp_extensions; do
             status=0
             java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false \
               -cp "$classpath" dev.oreslang.launcher.OresMain "tests/atto_libraries/$guest.atto" || status=$?
