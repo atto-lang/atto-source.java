@@ -156,6 +156,7 @@ public final class TypeChecker {
     // is promoted to a path-sensitive may-initialize lattice, reject
     // ambiguous multi-write constructors rather than permit double writes.
     private Set<String> constructorFixedFieldWrites;
+    private int repeatedConstructorExpressionDepth;
     // Unlike private-member access, declaration origin must survive nlex.
     private Ast.ClassDecl lexicalClassOrigin;
     // Source modules have their own lexical value namespace. File-level
@@ -4183,9 +4184,15 @@ public final class TypeChecker {
         if (stmt instanceof Ast.ForStmt loop) {
             Env loopEnv = new Env(env);
             if (loop.initializer() != null) checkStatement(loop.initializer(), loopEnv, generics, expectedReturn, self);
-            if (loop.condition() != null) requireAssignable(typeOf(loop.condition(), loopEnv, generics, self), Primitive.BOOL, "for condition");
-            Map<Env.Binding, Set<String>> afterEntryCheck = env.initializationSnapshot();
-            if (loop.update() != null) typeOf(loop.update(), loopEnv, generics, self);
+            Map<Env.Binding, Set<String>> afterEntryCheck;
+            repeatedConstructorExpressionDepth++;
+            try {
+                if (loop.condition() != null) requireAssignable(typeOf(loop.condition(), loopEnv, generics, self), Primitive.BOOL, "for condition");
+                afterEntryCheck = env.initializationSnapshot();
+                if (loop.update() != null) typeOf(loop.update(), loopEnv, generics, self);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             checkLoopBlock(loop.body(), loopEnv, generics, expectedReturn, self);
             env.restoreInitialization(afterEntryCheck);
             return;
@@ -4193,7 +4200,12 @@ public final class TypeChecker {
         if (stmt instanceof Ast.DoWhileStmt loop) {
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             checkLoopBlock(loop.body(), env, generics, expectedReturn, self);
-            requireAssignable(typeOf(loop.condition(), env, generics, self), Primitive.BOOL, "do-while condition");
+            repeatedConstructorExpressionDepth++;
+            try {
+                requireAssignable(typeOf(loop.condition(), env, generics, self), Primitive.BOOL, "do-while condition");
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             env.restoreInitialization(before);
             return;
         }
@@ -10361,7 +10373,7 @@ public final class TypeChecker {
                         }
                         // A single syntactic write may execute repeatedly at a loop backedge.
                         // Until constructor CFG initialization is checked, do not admit it.
-                        if (loopDepth > 0) {
+                        if (loopDepth > 0 || repeatedConstructorExpressionDepth > 0) {
                             throw new IllegalArgumentException(
                                     "field '" + field.owner().name() + "." + field.field().name()
                                             + "' is immutable/final; constructor initialization in a loop body requires a single-execution proof");
