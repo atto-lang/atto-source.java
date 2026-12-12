@@ -913,7 +913,9 @@ public final class ModelGraphCompiler {
             return "string:utf8:" + HexFormat.of().formatHex(utf8);
         }
         if (value instanceof dev.oreslang.runtime.OresSymbol symbol) {
-            // Identity binds nominal Symbol kind and NFC name, not display formatting.
+            // Identity is the nominal Symbol kind plus its NFC-normalized name,
+            // never the guest-facing #name / Symbol.stable(...) display syntax.
+            // A presentation change must not invalidate model ABI/cache identities.
             String kind = switch (symbol.kind()) {
                 case PROCESS -> "process";
                 case STABLE -> "stable";
