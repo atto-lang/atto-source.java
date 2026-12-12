@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/ReplayMultibyteOracle.mjs'
+      - 'formal/ReplayLazySlotOracle.mjs'
       - '.github/workflows/replay-multibyte-oracle.yml'
       - 'stdlib/replay_stream.atto'
 permissions:
@@ -29,4 +30,10 @@ jobs:
           node --version
           timeout 30s node formal/ReplayMultibyteOracle.mjs | tee "$RUNNER_TEMP/replay-multibyte.txt"
           grep -Fx 'ATTO_REPLAY_MULTIBYTE_ORACLE_PASS states=252 transitions=12920 mutants=9' "$RUNNER_TEMP/replay-multibyte.txt"
-          git diff --exit-code
+          test "$(git hash-object formal/ReplayLazySlotOracle.mjs)" = 6425f660210da6acf42b9cfec942ef7902c9fcb4
+          timeout 60s node formal/ReplayLazySlotOracle.mjs | tee "$RUNNER_TEMP/replay-lazy-slot.txt"
+          grep -Fx 'ATTO_REPLAY_LAZY_SLOT_ORACLE_PASS states=979 transitions=58534 mutants=11' "$RUNNER_TEMP/replay-lazy-slot.txt"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

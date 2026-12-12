@@ -1,0 +1,53 @@
+name: Match arm completion 534 guest regression
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/MatchArmCompletion534GuestTest.java'
+      - '.github/workflows/match-arm-completion-534-guests.yml'
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact guest and canonical match suite
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$(git write-tree)" = "$tree"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=MatchArmCompletion534GuestTest,CanonicalMatchJoinCurrentMainTest test
+          for cls in MatchArmCompletion534GuestTest CanonicalMatchJoinCurrentMainTest; do
+            report="target/surefire-reports/TEST-dev.oreslang.${cls}.xml"
+            test -s "$report"
+            grep -F 'skipped="0"' "$report"
+            grep -F 'failures="0"' "$report"
+            grep -F 'errors="0"' "$report"
+          done
+          report=target/surefire-reports/TEST-dev.oreslang.MatchArmCompletion534GuestTest.xml
+          grep -F 'tests="4"' "$report"
+          grep -F 'name="nestedCooperationPreservesArmPayloadAndCleanupOrder"' "$report"
+          grep -F 'name="exactLocalIntResultCanJoinButCannotWidenNarrowResult"' "$report"
+          grep -F 'name="nestedArmReturnJoinsInnermostScopeAndRunsCleanup"' "$report"
+          grep -F 'name="missingArmOrIncompatibleNestedWidthRejects"' "$report"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$tree"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -25,6 +25,8 @@ jobs:
           test "$(git hash-object formal/LogicalTraceStoreOracle.java)" = 5ed75c442a684d70d92adf752235a7f5f20ba374
           test "$(git hash-object src/main/java/dev/oreslang/runtime/LogicalTraceStore.java)" = 326fe23760c5a3cf782494d77448cb4508d15188
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 is required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
           java -version
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/trace-classes" src/main/java/dev/oreslang/runtime/LogicalTraceStore.java formal/LogicalTraceStoreOracle.java
           timeout 60s java -cp "$RUNNER_TEMP/trace-classes" dev.oreslang.runtime.LogicalTraceStoreOracle | tee "$RUNNER_TEMP/trace.log"

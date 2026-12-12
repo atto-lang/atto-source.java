@@ -1,0 +1,41 @@
+name: Actor lifecycle reference and host oracle
+on:
+  pull_request:
+    paths:
+      - 'verification/actor-local-cell-model-565.js'
+      - 'formal/ActorUpgradeEpochGateOracle.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorUpgradeEpochGate.java'
+      - '.github/workflows/actor-lifecycle-batch-565.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source and execute both lifecycle checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/actor-local-cell-model-565.js)" = 1ec7e6d759a8a5d128da86f10e5dc7463f809a6f
+          test "$(git hash-object formal/ActorUpgradeEpochGateOracle.java)" = 3753b3d932e3f5e3f51039c71aaef6a21455e9f4
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorUpgradeEpochGate.java)" = 30faea897f3245810a4ae4d1bcf524f25bc52eb8
+          node --version
+          node verification/actor-local-cell-model-565.js | tee "$RUNNER_TEMP/cell-model.json"
+          node -e 'const a=require(process.argv[1]); const e={states:13,transitions:884,accepted:76,rejected:808,upgrades:16,emptyUpgrades:8,crossDomainRejects:384,staleRejects:256,exhaustedRejects:8,migrations:884}; if(JSON.stringify(a)!==JSON.stringify(e))process.exit(1)' "$RUNNER_TEMP/cell-model.json"
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ActorUpgradeEpochGate.java formal/ActorUpgradeEpochGateOracle.java
+          java -Xmx256m -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.ActorUpgradeEpochGateOracle | tee "$RUNNER_TEMP/oracle.log"
+          grep -Fx 'ACTOR_UPGRADE_EPOCH_GATE_ORACLE_PASS' "$RUNNER_TEMP/oracle.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

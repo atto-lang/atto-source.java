@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Execute guest source using the GraalVM Native Image host. This is not
-# certification of compiled guest machine code.
+# Execute the replay guest in the GraalVM Native Image host's interpreter.
+# This is not certification of compiled guest machine code.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if [[ ! -f examples/replay-video-disconnect-smoke.atto ]]; then
@@ -75,7 +75,9 @@ if LC_ALL=C grep -Fq 'VIDEO-REPLAY-' "$tmpdir/check.out" ||
   echo 'AOT_GUEST_CHECK_EXECUTED_MAIN' >&2
   exit 1
 fi
-./target/ores-aot --mode=aot --platform=linux \
+# The launcher intentionally selects the interpreter. Suppress its specific
+# mode warning while preserving the strict check for every other diagnostic.
+./target/ores-aot -Dpolyglot.engine.WarnInterpreterOnly=false --mode=aot --platform=linux \
   examples/replay-video-disconnect-smoke.atto \
   > "$tmpdir/guest.out" 2> "$tmpdir/guest.err" || {
   cat "$tmpdir/guest.out" "$tmpdir/guest.err" >&2
