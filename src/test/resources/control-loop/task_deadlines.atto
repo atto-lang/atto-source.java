@@ -1,0 +1,27 @@
+pub suspends fnc main(): void {
+  val Channel<int> ready = Channel.new<int>(0);
+  val Future<void> child = task {
+    defer stdio.println("child-cleanup");
+    writech ready, 1;
+    await sleep(1h);
+    return;
+  };
+  val int childReady = readch ready;
+  val bool deadlineArmed = child.cancel_after(20);
+  val outcome = await child.get_done();
+  stdio.println("child-retired:", childReady, "|", deadlineArmed, "|", outcome);
+
+  task scope deadline(500) {
+    val Channel<int> scoped = Channel.new<int>(0);
+    val Future<void> pending = task {
+      defer stdio.println("scope-cleanup");
+      scoped << 42;
+      sleep_blocking(1h);
+      return;
+    };
+    scoped >> val value;
+    stdio.println("scope-started:", value);
+  }
+  stdio.println("scope-retired");
+  return;
+}

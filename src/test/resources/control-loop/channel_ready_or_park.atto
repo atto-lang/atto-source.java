@@ -1,0 +1,27 @@
+pub suspends fnc main(): void {
+  val Channel<int> data = Channel.new<int>(1);
+  val Channel<int> gate = Channel.new<int>(0);
+  stdio.println("ready-start");
+  writech data, 19;
+  val int left = readch data;
+  data << 23;
+  data >> val right;
+  stdio.println("ready:", left + right);
+
+  writech data, 10;
+  stdio.println("root-before-empty");
+  val Future<int> writer = task {
+    stdio.println("writer-before");
+    writech gate, 1;
+    data << 20;
+    stdio.println("writer-after");
+    return 12;
+  };
+  val int signal = readch gate;
+  stdio.println("root-after-empty:", signal);
+  data >> val head;
+  val int tail = readch data;
+  val int joined = await writer;
+  stdio.println("answer:", head + tail + joined);
+  return;
+}

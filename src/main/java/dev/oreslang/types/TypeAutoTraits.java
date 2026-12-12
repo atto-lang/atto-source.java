@@ -1,5 +1,6 @@
 package dev.oreslang.types;
 
+import dev.oreslang.runtime.OresDuration;
 import dev.oreslang.types.AutoTraitRules.AutoTrait;
 import dev.oreslang.types.AutoTraitRules.Capabilities;
 import dev.oreslang.types.AutoTraitRules.Kind;
@@ -142,7 +143,7 @@ public final class TypeAutoTraits {
             return Optional.of(NONE);
 
         return switch (named.name()) {
-            case "$builtin$Symbol", "ActorId", "ActorKind" ->
+            case "$builtin$Symbol", OresDuration.TYPE_NAME, "ActorId", "ActorKind" ->
                     Optional.of(named.arguments().isEmpty() ? SCALAR : NONE);
             case "ActorRef" ->
                     Optional.of(named.arguments().size() == 1 ? SCALAR : NONE);

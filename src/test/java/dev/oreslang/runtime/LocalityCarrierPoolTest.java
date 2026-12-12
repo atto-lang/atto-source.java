@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +46,38 @@ final class LocalityCarrierPoolTest {
         }, preferred);
         assertTrue(done.await(5, TimeUnit.SECONDS));
         return ran.get();
+    }
+
+    @Test
+    void explicitFifoOrdersAdmittedTurnsAndIgnoresPlacementHints() throws Exception {
+        var pool = new LocalityCarrierPool(1, 8, DAEMONS, null, ReadyQueuePolicies.Algorithm.FIFO);
+        var release = new CountDownLatch(1);
+        try {
+            pool.prestartAll();
+            var entered = new CountDownLatch(1);
+            pool.execute(() -> {
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var seen = new java.util.concurrent.LinkedBlockingQueue<Integer>();
+            pool.executeNear(() -> seen.add(1), 0);
+            pool.execute(() -> seen.add(2));
+            pool.executeNear(() -> seen.add(3), 0);
+            release.countDown();
+            assertEquals(1, seen.poll(5, TimeUnit.SECONDS));
+            assertEquals(2, seen.poll(5, TimeUnit.SECONDS));
+            assertEquals(3, seen.poll(5, TimeUnit.SECONDS));
+            assertEquals(0, pool.stats().preferredPlacements());
+            assertEquals(4, pool.stats().sharedRuns());
+        } finally {
+            release.countDown();
+            close(pool);
+        }
     }
 
     @Test
@@ -253,9 +287,46 @@ final class LocalityCarrierPoolTest {
     }
 
     @Test
+    void submissionsRacingShutdownAreEitherRejectedOrAccountedFor() throws Exception {
+        try (var producer = Executors.newSingleThreadExecutor()) {
+            for (int i = 0; i < 500; i++) {
+                LocalityCarrierPool pool = pool(1, 4, TimeUnit.MILLISECONDS.toNanos(1));
+                try {
+                    CyclicBarrier race = new CyclicBarrier(2);
+                    AtomicInteger ran = new AtomicInteger();
+                    Runnable continuation = ran::incrementAndGet;
+                    int preferred = (i & 1) == 0 ? 0 : LocalityCarrierPool.NO_PREFERENCE;
+                    var submitted = producer.submit(() -> {
+                        race.await(5, TimeUnit.SECONDS);
+                        try {
+                            pool.executeNear(continuation, preferred);
+                            return true;
+                        } catch (RejectedExecutionException closed) {
+                            return false;
+                        }
+                    });
+                    race.await(5, TimeUnit.SECONDS);
+                    List<Runnable> drained = List.of();
+                    if ((i & 2) == 0) pool.shutdown();
+                    else drained = pool.shutdownNow();
+
+                    boolean accepted = submitted.get(5, TimeUnit.SECONDS);
+                    assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+                    assertEquals(accepted ? 1 : 0, ran.get() + drained.size(),
+                            "accepted work must execute or be returned to the stopping caller");
+                    assertTrue(drained.isEmpty() || drained.getFirst() == continuation);
+                } finally {
+                    close(pool);
+                }
+            }
+        }
+    }
+
+    @Test
     void aPoolShutDownBeforeStartTerminatesAndForeignThreadsHaveNoSlot() throws Exception {
         LocalityCarrierPool never = new LocalityCarrierPool(3, 8, DAEMONS);
         assertEquals(LocalityCarrierPool.NO_PREFERENCE, never.currentSlot());
+        assertThrows(RejectedExecutionException.class, () -> never.execute(() -> { }));
         never.shutdown();
         assertTrue(never.awaitTermination(1, TimeUnit.SECONDS));
         assertThrows(RejectedExecutionException.class, never::prestartAll);
