@@ -14,6 +14,8 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
 
 /**
  * Nonblocking TCP for Atto guest Future/await. The VM can drive the socket
@@ -227,7 +229,7 @@ public final class AsyncNioTcp {
         private final AtomicInteger readerMode = new AtomicInteger();
         private ByteBuffer respInput = ByteBuffer.allocate(4096);
 
-        private Connection(OresContext context, TcpSocket channel) {
+        Connection(OresContext context, TcpSocket channel) {
             this.context = context;
             this.channel = channel;
         }
@@ -238,66 +240,16 @@ public final class AsyncNioTcp {
          * zero-byte kernel completions rearm until nonzero bytes or EOF.
          */
         public OresFuture<OresBytes> readOwnedBytesAsync(int maxBytes) {
-            context.requireCapability(IsolatePolicy.Capability.NETWORK,
-                    "socket.read_owned_bytes_async");
-            if (!readerMode.compareAndSet(0, 1) && readerMode.get() != 1) {
-                throw new IllegalStateException("cannot mix framed RESP2 and raw reads");
-            }
-            if (maxBytes < 1 || maxBytes > MAX_BYTES) {
-                throw new IllegalArgumentException("read owned bytes must be 1..1048576");
-            }
-            if (closed.get() || !reading.compareAndSet(false, true)) {
-                return OresFuture.failed(new IllegalStateException("closed socket or concurrent owned read"));
-            }
-            byte[] owned = new byte[maxBytes];
-            ByteBuffer buffer = ByteBuffer.wrap(owned);
-            return OresFuture.fromCallback(callback -> {
-                CompletionHandler<Integer, Void> handler = new CompletionHandler<>() {
-                    @Override public void completed(Integer count, Void ignored) {
-                        if (closed.get()) {
-                            reading.set(false);
-                            callback.reject(new IOException("socket retired during owned read"));
-                            return;
-                        }
-                        if (count == null || count < 0) {
-                            reading.set(false);
-                            callback.resolve(OresBytes.fromDetached(new byte[0]));
-                            return;
-                        }
-                        if (count == 0) {
-                            try {
-                                channel.read(buffer, this);
-                            } catch (RuntimeException failure) {
-                                reading.set(false);
-                                callback.reject(failure);
-                            }
-                            return;
-                        }
-                        reading.set(false);
-                        // Avoid a second payload copy for full-capacity completions.
-                        byte[] result = count == owned.length
-                                ? owned : java.util.Arrays.copyOf(owned, count);
-                        OresBytes value = OresBytes.fromDetached(result);
-                        if (!callback.tryResolve(value)) value.close();
-                    }
-                    @Override public void failed(Throwable failure, Void ignored) {
-                        reading.set(false);
-                        callback.reject(failure);
-                    }
-                };
-                try {
-                    channel.read(buffer, handler);
-                } catch (RuntimeException failure) {
-                    reading.set(false);
-                    callback.reject(failure);
-                }
-            }, this::closeQuietly);
+            return readRawAsync(maxBytes, "socket.read_owned_bytes_async", (storage, count) ->
+                    OresBytes.fromDetached(count == storage.length
+                            ? storage : java.util.Arrays.copyOf(storage, count)),
+                    OresBytes::close);
         }
 
         /**
-         * One read lease pins the immutable backing array during an async
-         * kernel write. Source Bytes may be taken/retired meanwhile; release
-         * happens exactly once on completion, failure or Future cancellation.
+         * The kernel write owns the transferred bytes through its physical
+         * completion. Future cancellation requests channel close and leaves
+         * the bytes and actor I/O loan with the transport callback.
          */
         public OresFuture<Void> writeOwnedBytesAsync(OresBytes owned) {
             context.requireCapability(IsolatePolicy.Capability.NETWORK,
@@ -308,70 +260,79 @@ public final class AsyncNioTcp {
             }
             // Function admission consumes a linear Bytes argument.  Mirror
             // that static ownership transfer in the runtime before kernel IO.
-            OresBytes transferred;
+            final AsyncNativeIo.IoLoan actorLoan;
             try {
-                transferred = owned.take();
+                actorLoan = borrowActorSocket();
             } catch (RuntimeException failure) {
                 writing.set(false);
                 return OresFuture.failed(failure);
             }
+            final OresBytes transferred;
+            try {
+                transferred = owned.take();
+            } catch (RuntimeException failure) {
+                writing.set(false);
+                if (actorLoan != null) actorLoan.close();
+                return OresFuture.failed(failure);
+            }
             OresBytes.ReadLease lease = transferred.readLease();
-            Runnable retire = () -> {
-                lease.close();
-                transferred.close();
-            };
             ByteBuffer buffer = lease.buffer();
-            return OresFuture.fromCallback(callback -> {
-                CompletionHandler<Integer, Void> handler = new CompletionHandler<>() {
+            OresFuture<Void> future = OresFuture.fromCallback(callback -> {
+                class OwnedWrite implements CompletionHandler<Integer, Void> {
+                    void submit() {
+                        try {
+                            channel.write(buffer, this);
+                        } catch (RuntimeException failure) {
+                            finish(failure);
+                        }
+                    }
+
                     @Override public void completed(Integer count, Void ignored) {
                         if (closed.get() || count == null || count < 0) {
-                            writing.set(false);
-                            retire.run();
-                            callback.reject(new IOException("socket retired during owned write"));
-                            return;
-                        }
-                        if (buffer.hasRemaining()) {
-                            try {
-                                channel.write(buffer, this);
-                            } catch (RuntimeException failure) {
-                                writing.set(false);
-                                retire.run();
-                                callback.reject(failure);
-                            }
+                            finish(new IOException("socket retired during owned write"));
+                        } else if (buffer.hasRemaining()) {
+                            submit();
                         } else {
-                            writing.set(false);
-                            retire.run();
-                            callback.resolve(null);
+                            finish(null);
                         }
                     }
                     @Override public void failed(Throwable failure, Void ignored) {
-                        writing.set(false);
-                        retire.run();
-                        callback.reject(failure);
+                        finish(failure);
                     }
-                };
-                try {
-                    if (!buffer.hasRemaining()) {
+
+                    void finish(Throwable failure) {
                         writing.set(false);
-                        retire.run();
-                        callback.resolve(null);
-                    } else {
-                        channel.write(buffer, handler);
+                        try (actorLoan) {
+                            lease.close();
+                            transferred.close();
+                            if (failure == null) callback.resolve(null);
+                            else callback.reject(failure);
+                        }
                     }
-                } catch (RuntimeException failure) {
-                    writing.set(false);
-                    retire.run();
-                    callback.reject(failure);
                 }
-            }, () -> {
-                retire.run();
-                closeQuietly();
-            });
+                var write = new OwnedWrite();
+                if (buffer.hasRemaining()) write.submit();
+                else write.finish(null);
+            }, this::closeQuietly);
+            return context.actors().ownCurrentActorFuture(future);
         }
 
         public OresFuture<List<Integer>> readBytesAsync(int maxBytes) {
-            context.requireCapability(IsolatePolicy.Capability.NETWORK,
-                    "socket.read_bytes_async");
+            return readRawAsync(maxBytes, "socket.read_bytes_async", (storage, count) -> {
+                if (count == 0) return List.of();
+                ArrayList<Integer> bytes = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) bytes.add(storage[i] & 0xff);
+                return List.copyOf(bytes);
+            }, ignored -> { });
+        }
+
+        private AsyncNativeIo.IoLoan borrowActorSocket() {
+            return ActorRuntime.inActorExecution() ? context.nativeIo().borrow(this) : null;
+        }
+
+        private <T> OresFuture<T> readRawAsync(int maxBytes, String operation,
+                BiFunction<byte[], Integer, T> decode, Consumer<T> discard) {
+            context.requireCapability(IsolatePolicy.Capability.NETWORK, operation);
             if (!readerMode.compareAndSet(0, 1) && readerMode.get() != 1) {
                 throw new IllegalStateException("cannot mix raw reads and RESP2 framed reads");
             }
@@ -382,48 +343,50 @@ public final class AsyncNioTcp {
                 return OresFuture.failed(new IllegalStateException(
                         "closed socket or concurrent read"));
             }
-            ByteBuffer buffer = ByteBuffer.allocate(maxBytes);
-            return OresFuture.fromCallback(callback -> {
-                try {
-                    channel.read(buffer,
-                            new CompletionHandler<Integer, Void>() {
-                        @Override public void completed(Integer count, Void ignored) {
-                            if (closed.get()) {
-                                reading.set(false);
-                                callback.reject(new IOException("socket retired during read"));
-                                return;
-                            }
-                            if (count == null || count < 0) {
-                                reading.set(false);
-                                callback.resolve(List.of()); // EOF, zero-count never indicates EOF.
-                                return;
-                            }
-                            if (count == 0) {
-                                // Keep the admission claim until a real byte/EOF arrives.
-                                try {
-                                    channel.read(buffer, this);
-                                } catch (RuntimeException failure) {
-                                    reading.set(false);
-                                    callback.reject(failure);
-                                }
-                                return;
-                            }
-                            reading.set(false);
-                            buffer.flip();
-                            ArrayList<Integer> bytes = new ArrayList<>(count);
-                            while (buffer.hasRemaining()) bytes.add(buffer.get() & 0xff);
-                            callback.resolve(List.copyOf(bytes));
+            byte[] storage = new byte[maxBytes];
+            ByteBuffer buffer = ByteBuffer.wrap(storage);
+            final AsyncNativeIo.IoLoan actorLoan;
+            try {
+                actorLoan = borrowActorSocket();
+            } catch (RuntimeException failure) {
+                reading.set(false);
+                return OresFuture.failed(failure);
+            }
+            OresFuture<T> future = OresFuture.fromCallback(callback -> {
+                class RawRead implements CompletionHandler<Integer, Void> {
+                    void submit() {
+                        try {
+                            channel.read(buffer, this);
+                        } catch (RuntimeException failure) {
+                            failed(failure, null);
                         }
-                        @Override public void failed(Throwable failure, Void ignored) {
+                    }
+
+                    @Override public void completed(Integer count, Void ignored) {
+                        if (closed.get()) {
+                            failed(new IOException("socket retired during read"), null);
+                        } else if (count != null && count == 0) {
+                            submit(); // Zero bytes do not mean EOF.
+                        } else {
                             reading.set(false);
+                            try (actorLoan) {
+                                T value = decode.apply(storage,
+                                        count == null || count < 0 ? Integer.valueOf(0) : count);
+                                if (!callback.tryResolve(value)) discard.accept(value);
+                            }
+                        }
+                    }
+
+                    @Override public void failed(Throwable failure, Void ignored) {
+                        reading.set(false);
+                        try (actorLoan) {
                             callback.reject(failure);
                         }
-                    });
-                } catch (RuntimeException failure) {
-                    reading.set(false);
-                    callback.reject(failure);
+                    }
                 }
+                new RawRead().submit();
             }, this::closeQuietly);
+            return context.actors().ownCurrentActorFuture(future);
         }
 
         /**

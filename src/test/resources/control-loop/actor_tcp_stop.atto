@@ -1,0 +1,45 @@
+define actor Reader as
+  suspends receive(ActorMail<int> mail): void {
+    val listener = await network.listen_async("127.0.0.1", __DATA_PORT__);
+    stdio.println("data-listening");
+    val socket = await listener.accept_async();
+    await listener.close_async();
+    val Future<List<int>> pending = socket.read_bytes_async(1);
+    stdio.println("reader-armed");
+    val bytes = await pending;
+    stdio.println("reader-resumed:", bytes.size);
+    return;
+  }
+end
+
+define isoactor Peer as
+  suspends receive(ActorMail<int> mail): void {
+    await sleep(1ms);
+    self.send(mail.value + 1);
+    self.end();
+    return;
+  }
+end
+
+pub suspends fnc main(): void {
+  val listener = await network.listen_async("127.0.0.1", __CONTROL_PORT__);
+  stdio.println("control-listening");
+  val reader = spawn Reader();
+  await reader.get_ready();
+  reader.send(1);
+  val control = await listener.accept_async();
+  val go = await control.read_bytes_async(1);
+  val peer = spawn Peer();
+  await peer.get_ready();
+  peer.send(41);
+  val reply = (await peer.outputs.next()).value.unwrap();
+  await peer.get_done();
+  stdio.println("peer:", reply.value);
+  reader.stop();
+  await reader.get_done();
+  stdio.println("reader-stopped");
+  val finished = await control.read_bytes_async(1);
+  await control.close_async();
+  await listener.close_async();
+  return;
+}

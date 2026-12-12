@@ -119,6 +119,32 @@ def verify_http(budget):
                 assert response.read() == b""
         assert output_line() == "expired:504"
 
+def verify_actor_tcp_stop(budget):
+    with tempfile.TemporaryDirectory(prefix="atto-java-tcp-stop-") as proof_dir:
+        with socket.socket() as data_probe, socket.socket() as control_probe:
+            data_probe.bind(("127.0.0.1", 0))
+            control_probe.bind(("127.0.0.1", 0))
+            data_port = data_probe.getsockname()[1]
+            control_port = control_probe.getsockname()[1]
+        source = pathlib.Path(proof_dir) / "actor_tcp_stop.atto"
+        text = (fixtures / source.name).read_text()
+        source.write_text(text.replace("__DATA_PORT__", str(data_port))
+                              .replace("__CONTROL_PORT__", str(control_port)))
+        opts = budget + ["--platform=server",
+                         f"--allow-net=127.0.0.1:{data_port}",
+                         f"--allow-net=127.0.0.1:{control_port}"]
+        with running_guest(source, opts) as output_line:
+            assert output_line() == "control-listening"
+            with socket.create_connection(("127.0.0.1", control_port), timeout=5) as control:
+                assert output_line() == "data-listening"
+                with socket.create_connection(("127.0.0.1", data_port), timeout=5) as data:
+                    assert output_line() == "reader-armed"
+                    control.sendall(b"\x01")
+                    assert output_line() == "peer:42"
+                    assert output_line() == "reader-stopped"
+                    assert data.recv(1) == b"", "STOP must close the data socket before context shutdown"
+                    control.sendall(b"\x02")
+
 
 def label(workers):
     return "Default ROOT budget" if workers is None else f"{workers} ROOT worker(s)"
@@ -130,8 +156,9 @@ for policy in ("locality", "fifo"):
         if workers is not None:
             budget.append(f"--root-workers={workers}")
         verify_tcp(budget)
+        verify_actor_tcp_stop(budget)
         verify_http(budget)
-        print(f"{policy}, {label(workers)}: TCP progress, HTTP health during incomplete upload, and HTTP deadline")
+        print(f"{policy}, {label(workers)}: TCP progress, actor TCP STOP, HTTP health, and HTTP deadline")
         check(budget + [str(fixtures / "async_generator.atto")],
               ["first-yield", "consumer-progress", "consumer-cooperated", "producer-resumed",
                "producer-cleanup", "result:19|23|true"])
