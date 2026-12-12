@@ -52,6 +52,15 @@ Native Image/AOT direction.
 `WebSocketOpeningRequest` reads one raw request head with a total byte bound
 and header-count bound. It requires CRLF line endings, ASCII without NUL,
 canonical origin-form request targets, and rejects obsolete folded headers.
+The current policy also rejects percent-encoded C0/space/DEL bytes,
+encoded path separators, and encoded percent signs at opening-request admission;
+applications requiring alternate URI encodings must define a reviewed
+canonicalization policy before enabling them. Bracketed IPv6 authorities are
+validated structurally (including canonical embedded IPv4 tails) without DNS
+resolution; ASCII-character filtering alone is not accepted as proof of an
+IPv6 address. These intentionally restrictive checks are admission policy, not
+a claim that RFC 6455 universally forbids these encodings.
+
 It retains duplicate detection before normalization: Host,
 Sec-WebSocket-Key, Sec-WebSocket-Version, Origin, Content-Length and
 Transfer-Encoding are singleton inputs. Upgrade and Connection may repeat and
@@ -279,6 +288,388 @@ generation-fenced actor delivery, cancellation-aware Future retirement,
 globally bounded memory, selector/runtime execution evidence or backend parity. Keep this
 branch draft until authorized exact-head CI records nonzero steps and
 independent review is complete.
+
+## Selector cancellation and actor-handle ownership gate (2026-10-31)
+
+The native accept/read `OresFuture` currently rejects observer
+`cancel()` because its `AsyncNativeIo` physical operation has not yet
+retired. A new loopback test checks that `cancel(true)` does not falsely
+settle an accepted read and that listener close is the explicit physical
+revocation path. This is **not** an implementation of cancellable native
+read/accept operations: true actor-facing cancellation still needs an owned
+host cancellation arbiter and post-join receipts.
+
+The NIO bridge now removes stale selected keys after a readiness poll so a
+zero-byte read/write does not spin on a selected key from the previous poll.
+It also rejects a pre-interrupted worker **before** a channel read/write,
+even when the socket would otherwise be immediately ready. In the listener,
+a read crossing the retired-connection boundary fails rather than publishing
+a USER action on a newly revoked transport.
+
+Authored focused negative tests for pre-interrupted read/write with zero
+server output, parent-listener close during an incomplete masked payload,
+channel close during an incomplete selector read, and channel close during
+a backpressured multi-megabyte write. The selector tests use real loopback
+`SocketChannel` pairs, not a mock. These changes are **not a verified
+JDK25/Graal, JUnit, or Oreslang guest execution pass** until a trusted
+exact-head runner completes nonzero steps.
+
+The next guest-facing WebSocket handle must be a *runtime capability*, not
+a raw `Socket`, `SocketChannel`, or a freely constructible actor ID.
+Host authority should bind the handle to a tenant-unique isolate authority
+and `ActorRuntime.ActorAddress(runtimeId, actorId, generation, kind, transport)`,
+plus a non-reusable connection generation. Acceptance and each operation
+must validate the **current** owner and isolate; actor stop/retirement or
+tenant shutdown revokes the capability and cancels/wakes the owning physical
+I/O. An explicit transfer must atomically fence the old generation before
+activating the new owner, including against pending writes and callbacks.
+Neither matching `ActorId` alone nor a thread/carrier identity suffices.
+
+Do not expose the current host-only listener/connection objects to guest
+code. No actor-owned guest handle, generation-fenced transfer API, native
+guest execution, or cross-backend parity is implemented by this milestone.
+Physical close remains separate from the actor logical revocation receipt.
+
+## Host-only actor connection lease and generation fencing (2026-10-31)
+
+`WebSocketActorConnectionLease` is a source-local **host ledger** for one
+logical accepted WebSocket connection. It issues identity-only opaque handles
+with non-reusable connection identity and monotonically incremented ownership
+generations, rather than exposing `Socket`, `SocketChannel`, `ActorRef`, or
+an actor state pointer to guest code.
+
+At issuance and use, trusted host code supplies the tenant identity and
+authenticated `ActorRuntime.ActorAddress` (runtime UUID, ActorId, actor
+generation, kind, and transport), with a live-owner predicate. An incorrect
+tenant, actor, runtime, or actor generation fails closed. All these values
+**must be derived from the owning runtime**, not from a guest-provided
+address. Importantly, `ActorAddress` does not prove tenant membership.
+An eventual runtime host bridge must independently check the new owner
+belongs to the same tenant and isolate before calling this ledger.
+
+`Connection.bindActor` now accepts a trusted actor ref, while
+`bindActorHost` and `transferActorHost` are package-private test seams.
+Binding is single-shot and serialized with connection retirement under
+`lifecycleLock`. Transfer is rejected while any physical-operation lease
+remains outstanding; it fences the old handle and issues a new generation
+atomically. Transfers to another runtime instance, actor trust class, or
+transport fail closed in v1. Before enqueue and again before actual guest
+delivery, the trusted scheduler must validate handle/tenant/owner generation.
+`Loan.enqueueIfCurrent` only permits bounded, nonblocking **host scheduler
+enqueues** under the short lifecycle lock; never run guest code there.
+
+On `Connection.close()`, the logical ledger is revoked before physical
+socket closure; retained in-flight loans remain counted until the owning
+worker releases them. Logical revocation and a zero loan count do **not**
+assert that the underlying `AsyncNativeIo` resource/selector or actor
+continuation physically retired. A trusted `bindActor(OresContext, ActorRef)`
+now subscribes to `ActorRef.done()` and schedules host-only socket retirement
+when that exact owner is finalized. This does not yet constitute a guest
+message-routing or physical tenant-isolation proof.
+
+The authored `WebSocketActorConnectionLeaseTest` suite exercises foreign
+tenant/actor/generation, old handles after transfer, outstanding-loan
+transfer denial, close/stop fencing, crossed runtime/policy/transport,
+delivery-after-owner-death, revoke-vs-enqueue, and transfer-vs-admission
+races. Existing real TCP listener tests additionally check binding and
+revocation against an accepted peer. All tests remain **NOT_EXECUTED**
+until an authorized exact-head JDK25/GraalVM workflow executes nonzero
+steps. The package-private methods are NOT an exposed Oreslang guest API
+or a verified isolate security boundary.
+
+## Actor-authorized operation accounting (2026-10-31)
+
+New host-only `Connection.readForActorAsync`,
+`sendTextForActorAsync`, and `sendBinaryForActorAsync` enforce
+authenticated tenant+ActorAddress+generation against a bound
+`WebSocketActorConnectionLease`. Raw host read/send/poll entry points
+reject requests after binding. These are **package-private native host
+bridges**, not guest-visible API declarations. The tenant and actor
+identity parameters remain trusted host inputs; a guest must never be
+allowed to supply them.
+
+An actor read acquires a lease before native worker submission and
+releases it in the executing read worker's `finally` after its socket
+borrow ends. The separate `AsyncNativeIo` never-started callback also
+reclaims a lease when an admitted read is discarded during shutdown.
+The future's observer `cancel()` cannot forge that physical completion.
+The socket read is still bounded by its absolute NIO frame deadline.
+Accept admission similarly clears its single-accept flag on a discarded
+never-started native worker.
+
+Actor USER writes acquire ownership before bounded outbound admission.
+The `WebSocketOutboundGate.Write` retains the lease across queueing,
+physical drain, and in-flight cancellation. A queued cancellation,
+terminal CLOSE supersession, or connection retirement releases a
+**non-started queued** lease; an active write releases it only from
+`finish()` after the owning native worker exits its SocketChannel
+borrow, even if the public receipt was already cancelled. A queued
+native writer discarded before worker startup retires its queued writes.
+The CONTROL protocol responses have their own bounded host authority.
+
+Active receipt cancellation now atomically revokes actor ownership
+and requests a socket close via the bounded native-I/O CONTROL pool.
+It never calls `Socket.close()` on the actor that requests
+cancellation. If CONTROL admission fails, a one-shot, per-connection bounded host virtual
+thread attempts physical closure; the already-running NIO writer also has
+a finite deadline. No physical-loan success is synthesized by this path.
+
+Actor transfer rejects any outstanding read/write owner loan, pending
+writer, non-OPEN session, queued USER message, or partially assembled
+fragment. `pollAndEnqueueForActor` authenticates and dequeues a USER
+message while enqueuing it to a trusted **nonblocking** host scheduler.
+The scheduler still must authenticate the handle at the actual actor
+delivery point, and must not execute guest code in that callback. The
+source regression suite now covers real-loopback actor-bound read/write,
+queue-drain transfer fences, stale-handle failures, actor read shutdown,
+queued cancellation vs active writer credits, and fragmented USER state.
+
+**Not yet verified:** tests are authored but no exact-head JDK25/Graal
+Maven/JUnit steps have executed. The package-private host APIs do not
+implement guest-language lowering, full tenant/IsolateVM membership proof,
+a native guest delivery scheduler, or native guest execution. Logical
+revocation and ownership lease release still do not prove the global
+`AsyncNativeIo` actor arena join receipt or socket-fd isolation.
+
+## Authenticated actor lifecycle and scheduler-side delivery (2026-10-31)
+
+The trusted supervisor entrypoint now accepts
+`Connection.bindActor(OresContext context, ActorRef actor)` and
+`transferActor(context, oldHandle, currentRef, nextRef)`, rather than
+accepting a user-provided tenant UUID as production authority. It checks
+that the exact OresContext owns the same AsyncNativeIo and the exact
+**live actor incarnation** in its ActorRuntime. It derives tenant scope
+from `context.contextId()` and rechecks scoped NET permissions. The
+context-scoped `readForActorAsync`, `sendTextForActorAsync`,
+`sendBinaryForActorAsync`, and `pollAndEnqueueForActor` overloads use
+the same validation. Address/UUID-taking methods remain only
+package-private *host test seams* and must not be exposed to guests.
+
+`ActorRuntime.isAlive(ActorRef)` now requires the exact current cell
+reference and actor generation rather than an ActorId lookup alone.
+`ActorRuntime.currentActorAddress()` reads the actual executing
+actor-cell identity on its current mailbox-turn carrier. It is empty
+outside a real actor turn or after actor retirement.
+
+The trusted binding subscribes to `ActorRef.done()`. A late termination
+callback fences only the ActorAddress it observed at binding; a successful
+transfer changes the generation so an old done() callback cannot retire
+its successor. Once the current actor completes, the callback immediately
+revokes logical handle authority and arranges physical socket close on a
+bounded native-I/O CONTROL worker, not on the actor/future-notification
+carrier. If CONTROL admission is full/closed, the one-shot fallback starts
+at most one host virtual close worker per accepted connection (listener
+maximum 16). Context/worker/native resource receipts are still
+**separate** from logical revocation.
+
+`Connection.dequeueForActor` now produces an opaque, one-shot
+`ActorDeliveryTicket`. The ticket retains an owner-generation loan and
+one of at most 16 connection-local ticket credits until the scheduler
+invokes `deliverOnActor` from the *actual* authenticated actor turn, or
+closes the ticket on cancellation/dispatch rejection. Transfer is denied
+while any delivery ticket remains pending. The ticket revalidates current
+actor runtime, ActorAddress generation, live ActorRef, and the immutable
+connection handle immediately before invoking its guest handler. Guest
+code does **not** run under the WebSocket lifecycle or ledger monitors.
+The existing `pollAndEnqueueForActor` helper remains host-only; the
+actual guest scheduler must use the bounded ticket protocol and must
+close every discarded ticket. No claim is made that the actor-language
+compiler is already wired to this interface.
+
+Added focused host tests for late old-owner termination callbacks,
+actor-stop closure of a pending NIO read, physical socket shutdown
+following current-owner done(), ticket-vs-transfer fencing, and forged
+off-actor delivery rejection. **Authored, not executed:** runner admission
+and JDK25/Graal test results remain separate gates.
+
+`OresContext.contextId()` is a **context-level scope identifier**, not
+a proof that this host implements the full multi-tenant IsolateVM or
+physical heap isolation contract. Higher-level tenant and isolate
+membership authorization still needs exact host/guest integration
+and independent security verification.
+
+## Real ActorRuntime mailbox integration (2026-10-31)
+
+The host-only WebSocket adapter now connects `ActorDeliveryTicket`
+to an actual `ActorRuntime` continuation mailbox. The package-private
+`ActorRuntime.enqueueHostActorDelivery(ref, runnable, onRetire)` validates
+the exact live `ActorRef` incarnation, reserves the existing bounded
+internal continuation credit, and publishes one `MessageEnvelope`
+which owns both actor-turn execution and retirement cleanup.
+
+The internal continuation mailbox's normal actor-turn drain uses
+`try (MessageEnvelope activeEnvelope = envelope)` so cleanup is run
+after successful delivery **or** after an exception from the handler.
+The existing STOP queue-drain path closes the same envelope without
+executing its continuation, returning the ticket's owner lease and
+connection-local ticket credit. A rejected mailbox admission retains
+cleanup responsibility with the submitting host, which closes the
+ticket once. This is not a new actor-owned thread/pool; the callback
+runs only through the actor's original serialized turn executor.
+
+`Connection.dispatchNextActorMessage(handle, context, actor, handler)`
+authenticates the full context, owning actor and NET permission,
+removes a pending USER frame from the protocol queue, makes a bounded
+ticket, and attempts real mailbox admission. The ticket checks the
+*current mailbox turn's* runtime, actor identity, generation, live
+owner and WebSocket lease immediately before executing the handler.
+A transfer cannot proceed with queued ticket obligations. The
+package-private `dispatchHostActorMessage` is a **test seam**, not
+a guest-callable alternative authority.
+
+If admission fails *after* a USER message was dequeued, the bridge
+closes the ticket, revokes the connection's logical authority and
+requests physical socket closure on the native host side. Continuing
+to accept wire messages after silently dropping the dequeued USER
+message is explicitly forbidden. Normal empty-queue polling is not
+treated as an admission failure.
+
+New focused fixtures in `WebSocketActorMailboxDeliveryTest` and the
+real TCP `WebSocketLoopbackListenerTest` check exact-once execution
+on the authenticated actor turn, duplicate-delivery avoidance, STOP
+of a queued ticket while an actor handler is running, bounded
+continuation admission and 1,024-slot saturation, and fail-closed
+connection retirement on mailbox rejection. The focused WebSocket
+workflow includes this test suite.
+
+**Not demonstrated:** these are authored host-level tests only.
+No JDK25/Graal Maven/JUnit job executed at the exact head because
+GitHub Actions runner admission remains unavailable. The compiler
+does not yet lower native WebSocket messages into a pure `.ores`
+actor mailbox handler; it must use this trusted bridge and keep
+all guest lifecycle/tenant/isolate checks intact. Neither host-side
+callback delivery nor context identity alone proves physical tenant
+heap isolation or WebSocket guest parity on LLVM/.NET/WASM.
+
+## Cancellation checkpoint and scheduler refusal hardening (2026-10-31)
+
+The trusted `ActorDeliveryTicket.deliverOnActor` path now invokes
+`ActorRuntime.schedulerSafepoint()` and revalidates its owner-generation
+loan immediately before guest handler invocation. A STOP that has
+already won the actor runtime's cancellation fence rejects delivery
+without guest execution. This is a cooperative boundary; it does not
+promise to preempt guest code that has already begun executing.
+
+`ActorRuntime.enqueueHostActorDelivery` now distinguishes an accepted
+mailbox envelope from a failed dispatcher submission. After admission,
+the mailbox **owns** the on-retirement callback; if scheduling is
+rejected, the actor failure path initiates STOP/drain and the caller is
+still told the ticket was admitted. The caller never fabricates
+ownership return when the queue still contains the envelope.
+Fatal JVM/linkage errors are not disguised as ordinary scheduler
+rejections.
+
+`WebSocketActorMailboxDeliveryTest` now also includes a host
+TurnExecutor-refusal scenario that expects zero guest delivery,
+actor failure, and exactly one accepted-envelope cleanup.
+
+**Verification limitations:** 14/14 source-only contract predicates
+matched at the exact reviewed head before this documentation edit.
+This is *not* proof of compile/test success. The full focused
+JDK25/GraalVM Maven/JUnit suite has not executed. The approved
+self-hosted runner/CI admission requirements and private test
+repository authorization remain independent gates. An attempted
+source-free branch creation at the alternate private host was
+blocked by the integration safety control. No private source was
+mirrored, and no alternate CI success was claimed.
+
+## First actor binding must fence unleased host I/O (2026-10-31)
+
+A trusted actor bind is a one-way capability publication. The connection
+now rejects initial `bindActorHost` unless it is OPEN and has **no** raw
+host read, active writer, queued outbound USER/CONTROL work, pending USER
+message, incomplete fragment, or abort/retirement request. This matches
+the subsequent transfer drain gate: the new actor cannot inherit socket
+I/O or USER protocol state admitted before any actor-generation loan
+existed. A refused bind leaves the host connection unbound so the
+supervisor can finish and drain its host-only work first.
+
+Two real-loopback JUnit fixtures assert refusal during an in-flight raw
+NIO read, with a queued raw USER message, and with an unfinished raw TEXT
+fragment. After host receipt completion and USER drain they validate
+successful first binding, handle use, and rejection of raw host APIs.
+
+Source governance is independent of available compute. The checked-in
+`.github/private-ci-approved-repositories.txt` currently approves no
+cross-organization private source destination without an independent
+reviewed exact owner/repository ID. Recent successful source-free runs
+in `beamscale/bmscl-compiler` and `usa-acc/usa-acc-e2e` confirm some
+private runners executed steps, but do not approve exporting this
+private tree. No source mirror was made. All new tests remain
+**NOT_EXECUTED** until exact-head JDK25/Graal Maven steps run.
+
+## Canonical ledger physical-retirement consolidation (draft, NOT_EXECUTED)
+
+This patch preserves the current `WebSocketActorConnectionLease` as the **only**
+authoritative ownership ledger. It does not copy the older, separate
+`WebSocketActorClaim` or `WebSocketConnectionHandles` designs from review
+PRs #2366/#2371 into the transport. Those drafts require independent
+feature-by-feature review rather than merging competing ownership models.
+
+The existing actor-finalization callback already revokes only the exact
+currently bound actor generation (`revokeIfOwner`) and enqueues a host-only
+CONTROL close operation. A saturated CONTROL pool previously launched a
+**new virtual thread per failed retirement admission**. The fallback now
+uses one shared **fixed four-lane host worker pool** with a
+deduplicating set and FIFO admission queue. Each lane drains up to eight
+already-owned connections per scheduled pass. A blocked physical close
+therefore does not stall other available lanes; a complete four-lane
+stall can still block all retirement. There is no new connection,
+actor carrier, or cleanup thread per retired connection. FIFO orders
+dequeues, but concurrent workers do not guarantee close-completion order.
+Queue entries are removed after the connection-close attempt; the
+native-I/O resource ledger still owns any pending physical loans.
+This is **not** hard-real-time retirement or a complete process-wide
+listener/connection memory budget.
+
+The actor USER delivery handoff now distinguishes rejection of an
+unauthorized/foreign actor handle (which must not close a healthy socket)
+from failure after a valid lease has been acquired. In the latter case the
+loan is closed in `finally`, the lifecycle monitor is released, then
+`requestActiveWriteAbort` revokes the ledger and schedules physical host
+close. The previous code called `close()` while the outer lifecycle lock
+was still held, even though `close()` itself intended to perform socket
+I/O after releasing that lock. No guest callback may be executed in this
+short host scheduler enqueue seam.
+
+The authored `WebSocketLoopbackListenerTest` includes CONTROL-pool
+saturation with a claimed idle connection and a trusted scheduler handoff
+failure that must close without stranding loans. These tests have **not
+executed on current JDK25/GraalVM**. This work does not supply a
+source-level Oreslang guest WebSocket API, global listener/byte budgets,
+a verified native actor mailbox delivery adapter, or full five-backend
+conformance. Do not promote or merge without authorized exact-head CI.
+
+A **source-free Java 21 local concurrency model** of this retirement
+algorithm was compiled and executed for six total passes (one initial and
+five additional) with 1,000 deduplicated retirement events per pass.
+A later FIFO-focused revision ran five further passes with 200 ordered
+requests and the same 1,000-event concurrency batch each time. All model
+passes reported success. The model is a synthetic contract probe, **not**
+compilation or execution of this private source tree, JDK25/GraalVM, the
+actual loopback JUnit cases, or Native Image. Never promote runtime
+claims from this model result alone.
+
+### Isolated byte-exact host retirement verification
+
+The exact `WebSocketHostRetirement.java` blob at Git SHA-1
+`dcfb3ecf63225aeb61375e2969dd3067ff08d642` was copied into a
+local isolated Java 21 workspace and the Git blob hash independently
+recomputed and matched. `javac` compiled that identical helper source
+(with a `ThreadDeath` deprecation warning). A separate Java 21 probe
+executed five rounds with 64 other closes surviving a blocked close,
+400 ordered FIFO closes in total, 5,000 duplicate notifications in
+total, and verified that no more than four physical close workers
+run concurrently. All five rounds passed. This proves the helper's
+standalone Java 21 behavior only, not its integration with the private
+actor runtime, JDK 25/GraalVM JUnit, or Native Image.
+
+The new `WebSocketHostRetirementTest` authors five actual JUnit
+checks of those same behaviors, including forgetting a redundant
+notification. The approved exact-SHA workflow includes this suite,
+but current source-org jobs have not executed any test steps.
+Unbounded listener count and fully blocked worker pool still require
+separate operational admission/budget controls.
 
 ## Not yet implemented
 
