@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
       - 'tests/ActorRetirementLedgerV1Smoke.java'
+      - 'tests/ActorRetirementCancelV1Smoke.java'
       - '.github/workflows/actor-retirement-ledger-v1.yml'
   workflow_dispatch:
 permissions:
@@ -21,5 +22,6 @@ jobs:
           set -euo pipefail
           javac -version
           mkdir -p "$RUNNER_TEMP/ledger"
-          javac -d "$RUNNER_TEMP/ledger" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java tests/ActorRetirementLedgerV1Smoke.java
+          javac -d "$RUNNER_TEMP/ledger" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java tests/ActorRetirementLedgerV1Smoke.java tests/ActorRetirementCancelV1Smoke.java
           java -cp "$RUNNER_TEMP/ledger" dev.oreslang.runtime.ActorRetirementLedgerV1Smoke
+          java -cp "$RUNNER_TEMP/ledger" dev.oreslang.runtime.ActorRetirementCancelV1Smoke

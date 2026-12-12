@@ -5,7 +5,7 @@ import java.util.IdentityHashMap;
 /** Trusted host obligation ledger. Not a scheduler or an OS I/O fence. */
 final class ActorRetirementLedgerV1 {
     static final class Ticket { private Ticket() {} }
-    private enum Stage { HANDLER, IO, CALLBACK }
+    private enum Stage { HANDLER, IO, IO_CANCEL_REQUESTED, CALLBACK }
     record Stats(int handlers, int io, int callbacks, boolean closing, boolean retired) {}
     private final int limit;
     private final IdentityHashMap<Ticket, Stage> live = new IdentityHashMap<>();
@@ -29,7 +29,17 @@ final class ActorRetirementLedgerV1 {
         return add(Stage.HANDLER);
     }
     synchronized Ticket launch_io(Ticket handler) { require(handler, Stage.HANDLER); return add(Stage.IO); }
-    synchronized void complete_io(Ticket t) { require(t, Stage.IO); live.put(t, Stage.CALLBACK); }
+    private Stage require_io(Ticket t) {
+        var stage = live.get(t);
+        if (stage != Stage.IO && stage != Stage.IO_CANCEL_REQUESTED) throw new IllegalStateException("obligation");
+        return stage;
+    }
+    // Intent only: retain the obligation until physical completion.
+    synchronized boolean request_cancel(Ticket t) {
+        if (require_io(t) == Stage.IO_CANCEL_REQUESTED) return false;
+        live.put(t, Stage.IO_CANCEL_REQUESTED); return true;
+    }
+    synchronized void complete_io(Ticket t) { require_io(t); live.put(t, Stage.CALLBACK); }
     synchronized void start_callback(Ticket t) { require(t, Stage.CALLBACK); live.put(t, Stage.HANDLER); }
     synchronized void finish_handler(Ticket t) { require(t, Stage.HANDLER); live.remove(t); }
     synchronized void close() { closing = true; }
@@ -41,7 +51,7 @@ final class ActorRetirementLedgerV1 {
         int h = 0, i = 0, c = 0;
         for (var stage : live.values()) switch (stage) {
             case HANDLER -> h++;
-            case IO -> i++;
+            case IO, IO_CANCEL_REQUESTED -> i++;
             case CALLBACK -> c++;
         }
         return new Stats(h, i, c, closing, retired);
