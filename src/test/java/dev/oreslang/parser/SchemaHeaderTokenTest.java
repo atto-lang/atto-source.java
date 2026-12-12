@@ -47,6 +47,34 @@ public final class SchemaHeaderTokenTest {
         var oversized = new ArrayList<Token>();
         for (int i=0;i<258;i++) oversized.add(new Token(IDENT,"x",1,i));
         reject(oversized);
+        int sequences = 0, accepted = 0;
+        for (int len = 0, count = 1; len <= 5; len++, count *= 3) {
+            for (int n = 0; n < count; n++) {
+                int code = n, mask = 0;
+                StringBuilder header = new StringBuilder("define schema X");
+                for (int j = 0; j < len; j++) {
+                    int clause = code % 3;
+                    code /= 3;
+                    mask |= 1 << clause;
+                    header.append(' ').append(clauses.get(clause));
+                }
+                header.append(" as");
+                sequences++;
+                if (Integer.bitCount(mask) != len) {
+                    reject(tokens(header.toString()));
+                } else {
+                    var h = SchemaHeader.parseTokens(tokens(header.toString()));
+                    String canonical = "define schema X";
+                    for (int j = 0; j < 3; j++) if ((mask & (1 << j)) != 0)
+                        canonical += " " + clauses.get(j).replace(",", ", ");
+                    check(h.format().equals(canonical + " as"));
+                    check(h.equals(SchemaHeader.parseTokens(tokens(h.format()))));
+                    accepted++;
+                }
+            }
+        }
+        check(sequences == 364 && accepted == 16);
+        System.out.println(sequences + " bounded clause sequences; " + accepted + " accepted");
         System.out.println(checks + " schema token-parser checks passed");
     }
 }
