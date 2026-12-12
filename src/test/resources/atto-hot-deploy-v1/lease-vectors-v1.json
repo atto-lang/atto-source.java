@@ -1,0 +1,13 @@
+{
+  "schema": "atto.hot-deploy.code-lease-v1",
+  "scope": "CodeImageLedger portable decision logic; not executable image loading or scheduler integration",
+  "cases": [
+    {"name":"lease-prevents-retirement","id":1,"steps":[["acquire_lease",1,1,0,false],["retire",4,1,0,false],["release_lease",0,0,0,false],["retire",0,0,0,true],["acquire_lease",-1,0,0,true]]},
+    {"name":"reference-prevents-retirement","id":2,"steps":[["add_reference",1,0,1,false],["retire",4,0,1,false],["drop_reference",0,0,0,false],["retire",0,0,0,true],["add_reference",-1,0,0,true]]},
+    {"name":"both-counters-must-drain","id":3,"steps":[["acquire_lease",1,1,0,false],["acquire_lease",2,2,0,false],["add_reference",1,2,1,false],["release_lease",1,1,1,false],["drop_reference",0,1,0,false],["retire",4,1,0,false],["release_lease",0,0,0,false],["retire",0,0,0,true],["retire",7,0,0,true]]},
+    {"name":"release-underflow","id":4,"steps":[["release_lease",-1,0,0,false],["drop_reference",-1,0,0,false],["acquire_lease",1,1,0,false],["release_lease",0,0,0,false],["release_lease",-1,0,0,false],["add_reference",1,0,1,false],["drop_reference",0,0,0,false],["drop_reference",-1,0,0,false],["retire",0,0,0,true]]},
+    {"name":"invalid-zero-image","id":0,"steps":[["acquire_lease",-1,0,0,false],["add_reference",-1,0,0,false],["release_lease",-1,0,0,false],["drop_reference",-1,0,0,false],["retire",7,0,0,false]]},
+    {"name":"invalid-negative-image","id":-1,"steps":[["acquire_lease",-1,0,0,false],["add_reference",-1,0,0,false],["retire",7,0,0,false]]},
+    {"name":"retirement-is-terminal","id":5,"steps":[["retire",0,0,0,true],["retire",7,0,0,true],["acquire_lease",-1,0,0,true],["add_reference",-1,0,0,true],["release_lease",-1,0,0,true],["drop_reference",-1,0,0,true]]}
+  ]
+}

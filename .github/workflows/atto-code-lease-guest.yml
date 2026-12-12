@@ -1,0 +1,46 @@
+name: Canonical code-image lease JVM guest (exact head)
+on:
+  pull_request:
+    paths:
+      - 'tests/fixtures/code-lease-v1.atto'
+      - 'src/test/java/dev/oreslang/AttoCodeImageLeaseGuestTest.java'
+      - 'src/main/**'
+      - 'pom.xml'
+      - '.github/workflows/atto-code-lease-guest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          submodules: false
+      - name: Require exact checkout and canonical fixture
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test ! -L tests/fixtures/code-lease-v1.atto
+          test "$(git hash-object --no-filters tests/fixtures/code-lease-v1.atto)" = 1fc38c11fd6b686b83ef1459832d33a348e0387e
+          echo "JAVA_CODE_LEASE_SOURCE_HEAD=$EXPECTED"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          cache: maven
+      - name: Execute real linked JVM guest
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=AttoCodeImageLeaseGuestTest clean test
+          report=target/surefire-reports/TEST-dev.oreslang.AttoCodeImageLeaseGuestTest.xml
+          test -s "$report"
+          grep -Fq 'name="canonicalLeaseGuestExecutesAll42Operations"' "$report"
+          ! grep -Eq '(errors|failures|skipped)="[1-9][0-9]*"' "$report"
+          test "$(git hash-object --no-filters tests/fixtures/code-lease-v1.atto)" = 1fc38c11fd6b686b83ef1459832d33a348e0387e
+          echo 'JAVA_CODE_LEASE_GUEST_EXECUTED=42'
