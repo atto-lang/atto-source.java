@@ -230,6 +230,49 @@ final class ColonClassFieldInitializerTest {
     }
 
     @Test
+    void constructorRejectsFixedInitializationInPotentiallyRepeatedLoopBody() {
+        for (String loop : new String[] {
+                "loop { self.value = 1; break; }",
+                "do { self.value = 1; } while (false);",
+                "for n of [1, 2] { self.value = n; }"
+        }) {
+            String source = """
+                    define class Foo as
+                      val int value;
+                      constructor() {
+                        %s
+                      }
+                    end
+                    """.formatted(loop);
+            // Parser failures do not count as checker rejections.
+            Ast.Program parsed = Parser.parse(source);
+            IllegalArgumentException typeError = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.checkTypes(parsed));
+            assertTrue(typeError.getMessage().contains("initialization in a loop body"), typeError.getMessage());
+            IllegalArgumentException ownershipError = assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.types.OwnershipChecker.check(parsed));
+            assertTrue(ownershipError.getMessage().contains("initialization in a loop body"), ownershipError.getMessage());
+        }
+    }
+
+    @Test
+    void constructorPreservesOrdinaryLoopAndFixedWriteAfterLoop() {
+        String source = """
+                define class Foo as
+                  val int value;
+                  let int count = 0;
+                  constructor() {
+                    loop { self.count = 1; break; }
+                    self.value = 42;
+                  }
+                end
+                """;
+        Ast.Program parsed = Parser.parse(source);
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(parsed));
+        assertDoesNotThrow(() -> dev.oreslang.types.OwnershipChecker.check(parsed));
+    }
+
+    @Test
     void finalReferentMutabilityIsIndependentFromSlotReassignment() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define class Foo as
