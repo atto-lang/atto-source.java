@@ -593,6 +593,7 @@ public final class OwnershipChecker {
             constructorFixedFieldWrites = new HashSet<>();
             try {
                 checkBlock(constructor.body(), scope, Ast.TypeRef.simple("void"));
+                ConstructorValInitialization.check(klass);
             } finally {
                 initializingClass = previousInitializingClass;
                 constructorFixedFieldWrites = previousFixedWrites;
