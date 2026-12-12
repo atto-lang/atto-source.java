@@ -8,6 +8,8 @@ on:
       - 'verification/CheckedI32PredicateFlowReplay.java'
       - 'verification/CheckedI32ArithmeticBoundsReplay.java'
       - 'verification/CheckedI32DivisionBoundsReplay.java'
+      - 'verification/CheckedI32ReassociationValidatorReplay.java'
+      - 'formal/checked-i32-rewrite-interval-validator.smt2'
       - 'formal/checked-i32-division-monotonicity.smt2'
       - 'formal/checked-i32-reassociation-validation.smt2'
       - 'verification/CheckedI32ArithmeticBoundaryReplay.java'
@@ -87,6 +89,14 @@ jobs:
           javac -d "$RUNNER_TEMP/division" src/main/java/dev/oreslang/compiler/CheckedI32DivisionBounds.java verification/CheckedI32DivisionBoundsReplay.java
           java -cp "$RUNNER_TEMP/division" dev.oreslang.compiler.CheckedI32DivisionBoundsReplay | tee "$RUNNER_TEMP/division.log"
           grep -Fx 'CHECKED_I32_DIVISION_BOUNDS_PASS admitted=50700 denied=54925 edge_admitted=1925 edge_denied=2431 witnesses=2148430' "$RUNNER_TEMP/division.log"
+      - name: Execute checked reassociation validator
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java)" = 88d7775df139ae3c7c4eed425c5bf33723050be6
+          test "$(git hash-object verification/CheckedI32ReassociationValidatorReplay.java)" = 90e1fc8bae5c9c8e9de599df1db96b12bdba43fd
+          javac -d "$RUNNER_TEMP/rewrite-validator" src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java verification/CheckedI32ReassociationValidatorReplay.java
+          java -cp "$RUNNER_TEMP/rewrite-validator" dev.oreslang.compiler.CheckedI32ReassociationValidatorReplay | tee "$RUNNER_TEMP/rewrite-validator.log"
+          grep -Fx 'CHECKED_I32_REWRITE_PASS candidates=72295 proven=26343 retained=45952 witnesses=626635 controls=4' "$RUNNER_TEMP/rewrite-validator.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -126,4 +136,7 @@ jobs:
           test "$(git hash-object formal/checked-i32-reassociation-validation.smt2)" = c345cf4f939ea0291393682094c748ffbb59765a
           timeout 60s z3 formal/checked-i32-reassociation-validation.smt2 > "$RUNNER_TEMP/reassociation.log"
           printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/reassociation.log"
+          test "$(git hash-object formal/checked-i32-rewrite-interval-validator.smt2)" = 29f977f7384ec66ea0742ba3084852f436ef644d
+          timeout 60s z3 formal/checked-i32-rewrite-interval-validator.smt2 > "$RUNNER_TEMP/rewrite-interval.log"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/rewrite-interval.log"
           git diff --exit-code HEAD --
