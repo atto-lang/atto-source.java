@@ -1,0 +1,28 @@
+name: Region domain saturation qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ReusableLongStateRegion.java'
+      - 'verification/java/dev/oreslang/runtime/ReusableLongStateRegionDomainHostTest.java'
+      - '.github/workflows/region-domain-saturation.yml'
+permissions:
+  contents: read
+jobs:
+  region:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head domain exhaustion and concurrent identity tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mkdir -p /tmp/atto-domain-classes
+          javac -Xlint:all -Werror -d /tmp/atto-domain-classes src/main/java/dev/oreslang/runtime/ReusableLongStateRegion.java verification/java/dev/oreslang/runtime/ReusableLongStateRegionDomainHostTest.java
+          timeout 40 java -cp /tmp/atto-domain-classes dev.oreslang.runtime.ReusableLongStateRegionDomainHostTest
+          timeout 40 java -Xint -cp /tmp/atto-domain-classes dev.oreslang.runtime.ReusableLongStateRegionDomainHostTest

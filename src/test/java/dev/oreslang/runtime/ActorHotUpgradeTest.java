@@ -349,6 +349,155 @@ final class ActorHotUpgradeTest {
         }
     }
 
+    @Test
+    void migrationKeepsExclusiveUpgradeReservationUntilPublication() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        List<String> seen = new CopyOnWriteArrayList<>();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(context ->
+                    (message, turn) -> seen.add("v1:" + message));
+            ref.send("first");
+            await(() -> seen.size() == 1, "initial behavior");
+            var first = ref.upgrade(ActorUpgrade.<String>sameSchema((previous, context) -> {
+                entered.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
+                return (message, turn) -> seen.add("v2:" + message);
+            }));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertThrows(IllegalStateException.class, () -> ref.upgrade(
+                        ActorUpgrade.<String>sameSchema((previous, context) -> previous)));
+                ref.send("queued");
+                assertFalse(first.isDone());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(Outcome.COMMITTED, first.get(5, TimeUnit.SECONDS).outcome());
+            await(() -> seen.size() == 2, "successor dispatch");
+            assertEquals(List.of("v1:first", "v2:queued"), seen);
+        }
+    }
+
+    @Test
+    void stopDuringMigrationAbortsPreparedHeapWithoutPublishing() throws Exception {
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var fresh = new AtomicReference<ActorNativeArena>();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> (message, turn) -> {});
+            var plan = ActorUpgrade.<String>migrating((previous, oldHeap, newHeap, context) -> {
+                fresh.set(newHeap);
+                entered.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
+                return (message, turn) -> {};
+            });
+            var result = ref.upgrade(plan);
+            CompletableFuture<Void> stopping;
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                // Host stop waits for finalization. Use a separate host thread
+                // and release migration only after STOP seals admission.
+                stopping = CompletableFuture.runAsync(ref::stop);
+                await(() -> !ref.isAlive(), "STOP seals admission");
+            } finally {
+                release.countDown();
+            }
+            stopping.get(5, TimeUnit.SECONDS);
+            var outcome = result.get(5, TimeUnit.SECONDS);
+            assertEquals(Outcome.ABORTED_ACTOR_TERMINATED, outcome.outcome());
+            assertEquals(1, outcome.codeGeneration());
+            assertFalse(outcome.heapMigrated());
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(fresh.get().closed(), "unpublished prepared heap retired");
+        }
+    }
+
+    @Test
+    void reverseMigrationRetainsAcknowledgedSuccessorWritesAndIncarnation() throws Exception {
+        final class Version implements ActorRuntime.Behavior<Long> {
+            final boolean expanded;
+            ActorNativeArena.Region region;
+            Version(boolean expanded, ActorNativeArena.Region region) {
+                this.expanded = expanded;
+                this.region = region;
+            }
+            long value() { return region.readLong(expanded ? 8 : 0); }
+            @Override public void onMessage(Long amount, ActorRuntime.ActorContext<Long> turn) {
+                if (region == null) region = turn.heap().region(expanded ? 16 : 8);
+                if (expanded) region.writeLong(0, 2);
+                region.writeLong(expanded ? 8 : 0, Math.addExact(value(), amount));
+            }
+        }
+        long pid = ProcessHandle.current().pid();
+        var initial = new Version(false, null);
+        var expanded = new AtomicReference<Version>();
+        var restored = new AtomicReference<Version>();
+        var firstHeap = new AtomicReference<ActorNativeArena>();
+        var secondHeap = new AtomicReference<ActorNativeArena>();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<Long>spawnSharedTrusted(context -> initial);
+            var address = ref.address();
+            ref.send(100L);
+            ref.drain().get(5, TimeUnit.SECONDS);
+            var up = ref.upgrade(ActorUpgrade.<Long>migrating((previous, oldHeap, newHeap, context) -> {
+                firstHeap.set(oldHeap);
+                var old = (Version) previous;
+                var region = newHeap.region(16);
+                region.writeLong(0, 2);
+                region.writeLong(8, old.value());
+                var next = new Version(true, region);
+                expanded.set(next);
+                return next;
+            })).get(5, TimeUnit.SECONDS);
+            assertEquals(Outcome.COMMITTED, up.outcome());
+            assertEquals(2L, up.codeGeneration());
+            assertTrue(up.heapMigrated());
+            assertEquals(address, ref.address());
+            assertTrue(firstHeap.get().closed());
+            ref.send(50L);
+            ref.drain().get(5, TimeUnit.SECONDS);
+            var down = ref.upgrade(ActorUpgrade.<Long>migrating((previous, oldHeap, newHeap, context) -> {
+                secondHeap.set(oldHeap);
+                var old = (Version) previous;
+                // Observe the value under the owning actor turn, not from
+                // the host thread. Reverse migration uses current state.
+                assertEquals(2L, old.region.readLong(0));
+                assertEquals(150L, old.value());
+                var region = newHeap.region(8);
+                region.writeLong(0, old.value());
+                var next = new Version(false, region);
+                restored.set(next);
+                return next;
+            })).get(5, TimeUnit.SECONDS);
+            assertEquals(Outcome.COMMITTED, down.outcome());
+            assertEquals(3L, down.codeGeneration());
+            assertTrue(down.heapMigrated());
+            assertEquals(address, ref.address());
+            assertTrue(secondHeap.get().closed());
+            assertNotSame(firstHeap.get(), secondHeap.get());
+            assertThrows(IllegalStateException.class, () -> expanded.get().region.readLong(8));
+            var finalValue = new CompletableFuture<Long>();
+            var inspect = ref.upgrade(ActorUpgrade.<Long>sameSchema((previous, context) -> {
+                var old = (Version) previous;
+                assertSame(restored.get(), old);
+                assertEquals(150L, old.value());
+                return (amount, turn) -> {
+                    old.onMessage(amount, turn);
+                    finalValue.complete(old.value());
+                };
+            })).get(5, TimeUnit.SECONDS);
+            assertEquals(Outcome.COMMITTED, inspect.outcome());
+            assertEquals(4L, inspect.codeGeneration());
+            ref.send(1L);
+            assertEquals(151L, finalValue.get(5, TimeUnit.SECONDS).longValue());
+            ref.drain().get(5, TimeUnit.SECONDS);
+            assertEquals(address, ref.address());
+            assertEquals(pid, ProcessHandle.current().pid());
+            assertTrue(ref.isAlive());
+        }
+    }
+
     /** Versioned behavior for the overlap property: every turn records its version. */
     private static final class Versioned implements ActorRuntime.Behavior<Integer> {
         final int version;
