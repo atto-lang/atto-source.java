@@ -150,12 +150,10 @@ public final class TypeChecker {
     // Only an actual constructor may initialize an otherwise fixed, initially
     // absent class field. Class methods never inherit constructor privileges.
     private Ast.ClassDecl currentConstructorOwner;
-    // Conservative constructor-initialization ledger. A fixed field without
-    // a declaration initializer may be assigned syntactically at most once
-    // in a constructor, even across alternative CFG arms. Until this ledger
-    // is promoted to a path-sensitive may-initialize lattice, reject
-    // ambiguous multi-write constructors rather than permit double writes.
+    // Possible writes to initially absent fixed fields. If arms have independent
+    // ledgers and join by union. Other regions remain conservative.
     private Set<String> constructorFixedFieldWrites;
+    private int repeatedConstructorExpressionDepth;
     // Unlike private-member access, declaration origin must survive nlex.
     private Ast.ClassDecl lexicalClassOrigin;
     // Source modules have their own lexical value namespace. File-level
@@ -3978,21 +3976,34 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.IfStmt conditional) {
+            boolean trackFixed = currentConstructorOwner != null && constructorFixedFieldWrites != null;
+            Set<String> entryFixed = trackFixed ? new HashSet<>(constructorFixedFieldWrites) : null;
+            Set<String> joinedFixed = trackFixed ? new HashSet<>(entryFixed) : null;
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             List<Map<Env.Binding, Set<String>>> exits = new ArrayList<>();
             for (Ast.IfBranch branch : conditional.branches()) {
                 env.restoreInitialization(before);
+                if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
                 dev.oreslang.ast.ConditionCaptures.validate(branch.condition());
                 Env conditionEnv = new Env(env);
                 conditionEnv.conditionCaptures = true;
                 requireAssignable(typeOfCondition(branch.condition(), conditionEnv, generics, self), Primitive.BOOL, "if condition");
                 Env branchEnv = new Env(conditionEnv);
                 defineConditionBindings(branch.condition(), branchEnv, conditionEnv, generics, self);
+                if (trackFixed && !constructorFixedFieldWrites.equals(entryFixed)) {
+                    throw new IllegalArgumentException("fixed constructor field initialization in an if condition is not supported");
+                }
                 checkBlock(branch.body(), branchEnv, generics, expectedReturn, self);
+                if (trackFixed) joinedFixed.addAll(constructorFixedFieldWrites);
                 exits.add(env.initializationSnapshot());
             }
             env.restoreInitialization(before);
+            if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
             checkBlock(conditional.elseBody(), env, generics, expectedReturn, self);
+            if (trackFixed) {
+                joinedFixed.addAll(constructorFixedFieldWrites);
+                constructorFixedFieldWrites = joinedFixed;
+            }
             exits.add(env.initializationSnapshot());
             env.mergeInitialization(exits);
             return;
@@ -4183,9 +4194,15 @@ public final class TypeChecker {
         if (stmt instanceof Ast.ForStmt loop) {
             Env loopEnv = new Env(env);
             if (loop.initializer() != null) checkStatement(loop.initializer(), loopEnv, generics, expectedReturn, self);
-            if (loop.condition() != null) requireAssignable(typeOf(loop.condition(), loopEnv, generics, self), Primitive.BOOL, "for condition");
-            Map<Env.Binding, Set<String>> afterEntryCheck = env.initializationSnapshot();
-            if (loop.update() != null) typeOf(loop.update(), loopEnv, generics, self);
+            Map<Env.Binding, Set<String>> afterEntryCheck;
+            repeatedConstructorExpressionDepth++;
+            try {
+                if (loop.condition() != null) requireAssignable(typeOf(loop.condition(), loopEnv, generics, self), Primitive.BOOL, "for condition");
+                afterEntryCheck = env.initializationSnapshot();
+                if (loop.update() != null) typeOf(loop.update(), loopEnv, generics, self);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             checkLoopBlock(loop.body(), loopEnv, generics, expectedReturn, self);
             env.restoreInitialization(afterEntryCheck);
             return;
@@ -4193,7 +4210,12 @@ public final class TypeChecker {
         if (stmt instanceof Ast.DoWhileStmt loop) {
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             checkLoopBlock(loop.body(), env, generics, expectedReturn, self);
-            requireAssignable(typeOf(loop.condition(), env, generics, self), Primitive.BOOL, "do-while condition");
+            repeatedConstructorExpressionDepth++;
+            try {
+                requireAssignable(typeOf(loop.condition(), env, generics, self), Primitive.BOOL, "do-while condition");
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             env.restoreInitialization(before);
             return;
         }
@@ -10358,6 +10380,13 @@ public final class TypeChecker {
                                     (strictAttoEquality ? "E_IMMUTABLE: " : "")
                                             + "field '" + field.owner().name() + "." + field.field().name()
                                             + "' is immutable/final; cannot reassign fixed class field");
+                        }
+                        // A single syntactic write may execute repeatedly at a loop backedge.
+                        // Until constructor CFG initialization is checked, do not admit it.
+                        if (loopDepth > 0 || repeatedConstructorExpressionDepth > 0) {
+                            throw new IllegalArgumentException(
+                                    "field '" + field.owner().name() + "." + field.field().name()
+                                            + "' is immutable/final; constructor initialization in a loop body requires a single-execution proof");
                         }
                         if (constructorFixedFieldWrites == null
                                 || !constructorFixedFieldWrites.add(field.field().name())) {

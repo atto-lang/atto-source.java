@@ -29,3 +29,10 @@ jobs:
           javac -version
           javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP" verification/terminal-drain/TerminalDrainReference.java verification/terminal-drain/TerminalDrainReferenceTest.java
           java -cp "$RUNNER_TEMP" TerminalDrainReferenceTest
+          test "$(git hash-object verification/terminal-drain/TerminalDrainReference.java)" = 4100e43a6070b62de6403acedafc9b9542939cf9
+          test "$(git hash-object verification/terminal-drain/TerminalDrainProductTest.java)" = 1e3742f250e54b3db14b146c42fbbfafdd80dad7
+          javac --release 21 -Xlint:all -Werror -cp "$RUNNER_TEMP" -d "$RUNNER_TEMP" verification/terminal-drain/TerminalDrainProductTest.java
+          java -cp "$RUNNER_TEMP" TerminalDrainProductTest | tee "$RUNNER_TEMP/product-jvm.txt"
+          java -Xint -cp "$RUNNER_TEMP" TerminalDrainProductTest | tee "$RUNNER_TEMP/product-interpreter.txt"
+          grep -Fxq 'PASS PRODUCT schedules=14406 steps=28812 commutations=4802' "$RUNNER_TEMP/product-jvm.txt"
+          grep -Fxq 'PASS PRODUCT schedules=14406 steps=28812 commutations=4802' "$RUNNER_TEMP/product-interpreter.txt"
