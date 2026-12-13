@@ -8,20 +8,21 @@ import java.util.concurrent.atomic.AtomicReference;
  * retaining aliases is forbidden. Payload storage is fixed, not all JVM allocation. */
 final class ActorPooledIoV1 {
     static final class Pool {
-        private final byte[][] storage;
+        private byte[][] storage;
+        private final int extent;
         private final int[] free;
         private int available;
         private boolean closed;
         Pool(int slots,int extent){
             if(slots<1||slots>4096||extent<1)throw new IllegalArgumentException("pool bounds");
-            storage=new byte[slots][extent];free=new int[slots];available=slots;
+            this.extent=extent;storage=new byte[slots][extent];free=new int[slots];available=slots;
             for(int i=0;i<slots;i++)free[i]=slots-1-i;
         }
         // Reusable fixed storage, not heap deallocation or a joint ledger snapshot.
-        record Snapshot(int capacity,int extent,int available,int leased,long storage_bytes){}
+        record Snapshot(int capacity,int extent,int available,int leased,long storage_bytes,boolean closed){boolean drained(){return closed&&leased==0;}}
         synchronized Snapshot snapshot(){
-            return new Snapshot(storage.length,storage[0].length,available,storage.length-available,
-                (long)storage.length*storage[0].length);
+            return new Snapshot(free.length,extent,available,free.length-available,
+                storage==null?0L:(long)free.length*extent,closed);
         }
         // Independent pool admission fence; not an actor-retirement receipt.
         synchronized void close(){closed=true;}
@@ -29,6 +30,12 @@ final class ActorPooledIoV1 {
             boolean drained(){return closed&&leased==0;}
         }
         synchronized DrainStatus drain_status(){return new DrainStatus(free.length,available,free.length-available,closed);}
+        // Drop the pool's backing reference only after all trusted leases return.
+        // This is not evidence of JVM garbage collection or OS page release.
+        synchronized boolean release_storage(){
+            if(!closed||available!=free.length)return false;
+            storage=null;return true;
+        }
         synchronized int available(){return available;}
         private synchronized int acquire(){
             if(closed)throw new IllegalStateException("pool closed");

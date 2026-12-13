@@ -41,6 +41,23 @@ public final class ActorPooledCompositionSmoke {
                 fresh.close();fresh.finish_handler(h);check(fresh.try_retire());
             }
         }
+        check(!pool.release_storage());
+        var ledger=new ActorRetirementLedgerV1(2,16);var h=ledger.begin_handler();
+        var work=new ActorPooledIoV1(pool,ledger,h);pool.close();
+        check(pool.snapshot().closed()&&!pool.snapshot().drained()&&!pool.release_storage());
+        deny(()->new ActorPooledIoV1(pool,ledger,h));
+        ledger.close();ledger.finish_handler(h);
+        work.run(v->v.put(0,(byte)9));
+        check(!pool.release_storage());
+        check(work.settle((v,e)->check(e==null&&v.get(0)==9&&!pool.release_storage()&&!ledger.try_retire()))==null);
+        check(pool.snapshot().drained()&&pool.snapshot().storage_bytes()==32&&ledger.try_retire());
+        check(pool.release_storage()&&pool.release_storage());
+        var zero=pool.snapshot();
+        check(zero.closed()&&zero.drained()&&zero.capacity()==2&&zero.extent()==16&&zero.storage_bytes()==0);
+        var peer=new ActorRetirementLedgerV1(2,16);var ph=peer.begin_handler();
+        deny(()->new ActorPooledIoV1(pool,peer,ph));check(peer.io_budget().used()==0);
+        peer.close();peer.finish_handler(ph);check(peer.try_retire());
+        System.out.println("JAVA_POOL_RELEASE_PASS");
         System.out.println("POOLED_COMPOSITION_PASS cases=256 guest=no");
     }
 }
