@@ -837,27 +837,46 @@ public final class OresScheduler implements AutoCloseable {
         Objects.requireNonNull(turn, "turn");
         Objects.requireNonNull(afterTurn, "afterTurn");
         ensureOpen();
-        Runnable carrierTurn = () -> {
-            ThreadState state = state();
-            boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
-            OresScheduler previousCarrierScheduler = state.carrierScheduler;
-            state.schedulerCarrier = Boolean.TRUE;
-            state.carrierScheduler = this;
-            try {
-                turnExecutor.execute(() -> runBound(turn));
-            } catch (RuntimeException | Error failure) {
-                // Context admission can fail before runTurn starts. Settle the
-                // owning task instead of leaving the host waiting forever.
-                admissionFailure.accept(failure);
-                if (failure instanceof VirtualMachineError fatal) throw fatal;
-                if (failure instanceof ThreadDeath fatal) throw fatal;
-                if (failure instanceof LinkageError fatal) throw fatal;
-            } finally {
+        LocalityCarrierPool.DiscardableTurn carrierTurn = new LocalityCarrierPool.DiscardableTurn() {
+            private final AtomicBoolean claimed = new AtomicBoolean();
+
+            @Override
+            public void discard() {
+                if (!claimed.compareAndSet(false, true)) return;
+                // No guest/context admission occurred. The removed wrapper
+                // still owns exactly one accepted-dispatch reservation.
                 try {
-                    afterTurn.run();
+                    admissionFailure.accept(new RejectedExecutionException(
+                            "scheduler carrier discarded before admission"));
                 } finally {
-                    state.carrierScheduler = previousCarrierScheduler;
-                    state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    afterTurn.run();
+                }
+            }
+
+            @Override
+            public void run() {
+                if (!claimed.compareAndSet(false, true)) return;
+                ThreadState state = state();
+                boolean priorCarrier = Boolean.TRUE.equals(state.schedulerCarrier);
+                OresScheduler previousCarrierScheduler = state.carrierScheduler;
+                state.schedulerCarrier = Boolean.TRUE;
+                state.carrierScheduler = OresScheduler.this;
+                try {
+                    turnExecutor.execute(() -> runBound(turn));
+                } catch (RuntimeException | Error failure) {
+                    // Context admission can fail before runTurn starts. Settle the
+                    // owning task instead of leaving the host waiting forever.
+                    admissionFailure.accept(failure);
+                    if (failure instanceof VirtualMachineError fatal) throw fatal;
+                    if (failure instanceof ThreadDeath fatal) throw fatal;
+                    if (failure instanceof LinkageError fatal) throw fatal;
+                } finally {
+                    try {
+                        afterTurn.run();
+                    } finally {
+                        state.carrierScheduler = previousCarrierScheduler;
+                        state.schedulerCarrier = priorCarrier ? Boolean.TRUE : null;
+                    }
                 }
             }
         };
@@ -1098,8 +1117,14 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         private void scheduleInitial() {
-            acceptedDispatches.incrementAndGet();
-            if (!phase.compareAndSet(NEW, QUEUED)) {
+            final boolean admitted;
+            synchronized (pendingResume) {
+                if (phase.get() != NEW)
+                    throw new IllegalStateException("scheduler task was already started");
+                acceptedDispatches.incrementAndGet();
+                admitted = phase.compareAndSet(NEW, QUEUED);
+            }
+            if (!admitted) {
                 releaseAcceptedDispatch();
                 throw new IllegalStateException("scheduler task was already started");
             }
@@ -1614,16 +1639,28 @@ public final class OresScheduler implements AutoCloseable {
 
         private void detachActiveAwaitRegistration() {
             final OresFuture.RuntimeWaiterRegistration<?> registration;
+            final OresFuture<Void> producer;
             synchronized (pendingResume) {
                 activeWaitEpoch = 0;
                 activeWaitReason = null;
                 removeAwaitDependency(this);
+                if (activeAwaitRegistration.get() == null
+                        && activeOwnedProducer.get() == null) return;
+                // Reserve before making the captured authority invisible to a
+                // competing close/deadline/terminal transition. A cleared
+                // slot does not mean the external revoker has returned.
+                acceptedDispatches.incrementAndGet();
                 registration = activeAwaitRegistration.getAndSet(null);
+                producer = activeOwnedProducer.getAndSet(null);
             }
-            if (registration != null) registration.detach();
-            // Only dedicated execution-owned operations can revoke their producer.
-            // NEVER cancel a shared NIO, channel or caller-supplied Future here.
-            revokeOwnedProducer();
+            try {
+                if (registration != null) registration.detach();
+                // Only dedicated execution-owned operations can be revoked.
+                // Shared caller-supplied Futures are never cancelled here.
+                if (producer != null) producer.cancel(false);
+            } finally {
+                releaseAcceptedDispatch();
+            }
         }
 
         private void finish(T value) {
@@ -1637,43 +1674,52 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         /**
-         * A host deadline must not depend on a runnable guest continuation.
-         * Revoke task authority and retire only quiescent resources on the
-         * timer worker; Future subscribers are invoked on a separate virtual
-         * host notifier because they are synchronous and can block forever.
-         * An executing carrier still owns terminal publication after unwind.
+         * The shared timer arbitrates terminal authority only. Neither a
+         * producer revoker nor retirement/notification may run on its workers.
          */
         private void expireFromWallDeadline(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
-            if (task instanceof CleanupAwareTask<?>
-                    && cleanupCancellationInjected.get()) {
-                cleanupIncomplete.set(true);
-                failure = new CleanupIncompleteError(
-                        "deadline terminated in-progress source cleanup; quarantine loans",
-                        failure);
+            boolean won = false;
+            synchronized (pendingResume) {
+                if (phase.get() == TERMINAL) return;
+                // Reserve before arbitration, under the same short gate as
+                // physical retirement. A losing timer cannot resurrect debt
+                // after retirement has already claimed the task.
+                acceptedDispatches.incrementAndGet();
+                int observed;
+                do {
+                    observed = phase.get();
+                    if (observed == TERMINAL) break;
+                    won = phase.compareAndSet(observed, TERMINAL);
+                } while (!won);
             }
-            detachActiveAwaitRegistration();
-            int observed;
-            do {
-                observed = phase.get();
-                if (observed == TERMINAL) return;
-            } while (!phase.compareAndSet(observed, TERMINAL));
-            pendingResume.set(null);
-            terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
-            if (!executing.get()) {
-                // Quiescence retirement can acquire an actor lifecycle lock,
-                // which might be held indefinitely by a stuck host callback.
-                // Keep BOTH resource retirement and Future notification off
-                // the shared timer worker. Global timed admission bounds the
-                // number of virtual host finalizers, including blocked ones.
+            if (won) {
+                if (task instanceof CleanupAwareTask<?>
+                        && cleanupCancellationInjected.get()) {
+                    cleanupIncomplete.set(true);
+                    failure = new CleanupIncompleteError(
+                            "deadline terminated in-progress source cleanup; quarantine loans",
+                            failure);
+                }
+                pendingResume.set(null);
+                terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
+            }
+            final boolean expired = won;
+            try {
+                // Even a losing reservation may be the final physical receipt.
+                // Its release can run arbitrary host retirement/notification.
                 Thread.ofVirtual().name("ores-source-wall-expiry-finalize")
                         .start(() -> {
                             try {
-                                retireWhenQuiescent();
+                                if (expired) detachActiveAwaitRegistration();
                             } finally {
-                                publishTerminalIfReady();
+                                releaseAcceptedDispatch();
                             }
                         });
+            } catch (RuntimeException | Error launchFailure) {
+                // Cannot safely issue a receipt for work we never dispatched.
+                physicalRetirementFailure.compareAndSet(null, launchFailure);
+                throw launchFailure;
             }
         }
 
@@ -1724,9 +1770,15 @@ public final class OresScheduler implements AutoCloseable {
          * hasIncompleteCleanup(), but no longer blocking physical quiescence.
          */
         private void quarantineIfStopped() {
-            if (!cleanupIncomplete.get() || phase.get() != TERMINAL
-                    || executing.get()) return;
-            if (!quarantined.add(this)) return;
+            // Quarantine denies reclamation but is not a physical dispatch
+            // receipt. A queued wrapper or captured revoker can still own
+            // host resources, and a retirement callback can still be active.
+            synchronized (pendingResume) {
+                if (!cleanupIncomplete.get() || phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || quiescenceState.get() == 1) return;
+                if (!quarantined.add(this)) return;
+            }
             Throwable reason = quiescenceFailure.get();
             physicalRetirementFailure.compareAndSet(null, reason != null
                     ? reason : new CleanupIncompleteError(
@@ -1743,10 +1795,12 @@ public final class OresScheduler implements AutoCloseable {
                 quarantineIfStopped();
                 return;
             }
-            if (phase.get() != TERMINAL
-                    || executing.get() || acceptedDispatches.get() != 0
-                    || !quiescenceState.compareAndSet(0, 1))
-                return;
+            synchronized (pendingResume) {
+                if (phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || !quiescenceState.compareAndSet(0, 1))
+                    return;
+            }
             // Also retire a producer published concurrently with terminal phase
             // arbitration, after the last physical turn has fully unwound.
             detachActiveAwaitRegistration();
@@ -1934,6 +1988,13 @@ public final class OresScheduler implements AutoCloseable {
         private void cancelFromFuture() {
             if (task instanceof CleanupAwareTask<?>) {
                 requestCleanupCancellation();
+                // A deferred cancellation can win Future admission after a
+                // terminal publisher sampled the cancellation cause, but before
+                // its ordinary settlement CAS. The latter then fails closed.
+                // Retry publication from the cancellation side as well; the
+                // normal physical retirement and terminal-outcome gates still
+                // apply, and the Future CAS admits only one settlement.
+                publishTerminalIfReady();
                 return;
             }
             detachActiveAwaitRegistration();

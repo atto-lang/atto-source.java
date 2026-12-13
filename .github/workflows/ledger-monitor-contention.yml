@@ -1,0 +1,28 @@
+name: Ledger deterministic monitor contention
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/LedgerMonitorContentionOracle.java','.github/workflows/ledger-monitor-contention.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/LedgerMonitorContentionOracle.java','.github/workflows/ledger-monitor-contention.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(git hash-object verification/LedgerMonitorContentionOracle.java)" = 36925a4d813c36b73bf42c1a816364e16ca18c17
+          export PATH="${JAVA_HOME_21_X64:?JDK21 required}/bin:$PATH"
+          mkdir "$RUNNER_TEMP/classes"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java verification/LedgerMonitorContentionOracle.java
+          timeout 180 java -cp "$RUNNER_TEMP/classes" LedgerMonitorContentionOracle | tee "$RUNNER_TEMP/result"
+          grep -Fx 'LEDGER_MONITOR_CONTENTION_PASS rounds=320 contended_groups=640 blocked_calls=1920 reserve_winners=320 refund_winners=320' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --

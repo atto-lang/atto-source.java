@@ -1,0 +1,25 @@
+name: ScalarBlockCellBoundHarness actual planner qualification
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/compiler/ScalarBlockMir.java','src/main/java/dev/oreslang/compiler/ScalarBlockStackPlan.java','tools/formal-standalone/ScalarBlockCellBoundHarness.java','.github/workflows/scalar-jump-cell-bound.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object tools/formal-standalone/ScalarBlockCellBoundHarness.java)" = 43f41bc829e63f71b03c84ffa3d03607724c8dd1
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          mkdir "$RUNNER_TEMP/classes"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/{ScalarBlockMir,ScalarBlockStackPlan}.java tools/formal-standalone/ScalarBlockCellBoundHarness.java
+          timeout 180 java -Xmx256m -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.ScalarBlockCellBoundHarness | tee "$RUNNER_TEMP/result"
+          grep -F 'PRODUCTION_CELL_BOUND_PASS cases=1062073 reused=1023606 reads=8096446' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --

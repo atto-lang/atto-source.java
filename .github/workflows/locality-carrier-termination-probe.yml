@@ -1,0 +1,33 @@
+name: Locality carrier STOP termination receipt
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/LocalityCarrierPoolTerminationProbe.java', '.github/workflows/locality-carrier-termination-probe.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/LocalityCarrierPoolTerminationProbe.java', '.github/workflows/locality-carrier-termination-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-source host regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for path in src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java verification/LocalityCarrierPoolTerminationProbe.java; do
+            test "$(git hash-object "$path")" = "$(git rev-parse HEAD:"$path")"
+          done
+          java -version
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/receipt" src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java verification/LocalityCarrierPoolTerminationProbe.java
+          timeout 90s java -cp "$RUNNER_TEMP/receipt" dev.oreslang.runtime.LocalityCarrierPoolTerminationProbe
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

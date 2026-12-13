@@ -1,0 +1,57 @@
+name: Shared sealed scalar lifecycle host corpus
+on:
+  pull_request:
+    paths:
+      - 'contracts/sealed-scalar-lifecycle-traces-v1.json'
+      - 'src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java'
+      - 'src/main/java/dev/oreslang/runtime/SealedActorStateRegion.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/test/java/dev/oreslang/runtime/SharedSealedScalarLifecycleTest.java'
+      - '.github/workflows/shared-sealed-scalar-lifecycle.yml'
+      - 'pom.xml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact portable host corpus and runtime controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/sealed-scalar-lifecycle-traces-v1.json)" = f0af94eb072fa148bbf6db4780f05bd0c567ef5f
+          rm -rf target/surefire-reports
+          mvn -B -ntp '-P!native-thread-unix' '-Dtest=SharedSealedScalarLifecycleTest,ActorStateLoansTest,SealedActorStateRegionTest,SealedActorStateAdmissionTest' -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in runtime.SharedSealedScalarLifecycleTest:2 runtime.ActorStateLoansTest:8 runtime.SealedActorStateRegionTest:6 SealedActorStateAdmissionTest:13; do
+            suite="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test -s "$report"
+            grep -Fq "tests=\"$count\"" "$report"
+            test "$(grep -c '<testcase ' "$report")" -eq "$count"
+            ! grep -Eq '(failures|errors|skipped)="[1-9]' "$report"
+          done
+          report=target/surefire-reports/TEST-dev.oreslang.runtime.SharedSealedScalarLifecycleTest.xml
+          for id in rw_readers writer_exclusion; do
+            test "$(grep -c "SHARED_SEALED_TRACE $id HOST_ARBITER PASS " "$report")" -eq 1
+          done
+          for id in immutable_int_bool readonly_mutation stale_segment foreign_actor quiescence_waits_loan empty_stop_not_reclaim; do
+            test "$(grep -c "SHARED_SEALED_TRACE $id HOST_REGION_NOTIFICATION PASS " "$report")" -eq 1
+          done
+          test "$(grep -c 'SHARED_SEALED_TRACE stop_revokes HOST_REGION UNSUPPORTED_SECOND_SEGMENT' "$report")" -eq 1
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

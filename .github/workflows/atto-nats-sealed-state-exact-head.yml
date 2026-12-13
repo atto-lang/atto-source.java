@@ -5,6 +5,8 @@ on:
       - "src/main/java/dev/oreslang/ast/Ast.java"
       - "src/main/java/dev/oreslang/parser/Parser.java"
       - "src/main/java/dev/oreslang/types/TypeChecker.java"
+      - "src/main/java/dev/oreslang/compiler/IncrementalCompiler.java"
+      - "pom.xml"
       - "src/main/java/dev/oreslang/nodes/OresEvalRootNode.java"
       - "src/test/java/dev/oreslang/SealedActorStateAdmissionTest.java"
       - "src/main/java/dev/oreslang/runtime/SealedActorStateRegion.java"
@@ -47,21 +49,26 @@ jobs:
           MAVEN_OPTS: -Xmx3g
         run: |
           set -euo pipefail
+          rm -rf target/surefire-reports
           mvn -B -ntp '-P!native-thread-unix' \
             '-Dtest=SealedActorStateAdmissionTest,ActorStateLoansTest,SealedActorStateRegionTest' \
             -Dsurefire.failIfNoSpecifiedTests=true test
           test -f target/surefire-reports/TEST-dev.oreslang.SealedActorStateAdmissionTest.xml
           test -f target/surefire-reports/TEST-dev.oreslang.runtime.ActorStateLoansTest.xml
           test -f target/surefire-reports/TEST-dev.oreslang.runtime.SealedActorStateRegionTest.xml
-          grep -Fq 'tests="6"' target/surefire-reports/TEST-dev.oreslang.SealedActorStateAdmissionTest.xml
-          grep -Fq 'tests="7"' target/surefire-reports/TEST-dev.oreslang.runtime.ActorStateLoansTest.xml
-          grep -Fq 'tests="6"' target/surefire-reports/TEST-dev.oreslang.runtime.SealedActorStateRegionTest.xml
+          grep -Fq 'name="sealedScalarBindingSurvivesParsingAndCannotEnableCodegen"' target/surefire-reports/TEST-dev.oreslang.SealedActorStateAdmissionTest.xml
+          grep -Fq 'name="sourceActorCodeExecutorRegionIsReclaimedOnRealRuntimeFinalization"' target/surefire-reports/TEST-dev.oreslang.runtime.SealedActorStateRegionTest.xml
+          grep -Eq 'tests="(1[3-9]|[2-9][0-9]|[1-9][0-9][0-9]+)"' target/surefire-reports/TEST-dev.oreslang.SealedActorStateAdmissionTest.xml
+          grep -Eq 'tests="([89]|[1-9][0-9]+)"' target/surefire-reports/TEST-dev.oreslang.runtime.ActorStateLoansTest.xml
+          grep -Eq 'tests="([6-9]|[1-9][0-9]+)"' target/surefire-reports/TEST-dev.oreslang.runtime.SealedActorStateRegionTest.xml
           ! grep -Eq '(failures|errors|skipped)="[1-9]' \
             target/surefire-reports/TEST-dev.oreslang.SealedActorStateAdmissionTest.xml \
             target/surefire-reports/TEST-dev.oreslang.runtime.ActorStateLoansTest.xml \
             target/surefire-reports/TEST-dev.oreslang.runtime.SealedActorStateRegionTest.xml
-          echo "SEALED_ACTOR_AST_TESTS=6_EXECUTED_PASS"
-          echo "ACTOR_STATE_LOAN_RUNTIME_TESTS=7_EXECUTED_PASS"
-          echo "ACTOR_SEALED_REGION_TURN_TESTS=6_EXECUTED_PASS"
+          echo "SEALED_ACTOR_AST_TESTS=EXECUTED_PASS"
+          echo "ACTOR_STATE_LOAN_RUNTIME_TESTS=EXECUTED_PASS"
+          echo "ACTOR_SEALED_REGION_TURN_TESTS=EXECUTED_PASS"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git diff --quiet HEAD
           echo "ATTO_SEALED_STATE_GUEST_EXECUTED=false"
           echo "ATTO_NATS_REAL_BROKER_EXECUTED=false"

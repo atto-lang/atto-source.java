@@ -91,6 +91,8 @@ final class ForeignModuleQualifier {
             case Ast.VirtualActorDecl value -> rewriteVirtualActorDecl(value, scope);
             case Ast.GpuActorDecl value -> rewriteGpuActorDecl(value, scope);
             case Ast.StandaloneActorDecl value -> rewriteStandaloneActorDecl(value, scope);
+            case Ast.AttachedActorStateDecl value -> throw new IllegalArgumentException(
+                    "ATTACHED_STATE_LOWERING_UNSUPPORTED: foreign qualification cannot consume a static attachment");
             case Ast.ExternalActorMethodDecl value -> rewriteExternalActorMethodDecl(value, scope);
             case Ast.SingletonDecl value -> rewriteSingletonDecl(value, scope);
             case Ast.EnumDecl value -> rewriteEnumDecl(value, scope);
