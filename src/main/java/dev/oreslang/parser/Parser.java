@@ -4438,7 +4438,7 @@ public final class Parser {
                     "cfg", "Cfg", "inline", "Inline", "expand", "GenerateBuilder",
                     "GenerateSchema", "GenerateClient", "ActorMessage",
                     "PipelineStage", "RequiresState",
-                    "Critical", "RequiresPermission", "Permission",
+                    "Critical", "Effects", "RequiresPermission", "Permission",
                     "GrantPermission", "Unsafe", "Trusted", "Untrusted",
                     "AllowAll", "CallerRole", "CallableBy", "ActorMiddleware",
                     "ActorMaxThreads",
