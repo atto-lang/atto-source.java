@@ -1,10 +1,10 @@
 name: Checked i64 reassociation guard
 on:
   pull_request:
-    paths: ['formal/CheckedI64Reassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation.yml']
+    paths: ['formal/CheckedI64Reassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', 'verification/CheckedI64ReassociationReference.java', '.github/workflows/checked-i64-reassociation.yml']
   push:
     branches: [main]
-    paths: ['formal/CheckedI64Reassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation.yml']
+    paths: ['formal/CheckedI64Reassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', 'verification/CheckedI64ReassociationReference.java', '.github/workflows/checked-i64-reassociation.yml']
 permissions:
   contents: read
 jobs:
@@ -54,3 +54,38 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1 timeout 120s "$RUNNER_TEMP/reassociation" | tee "$RUNNER_TEMP/native.log"
           printf '%s\n' 'REASSOCIATION_REFERENCE_PASS i8 cases=16777216 erase=1398016 introduce=1398016 final_only=1398016 ordinal=2796288' 'REASSOCIATION_REFERENCE_PASS i64 cases=103375 erase=8698 introduce=8676 final_only=8698 ordinal=17052' | diff - "$RUNNER_TEMP/native.log"
           test -z "$(git status --porcelain --untracked-files=all)"
+  java-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute interpreted and compiled Java host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/CheckedI64ReassociationReference.java)" = 4f546450c9a44b75bc33df50ce8025841525e443
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          work=$(mktemp -d "$RUNNER_TEMP/reassoc-java.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          javac -Xlint:all -Werror -d "$work" verification/CheckedI64ReassociationReference.java
+          expected='JAVA_REASSOC_PASS triples=729 orders=1458 assertions=2916 intermediate=360 final=240 values=858 asymmetric=112'
+          for mode in -Xint -Xcomp; do
+            java "$mode" -cp "$work" CheckedI64ReassociationReference | tee "$work/result"
+            printf '%s\n' "$expected" | diff - "$work/result"
+          done
+          mkdir "$work/mutant"
+          sed 's/Outcome got = actual(a, b, c, right);/Outcome got = actual(a, b, c, false);/' verification/CheckedI64ReassociationReference.java > "$work/mutant/CheckedI64ReassociationReference.java"
+          javac -Xlint:all -Werror -d "$work/mutant" "$work/mutant/CheckedI64ReassociationReference.java"
+          if java -cp "$work/mutant" CheckedI64ReassociationReference > "$work/mutant.log" 2>&1; then
+            echo 'forced reassociation mutant unexpectedly passed' >&2
+            exit 1
+          fi
+          grep -F 'java.lang.AssertionError:' "$work/mutant.log"
+          echo 'JAVA_REASSOC_MUTANT_REJECTED'
