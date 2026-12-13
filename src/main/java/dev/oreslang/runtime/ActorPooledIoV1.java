@@ -11,6 +11,7 @@ final class ActorPooledIoV1 {
         private final byte[][] storage;
         private final int[] free;
         private int available;
+        private boolean closed;
         Pool(int slots,int extent){
             if(slots<1||slots>4096||extent<1)throw new IllegalArgumentException("pool bounds");
             storage=new byte[slots][extent];free=new int[slots];available=slots;
@@ -22,8 +23,15 @@ final class ActorPooledIoV1 {
             return new Snapshot(storage.length,storage[0].length,available,storage.length-available,
                 (long)storage.length*storage[0].length);
         }
+        // Independent pool admission fence; not an actor-retirement receipt.
+        synchronized void close(){closed=true;}
+        record DrainStatus(int capacity,int available,int leased,boolean closed){
+            boolean drained(){return closed&&leased==0;}
+        }
+        synchronized DrainStatus drain_status(){return new DrainStatus(free.length,available,free.length-available,closed);}
         synchronized int available(){return available;}
         private synchronized int acquire(){
+            if(closed)throw new IllegalStateException("pool closed");
             if(available==0)throw new IllegalStateException("pool full");
             return free[--available];
         }
