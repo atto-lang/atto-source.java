@@ -8,13 +8,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * retaining aliases is forbidden. Payload storage is fixed, not all JVM allocation. */
 final class ActorPooledIoV1 {
     static final class Pool {
-        private final byte[][] storage;
+        private byte[][] storage;
+        private final int extent;
         private final int[] free;
         private int available;
         private boolean closed;
         Pool(int slots,int extent){
             if(slots<1||slots>4096||extent<1)throw new IllegalArgumentException("pool bounds");
-            storage=new byte[slots][extent];free=new int[slots];available=slots;
+            this.extent=extent;storage=new byte[slots][extent];free=new int[slots];available=slots;
             for(int i=0;i<slots;i++)free[i]=slots-1-i;
         }
         // Reusable fixed storage, not heap deallocation or a joint ledger snapshot.
@@ -22,8 +23,8 @@ final class ActorPooledIoV1 {
             boolean drained(){return closed&&leased==0;}
         }
         synchronized Snapshot snapshot(){
-            return new Snapshot(storage.length,storage[0].length,available,storage.length-available,
-                (long)storage.length*storage[0].length,closed);
+            return new Snapshot(free.length,extent,available,free.length-available,
+                storage==null?0:(long)free.length*extent,closed);
         }
         // Independent pool admission fence; not an actor-retirement receipt.
         synchronized void close(){closed=true;}
@@ -31,6 +32,16 @@ final class ActorPooledIoV1 {
             boolean drained(){return closed&&leased==0;}
         }
         synchronized DrainStatus drain_status(){return new DrainStatus(free.length,available,free.length-available,closed);}
+        // Close makes clean drainage stable. Drop owned references, not a GC receipt.
+        synchronized boolean release_storage(){
+            if(!closed||available!=free.length)return false;
+            storage=null;return true;
+        }
+        // Trusted caller supplies the associated ledger and other retirement fences.
+        boolean try_retire_after_storage_release(ActorRetirementLedgerV1 ledger){
+            synchronized(this){if(storage!=null)return false;}
+            return ledger.try_retire();
+        }
         synchronized int available(){return available;}
         private synchronized int acquire(){
             if(closed)throw new IllegalStateException("pool closed");
@@ -73,7 +84,7 @@ final class ActorPooledIoV1 {
         claim(Stage.CALLBACK,Stage.SETTLING);ledger.start_callback(ticket);
         Exception failure=null;
         try{callback.run(ByteBuffer.wrap(pool.storage[slot]),error);}catch(Exception e){failure=e;}
-        pool.release(slot);ledger.finish_handler(ticket);stage.set(Stage.SETTLED);return failure;
+        pool.release(slot);error=null;ledger.finish_handler(ticket);stage.set(Stage.SETTLED);return failure;
     }
     private void claim(Stage from,Stage to){
         if(!stage.compareAndSet(from,to))throw new IllegalStateException("execution stage");
