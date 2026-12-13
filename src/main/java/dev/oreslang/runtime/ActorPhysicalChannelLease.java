@@ -40,6 +40,9 @@ final class ActorPhysicalChannelLease implements AutoCloseable {
      * Never hold the lease monitor when invoking a driver or ActorRuntime.
      */
     @Override public void close() throws IOException {
+        // Deny an invalid caller before claiming the close transition or
+        // mutating the driver. A valid host can still retry this OPEN lease.
+        runtime.requirePhysicalResourceSettlementContext();
         synchronized (this) {
             if (state == State.RELEASED) return;
             if (state == State.CLOSING) throw new IOException("physical channel close in progress");
