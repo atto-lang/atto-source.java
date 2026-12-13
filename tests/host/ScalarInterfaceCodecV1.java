@@ -47,7 +47,47 @@ public final class ScalarInterfaceCodecV1 {
         try { s = decode(b); } catch (IllegalArgumentException e) { return false; }
         check(Arrays.equals(b,encode(s))); return true;
     }
+    private static void frameBoundaries() {
+        int roundtrips=0, prefixes=0, suffixes=0, headers=0;
+        for (int n=1;n<=64;n++) {
+            String name="x".repeat(n);
+            for(int a=0;a<=3;a++) for(int c=0;c<=3;c++) {
+                if(a==0 && c!=0) continue;
+                int[] p=a==0?new int[0]:c==0?new int[]{a}:new int[]{a,c};
+                for(int r=0;r<=3;r++) {
+                    byte[] b=encode(new Signature(name,p,r));
+                    check(b.length==13+n+p.length && accepted(b));roundtrips++;
+                    for(int len=0;len<b.length;len++){check(!accepted(Arrays.copyOf(b,len)));prefixes++;}
+                    check(!accepted(Arrays.copyOf(b,b.length+1)));suffixes++;
+                }
+            }
+            for(int k=0;k<=2;k++){
+                int[] p=new int[k];Arrays.fill(p,1);
+                byte[] b=encode(new Signature(name,p,2));
+                for(int offset:new int[]{10,11+n}) for(int v=0;v<256;v++){
+                    if(v==Byte.toUnsignedInt(b[offset]))continue;
+                    byte[] changed=b.clone();changed[offset]=(byte)v;
+                    check(!accepted(changed));headers++;
+                }
+            }
+        }
+        check(roundtrips==3328 && prefixes==156800 && suffixes==3328 && headers==97920);
+        System.out.printf("SCALAR_FRAME_BOUNDARIES_PASS roundtrips=%d prefixes=%d suffixes=%d headers=%d%n",roundtrips,prefixes,suffixes,headers);
+        byte[] b=encode(new Signature("x".repeat(64),new int[]{1,2},3));
+        int cases=0,valid=0;
+        for(int i=0;i<64;i++)for(int v=0;v<256;v++){
+            byte[] changed=b.clone();changed[11+i]=(byte)v;
+            boolean expected="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".indexOf(v)>=0 ||
+                (i>0 && "0123456789".indexOf(v)>=0);
+            check(accepted(changed)==expected);
+            if(expected){check(decode(changed).name.charAt(i)==v);valid++;}
+            cases++;
+        }
+        check(cases==16384 && valid==4022);
+        System.out.printf("SCALAR_NAME_ALPHABET_PASS cases=%d accepted=%d rejected=%d%n",cases,valid,cases-valid);
+    }
     public static void main(String[] args) throws Exception {
+        frameBoundaries();
         byte[] golden = encode(new Signature("f",new int[]{1,2},3));
         check(HEX.formatHex(golden).equals("4154544f414249310101016602010203"));
         check(HEX.formatHex(fingerprint(golden)).equals("577a7c9f5756166a5093d149875506485450d80e14fa539e8d386fd370343cb5"));
