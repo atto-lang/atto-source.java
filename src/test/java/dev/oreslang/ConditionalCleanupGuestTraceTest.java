@@ -82,4 +82,23 @@ final class ConditionalCleanupGuestTraceTest {
                     + body + " stdio.stdout.write(\"J\"); return 42; }", 42, "PJM");
         }
     }
+
+    @Test void repeatedSelectedCallsRetireEachActivationBeforeTheNext() throws Exception {
+        for (boolean p : new boolean[]{true, false}) {
+            int first = p ? 7 : 9;
+            int second = p ? 9 : 7;
+            String source = HELPERS + """
+                    pub fnc main(): int {
+                        defer stdio.stdout.write("M");
+                        val int a = if predicate(%s) then arm(7) else arm(9) fi;
+                        stdio.stdout.write("J");
+                        val int b = if predicate(%s) then arm(9) else arm(7) fi;
+                        stdio.stdout.write("K");
+                        return a * 10 + b;
+                    }
+                    """.formatted(p, p);
+            run(source, first * 10 + second,
+                    "P" + first + "i2i1a2a1J" + "P" + second + "i2i1a2a1KM");
+        }
+    }
 }

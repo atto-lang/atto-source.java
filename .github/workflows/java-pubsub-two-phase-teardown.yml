@@ -1,0 +1,41 @@
+name: Java two-phase PubSub teardown exact head
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorEventBus.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorEventBusDetachedTeardownTest.java'
+      - '.github/workflows/java-pubsub-two-phase-teardown.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Exact head and actual JUnit regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -Dtest=ActorEventBusDetachedTeardownTest -Dsurefire.failIfNoSpecifiedTests=true test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as E
+          p='target/surefire-reports/TEST-dev.oreslang.runtime.ActorEventBusDetachedTeardownTest.xml'
+          root=E.parse(p).getroot()
+          expected={'leaveCannotCompleteReadCallbacksUnderMembershipOrTopicLocks','groupCloseSettlesPendingReadOutsideDefinitionAndDeliveryLocks','scopedPublisherLeaveRevokesOldChannelBeforeSameActorRejoins','staleReductionSubscriberCannotSettleCallbacksUnderReductionLock'}
+          cases=root.findall('testcase')
+          assert {x.attrib['name'] for x in cases}==expected
+          assert all(not any(x.find(k) is not None for k in ('failure','error','skipped')) for x in cases)
+          print('EXACT_METHODS_PASS=4')
+          PY
