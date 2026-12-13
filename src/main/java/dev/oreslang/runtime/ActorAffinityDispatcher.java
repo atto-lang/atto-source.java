@@ -51,6 +51,26 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
     private final long stealGraceNanos;
     private final AtomicLong steals = new AtomicLong();
     private final AtomicInteger stealProbeSeed = new AtomicInteger();
+    private final AtomicInteger localityProbeSeed = new AtomicInteger();
+    private final AtomicInteger globalProbeSeed = new AtomicInteger();
+    // Immutable host observation, not a CPU binding or guest grant.
+    private volatile CarrierTopologyPlan localityPlan;
+
+    /** Host-only publication. A stale-size snapshot falls back to the old
+     * rotating path; no topology can enable stealing on pinned lanes. */
+    void publishLocalitySnapshot(CarrierTopologyPlan.Location[] snapshot) {
+        Objects.requireNonNull(snapshot);
+        if (snapshot.length < 1 || snapshot.length > 512 || snapshot.length > lanes.size())
+            throw new IllegalArgumentException("invalid locality snapshot size");
+        if (cpus.length != 0) throw new IllegalStateException("pinned lanes cannot install soft locality");
+        localityPlan = new CarrierTopologyPlan(snapshot);
+    }
+
+    // Separate global cursor: locality sampling cannot consume its progress.
+    int probeCandidate(CarrierTopologyPlan plan, int home, int rank, int rotation, boolean global) {
+        return global ? plan.globalVictimAt(home, rank, rotation)
+                : plan.victimAt(home, rank, rotation);
+    }
     private final int softSpillThreshold;
     private final AtomicLong spills = new AtomicLong();
     private final AtomicLong laneStartFailures = new AtomicLong();
@@ -314,25 +334,38 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
      */
     private void offerToIdleLane(QueuedTurn task, int home) {
         int span = demandGrowth ? startedLanes : lanes.size();
-        if (span < 2) return;
+        if (span < 2 || stealGraceNanos < 0) return;
         int limit = Math.min(span - 1, SoftLaneSelector.MAX_PROBES - 1);
+        CarrierTopologyPlan plan = localityPlan;
+        if (plan != null && plan.workerCount() == span) {
+            boolean global = (stealProbeSeed.getAndIncrement() & 3) == 3;
+            int rotation = global ? globalProbeSeed.getAndIncrement()
+                    : localityProbeSeed.getAndIncrement();
+            for (int rank = 0; rank < limit; rank++) {
+                if (offerProbe(task, probeCandidate(plan, home, rank, rotation, global))) return;
+            }
+            return;
+        }
         int cursor = Math.floorMod(stealProbeSeed.getAndIncrement(), span);
         for (int checked = 0; checked < limit;) {
             if (cursor != home) {
-                int slot = cursor * PAD;
-                if (queuedByLane.get(slot) == 0 && runningByLane.get(slot) == 0
-                        && probesByLane.compareAndSet(slot, 0, 1)) {
-                    try {
-                        lanes.get(cursor).execute(new StealProbe(task, cursor));
-                    } catch (RejectedExecutionException closedLane) {
-                        probesByLane.set(slot, 0);
-                    }
-                    return;
-                }
+                if (offerProbe(task, cursor)) return;
                 checked++;
             }
             if (++cursor == span) cursor = 0;
         }
+    }
+
+    private boolean offerProbe(QueuedTurn task, int lane) {
+        int slot = lane * PAD;
+        if (queuedByLane.get(slot) != 0 || runningByLane.get(slot) != 0
+                || !probesByLane.compareAndSet(slot, 0, 1)) return false;
+        try {
+            lanes.get(lane).execute(new StealProbe(task, lane));
+        } catch (RejectedExecutionException closedLane) {
+            probesByLane.set(slot, 0);
+        }
+        return true;
     }
 
     /** Waits out the grace on an idle lane, then runs the turn if it is still pending. */
@@ -387,11 +420,13 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
                 queueSlots.release();
             }
         }
-        private void rejectAdmission() {
+        private boolean rejectAdmission() {
             synchronized (this) {
-                if (claim == 0) claim = 2;
+                if (claim != 0) return false;
+                claim = 2;
             }
             releaseSlot();
+            return true;
         }
         @Override public void run() {
             runOn(assignedLane);
@@ -436,8 +471,7 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
                     // A queued steal probe owns no turn and no queue slot.
                     if (!(pending instanceof QueuedTurn task)) continue;
                     // A turn whose probe already ran it is not abandoned.
-                    if (!task.pending()) continue;
-                    task.rejectAdmission();
+                    if (!task.rejectAdmission()) continue;
                     // Lane-aware callbacks must never escape for execution on a
                     // foreign shutdown caller. The already rejected QueuedTurn
                     // is inert on replay; legacy Runnable return remains intact.

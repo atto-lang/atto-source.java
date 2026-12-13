@@ -1,0 +1,23 @@
+name: Actual pool slot permutation
+on:
+  pull_request:
+    paths: ['verification/PoolSlotPermutationV1.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/pool-slot-permutation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run actual ledger permutation histories
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/PoolSlotPermutationV1.java)" = 97c26a998e4b3cf00a0ace244f6369d758a78f7d
+          test "$(git hash-object src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java)" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          javac -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java verification/PoolSlotPermutationV1.java
+          java -cp "$RUNNER_TEMP/classes" PoolSlotPermutationV1

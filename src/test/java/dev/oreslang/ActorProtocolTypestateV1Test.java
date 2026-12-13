@@ -130,4 +130,116 @@ final class ActorProtocolTypestateV1Test {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Parser.parse(SOURCE));
         assertTrue(ex.getMessage().contains("E_UNSUPPORTED_PROTOCOL_LOWERING"));
     }
+    private static String explicitSource() {
+        return SOURCE.replace("define protocol ConnectionProtocol as",
+                "define protocol ConnectionProtocol sends Connect, Close, Query, Subscribe receives ConnectedAck, ClosedAck, QueryReply, DataEvent as")
+                .replace("terminal state Closed", "state Closed as terminal end");
+    }
+
+    @Test void explicitStatesAndInventoryNormalizeToLegacyCatalog() {
+        String source = explicitSource();
+        assertEquals(ActorProtocolTypestateV1.parseSource(SOURCE),
+                ActorProtocolTypestateV1.parseSource(source));
+        var ex = assertThrows(IllegalArgumentException.class, () -> Parser.parse(source));
+        assertTrue(ex.getMessage().contains("E_UNSUPPORTED_PROTOCOL_LOWERING"), ex.getMessage());
+    }
+
+    @Test void explicitStateInventoryAndTerminalNegatives() {
+        String source = explicitSource();
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("state Disconnected as", "define state Disconnected as")))
+                .getMessage().contains("E_PROTOCOL_SYNTAX"));
+        for (String bad : List.of(
+                source.replace("sends Connect, Close", "sends Connect"),
+                source.replace("receives ConnectedAck, ClosedAck", "receives WrongAck, ClosedAck"))) {
+            assertTrue(assertThrows(IllegalArgumentException.class,
+                    () -> ActorProtocolTypestateV1.parseSource(bad))
+                    .getMessage().contains("E_PROTOCOL_HEADER_MISMATCH"));
+        }
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("sends Connect, Close", "sends Connect, Connect, Close")))
+                .getMessage().contains("E_PROTOCOL_DUPLICATE"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("terminal end", "terminal on Close -> Closed replies ClosedAck end")))
+                .getMessage().contains("E_PROTOCOL_TERMINAL"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("Subscribe receives", "Subscribe, receives")))
+                .getMessage().contains("E_PROTOCOL_SYNTAX"));
+    }
+
+    // Exact bytes from atto-platform-conformance#1851, pinned 3e532309.
+    // Declaration/graph parity only; the full source's affine flow and guest
+    // lowering are intentionally outside this test's claim.
+    private static String canonicalFixture(String name) throws java.io.IOException {
+        try (var in = ActorProtocolTypestateV1Test.class.getResourceAsStream(
+                "/actor-protocol-typestate-v1/" + name + ".atto")) {
+            assertNotNull(in, "missing canonical fixture " + name);
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test void canonicalFileSessionDeclarationParity() throws java.io.IOException {
+        var explicit = ActorProtocolTypestateV1.parseSource(canonicalFixture("file-session-static-valid"));
+        var legacy = ActorProtocolTypestateV1.parseSource(canonicalFixture("file-session-legacy-equivalent"));
+        assertEquals(explicit, legacy);
+        assertEquals("Unopened", explicit.protocols().getFirst().initial());
+        assertEquals(List.of("Opened"), explicit.checkSend("FileSession", List.of("Unopened"), "OpenFile").nextStates());
+        assertEquals(List.of("Opened"), explicit.checkSend("FileSession", List.of("Opened"), "ReadFile").nextStates());
+        assertEquals(List.of("Closed"), explicit.checkSend("FileSession", List.of("Opened"), "CloseFile").nextStates());
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                explicit.checkSend("FileSession", List.of("Unopened"), "ReadFile"))
+                .getMessage().contains("E_PROTOCOL_ILLEGAL_MESSAGE_STATE"));
+    }
+
+    @Test void canonicalFileSessionDeclarationNegatives() throws java.io.IOException {
+        for (var entry : Map.of(
+                "file-session-header-mismatch", "E_PROTOCOL_HEADER_MISMATCH",
+                "file-session-terminal-outgoing", "E_PROTOCOL_TERMINAL",
+                "file-session-foreign-target", "E_PROTOCOL_UNKNOWN_STATE").entrySet()) {
+            var source = canonicalFixture(entry.getKey());
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> ActorProtocolTypestateV1.parseSource(source), entry.getKey());
+            assertTrue(error.getMessage().contains(entry.getValue()), error.getMessage());
+        }
+    }
+
+    private static String encodeNode(ActorProtocolTypestateV1.SessionNode node) {
+        if (node instanceof ActorProtocolTypestateV1.StateNode s)
+            return "state:" + s.protocol() + ":" + s.state();
+        var p = (ActorProtocolTypestateV1.PendingNode) node;
+        return "pending:" + p.from().protocol() + ":" + p.from().state() + ":" + p.request();
+    }
+
+    @Test void compilerDerivedUnaryGraphMatchesSharedRoleVectors() throws java.io.IOException {
+        var catalog = ActorProtocolTypestateV1.parseSource(canonicalFixture("file-session-static-valid"));
+        var client = ActorProtocolTypestateV1.unaryGraph(catalog, "FileSession");
+        var server = client.dual();
+        assertEquals(client, server.dual());
+        assertEquals(6, client.edges().size());
+        assertEquals(client, ActorProtocolTypestateV1.unaryGraph(
+                ActorProtocolTypestateV1.parseSource(canonicalFixture("file-session-legacy-equivalent")), "FileSession"));
+        var rows = new java.util.ArrayList<String>();
+        for (var role : Map.of("client", client, "server", server).entrySet()) {
+            for (var e : role.getValue().edges()) {
+                rows.add(String.join("\t", role.getKey(), encodeNode(e.from()),
+                        e.direction().name().toLowerCase(java.util.Locale.ROOT),
+                        e.message(), encodeNode(e.to())));
+            }
+        }
+        java.util.Collections.sort(rows);
+        assertEquals(12, rows.size());
+        try (var in = ActorProtocolTypestateV1Test.class.getResourceAsStream(
+                "/actor-protocol-typestate-v1/file-session-unary-graph-v1.tsv")) {
+            assertNotNull(in);
+            assertEquals(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8),
+                    String.join("\n", rows) + "\n");
+        }
+        var other = ActorProtocolTypestateV1.unaryGraph(ActorProtocolTypestateV1.parseSource(
+                canonicalFixture("file-session-static-valid").replace("FileSession", "OtherSession")), "OtherSession");
+        assertNotEquals(client.initial(), other.initial());
+        assertTrue(java.util.Collections.disjoint(client.edges(), other.edges()));
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.unaryGraph(ActorProtocolTypestateV1.parseSource(SOURCE),
+                        "ConnectionProtocol")).getMessage().contains("E_PROTOCOL_RESPONSE_MODE"));
+    }
 }

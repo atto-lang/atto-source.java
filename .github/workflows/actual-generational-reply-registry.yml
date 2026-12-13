@@ -1,0 +1,34 @@
+name: Actual generational reply registry
+on:
+  pull_request:
+    paths: ['src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java', 'src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java', '.github/workflows/actual-generational-reply-registry.yml']
+  push:
+    branches: [main]
+    paths: ['src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java', 'src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java', '.github/workflows/actual-generational-reply-registry.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and run actual host registry
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for f in src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java; do test "$(git hash-object "$f")" = "$(git rev-parse "HEAD:$f")"; done
+          out=$(mktemp -d "$RUNNER_TEMP/reply.XXXXXX")
+          javac --release 21 -Xlint:all -Werror -d "$out" src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java
+          for i in 1 2 3; do timeout 90s java -cp "$out" dev.oreslang.runtime.GenerationalReplyRegistryCheck; done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo ACTUAL_REPLY_REGISTRY_PASS repetitions=3
