@@ -13,8 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Real guest target; never substitute host-only enum tests for execution. */
 @Timeout(20)
 final class NominalEnumActorGuestTest {
-    @Test void scalarEnumMessagesReachPrivateAndSharedActorHandlers() throws Exception {
-        String program = """
+    private static final String PROGRAM = """
                 define enum Work as
                     Ready = 1
                     Run: int = 2
@@ -59,6 +58,29 @@ final class NominalEnumActorGuestTest {
                     return;
                 }
                 """;
+    @Test void scalarEnumMessagesReachPrivateAndSharedActorHandlers() throws Exception {
+        run(PROGRAM, "41|0");
+    }
+
+    @Test void bothActorDomainsExecuteBothVariantsAndSignedBoundaries() throws Exception {
+        for (long value : new long[]{0L, -1L, 42L, Long.MAX_VALUE}) {
+            String source = PROGRAM.replace("shared.send(Work.Run(41));", "shared.send(Work.Ready());")
+                    .replace("isolated.send(Work.Ready());", "isolated.send(Work.Run(" + value + "));");
+            run(source, "0|" + value);
+        }
+        run(PROGRAM.replace("Work.Run(41)", "Work.Run(-42)"), "-42|0");
+    }
+
+    @Test void incompatibleNominalContractsRejectBeforeExecution() {
+        for (String source : new String[]{
+                PROGRAM.replace("ActorMail<Work> mail", "ActorMail<int> mail"),
+                PROGRAM.replace("Work.Run(41)", "Work.Run(true)"),
+                PROGRAM.replace("shared.send(Work.Run(41));", "shared.send(41);")}) {
+            assertThrows(RuntimeException.class, () -> TypeChecker.check(Parser.parse(source)), source);
+        }
+    }
+
+    private static void run(String program, String expected) throws Exception {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(program)));
         var output = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID)
@@ -66,6 +88,6 @@ final class NominalEnumActorGuestTest {
             context.eval(Source.newBuilder(OresLanguage.ID, program, "nominal-enum-mail.atto")
                     .mimeType(OresLanguage.MIME_TYPE).buildLiteral());
         }
-        assertEquals("41|0", output.toString(StandardCharsets.UTF_8));
+        assertEquals(expected, output.toString(StandardCharsets.UTF_8));
     }
 }
