@@ -49,7 +49,18 @@ public final class Lexer {
 
     public Lexer(String source) { this.source = source == null ? "" : source; }
 
-    public List<Token> scan() {
+    public List<Token> scan() { return scan(false); }
+
+    // Only the dedicated SQL inspection unit uses this contextual boundary.
+    // The full source admission preflight still runs before any tokens.
+    record SqlInspectionPrefix(List<Token> tokens, int suffixStart) { }
+
+    SqlInspectionPrefix scanSqlInspectionPrefix() {
+        var prefix = scan(true);
+        return new SqlInspectionPrefix(prefix, current);
+    }
+
+    private List<Token> scan(boolean stopAtSqlInspectionSuffix) {
         // A scan must not reuse tokens or cursors from an earlier pass.
         // This also resets partially emitted tokens after a parser-facing error.
         tokens.clear();
@@ -109,7 +120,14 @@ public final class Lexer {
         while (!isAtEnd()) {
             start = current;
             startColumn = column;
+            int priorSize = tokens.size();
             scanToken();
+            if (stopAtSqlInspectionSuffix && tokens.size() == priorSize + 1
+                    && tokens.getLast().type() == IDENT
+                    && tokens.getLast().lexeme().equals("sql")
+                    && (priorSize == 0 || tokens.get(priorSize - 1).type() == END)) {
+                break;
+            }
         }
         tokens.add(new Token(EOF, "", line, column));
         return List.copyOf(tokens);

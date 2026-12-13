@@ -42,6 +42,41 @@ final class SqlSourceInspectionV1Test {
         assertThrows(SqlQueryCheckerV1.SqlCheckException.class,() -> SqlSourceInspectionV1.inspect(SCHEMA + "sql\"select missing from orders\""));
     }
 
+    @Test void configuredSpellingPreservesCheckedMetadata() {
+        String legacy = "sql\"select id,note from orders where id = :id\"";
+        var expected = SqlSourceInspectionV1.inspect(SCHEMA + legacy);
+        for (String configured : List.of(
+                "sql<>\"select id,note from orders where id = :id\"",
+                "sql<Postgres>'select id,note from orders where id = :id'",
+                "sql<trim=false>|'select id,note from orders where id = :id'|",
+                "sql<Postgres, trim=true>||'\r\n select id,note from orders where id = :id \r\n'||;",
+                "sql<Postgres, trim=true>|` select id,note from orders where id = :id `|"))
+            assertEquals(expected, SqlSourceInspectionV1.inspect(SCHEMA + configured), configured);
+        var literal = SqlSourceInspectionV1.inspect(SCHEMA
+                + "sql<>|'select id from orders where note = 'It''s \"ok\"' '|");
+        assertTrue(literal.query().params().isEmpty());
+        assertTrue(literal.query().sql().contains("It''s \"ok\""));
+    }
+
+    @Test void configuredSyntaxRejectsUnsupportedOrTrailingSource() {
+        for (String bad : List.of(
+                "sql<Mysql>\"select id from orders\"",
+                "sql<trim=dynamic>\"select id from orders\"",
+                "sql<Postgres,trim=true,trim=false>\"select id from orders\"",
+                "sql<interpolate=true>\"select id from orders\"",
+                "sql<>||'select id from orders'|",
+                "sql<>\"select id from orders\"; sql<>\"select id from orders\"",
+                "sql<>|'select id from orders'|; let x = 1;",
+                "sql<>|'select id from orders'|;;",
+                "sql<>|'select id from orders" + (char)0 + "'|",
+                "sql<>|'select id from orders" + (char)0x202E + "'|"))
+            assertThrows(IllegalArgumentException.class, () -> SqlSourceInspectionV1.inspect(SCHEMA + bad), bad);
+        assertThrows(SqlQueryCheckerV1.SqlCheckException.class,
+                () -> SqlSourceInspectionV1.inspect(SCHEMA + "sql<Postgres>|'select missing from orders'|"));
+        assertThrows(SqlQueryCheckerV1.SqlCheckException.class,
+                () -> SqlSourceInspectionV1.inspect(SCHEMA + "sql<>|'select id from orders; delete from orders'|"));
+    }
+
     @Test void realSqliteDecoder() throws Exception {
         var checked=SqlSourceInspectionV1.inspect(SCHEMA + "sql\"select id,note,active,total from orders where id = :id\"");
         var columns=checked.query().columns().stream().map(c->new SqlRowDecoderV1.Column(c.name(),SqlBindingPlanV1.Kind.valueOf(c.type().name()),c.nullable())).toList();

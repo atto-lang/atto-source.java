@@ -15,12 +15,23 @@ public final class SqlSourceInspectionV1 {
     private SqlSourceInspectionV1(List<Token> tokens) { this.tokens = tokens; }
 
     public static Inspection inspect(String source) {
-        // The initial source slice uses raw, one-line SQL literals only. Reject
-        // escape spellings rather than inherit legacy string escape normalization.
-        if (source == null || source.length() > 65536 || source.indexOf('\\') >= 0
-                || source.indexOf('#') >= 0 || source.indexOf('`') >= 0)
-            throw new IllegalArgumentException("E_SQL_SOURCE_PROFILE: source budget or unsupported literal");
-        return new SqlSourceInspectionV1(new Lexer(source).scan()).unit();
+        if (source == null || source.length() > 65536)
+            throw new IllegalArgumentException("E_SQL_SOURCE_PROFILE: source budget");
+        var prefix = new Lexer(source).scanSqlInspectionPrefix();
+        int offset = prefix.suffixStart();
+        if (offset < source.length() && source.charAt(offset) == '<') {
+            // Preserve the legacy schema-prefix restrictions. The configured
+            // literal itself is source-admitted, then parsed without decoding.
+            requireLegacyCharacters(source.substring(0, offset));
+            return new SqlSourceInspectionV1(prefix.tokens()).unit(source, offset);
+        }
+        requireLegacyCharacters(source);
+        return new SqlSourceInspectionV1(new Lexer(source).scan()).unit(null, 0);
+    }
+
+    private static void requireLegacyCharacters(String source) {
+        if (source.indexOf('\\') >= 0 || source.indexOf('#') >= 0 || source.indexOf('`') >= 0)
+            throw new IllegalArgumentException("E_SQL_SOURCE_PROFILE: unsupported literal");
     }
 
     private Token peek() { return tokens.get(cursor); }
@@ -38,7 +49,7 @@ public final class SqlSourceInspectionV1 {
         return take(IDENT);
     }
 
-    private Inspection unit() {
+    private Inspection unit(String configuredSource, int suffixStart) {
         var tables = new ArrayList<SqlQueryCheckerV1.Table>();
         var logical = new ArrayList<SqlSchemaIdentityV1.Table>();
         while (at(DEFINE)) {
@@ -67,6 +78,17 @@ public final class SqlSourceInspectionV1 {
         }
         String identity = SqlSchemaIdentityV1.fingerprint(logical);
         Token prefix = word("sql");
+        if (configuredSource != null) {
+            if (!at(EOF)) throw error("exactly one checked SQL literal");
+            var configured = ConfiguredSqlLiteralV1.parse(configuredSource, suffixStart);
+            int at = skipSpace(configuredSource, configured.next());
+            if (at < configuredSource.length() && configuredSource.charAt(at) == ';')
+                at = skipSpace(configuredSource, at + 1);
+            if (at != configuredSource.length()) throw error("exactly one checked SQL literal");
+            // The same checked SQL subset and bind plan serve both spellings.
+            // Postgres is a candidate dialect spelling, not full dialect support.
+            return new Inspection(identity,new SqlQueryCheckerV1(tables).check(configured.payload()));
+        }
         Token literal = take(STRING);
         if (literal.stringQuote() != '"' || literal.line() != prefix.line()
                 || literal.column() != prefix.column() + 3 || literal.lexeme().indexOf('\n') >= 0
@@ -75,5 +97,14 @@ public final class SqlSourceInspectionV1 {
         takeIf(SEMICOLON);
         if (!at(EOF)) throw error("exactly one checked SQL literal");
         return new Inspection(identity,new SqlQueryCheckerV1(tables).check(literal.lexeme()));
+    }
+
+    private static int skipSpace(String source, int at) {
+        while (at < source.length()) {
+            char c = source.charAt(at);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
+            at++;
+        }
+        return at;
     }
 }
