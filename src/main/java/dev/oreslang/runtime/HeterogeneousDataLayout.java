@@ -57,6 +57,7 @@ public final class HeterogeneousDataLayout {
         private final Locator[] locators;
         private final long totalBytes;
         private final long physicalBytes;
+        private final int allocationAlignment;
 
         public Plan(Kind kind, long rows, List<Field> fields) {
             this(kind, rows, fields, 1, List.of(), Long.MAX_VALUE, Long.MAX_VALUE);
@@ -81,7 +82,7 @@ public final class HeterogeneousDataLayout {
             if (kind != Kind.SOAOS && !groups.isEmpty()) {
                 throw new IllegalArgumentException("field groups are exclusive to SoAoS");
             }
-            if (kind == Kind.SOAOS && groups.isEmpty()) {
+            if (kind == Kind.SOAOS && (groups.isEmpty() || groups.size() > this.fields.size())) {
                 throw new IllegalArgumentException("SoAoS requires an explicit nonempty partition");
             }
             this.rows = rows;
@@ -125,8 +126,10 @@ public final class HeterogeneousDataLayout {
                     int accounted = 0;
                     for (List<Integer> group : groups) {
                         Objects.requireNonNull(group, "SoAoS field group");
-                        if (group.isEmpty()) throw new IllegalArgumentException("SoAoS field group is empty");
-                        int[] indices = new int[group.size()];
+                        int count = group.size();
+                        if (count <= 0 || count > seen.length - accounted)
+                            throw new IllegalArgumentException("SoAoS field group exceeds remaining fields");
+                        int[] indices = new int[count];
                         for (int i = 0; i < indices.length; i++) {
                             Integer index = Objects.requireNonNull(group.get(i), "SoAoS field index");
                             if (index < 0 || index >= seen.length || seen[index]) {
@@ -152,11 +155,13 @@ public final class HeterogeneousDataLayout {
 
             long payload = 0;
             long physical = 0;
+            int maxAlignment = 1;
             List<Segment> placed = new ArrayList<>(unplaced.size());
             for (Segment segment : unplaced) {
                 if (segment.bytes() > maxSegmentBytes) {
                     throw new IllegalStateException("heterogeneous segment exceeds physical quota");
                 }
+                maxAlignment = Math.max(maxAlignment, segment.alignment());
                 physical = align(physical, segment.alignment());
                 placed.add(new Segment(segment.alignment(), segment.bytes(), segment.stride(), physical));
                 physical = Math.addExact(physical, segment.bytes());
@@ -168,6 +173,7 @@ public final class HeterogeneousDataLayout {
             this.segments = List.copyOf(placed);
             this.totalBytes = payload;
             this.physicalBytes = physical;
+            this.allocationAlignment = maxAlignment;
         }
 
         public Kind kind() { return kind; }
@@ -179,6 +185,11 @@ public final class HeterogeneousDataLayout {
         public long totalBytes() { return totalBytes; }
         /** Extent of the single owner allocation, including alignment holes. */
         public long physicalBytes() { return physicalBytes; }
+        /** Maximum alignment of all physical segments. */
+        public int allocationAlignment() { return allocationAlignment; }
+        /** Hypothetical aligned reservation, not the current occupied quota.
+         * Throws if the rounded reservation cannot be represented in signed long. */
+        public long alignedReservationBytes() { return align(physicalBytes, allocationAlignment); }
 
         public CellAddress address(long row, int field) {
             if (row < 0 || row >= rows || field < 0 || field >= locators.length) {
