@@ -137,10 +137,12 @@ public final class AeadPrimitives {
             checkLength(aad, 0, MAX_AAD_BYTES, "AAD");
             checkLength(plaintext, 0, MAX_MESSAGE_BYTES, "plaintext");
             byte[] nonce = reserveNonce();
-            byte[] input = plaintext.clone();
-            byte[] additionalData = aad.clone();
+            byte[] input = null;
+            byte[] additionalData = null;
             byte[] encrypted = null;
             try {
+                input = plaintext.clone();
+                additionalData = aad.clone();
                 Cipher c = cipher(Cipher.ENCRYPT_MODE, algorithm, material, nonce);
                 c.updateAAD(additionalData);
                 encrypted = c.doFinal(input);
@@ -148,8 +150,8 @@ public final class AeadPrimitives {
             } catch (GeneralSecurityException e) {
                 throw new IllegalStateException("AEAD encryption unavailable", e);
             } finally {
-                Arrays.fill(input, (byte) 0);
-                Arrays.fill(additionalData, (byte) 0);
+                if (input != null) Arrays.fill(input, (byte) 0);
+                if (additionalData != null) Arrays.fill(additionalData, (byte) 0);
                 Arrays.fill(nonce, (byte) 0);
                 if (encrypted != null) Arrays.fill(encrypted, (byte) 0);
             }
@@ -162,10 +164,13 @@ public final class AeadPrimitives {
             checkLength(aad, 0, MAX_AAD_BYTES, "AAD");
             checkLength(ciphertext, TAG_BYTES, MAX_MESSAGE_BYTES + TAG_BYTES,
                     "ciphertext and tag");
-            byte[] input = ciphertext.clone();
-            byte[] nonceSnapshot = nonce.clone();
-            byte[] additionalData = aad.clone();
+            byte[] input = null;
+            byte[] nonceSnapshot = null;
+            byte[] additionalData = null;
             try {
+                input = ciphertext.clone();
+                nonceSnapshot = nonce.clone();
+                additionalData = aad.clone();
                 Cipher c = cipher(Cipher.DECRYPT_MODE, algorithm, material, nonceSnapshot);
                 c.updateAAD(additionalData);
                 return c.doFinal(input);
@@ -174,9 +179,9 @@ public final class AeadPrimitives {
             } catch (GeneralSecurityException e) {
                 throw new IllegalStateException("AEAD decryption unavailable", e);
             } finally {
-                Arrays.fill(input, (byte) 0);
-                Arrays.fill(nonceSnapshot, (byte) 0);
-                Arrays.fill(additionalData, (byte) 0);
+                if (input != null) Arrays.fill(input, (byte) 0);
+                if (nonceSnapshot != null) Arrays.fill(nonceSnapshot, (byte) 0);
+                if (additionalData != null) Arrays.fill(additionalData, (byte) 0);
             }
         }
 
