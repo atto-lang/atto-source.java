@@ -16,7 +16,8 @@ public final class DualReservationLedgerProof {
                 if(t!=0){require(l.acknowledgeReclaimToken(t)&&!l.acknowledgeReclaimToken(t));admitted++;}
                 usage(l,0,0);cases++;
             }
-        try(var pool=Executors.newFixedThreadPool(2)){
+        var pool=Executors.newFixedThreadPool(2);
+        try{
             for(int k=0;k<64;k++)for(boolean chargeBinds:new boolean[]{false,true}){
                 var l=new PhysicalReservationLedgerV1(chargeBinds?3:4,chargeBinds?4:5,2);
                 long c=chargeBinds?2:1,p=chargeBinds?2:3;
@@ -30,7 +31,7 @@ public final class DualReservationLedgerProof {
                 require(a.get(10,TimeUnit.SECONDS)^b.get(10,TimeUnit.SECONDS));usage(l,0,0);
                 long next=l.reserveToken(3,7);require(next!=0&&next!=t&&!l.acknowledgeReclaimToken(t));require(l.acknowledgeReclaimToken(next));usage(l,0,0);
             }
-        }
+        }finally{pool.shutdownNow();}
         var l=new PhysicalReservationLedgerV1(-1L,-1L,2);var foreign=new PhysicalReservationLedgerV1(-1L,-1L,2);
         Receipt r=l.reserve(-2L,-1L);require(r!=null&&l.reserveToken(1,1)==0&&!foreign.acknowledgeReclaim(r));usage(l,-2L,-1L);
         require(l.acknowledgeReclaim(r));usage(l,0,0);long token=l.reserveToken(-1L,-1L);require(token!=0&&!foreign.acknowledgeReclaimToken(token));usage(l,-1L,-1L);require(l.acknowledgeReclaimToken(token));usage(l,0,0);
