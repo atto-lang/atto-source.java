@@ -38,14 +38,27 @@ final class OwnerCompletionPump {
     private boolean sealed, active;
     OwnerCompletionPump(int capacity) {this(capacity,MAX_GENERATION);}
     OwnerCompletionPump(int capacity,long generationLimit) {
+        this(capacity,checkedLimit(generationLimit),0);
+    }
+    private static long checkedLimit(long limit){
+        if(limit<1)throw new IllegalArgumentException("generation limit");
+        return limit;
+    }
+    // Explicit unsigned seed, distinct from the existing limit overload.
+    static OwnerCompletionPump withSeed(int capacity,long initialGeneration){
+        return new OwnerCompletionPump(capacity,-1L,initialGeneration);
+    }
+    private OwnerCompletionPump(int capacity,long generationLimit,long initialGeneration) {
         if(capacity<1 || capacity>65536)throw new IllegalArgumentException("capacity");
         if(generationLimit<1||generationLimit>MAX_GENERATION)throw new IllegalArgumentException("generation limit");
         this.generationLimit=generationLimit;
         domain=allocateDomain(NEXT_DOMAIN);
         phases=new byte[capacity]; generations=new long[capacity];
-        values=new long[capacity]; ready=new int[capacity];
-        free=new int[capacity];freeCount=capacity;
-        for(int i=0;i<capacity;i++)free[i]=capacity-1-i;
+        values=new long[capacity]; ready=new int[capacity]; free=new int[capacity];
+        for(int i=0;i<capacity;i++){
+            generations[i]=initialGeneration;
+            if(initialGeneration!=generationLimit)free[freeCount++]=capacity-1-i;
+        }
     }
     private int advance(int i){return i+1==phases.length?0:i+1;}
     private static int slot(long ticket){return (int)(ticket&0xffffL);}
@@ -57,7 +70,7 @@ final class OwnerCompletionPump {
     }
     private void release(int i){
         phases[i]=FREE; values[i]=0; --live;
-        if(generations[i]<generationLimit)free[freeCount++]=i;
+        if(generations[i]!=generationLimit)free[freeCount++]=i;
     }
     // Zero is backpressure or sealed/exhausted; no allocation in slot bookkeeping.
     long reserve(){
@@ -85,6 +98,25 @@ final class OwnerCompletionPump {
         } finally {lock.unlock();}
     }
     void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
+    // Stable ledger predicate, not physical I/O retirement.
+    boolean sealedAndDrained(){
+        lock.lock();try{return sealed && live==0 && !active;}finally{lock.unlock();}
+    }
+    // Coherent diagnostic snapshot; free credits are not admission authority.
+    record ResourceSnapshot(int capacity,int free,int reserved,int ready,int running,int retired,boolean sealed,boolean drained) {}
+    ResourceSnapshot resourceSnapshot(){
+        lock.lock();
+        try {
+            int running=active?1:0;
+            return new ResourceSnapshot(phases.length,freeCount,live-count-running,count,running,
+                phases.length-freeCount-live,sealed,sealed&&live==0&&!active);
+        } finally {lock.unlock();}
+    }
+    // Advisory query only, not an execution lease.
+    boolean canDispatchHere(){
+        if(Thread.currentThread()!=owner)return false;
+        lock.lock();try{return !active;}finally{lock.unlock();}
+    }
     Result runOne(long timeoutMillis,LongConsumer consumer)throws InterruptedException{
         if(Thread.currentThread()!=owner)return Result.FOREIGN;
         if(timeoutMillis<0)throw new IllegalArgumentException("timeout");
