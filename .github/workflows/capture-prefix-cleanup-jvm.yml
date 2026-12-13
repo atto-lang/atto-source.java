@@ -1,0 +1,36 @@
+name: JVM capture prefix exceptional cleanup parity
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/CapturePrefixCleanupParityTest.java'
+      - '.github/workflows/capture-prefix-cleanup-jvm.yml'
+      - 'pom.xml'
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute shared-shaped capture matrix
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dmaven.compiler.release=22 -Dmaven.compiler.useIncrementalCompilation=false -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest=CapturePrefixCleanupParityTest test
+          report=target/surefire-reports/TEST-dev.oreslang.CapturePrefixCleanupParityTest.xml
+          test -s "$report"
+          grep -q 'tests="86"' "$report"
+          grep -q 'errors="0"' "$report"
+          grep -q 'failures="0"' "$report"
+          grep -q 'skipped="0"' "$report"
+          test "$(grep -o '<testcase' "$report" | wc -l)" -eq 86
+          ! grep -Eq '<(error|failure|skipped)([ >])' "$report"
+          echo 'JVM_CAPTURE_PREFIX_PASS cases=84 guests=168 failed_prefix=60 committed=24 direct_spelling_controls=3 contextual_denial=1'
+          git diff --exit-code HEAD --

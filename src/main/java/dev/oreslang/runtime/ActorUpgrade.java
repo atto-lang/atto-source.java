@@ -99,17 +99,22 @@ public final class ActorUpgrade<M> {
 
     final Rebind<M> rebind;
     final Migrate<M> migrate;
+    /** Source actors only: generation N+1's executor, restored from a checkpoint. */
+    final ActorRuntime.ActorCodeExecutor sourceCandidate;
     final Predicate<? super M> admitsQueued;
     final Consumer<ActorRuntime.ActorInboxMail<M>> onRejected;
     final Duration drainDeadline;
     final DeadlinePolicy deadlinePolicy;
 
-    private ActorUpgrade(Rebind<M> rebind, Migrate<M> migrate, Predicate<? super M> admitsQueued,
+    private ActorUpgrade(Rebind<M> rebind, Migrate<M> migrate,
+                         ActorRuntime.ActorCodeExecutor sourceCandidate,
+                         Predicate<? super M> admitsQueued,
                          Consumer<ActorRuntime.ActorInboxMail<M>> onRejected, Duration drainDeadline,
                          DeadlinePolicy deadlinePolicy) {
         this.deadlinePolicy = Objects.requireNonNull(deadlinePolicy, "deadlinePolicy");
         this.rebind = rebind;
         this.migrate = migrate;
+        this.sourceCandidate = sourceCandidate;
         this.admitsQueued = Objects.requireNonNull(admitsQueued, "admitsQueued");
         this.onRejected = Objects.requireNonNull(onRejected, "onRejected");
         this.drainDeadline = Objects.requireNonNull(drainDeadline, "drainDeadline");
@@ -119,31 +124,50 @@ public final class ActorUpgrade<M> {
     }
 
     public static <M> ActorUpgrade<M> sameSchema(Rebind<M> rebind) {
-        return new ActorUpgrade<>(Objects.requireNonNull(rebind, "rebind"), null,
+        return new ActorUpgrade<>(Objects.requireNonNull(rebind, "rebind"), null, null,
                 message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
     }
 
     public static <M> ActorUpgrade<M> migrating(Migrate<M> migrate) {
-        return new ActorUpgrade<>(null, Objects.requireNonNull(migrate, "migrate"),
+        return new ActorUpgrade<>(null, Objects.requireNonNull(migrate, "migrate"), null,
+                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
+    }
+
+    /**
+     * Compiled source actor upgrade. On the actor's own turn, with generation N
+     * drained, the current executor checkpoints the actor-owned state and
+     * {@code candidate} restores it as generation N+1. Executor, code image
+     * and state are then published together; the actor's identity, refs,
+     * supervisor and mailbox are kept.
+     *
+     * <p>The candidate must declare the same state schema, DATA message ABI
+     * and CONTROL (supervisor) contract identities as generation N; only the
+     * code identity may change. A mismatch is refused before the freeze, and
+     * any snapshot/restore failure rolls back with generation N untouched.</p>
+     */
+    public static ActorUpgrade<Object> sourceCheckpoint(ActorRuntime.ActorCodeExecutor candidate) {
+        Objects.requireNonNull(candidate, "candidate");
+        Objects.requireNonNull(candidate.codeImage(), "candidate code image");
+        return new ActorUpgrade<>(null, null, candidate,
                 message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
     }
 
     /** Which mail queued under generation N generation N+1 still accepts. */
     public ActorUpgrade<M> admitsQueued(Predicate<? super M> admits) {
-        return new ActorUpgrade<>(rebind, migrate, admits, onRejected, drainDeadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits, onRejected, drainDeadline, deadlinePolicy);
     }
 
     /** Receives each rejected queued message, with its sender, on the actor's turn. */
     public ActorUpgrade<M> onRejected(Consumer<ActorRuntime.ActorInboxMail<M>> sink) {
-        return new ActorUpgrade<>(rebind, migrate, admitsQueued, sink, drainDeadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, sink, drainDeadline, deadlinePolicy);
     }
 
     public ActorUpgrade<M> drainDeadline(Duration deadline) {
-        return new ActorUpgrade<>(rebind, migrate, admitsQueued, onRejected, deadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, deadline, deadlinePolicy);
     }
 
     public ActorUpgrade<M> onDrainDeadline(DeadlinePolicy policy) {
-        return new ActorUpgrade<>(rebind, migrate, admitsQueued, onRejected, drainDeadline, policy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, drainDeadline, policy);
     }
 
     /**

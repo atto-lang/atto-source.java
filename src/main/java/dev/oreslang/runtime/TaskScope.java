@@ -17,6 +17,11 @@ import java.util.concurrent.RejectedExecutionException;
  * actor/tenant cancellation rights or a source-language TaskScope type.</p>
  */
 public final class TaskScope implements AutoCloseable {
+    /** Distinguish the scope seal fence from downstream executor rejection. */
+    static final class SealedAdmissionException extends RejectedExecutionException {
+        SealedAdmissionException() { super("TaskScope is sealed"); }
+    }
+
     private final OresScheduler scheduler;
     private final TaskCancellation cancellation = new TaskCancellation();
     private final Object admissionLock = new Object();
@@ -60,7 +65,7 @@ public final class TaskScope implements AutoCloseable {
         Objects.requireNonNull(onPhysicalQuiescence, "onPhysicalQuiescence");
         synchronized (admissionLock) {
             if (sealed) {
-                throw new RejectedExecutionException("TaskScope is sealed");
+                throw new SealedAdmissionException();
             }
             // Reservation linearizes against seal/cancel. Keep the monitor
             // free of scheduler dispatch: runtime-owned schedulers may run a

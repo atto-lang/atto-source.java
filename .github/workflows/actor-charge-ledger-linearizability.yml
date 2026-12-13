@@ -1,0 +1,36 @@
+name: Actor charge ledger linearizability
+on:
+  pull_request:
+    paths:
+      - 'tools/formal-standalone/ActorChargeLedgerLinearizability.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
+      - '.github/workflows/actor-charge-ledger-linearizability.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile actual ledger and verify mixed histories
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tools/formal-standalone/ActorChargeLedgerLinearizability.java)" = 'bde7bf15dccf61fae8c595c0f26b41fa82cde31c'
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/main/java/dev/oreslang/runtime/ActorChargeLedger.java
+          mkdir -p "$RUNNER_TEMP/ledger-classes"
+          javac -d "$RUNNER_TEMP/ledger-classes" src/main/java/dev/oreslang/runtime/ActorChargeLedger.java tools/formal-standalone/ActorChargeLedgerLinearizability.java
+          timeout 120s java -cp "$RUNNER_TEMP/ledger-classes" dev.oreslang.runtime.ActorChargeLedgerLinearizability | tee "$RUNNER_TEMP/linear.log"
+          grep -Fx 'ACTUAL_LEDGER_LINEARIZABILITY_PASS histories=5184 operations=15552 negative_controls=3 positive_controls=1' "$RUNNER_TEMP/linear.log"
+          git diff --exit-code HEAD --

@@ -3,7 +3,10 @@ on:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
+      - 'src/main/resources/dev/oreslang/core/numeric.atto'
       - 'src/test/java/dev/oreslang/AttoLibraryNamespaceResolutionTest.java'
+      - 'src/test/java/dev/oreslang/AttoCanonicalCoreResourceTest.java'
+      - 'src/test/java/dev/oreslang/runtime/CanonicalCoreLibraryTest.java'
       - 'docs/ATTO_LIBRARY_JAVA_RESOLUTION_V1.md'
       - '.github/workflows/atto-library-java-guest.yml'
   workflow_dispatch:
@@ -40,16 +43,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mvn -B -ntp -Dtest=AttoLibraryNamespaceResolutionTest -DfailIfNoTests=true test
-          report=target/surefire-reports/TEST-dev.oreslang.AttoLibraryNamespaceResolutionTest.xml
-          test -s "$report"
-          grep -Eq '<testsuite[^>]*tests="[1-9][0-9]*"' "$report"
-          if grep -Eq '<testsuite[^>]*(errors|failures|skipped)="[1-9][0-9]*"|<skipped([ >])' "$report"; then exit 1; fi
+          mvn -B -ntp -Dtest=AttoLibraryNamespaceResolutionTest,AttoCanonicalCoreResourceTest,CanonicalCoreLibraryTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          for suite in dev.oreslang.AttoLibraryNamespaceResolutionTest dev.oreslang.AttoCanonicalCoreResourceTest dev.oreslang.runtime.CanonicalCoreLibraryTest; do
+            report="target/surefire-reports/TEST-${suite}.xml"
+            test -s "$report"
+            grep -Eq '<testsuite[^>]*tests="[1-9][0-9]*"' "$report"
+            if grep -Eq '<testsuite[^>]*(errors|failures|skipped)="[1-9][0-9]*"|<skipped([ >])' "$report"; then exit 1; fi
+          done
           echo 'ATTO_JAVA_COMPILER_GUEST=TEST_EXECUTED_CHECK_JUNIT'
       - name: Retain JUnit report on success or failure
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: atto-java-library-guest-evidence
-          path: target/surefire-reports/*AttoLibraryNamespaceResolutionTest*
+          path: |
+            target/surefire-reports/*AttoLibraryNamespaceResolutionTest*
+            target/surefire-reports/*AttoCanonicalCoreResourceTest*
+            target/surefire-reports/*CanonicalCoreLibraryTest*
           if-no-files-found: error
