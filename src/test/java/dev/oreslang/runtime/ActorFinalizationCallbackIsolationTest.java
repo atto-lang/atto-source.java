@@ -38,8 +38,13 @@ final class ActorFinalizationCallbackIsolationTest {
         try (ActorRuntime runtime = new ActorRuntime()) {
             var actor = runtime.<String>spawnShared(() -> {
                 factoryEntered.countDown();
-                if (!releaseFactory.await(3, TimeUnit.SECONDS)) {
-                    throw new AssertionError("initialization test deadline");
+                try {
+                    if (!releaseFactory.await(3, TimeUnit.SECONDS)) {
+                        throw new AssertionError("initialization test deadline");
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("initialization test interrupted", ex);
                 }
                 return (message, context) -> { };
             });
