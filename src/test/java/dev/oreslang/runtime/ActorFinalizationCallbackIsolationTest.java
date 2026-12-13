@@ -48,12 +48,14 @@ final class ActorFinalizationCallbackIsolationTest {
                 }
                 return (message, context) -> { };
             });
+            // Actor construction is lazy; ready() requests the initial dispatcher turn.
+            var ready = actor.ready();
             try {
                 assertTrue(factoryEntered.await(2, TimeUnit.SECONDS));
                 Object monitor = lifecycleLock(runtime, actor);
                 AtomicBoolean observedUnderMonitor = new AtomicBoolean(true);
                 CountDownLatch readyCallbackFinished = new CountDownLatch(1);
-                actor.ready().whenCompleteRuntime((value, failure) -> {
+                ready.whenCompleteRuntime((value, failure) -> {
                     try {
                         observedUnderMonitor.set(Thread.holdsLock(monitor));
                     } finally {
@@ -61,7 +63,7 @@ final class ActorFinalizationCallbackIsolationTest {
                     }
                 });
                 releaseFactory.countDown();
-                actor.ready().get(3, TimeUnit.SECONDS);
+                ready.get(3, TimeUnit.SECONDS);
                 assertTrue(readyCallbackFinished.await(2, TimeUnit.SECONDS));
                 assertFalse(observedUnderMonitor.get(),
                         "actor ready callback must execute without lifecycleLock");
