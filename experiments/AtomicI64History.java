@@ -65,8 +65,11 @@ public final class AtomicI64History {
         return false;
     }
     static boolean valid(Event[] h,long initial,long end){
-        int[] p=new int[6];
-        for(int i=0;i<6;i++){require(h[i].begin()<h[i].end(),"interval");for(int j=0;j<6;j++)if(h[j].end()<h[i].begin())p[i]|=1<<j;}
+        if(h==null||h.length!=6)return false;
+        int[] begins=new int[6],ends=new int[6],p=new int[6];
+        for(int i=0;i<6;i++){if(h[i]==null)return false;begins[i]=h[i].begin();ends[i]=h[i].end();}
+        if(!AtomicHistoryClock.valid(begins,ends))return false;
+        for(int i=0;i<6;i++)for(int j=0;j<6;j++)if(h[j].end()<h[i].begin())p[i]|=1<<j;
         return search(h,p,0,initial,end);
     }
     static void controls(){
@@ -77,12 +80,14 @@ public final class AtomicI64History {
         h[0]=new Event(new Req(4,1,0,4,4),0,1,ok(0));require(!valid(h,0,0),"lost add");
         h[0]=new Event(load,0,1,ok(42));h[1]=new Event(new Req(1,42,0,4,4),2,3,ok(0));
         for(int i=2;i<6;i++)h[i]=new Event(load,2*i,2*i+1,ok(42));
-        require(!valid(h,0,42),"real time");h[0]=new Event(load,0,4,ok(42));require(valid(h,0,42),"overlap");
+        require(!valid(h,0,42),"real time");h[0]=new Event(load,0,3,ok(42));h[1]=new Event(new Req(1,42,0,4,4),1,2,ok(0));require(valid(h,0,42),"overlap");
+        h[0]=new Event(load,0,4,ok(42));require(!valid(h,0,42),"duplicate clock");
+        h[0]=new Event(load,0,12,ok(42));require(!valid(h,0,42),"out-of-range clock");
         for(int i=0;i<6;i++)h[i]=new Event(load,2*i,2*i+1,ok(Long.MAX_VALUE));
         Req add=new Req(4,1,0,4,4);
         h[0]=new Event(add,0,1,new Receipt(3,0));require(valid(h,Long.MAX_VALUE,Long.MAX_VALUE),"overflow");
         h[0]=new Event(add,0,1,ok(Long.MAX_VALUE));require(!valid(h,Long.MAX_VALUE,Long.MIN_VALUE),"wrap");
-        System.out.println("JAVA_HISTORY_CONTROLS_PASS valid=3 mutations=4");
+        System.out.println("JAVA_HISTORY_CONTROLS_PASS valid=3 mutations=6");
     }
     static long seed=0x9e3779b97f4a7c15L;
     static long rand(){seed^=seed<<13;seed^=seed>>>7;seed^=seed<<17;return seed;}
