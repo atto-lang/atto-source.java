@@ -485,6 +485,16 @@ public final class CapabilityChecker {
                 for (Ast.Expr argument : runtime.arguments()) checkExpr(argument, policy);
                 return;
             }
+            // Compiler-generated strict caught-binding rethrow. The independent
+            // TypeChecker admits this internal operation only in its exact catch AST.
+            // It grants no host authority and may consume only a lexical name.
+            if (runtime.operation().equals("$caught_rethrow")) {
+                if (runtime.arguments().size() != 1
+                        || !(runtime.arguments().getFirst() instanceof Ast.NameExpr))
+                    throw new SecurityException("invalid internal caught rethrow operand");
+                checkExpr(runtime.arguments().getFirst(), policy);
+                return;
+            }
             if (!Set.of("copy", "copy!!", "take", "borrow", "share", "cooperate", "fail",
                     "throw", "raise", "panic", "recover", "typeof", "detach", "propagate").contains(runtime.operation())) {
                 throw new SecurityException(

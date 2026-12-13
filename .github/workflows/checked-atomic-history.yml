@@ -1,7 +1,7 @@
 name: Java atomic mixed histories
 on:
   pull_request:
-    paths: ['src/main/java/dev/oreslang/runtime/AtomicI64Cell.java','experiments/AtomicI64History.java','.github/workflows/checked-atomic-history.yml']
+    paths: ['src/main/java/dev/oreslang/runtime/AtomicI64Cell.java','experiments/AtomicI64History.java','experiments/AtomicHistoryClock.java','.github/workflows/checked-atomic-history.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,10 +22,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object src/main/java/dev/oreslang/runtime/AtomicI64Cell.java)" = 1c970498345b0723f193ed7dfe36326797d40d1d
           mkdir -p "$RUNNER_TEMP/classes"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/AtomicI64Cell.java experiments/AtomicI64History.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/AtomicI64Cell.java experiments/AtomicI64History.java experiments/AtomicHistoryClock.java
           for mode in -Xint -Xmixed; do
+            timeout 60 java "$mode" -cp "$RUNNER_TEMP/classes" AtomicHistoryClock | tee "$RUNNER_TEMP/clock.log"
+            grep -Fx 'JAVA_HISTORY_CLOCK_PASS cases=262144 accepted=90' "$RUNNER_TEMP/clock.log"
             timeout 60 java "$mode" -cp "$RUNNER_TEMP/classes" AtomicI64History | tee "$RUNNER_TEMP/history.log"
-            grep -Fx 'JAVA_HISTORY_CONTROLS_PASS valid=3 mutations=4' "$RUNNER_TEMP/history.log"
+            grep -Fx 'JAVA_HISTORY_CONTROLS_PASS valid=3 mutations=6' "$RUNNER_TEMP/history.log"
             grep -E '^JAVA_EXHAUSTIVE_SEQUENCE_PASS histories=229376 transitions=688128 statuses=' "$RUNNER_TEMP/history.log"
             grep -E '^JAVA_HISTORY_PASS histories=420 operations=2520 overlaps=[0-9]+ forced_pairs=[0-9]+ natural_pairs=[0-9]+$' "$RUNNER_TEMP/history.log"
           done
