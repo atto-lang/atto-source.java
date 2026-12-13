@@ -1,0 +1,35 @@
+name: Actual actor deployment coordinator host oracle
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorDeploymentCoordinatorV1.java'
+      - 'formal/ActorDeploymentCoordinatorOracle.java'
+      - '.github/workflows/actor-deployment-coordinator-v1.yml'
+      - 'src/main/java/dev/oreslang/runtime/ActorUpgradeEpochGate.java'
+      - 'src/main/java/dev/oreslang/runtime/LogicalActorProxyMailboxV1.java'
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute actual coordinator and primitives
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/{ActorUpgradeEpochGate,LogicalActorProxyMailboxV1,ActorDeploymentCoordinatorV1}.java formal/ActorDeploymentCoordinatorOracle.java
+          for mode in normal int; do
+            flags=()
+            if [ "$mode" = int ]; then flags+=(-Xint); fi
+            timeout 90 java "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.ActorDeploymentCoordinatorOracle | grep -E '^ACTUAL_COORDINATOR_HOST_PASS rounds=128 observations=16384 checks=[0-9]+$'
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"

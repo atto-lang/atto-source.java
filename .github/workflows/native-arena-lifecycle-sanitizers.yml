@@ -1,0 +1,51 @@
+name: Native arena physical lifecycle sanitizers
+on:
+  pull_request:
+    paths:
+      - 'src/main/c/oresarena.c'
+      - 'tests/native_arena_lifecycle.c'
+      - '.github/workflows/native-arena-lifecycle-sanitizers.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute physical allocator harness with three compiler modes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          for path in src/main/c/oresarena.c tests/native_arena_lifecycle.c; do
+            test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
+          done
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          jdk="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          test -s "$jdk/include/jni.h"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          common=(-std=c11 -D_POSIX_C_SOURCE=200112L -Wall -Wextra -Werror -UNDEBUG -I"$jdk/include" -I"$jdk/include/linux" src/main/c/oresarena.c tests/native_arena_lifecycle.c -Wl,--wrap=posix_memalign -Wl,--wrap=free)
+          expected='NATIVE_ALLOCATOR_LIFECYCLE_PASS rounds=512 attempts=2048 allocations=1536 frees=1536 publications=1536 zeroedBytes=394496'
+          for mode in gcc-O2 clang-O2 clang-sanitized; do
+            case "$mode" in
+              gcc-O2) compiler=gcc; flags=(-O2);;
+              clang-O2) compiler=clang; flags=(-O2);;
+              clang-sanitized) compiler=clang; flags=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all);;
+            esac
+            "$compiler" --version | head -n 1
+            "$compiler" "${common[@]}" "${flags[@]}" -o "$tmp/$mode"
+            actual="$(ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 timeout 30s "$tmp/$mode")"
+            test "$actual" = "$expected"
+            printf '%s %s\n' "$mode" "$actual"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
