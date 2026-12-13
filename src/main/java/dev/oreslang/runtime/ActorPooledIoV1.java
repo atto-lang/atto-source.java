@@ -18,10 +18,12 @@ final class ActorPooledIoV1 {
             for(int i=0;i<slots;i++)free[i]=slots-1-i;
         }
         // Reusable fixed storage, not heap deallocation or a joint ledger snapshot.
-        record Snapshot(int capacity,int extent,int available,int leased,long storage_bytes){}
+        record Snapshot(int capacity,int extent,int available,int leased,long storage_bytes,boolean closed){
+            boolean drained(){return closed&&leased==0;}
+        }
         synchronized Snapshot snapshot(){
             return new Snapshot(storage.length,storage[0].length,available,storage.length-available,
-                (long)storage.length*storage[0].length);
+                (long)storage.length*storage[0].length,closed);
         }
         // Independent pool admission fence; not an actor-retirement receipt.
         synchronized void close(){closed=true;}
