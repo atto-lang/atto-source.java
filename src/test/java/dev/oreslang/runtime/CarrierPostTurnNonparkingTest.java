@@ -48,6 +48,8 @@ final class CarrierPostTurnNonparkingTest {
                 new ActorRuntime.DispatcherConfig(1, 1, 8, 64),
                 afterGuestTurn)) {
             var actor = runtime.<String>spawnShared(() -> (message, turn) -> { });
+            // Request the startup turn explicitly; spawn alone does not dispatch it.
+            actor.ready();
             assertTrue(completedChecks.await(3, TimeUnit.SECONDS),
                     "unbound carrier must never park on a pending Future or gate");
             assertNull(unexpected.get(), () -> String.valueOf(unexpected.get()));
