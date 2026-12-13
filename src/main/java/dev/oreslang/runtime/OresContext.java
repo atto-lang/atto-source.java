@@ -242,6 +242,7 @@ public final class OresContext implements AutoCloseable {
             // by the final physical worker/resource-loan receipt.
             actors.setNativeIoLoanRetirementGate(nativeIo::actorPhysicallyRetired);
             nativeIo.setActorLoanRetiredListener(actors::onNativeIoLoanRetired);
+            nativeIo.bindActorPhysicalReceipts(actors);
             actors.setActorExitHook(gc::retireActorDomain);
 
             this.vm = vm;

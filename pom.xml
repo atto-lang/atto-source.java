@@ -106,7 +106,19 @@
           <include>box.atto</include>
           <include>vec.atto</include>
           <include>string.atto</include>
+          <include>budget_growth_v2.atto</include>
         </includes>
+      </resource>
+      <!-- Spin pure scalar units use the closed layered registry. -->
+      <resource>
+        <directory>stdlib/core</directory>
+        <targetPath>dev/oreslang/lib/core</targetPath>
+        <includes><include>utf8_width_v1.atto</include></includes>
+      </resource>
+      <resource>
+        <directory>stdlib/std</directory>
+        <targetPath>dev/oreslang/lib/std</targetPath>
+        <includes><include>html_text_width_v1.atto</include></includes>
       </resource>
       <!-- The alloc tier has a separate closed, compiler-owned registry. -->
       <resource>
