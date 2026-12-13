@@ -1,0 +1,65 @@
+name: Shared actor signature corpus (static admission only)
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/SharedActorSignatureCorpusTest.java'
+      - 'src/main/java/dev/oreslang/types/ActorContractSignatureWitness.java'
+      - 'src/main/java/dev/oreslang/types/ActorReceiverBinder.java'
+      - 'src/main/java/dev/oreslang/parser/**'
+      - 'src/main/java/dev/oreslang/ast/**'
+      - 'pom.xml'
+      - '.github/workflows/shared-actor-signature-corpus.yml'
+permissions:
+  contents: read
+jobs:
+  shared-corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CORPUS_HEAD: 'cf6b494f9c3033863ae6159275324b8e5ae3675b'
+      CORPUS_TREE: '4dbc0f86a49a5c50c5d5522f28918f367b49a430'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Fetch immutable portable corpus and execute physical fixture adapter
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          source_tree="$(git rev-parse 'HEAD^{tree}')"
+          corpus="$(mktemp -d)"
+          git init "$corpus"
+          git -C "$corpus" -c credential.helper= -c http.extraHeader= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git "$CORPUS_HEAD"
+          git -C "$corpus" checkout --detach FETCH_HEAD
+          test "$(git -C "$corpus" rev-parse HEAD)" = "$CORPUS_HEAD"
+          test "$(git -C "$corpus" rev-parse 'HEAD^{tree}')" = "$CORPUS_TREE"
+          node --test "$corpus/tests/actor-scalar-signature-pairs.test.mjs"
+          export ATTO_SHARED_SIGNATURE_CORPUS="$(mktemp)"
+          node "$corpus/scripts/generate-actor-scalar-signature-pairs.mjs" > "$ATTO_SHARED_SIGNATURE_CORPUS"
+          test "$(wc -l < "$ATTO_SHARED_SIGNATURE_CORPUS")" -eq 3969
+          export ATTO_SHARED_SIGNATURE_CORPUS_SHA256="$(sha256sum "$ATTO_SHARED_SIGNATURE_CORPUS" | cut -d' ' -f1)"
+          rm -rf target/surefire-reports
+          mvn -B -ntp '-P!native-thread-unix' '-Dtest=SharedActorSignatureCorpusTest,ActorContractSignatureWitnessTest,ActorContractSignatureDifferentialTest,ActorContractKindTest,NamespaceActorHeaderAdmissionTest,CrossFileActorReceiverBindingTest,PinnedNamespaceInventoryTest' -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in SharedActorSignatureCorpusTest:1 ActorContractSignatureWitnessTest:12 ActorContractSignatureDifferentialTest:3 ActorContractKindTest:11 NamespaceActorHeaderAdmissionTest:9 CrossFileActorReceiverBindingTest:24 PinnedNamespaceInventoryTest:14; do
+            suite="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"
+            test -s "$report"
+            test "$(grep -c '<testcase ' "$report")" -eq "$count"
+            ! grep -Eq '(failures|errors|skipped)="[1-9]' "$report"
+          done
+          grep -F "SHARED_ACTOR_SIGNATURE_CORPUS sha256=$ATTO_SHARED_SIGNATURE_CORPUS_SHA256 cases=3969 accepted=63 rejected=3906 binderDenied=3969" target/surefire-reports/TEST-dev.oreslang.SharedActorSignatureCorpusTest.xml
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$source_tree"
+          git diff --exit-code HEAD --
+          git -C "$corpus" diff --exit-code HEAD --
+          echo "SOURCE_HEAD_TREE $EXPECTED_HEAD $source_tree"
+          echo "CORPUS_HEAD_TREE $CORPUS_HEAD $CORPUS_TREE"

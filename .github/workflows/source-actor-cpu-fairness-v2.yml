@@ -1,0 +1,45 @@
+name: Actual Java actor CPU fairness
+on:
+  pull_request:
+    paths: ['src/**','pom.xml','.github/workflows/source-actor-cpu-fairness-v2.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source-local head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/test/java/dev/oreslang/SourceLoopSoftPreemptionTest.java
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          version: '25.3'
+          distribution: graalvm
+      - name: Execute actual JVM source guest fairness suite
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 900s mvn -B -ntp -Dmaven.compiler.release=22 -Dtest=SourceLoopSoftPreemptionTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          python3 - <<'PY'
+          import re, pathlib, xml.etree.ElementTree as E
+          p=pathlib.Path('src/test/java/dev/oreslang/SourceLoopSoftPreemptionTest.java')
+          n=len(re.findall(r'^\s*@Test\s*$',p.read_text(),re.M))
+          r=E.parse('target/surefire-reports/TEST-dev.oreslang.SourceLoopSoftPreemptionTest.xml').getroot()
+          assert int(r.attrib['tests'])==n and n>=25
+          assert all(int(r.attrib[k])==0 for k in ['errors','failures','skipped'])
+          names={t.attrib['name'] for t in r.findall('testcase')}
+          assert 'twoInfiniteNestedHelperActorsCannotStarveSingleCarrierPeer' in names
+          assert 'oversubscribedNestedCpuActorsPreservePeerProgressAcrossCarrierCounts' in names
+          print('JAVA_ACTOR_LOOP_GUEST_JVM_PASS executed='+str(n))
+          PY
+          git diff --exit-code HEAD --

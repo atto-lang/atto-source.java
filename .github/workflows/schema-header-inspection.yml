@@ -1,0 +1,32 @@
+name: Native schema header inspection (PARSER_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/**'
+      - 'src/test/java/dev/oreslang/parser/SchemaHeader*'
+      - '.github/workflows/schema-header-inspection.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  header-inspection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source revision
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Execute real lexer and token parser checks
+        run: mvn -B -ntp -Dtest=SchemaHeaderInspectionTest -DfailIfNoTests=true test
