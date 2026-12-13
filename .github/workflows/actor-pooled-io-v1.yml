@@ -1,0 +1,25 @@
+name: Actor pooled I/O (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorPooledIoV1.java'
+      - 'tests/ActorPooledIoV1Smoke.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
+      - '.github/workflows/actor-pooled-io-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pooled"
+          javac -d "$RUNNER_TEMP/pooled" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java src/main/java/dev/oreslang/runtime/ActorPooledIoV1.java tests/ActorPooledIoV1Smoke.java
+          timeout 35 java -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.ActorPooledIoV1Smoke
