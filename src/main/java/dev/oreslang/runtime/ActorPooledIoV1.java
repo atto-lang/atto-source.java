@@ -24,7 +24,7 @@ final class ActorPooledIoV1 {
         }
         synchronized Snapshot snapshot(){
             return new Snapshot(free.length,extent,available,free.length-available,
-                storage==null?0L:(long)free.length*extent,closed);
+                storage==null?0:(long)free.length*extent,closed);
         }
         // Independent pool admission fence; not an actor-retirement receipt.
         synchronized void close(){closed=true;}
@@ -32,10 +32,15 @@ final class ActorPooledIoV1 {
             boolean drained(){return closed&&leased==0;}
         }
         synchronized DrainStatus drain_status(){return new DrainStatus(free.length,available,free.length-available,closed);}
-        // Drop backing references only when closed and drained, not a GC receipt.
+        // Close makes clean drainage stable. Drop owned references, not a GC receipt.
         synchronized boolean release_storage(){
             if(!closed||available!=free.length)return false;
             storage=null;return true;
+        }
+        // Trusted caller supplies the associated ledger and other retirement fences.
+        boolean try_retire_after_storage_release(ActorRetirementLedgerV1 ledger){
+            synchronized(this){if(storage!=null)return false;}
+            return ledger.try_retire();
         }
         synchronized int available(){return available;}
         private synchronized int acquire(){
@@ -79,7 +84,7 @@ final class ActorPooledIoV1 {
         claim(Stage.CALLBACK,Stage.SETTLING);ledger.start_callback(ticket);
         Exception failure=null;
         try{callback.run(ByteBuffer.wrap(pool.storage[slot]),error);}catch(Exception e){failure=e;}
-        pool.release(slot);ledger.finish_handler(ticket);stage.set(Stage.SETTLED);return failure;
+        pool.release(slot);error=null;ledger.finish_handler(ticket);stage.set(Stage.SETTLED);return failure;
     }
     private void claim(Stage from,Stage to){
         if(!stage.compareAndSet(from,to))throw new IllegalStateException("execution stage");
