@@ -1,0 +1,44 @@
+name: Native HTTP rollback and capacity contract
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorRollingGenerationRoute.java'
+      - 'src/main/java/dev/oreslang/runtime/NativeHttpRollingDispatcher.java'
+      - 'src/main/java/dev/oreslang/runtime/NativeHttpRollingReloadCoordinator.java'
+      - 'src/test/java/dev/oreslang/runtime/NativeHttpRollingDispatcherIntegrationTest.java'
+      - '.github/workflows/native-http-rollback-cap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ github.token }}
+      - name: Exact head native HTTP and route regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'JAVA_HEAD=%s TREE=%s\n' "$EXPECTED_HEAD" "$(git rev-parse HEAD^{tree})"
+          mvn -B -ntp -Dtest=NativeHttpRollingDispatcherIntegrationTest,ActorRollingGenerationRouteTest -DfailIfNoTests=true test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          r=ET.parse('target/surefire-reports/TEST-dev.oreslang.runtime.NativeHttpRollingDispatcherIntegrationTest.xml').getroot()
+          assert all(r.attrib[k]=='0' for k in ('failures','errors','skipped'))
+          assert int(r.attrib['tests']) >= 6
+          assert 'rollbackPublishesFreshEpochAndCapacityExhaustionNeverStagesAnotherPool' in {x.attrib['name'] for x in r.findall('testcase')}
+          print('NATIVE_HTTP_ROLLBACK_CAP_PASS')
+          PY
