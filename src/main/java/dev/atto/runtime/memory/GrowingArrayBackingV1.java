@@ -14,11 +14,22 @@ public final class GrowingArrayBackingV1 implements AutoCloseable {
         this.scope=scope; this.budget=budget;
     }
     public static GrowingArrayBackingV1 try_open(MultiPoolReservationLedgerV1 ledger,int budget) {
-        if(budget<8||budget>248)return null;
-        var scope=MultiPoolScopedAllocationV1.try_open(ledger,new boolean[]{true,false},new long[]{248,0});
+        return open(ledger,budget,0);
+    }
+    // Trusted package-local fault points: before native allocation and before publication.
+    static GrowingArrayBackingV1 open(MultiPoolReservationLedgerV1 ledger,int budget,int fail) {
+        if(budget<8||budget>248||fail<0||fail>2)return null;
+        var scope=MultiPoolScopedAllocationV1.open(ledger,new boolean[]{true,false},new long[]{248,0},fail==1?1:0);
         if(scope==null)return null;
-        try{return new GrowingArrayBackingV1(scope,budget);}
-        catch(RuntimeException|Error failure){scope.close();throw failure;}
+        try {
+            if(fail==2)throw new IllegalStateException("injected array publication failure");
+            return new GrowingArrayBackingV1(scope,budget);
+        } catch(RuntimeException|Error failure) {
+            try { scope.close(); } catch(RuntimeException|Error cleanup) {
+                if(cleanup!=failure)failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
     }
     private void check(){
         if(Thread.currentThread()!=owner||closed)throw new IllegalStateException("inactive array backing");
