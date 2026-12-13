@@ -1,9 +1,7 @@
 package dev.oreslang.runtime;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -70,7 +68,9 @@ public final class ActorRollingGenerationRoute<T> implements AutoCloseable {
 
     private final long logicalId;
     private final int maxLiveGenerations;
-    private final Map<Long, Generation> generations = new LinkedHashMap<>();
+    // Retirement remains fail-closed: retained epochs are contiguous and never removed.
+    // Reserve registry capacity before exposing the route so publication cannot resize it.
+    private final ArrayList<Generation> generations;
     private Generation active;
     private boolean closed;
 
@@ -80,8 +80,9 @@ public final class ActorRollingGenerationRoute<T> implements AutoCloseable {
             throw new IllegalArgumentException("invalid generation routing limits");
         this.logicalId = logicalId;
         this.maxLiveGenerations = maxLiveGenerations;
+        this.generations = new ArrayList<>(maxLiveGenerations);
         this.active = new Generation(1L, Objects.requireNonNull(initialReadyTarget));
-        generations.put(1L, active);
+        generations.add(active);
     }
 
     /**
@@ -110,7 +111,7 @@ public final class ActorRollingGenerationRoute<T> implements AutoCloseable {
         if (active.epoch != expectedEpoch) return false;
         // Reject resurrection independently of remaining capacity, preserving
         // the invalid-target contract even when the registry is already full.
-        for (Generation generation : generations.values()) {
+        for (Generation generation : generations) {
             if (generation.target == readyTarget)
                 throw new IllegalArgumentException(
                         "replacement must not reuse a retained physical actor");
@@ -120,9 +121,10 @@ public final class ActorRollingGenerationRoute<T> implements AutoCloseable {
         if (active.epoch == Long.MAX_VALUE)
             throw new IllegalStateException("actor route epoch exhausted");
         Generation next = new Generation(active.epoch + 1L, readyTarget);
-        // No code runs between the old->draining and new->active assignments.
+        // Allocate the candidate before mutation, then append within the reserved capacity.
+        // No allocation or user code occurs between the phase and pointer assignments.
+        generations.add(next);
         active.phase = Phase.DRAINING;
-        generations.put(next.epoch, next);
         active = next;
         return true;
     }
@@ -144,21 +146,21 @@ public final class ActorRollingGenerationRoute<T> implements AutoCloseable {
 
     /** Used by trusted staging to avoid publishing an active or retained pool again. */
     synchronized boolean containsTarget(T target) {
-        for (Generation generation : generations.values())
+        for (Generation generation : generations)
             if (generation.target == target) return true;
         return false;
     }
 
     /** Trusted retirement owner may inspect only a DRAINING target. */
     synchronized T drainingTarget(long epoch) {
-        Generation generation = generations.get(epoch);
+        Generation generation = generationAt(epoch);
         return generation != null && generation.phase == Phase.DRAINING
                 ? generation.target : null;
     }
 
     /** Traffic-level drain only; NOT proof that all physical loans retired. */
     public synchronized boolean admissionsDrained(long epoch) {
-        Generation g = generations.get(epoch);
+        Generation g = generationAt(epoch);
         return g != null && g.phase == Phase.DRAINING && g.liveAdmissions == 0;
     }
 
@@ -179,7 +181,7 @@ public final class ActorRollingGenerationRoute<T> implements AutoCloseable {
 
     public synchronized List<Long> drainingEpochs() {
         List<Long> result = new ArrayList<>();
-        for (Generation g : generations.values()) {
+        for (Generation g : generations) {
             if (g.phase == Phase.DRAINING) result.add(g.epoch);
         }
         return List.copyOf(result);
@@ -187,9 +189,15 @@ public final class ActorRollingGenerationRoute<T> implements AutoCloseable {
 
     public synchronized Snapshot snapshot() {
         int draining = 0;
-        for (Generation generation : generations.values())
+        for (Generation generation : generations)
             if (generation.phase == Phase.DRAINING) draining++;
         return new Snapshot(logicalId, active.epoch, generations.size(), draining, closed);
+    }
+
+    private Generation generationAt(long epoch) {
+        // Check before narrowing: invalid long epochs must not alias a retained slot.
+        if (epoch <= 0 || epoch > generations.size()) return null;
+        return generations.get((int) (epoch - 1L));
     }
 
     private void requireOpen() {

@@ -20,10 +20,20 @@ import java.util.Map;
 public final class SqlNamedSchemaExportV1 {
     private SqlNamedSchemaExportV1() { }
     public record Literal(String id,String schema,String payload,boolean trim) { }
+    public record CheckedCensus(List<SqlCheckedStringExportV1.Checked> checked,
+                                List<CheckedStringBundleV1.DescribedEntry> entries) {
+        public CheckedCensus { checked=List.copyOf(checked); entries=List.copyOf(entries); }
+    }
     private record Resolved(SqlQueryCheckerV1 checker,String fingerprint) { }
     private static final String PROVIDER = digest("atto.sql.portable.v1");
     public static List<SqlCheckedStringExportV1.Checked> publish(Path destination,
             Map<String,List<SqlQueryCheckerV1.Table>> schemas,List<Literal> census) throws IOException {
+        var result=check(schemas,census);
+        CheckedStringBundleV1.publishDescribed(destination,result.entries());
+        return result.checked();
+    }
+    /** Recompute the expected artifact inventory without reading or writing any files. */
+    public static CheckedCensus check(Map<String,List<SqlQueryCheckerV1.Table>> schemas,List<Literal> census) {
         if(schemas==null || schemas.isEmpty() || schemas.size()>128 || census==null || census.size()>4096)
             throw new IllegalArgumentException("schema or census budget");
         var resolved=new HashMap<String,Resolved>();
@@ -48,8 +58,7 @@ public final class SqlNamedSchemaExportV1 {
             entries.add(new CheckedStringBundleV1.DescribedEntry(entry,metadata));
             checked.add(new SqlCheckedStringExportV1.Checked(literal.id(),query));
         }
-        CheckedStringBundleV1.publishDescribed(destination,entries);
-        return List.copyOf(checked);
+        return new CheckedCensus(checked,entries);
     }
     public static String options(String schema,boolean trim) {
         name(schema);return digest("atto.sql.named-schema-options.v1\n"+schema+"\n"+(trim?"1":"0")+"\n");

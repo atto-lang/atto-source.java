@@ -30,6 +30,10 @@ public final class SqlSourceCensusV1 {
             catch (CharacterCodingException e) { throw new IllegalArgumentException("source UTF-8",e); }
             prefix="atto.checked-source-occurrence.v1\n"+pkg+"\n"+path+"\n"+hash(bytes)+"\n";
         }
+        /** Domain-separated identity of the entire validated source snapshot. */
+        public String snapshotIdentity() {
+            return hash(("atto.checked-source-snapshot.v1\n"+prefix).getBytes(StandardCharsets.US_ASCII));
+        }
         private boolean boundary(int offset) { return offset==bytes.length || (bytes[offset]&0xc0)!=0x80; }
         public String identity(int start,int end) {
             if (start<0 || end<=start || end>bytes.length || !boundary(start) || !boundary(end))

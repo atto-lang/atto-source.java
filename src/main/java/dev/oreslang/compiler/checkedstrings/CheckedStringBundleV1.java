@@ -48,6 +48,22 @@ public final class CheckedStringBundleV1 {
     public static void publishDescribed(Path destination,List<DescribedEntry> census) throws IOException {
         publishFiles(destination,buildDescribed(census));
     }
+    /** V3 adds a source-snapshot identity even for an empty inventory. */
+    public static void publishSourceBound(Path destination,List<DescribedEntry> census,String source) throws IOException {
+        publishFiles(destination,buildSourceBound(census,source));
+    }
+    private static TreeMap<String,byte[]> buildSourceBound(List<DescribedEntry> census,String source) {
+        if (source == null || !source.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("source digest");
+        var files=buildDescribed(census);
+        var manifest=new String(files.get("manifest.json"),StandardCharsets.US_ASCII);
+        String suffix=",\"version\":2}\n";
+        if(!manifest.endsWith(suffix))throw new IllegalStateException("manifest version");
+        files.put("manifest.json",(manifest.substring(0,manifest.length()-suffix.length())+",\"source\":\""+source+"\",\"version\":3}\n").getBytes(StandardCharsets.US_ASCII));
+        return files;
+    }
+    public static boolean matchesSourceBound(Path destination,List<DescribedEntry> census,String source) {
+        return matchesFiles(destination,buildSourceBound(census,source));
+    }
     private static TreeMap<String,byte[]> buildDescribed(List<DescribedEntry> census) {
         if (census == null || census.size() > MAX_ITEMS) throw new IllegalArgumentException("census");
         var entries = List.copyOf(census);
@@ -97,7 +113,9 @@ public final class CheckedStringBundleV1 {
     }
     /** Exact comparison under a trusted parent and quiescent directory. */
     public static boolean matchesDescribed(Path destination,List<DescribedEntry> census) {
-        var expected=buildDescribed(census);
+        return matchesFiles(destination,buildDescribed(census));
+    }
+    private static boolean matchesFiles(Path destination,TreeMap<String,byte[]> expected) {
         try {
             if (!Files.isDirectory(destination,java.nio.file.LinkOption.NOFOLLOW_LINKS) || !namesMatch(destination,expected)) return false;
             for (var item:expected.entrySet()) {

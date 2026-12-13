@@ -4602,6 +4602,12 @@ public final class Parser {
                 visibilitySeen = true;
                 visibility = Ast.Visibility.PRIVATE;
             } else if (match(ASYNC)) {
+                // The explicitly canonical Atto profile uses the suspension
+                // effect marker, not the legacy async callable modifier.
+                // Preserve the unversioned migration parser's Task/Future
+                // semantics; never silently rewrite async into susp.
+                if (canonicalAttoSource)
+                    throw error(previous(), "E_LEGACY_ASYNC: async modifier is forbidden in canonical Atto; use susp or suspends");
                 if (asyncSeen) throw error(previous(), "duplicate 'async' modifier");
                 asyncSeen = true;
                 async = true;

@@ -1,6 +1,7 @@
 package dev.oreslang.parser;
 
 import dev.oreslang.compiler.sql.SqlNamedSchemaExportV1;
+import dev.oreslang.compiler.checkedstrings.CheckedStringBundleV1;
 import dev.oreslang.compiler.sql.SqlSourceCensusV1;
 import dev.oreslang.compiler.sql.SqlQueryCheckerV1;
 import dev.oreslang.compiler.sql.SqlCheckedStringExportV1;
@@ -25,19 +26,27 @@ public final class SqlNamedSchemaUnitV1 {
         byte[] bytes=source.clone();String text;
         try{text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();}
         catch(CharacterCodingException e){throw new IllegalArgumentException("source UTF-8",e);}
-        return exportFrom(destination,pkg,path,bytes,text,0,schemas);
+        var result=checkFrom(pkg,path,bytes,text,0,schemas);
+        CheckedStringBundleV1.publishDescribed(destination,result.entries());
+        return result.checked();
     }
     /** Complete restricted source unit with local schema declarations. */
     public static List<SqlCheckedStringExportV1.Checked> exportDeclared(Path destination,String pkg,String path,byte[] source)throws IOException {
+        var result=checkDeclared(pkg,path,source);
+        CheckedStringBundleV1.publishDescribed(destination,result.entries());
+        return result.checked();
+    }
+    /** Recheck the complete restricted unit without relying on exported artifacts. */
+    public static SqlNamedSchemaExportV1.CheckedCensus checkDeclared(String pkg,String path,byte[] source) {
         if(source==null || source.length>65536)throw new IllegalArgumentException("source budget");
         byte[] bytes=source.clone();String text;
         try{text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();}
         catch(CharacterCodingException e){throw new IllegalArgumentException("source UTF-8",e);}
         var prefix=SqlSchemaDeclarationsV1.parse(text);
-        return exportFrom(destination,pkg,path,bytes,text,prefix.next(),prefix.schemas());
+        return checkFrom(pkg,path,bytes,text,prefix.next(),prefix.schemas());
     }
-    private static List<SqlCheckedStringExportV1.Checked> exportFrom(Path destination,String pkg,String path,byte[] bytes,String text,int startOffset,
-            Map<String,List<SqlQueryCheckerV1.Table>> schemas)throws IOException {
+    private static SqlNamedSchemaExportV1.CheckedCensus checkFrom(String pkg,String path,byte[] bytes,String text,int startOffset,
+            Map<String,List<SqlQueryCheckerV1.Table>> schemas) {
         var identity=new SqlSourceCensusV1.Source(pkg,path,bytes);
         var census=new ArrayList<SqlNamedSchemaExportV1.Literal>();
         var header=HEADER.matcher(text);
@@ -66,7 +75,7 @@ public final class SqlNamedSchemaUnitV1 {
             while(cursor<text.length() && space(text.charAt(cursor))){cursor++;offset++;}
             if(cursor==text.length() || text.charAt(cursor)!=';')throw new IllegalArgumentException("semicolon");cursor++;offset++;
         }
-        return SqlNamedSchemaExportV1.publish(destination,schemas,census);
+        return SqlNamedSchemaExportV1.check(schemas,census);
     }
     private static boolean space(char c){return c==' '||c=='\t'||c=='\r'||c=='\n';}
 }
