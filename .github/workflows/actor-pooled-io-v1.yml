@@ -4,6 +4,8 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/ActorPooledIoV1.java'
       - 'tests/ActorPooledIoV1Smoke.java'
+      - 'tests/ActorPooledCompositionSmoke.java'
+      - 'tests/ActorPooledAssociationSmoke.java'
       - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
       - '.github/workflows/actor-pooled-io-v1.yml'
   workflow_dispatch:
@@ -18,8 +20,16 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - run: |
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
           mkdir -p "$RUNNER_TEMP/pooled"
-          javac -d "$RUNNER_TEMP/pooled" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java src/main/java/dev/oreslang/runtime/ActorPooledIoV1.java tests/ActorPooledIoV1Smoke.java
+          javac -d "$RUNNER_TEMP/pooled" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java src/main/java/dev/oreslang/runtime/ActorPooledIoV1.java tests/ActorPooledIoV1Smoke.java tests/ActorPooledCompositionSmoke.java tests/ActorPooledAssociationSmoke.java
           timeout 35 java -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.ActorPooledIoV1Smoke
+          timeout 90 java -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.ActorPooledCompositionSmoke
+          timeout 35 java -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.ActorPooledAssociationSmoke
+          timeout 35 java -Xint -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.ActorPooledAssociationSmoke
