@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse HEAD HEAD^{tree}
-          git hash-object tests/host/ScalarInterfaceCodecV1.java
+          test "$(git hash-object tests/host/ScalarInterfaceCodecV1.java)" = ef8b96964bc5d1863beacb87d13b0ea51a5f2e90
           javac -version
           javac -Xlint:all -Werror -d "$RUNNER_TEMP" tests/host/ScalarInterfaceCodecV1.java
           java -cp "$RUNNER_TEMP" ScalarInterfaceCodecV1
