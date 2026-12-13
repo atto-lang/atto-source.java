@@ -463,21 +463,26 @@ public final class AsyncNativeIo implements AutoCloseable {
                     retireDeferredUnregisterLocked();
                     AsyncNativeIo.this.notifyAll();
                 }
-                executingWorker.remove();
-                notifyActorRetirement(retireActor);
-                if (onPhysicallyRetired != null) {
-                    try {
-                        onPhysicallyRetired.run();
-                    } catch (RuntimeException | Error callbackFailure) {
-                        recordIncomplete(callbackFailure);
-                        // An unverified callback must quarantine the context
-                        // rather than convert a file close to an ACK.
+                // Retirement hooks still execute on this physical worker.
+                // Keep the self-join fence armed through notification and settlement.
+                try {
+                    notifyActorRetirement(retireActor);
+                    if (onPhysicallyRetired != null) {
+                        try {
+                            onPhysicallyRetired.run();
+                        } catch (RuntimeException | Error callbackFailure) {
+                            recordIncomplete(callbackFailure);
+                            // An unverified callback must quarantine the context
+                            // rather than convert a file close to an ACK.
+                        }
                     }
+                    // Keep the exact actor receipt through the existing native
+                    // retirement hook, even after the old aggregate count is zero.
+                    // No native work or actor-owned subscriber runs after this.
+                    finishActorReceipt(physicalReceipt);
+                } finally {
+                    executingWorker.remove();
                 }
-                // Keep the exact actor receipt through the existing native
-                // retirement hook, even after the old aggregate count is zero.
-                // No native work or actor-owned subscriber runs after this.
-                finishActorReceipt(physicalReceipt);
             }
             if (failure instanceof VirtualMachineError fatal) throw fatal;
             if (failure instanceof ThreadDeath fatal) throw fatal;
