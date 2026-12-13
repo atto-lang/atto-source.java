@@ -37,7 +37,7 @@ jobs:
           test "$(git hash-object 'ci/formal/actor-allocation-budget-model.mjs')" = '25d27297a377d4e022bf37013cf39fcb8a3471b2'
           test "$(git hash-object 'formal/ImportCacheConcurrentPublicationReference.mjs')" = '67626bb9fab240e1b609b2c8b18375895ce5e86a'
           test "$(git hash-object 'formal/JointBudgetMachineWidth.smt2')" = 'a6fa71de10b7b63d123e09bd83e8192af308d2c8'
-          test "$(git hash-object 'formal/SequenceIndexFrameReference.smt2')" = '78d63c196e3b9dbd0a13689519087fc1adc529b5'
+          test "$(git hash-object 'formal/SequenceIndexFrameReference.smt2')" = 'dd8885e5b09b1f4bf5eb1e71a819730097dfdd99'
           actual="$(timeout 60s node 'formal/StrictImportTransactionReference.mjs')"
           printf '%s\n' "$actual"
           test "$actual" = 'STRICT_IMPORT_TRANSACTION_REFERENCE_PASS {"states":17,"requests":96,"transitions":1632,"rejected":1360,"exactReuse":16,"helperOnly":16,"twoStepHistories":156672,"mutants":{"ignoreResolution":272,"ignoreLexical":272,"ignoreContract":136,"partialPublish":1312,"ignoreHelperBody":64,"ignoreDependencyABI":16}}'
@@ -56,12 +56,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
-          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/atto-expected-smt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/atto-expected-joint-budget"
           timeout 60s z3 -smt2 'formal/JointBudgetMachineWidth.smt2' > "$RUNNER_TEMP/atto-actual-smt"
-          diff -u "$RUNNER_TEMP/atto-expected-smt" "$RUNNER_TEMP/atto-actual-smt"
+          diff -u "$RUNNER_TEMP/atto-expected-joint-budget" "$RUNNER_TEMP/atto-actual-smt"
           cat "$RUNNER_TEMP/atto-actual-smt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/atto-expected-sequence-frame"
           timeout 60s z3 -smt2 'formal/SequenceIndexFrameReference.smt2' > "$RUNNER_TEMP/atto-actual-smt"
-          diff -u "$RUNNER_TEMP/atto-expected-smt" "$RUNNER_TEMP/atto-actual-smt"
+          diff -u "$RUNNER_TEMP/atto-expected-sequence-frame" "$RUNNER_TEMP/atto-actual-smt"
           cat "$RUNNER_TEMP/atto-actual-smt"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"

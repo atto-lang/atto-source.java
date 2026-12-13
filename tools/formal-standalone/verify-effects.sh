@@ -31,7 +31,8 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/tools/formal-standalone/VerifyTrapClaimLedger.java" \
   "$root/src/main/java/dev/oreslang/compiler/NominalOccurrenceLedgerV1.java" \
   "$root/tools/formal-standalone/VerifyNominalOccurrenceLedger.java" \
-  "$root/tools/formal-standalone/VerifyNominalCleanupOccurrence.java"
+  "$root/tools/formal-standalone/VerifyNominalCleanupOccurrence.java" \
+  "$root/tools/formal-standalone/VerifyNominalRefusalOrigin.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -70,3 +71,6 @@ grep -Fx 'PASS 10000 repeated occurrence cycles; stale, foreign, exhaustion and 
 
 java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalCleanupOccurrence | tee "$tmp/nominal-cleanup.log"
 grep -Fx 'PASS 2400 primary/cleanup/nested occurrence cases; STRUCTURAL_ONLY' "$tmp/nominal-cleanup.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalRefusalOrigin | tee "$tmp/nominal-refusal.log"
+grep -Fx 'PASS 3600 refusal origin and retry cases; STRUCTURAL_ONLY' "$tmp/nominal-refusal.log"

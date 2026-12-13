@@ -122,8 +122,7 @@ public final class Lexer {
             case '[' -> add(LBRACKET); case ']' -> add(RBRACKET); case ',' -> add(COMMA);
             case '.' -> {
                 if (match('.')) {
-                    if (!match('.')) throw error("unexpected '..'; argument spread uses '...'");
-                    add(ELLIPSIS);
+                    add(match('.') ? ELLIPSIS : RANGE_DOTS);
                 } else add(DOT);
             }
             case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
