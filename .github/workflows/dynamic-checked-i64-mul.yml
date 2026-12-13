@@ -1,0 +1,61 @@
+name: Java dynamic checked multiplication (exact-head emitted native guests)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'pom.xml'
+      - 'tools/ci/AttoDynamicMulNative.java'
+      - 'tools/ci/dynamic_mul_driver.c'
+      - '.github/workflows/dynamic-checked-i64-mul.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Verify exact source and build actual emitter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tools/ci/AttoDynamicMulNative.java)" = e3a8ae8b6dcff0252642ae50a032845e5b9dbd9d
+          test "$(git hash-object tools/ci/dynamic_mul_driver.c)" = a92b603a4290cb7853fb094e1f559f165144f523
+          gcc --version
+          clang --version
+          mvn -B -ntp -Dmaven.test.skip=true package
+          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=target/dynamic-mul.cp
+          test -s target/dynamic-mul.cp
+          test -s target/classes/dev/oreslang/compiler/LinkedScalarGuestC.class
+          sha256sum target/classes/dev/oreslang/compiler/LinkedScalarGuestC.class
+      - name: Execute direct and named-call native guests
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir "$work/driver"
+          javac --release 21 -Xlint:all -Werror -d "$work/driver" tools/ci/AttoDynamicMulNative.java
+          java -cp "$work/driver" AttoDynamicMulNative --inventory
+          java -cp "$work/driver:target/classes:$(cat target/dynamic-mul.cp)" AttoDynamicMulNative "$work/guests" "$PWD/tools/ci/dynamic_mul_driver.c" | tee "$RUNNER_TEMP/dynamic-mul.log"
+          test "$(grep -c '^DYNAMIC_MUL_NATIVE_PASS ' "$RUNNER_TEMP/dynamic-mul.log")" = 8
+          grep -Fx 'DYNAMIC_MUL_NATIVE_TOTAL cases=1352 variants=2 toolchains=2 optimization_modes=2' "$RUNNER_TEMP/dynamic-mul.log"
+          find "$work/guests" -name guest.c -o -name guest | sort | xargs -r sha256sum
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

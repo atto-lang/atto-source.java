@@ -243,7 +243,19 @@ public final class TaskMapParallel {
                     int at = nextIndex++;
                     OresScheduler.Task<R> task = Objects.requireNonNull(
                             factory.apply(items.get(at)), "map factory returned null Task");
-                    TaskHandle<R> child = scope.startTask(task);
+                    // A factory may overlap owner cancellation. Do not admit
+                    // more work after the authenticated cancellation request.
+                    OresScheduler.cancellationCheckpoint();
+                    final TaskHandle<R> child;
+                    try {
+                        child = scope.startTask(task);
+                    } catch (TaskScope.SealedAdmissionException sealed) {
+                        // Cancellation can win between the checkpoint and scope
+                        // admission. Only the private scope-seal rejection is
+                        // classified here; real executor/factory failures stay failures.
+                        OresScheduler.cancellationCheckpoint();
+                        throw sealed;
+                    }
                     admittedHandles[at] = child;
                     active.add(new Running<>(at, child));
                 }

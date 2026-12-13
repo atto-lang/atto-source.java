@@ -1,0 +1,32 @@
+name: Java versioned resource ledger host reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/VersionedResourceLedger.java'
+      - 'verification/java/VersionedResourceLedgerCheck.java'
+      - '.github/workflows/java-versioned-resource-ledger.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile and execute host-only reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/ledger"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/ledger" src/main/java/dev/oreslang/runtime/VersionedResourceLedger.java verification/java/VersionedResourceLedgerCheck.java
+          java -cp "$RUNNER_TEMP/ledger" dev.oreslang.runtime.VersionedResourceLedgerCheck

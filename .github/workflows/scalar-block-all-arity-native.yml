@@ -1,0 +1,33 @@
+name: Block MIR all arity native differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/ScalarBlock*.java'
+      - 'tools/formal-standalone/ScalarBlock*Harness.java'
+      - '.github/workflows/scalar-block-all-arity-native.yml'
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute both native emitters against independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/all-arity/classes"
+          "$JAVA_HOME_21_X64/bin/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/all-arity/classes" src/main/java/dev/oreslang/compiler/ScalarBlockMir.java src/main/java/dev/oreslang/compiler/ScalarBlockC.java src/main/java/dev/oreslang/compiler/ScalarBlockStackPlan.java src/main/java/dev/oreslang/compiler/ScalarBlockStackC.java tools/formal-standalone/ScalarBlockCHarness.java tools/formal-standalone/ScalarBlockAllArityHarness.java
+          (cd "$RUNNER_TEMP/all-arity" && "$JAVA_HOME_21_X64/bin/java" -cp classes dev.oreslang.compiler.ScalarBlockAllArityHarness) | tee "$RUNNER_TEMP/all-arity.log"
+          printf '%s\n' 'BLOCK_ALL_ARITY_PASS gcc graphs=243 rows=1215 emitter_outcomes=2430' 'BLOCK_ALL_ARITY_PASS clang graphs=243 rows=1215 emitter_outcomes=2430' | diff - "$RUNNER_TEMP/all-arity.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

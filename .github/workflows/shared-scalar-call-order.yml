@@ -1,0 +1,38 @@
+name: Shared scalar call order Java linked guests
+on:
+  pull_request:
+    paths:
+      - 'fixtures/incremental-scalar-call-order-v1.json'
+      - 'src/test/java/dev/oreslang/SharedScalarCallOrderGuestTest.java'
+      - '.github/workflows/shared-scalar-call-order.yml'
+      - 'src/**'
+      - 'compiler/**'
+      - 'host/**'
+      - 'scripts/**'
+      - 'pom.xml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Exact source and actual compiler guest execution
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object fixtures/incremental-scalar-call-order-v1.json)" = "db5f2bdce2878ea7b1376b62cbb2b6ef930da61b"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -Dtest=SharedScalarCallOrderGuestTest -DfailIfNoTests=true test | tee "$RUNNER_TEMP/call-order.log"
+          grep -Fx 'JAVA_SCALAR_CALL_ORDER_PASS executed=48 negative=2 profile=serverJit' "$RUNNER_TEMP/call-order.log"

@@ -1,0 +1,30 @@
+name: Aggregate CFG V2 inductive invariants
+on:
+  pull_request:
+    paths:
+      - 'formal/AggregateCfgLifetimeV2Invariants.smt2'
+      - 'tools/check-aggregate-cfg-v2-smt.sh'
+      - '.github/workflows/aggregate-cfg-v2-smt.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/AggregateCfgLifetimeV2Invariants.smt2'
+      - 'tools/check-aggregate-cfg-v2-smt.sh'
+      - '.github/workflows/aggregate-cfg-v2-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check ordered solver transcript
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
+          z3 -version
+          bash tools/check-aggregate-cfg-v2-smt.sh

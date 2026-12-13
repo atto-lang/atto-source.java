@@ -1,0 +1,30 @@
+name: Aggregate CFG frame layout
+on:
+  push:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Aggregate*.java'
+      - 'tools/formal-standalone/AggregateCfgFrameLayoutHarness.java'
+      - '.github/workflows/aggregate-cfg-frame-layout.yml'
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Aggregate*.java'
+      - 'tools/formal-standalone/AggregateCfgFrameLayoutHarness.java'
+      - '.github/workflows/aggregate-cfg-frame-layout.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Strict implementation and byte occupancy oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/classes"
+          "${JAVA_HOME_21_X64:?}/bin/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/AggregateCfgLifetimeAdmission.java src/main/java/dev/oreslang/compiler/AggregateStackLayout.java src/main/java/dev/oreslang/compiler/AggregateCfgFrameLayout.java tools/formal-standalone/AggregateCfgFrameLayoutHarness.java
+          "$JAVA_HOME_21_X64/bin/java" -Xmx256m -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.AggregateCfgFrameLayoutHarness | tee "$RUNNER_TEMP/layout.log"
+          grep -Fx 'AGGREGATE_CFG_FRAME_LAYOUT_PASS cases=22620 directed=11' "$RUNNER_TEMP/layout.log"
