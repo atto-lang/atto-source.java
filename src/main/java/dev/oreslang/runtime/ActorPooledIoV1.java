@@ -16,6 +16,12 @@ final class ActorPooledIoV1 {
             storage=new byte[slots][extent];free=new int[slots];available=slots;
             for(int i=0;i<slots;i++)free[i]=slots-1-i;
         }
+        // Reusable fixed storage, not heap deallocation or a joint ledger snapshot.
+        record Snapshot(int capacity,int extent,int available,int leased,long storage_bytes){}
+        synchronized Snapshot snapshot(){
+            return new Snapshot(storage.length,storage[0].length,available,storage.length-available,
+                (long)storage.length*storage[0].length);
+        }
         synchronized int available(){return available;}
         private synchronized int acquire(){
             if(available==0)throw new IllegalStateException("pool full");
