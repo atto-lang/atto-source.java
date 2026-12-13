@@ -43,14 +43,14 @@ public final class ActorPooledCompositionSmoke {
         }
         check(!pool.release_storage());
         var ledger=new ActorRetirementLedgerV1(2,16);var h=ledger.begin_handler();
-        var work=new ActorPooledIoV1(pool,ledger,h);pool.close();
-        check(pool.snapshot().closed()&&!pool.snapshot().drained()&&!pool.release_storage());
+        var work=new ActorPooledIoV1(pool,ledger,h);
+        pool.close();pool.close();
+        var s=pool.snapshot();check(s.closed()&&!s.drained()&&s.leased()==1&&!pool.release_storage());
         deny(()->new ActorPooledIoV1(pool,ledger,h));
-        ledger.close();ledger.finish_handler(h);
-        work.run(v->v.put(0,(byte)9));
-        check(!pool.release_storage());
-        check(work.settle((v,e)->check(e==null&&v.get(0)==9&&!pool.release_storage()&&!ledger.try_retire()))==null);
-        check(pool.snapshot().drained()&&pool.snapshot().storage_bytes()==32&&ledger.try_retire());
+        ledger.close();ledger.finish_handler(h);work.run(v->v.put(0,(byte)9));
+        check(work.settle((v,e)->check(e==null&&v.get(0)==9&&!pool.snapshot().drained()&&!pool.release_storage()&&!ledger.try_retire()))==null);
+        s=pool.snapshot();check(s.closed()&&s.drained()&&s.storage_bytes()==32&&ledger.try_retire());
+        check(pool.drain_status().drained());
         check(pool.release_storage()&&pool.release_storage());
         var zero=pool.snapshot();
         check(zero.closed()&&zero.drained()&&zero.capacity()==2&&zero.extent()==16&&zero.storage_bytes()==0);

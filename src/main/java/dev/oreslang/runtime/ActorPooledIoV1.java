@@ -19,7 +19,9 @@ final class ActorPooledIoV1 {
             for(int i=0;i<slots;i++)free[i]=slots-1-i;
         }
         // Reusable fixed storage, not heap deallocation or a joint ledger snapshot.
-        record Snapshot(int capacity,int extent,int available,int leased,long storage_bytes,boolean closed){boolean drained(){return closed&&leased==0;}}
+        record Snapshot(int capacity,int extent,int available,int leased,long storage_bytes,boolean closed){
+            boolean drained(){return closed&&leased==0;}
+        }
         synchronized Snapshot snapshot(){
             return new Snapshot(free.length,extent,available,free.length-available,
                 storage==null?0L:(long)free.length*extent,closed);
@@ -30,8 +32,7 @@ final class ActorPooledIoV1 {
             boolean drained(){return closed&&leased==0;}
         }
         synchronized DrainStatus drain_status(){return new DrainStatus(free.length,available,free.length-available,closed);}
-        // Drop the pool's backing reference only after all trusted leases return.
-        // This is not evidence of JVM garbage collection or OS page release.
+        // Drop backing references only when closed and drained, not a GC receipt.
         synchronized boolean release_storage(){
             if(!closed||available!=free.length)return false;
             storage=null;return true;
