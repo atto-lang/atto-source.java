@@ -63,6 +63,8 @@ public final class TypeChecker {
 
     /** Strict source-profile flag is local to this checker; never process-global. */
     private boolean strictAttoEquality;
+    private final Set<Ast.RuntimeCallExpr> checkedCaughtRethrows =
+            java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean checkedI64Arithmetic;
     /** Selected lexical prelude profile; defaults to hosted Java for compatibility. */
     private AutomaticPrelude.Profile preludeProfile = AutomaticPrelude.Profile.HOSTED;
@@ -148,12 +150,10 @@ public final class TypeChecker {
     // Only an actual constructor may initialize an otherwise fixed, initially
     // absent class field. Class methods never inherit constructor privileges.
     private Ast.ClassDecl currentConstructorOwner;
-    // Conservative constructor-initialization ledger. A fixed field without
-    // a declaration initializer may be assigned syntactically at most once
-    // in a constructor, even across alternative CFG arms. Until this ledger
-    // is promoted to a path-sensitive may-initialize lattice, reject
-    // ambiguous multi-write constructors rather than permit double writes.
+    // Possible writes to initially absent fixed fields. If arms have independent
+    // ledgers and join by union. Other regions remain conservative.
     private Set<String> constructorFixedFieldWrites;
+    private int repeatedConstructorExpressionDepth;
     // Unlike private-member access, declaration origin must survive nlex.
     private Ast.ClassDecl lexicalClassOrigin;
     // Source modules have their own lexical value namespace. File-level
@@ -2826,6 +2826,7 @@ public final class TypeChecker {
             lexicalClassOrigin = klass;
             try {
                 checkBlock(constructor.body(), constructorEnv, classGenerics, Primitive.VOID, self);
+                ConstructorValInitialization.check(klass);
             } finally {
                 currentActorKind = previousActorKind;
                 currentClassOwner = previousClassOwner;
@@ -3976,21 +3977,34 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.IfStmt conditional) {
+            boolean trackFixed = currentConstructorOwner != null && constructorFixedFieldWrites != null;
+            Set<String> entryFixed = trackFixed ? new HashSet<>(constructorFixedFieldWrites) : null;
+            Set<String> joinedFixed = trackFixed ? new HashSet<>(entryFixed) : null;
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             List<Map<Env.Binding, Set<String>>> exits = new ArrayList<>();
             for (Ast.IfBranch branch : conditional.branches()) {
                 env.restoreInitialization(before);
+                if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
                 dev.oreslang.ast.ConditionCaptures.validate(branch.condition());
                 Env conditionEnv = new Env(env);
                 conditionEnv.conditionCaptures = true;
                 requireAssignable(typeOfCondition(branch.condition(), conditionEnv, generics, self), Primitive.BOOL, "if condition");
                 Env branchEnv = new Env(conditionEnv);
                 defineConditionBindings(branch.condition(), branchEnv, conditionEnv, generics, self);
+                if (trackFixed && !constructorFixedFieldWrites.equals(entryFixed)) {
+                    throw new IllegalArgumentException("fixed constructor field initialization in an if condition is not supported");
+                }
                 checkBlock(branch.body(), branchEnv, generics, expectedReturn, self);
+                if (trackFixed) joinedFixed.addAll(constructorFixedFieldWrites);
                 exits.add(env.initializationSnapshot());
             }
             env.restoreInitialization(before);
+            if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
             checkBlock(conditional.elseBody(), env, generics, expectedReturn, self);
+            if (trackFixed) {
+                joinedFixed.addAll(constructorFixedFieldWrites);
+                constructorFixedFieldWrites = joinedFixed;
+            }
             exits.add(env.initializationSnapshot());
             env.mergeInitialization(exits);
             return;
@@ -4046,7 +4060,13 @@ public final class TypeChecker {
             if (attempted.hasCatch()) {
                 Env caught = new Env(env);
                 caught.define(attempted.errorName(), Unknown.INSTANCE, Ast.BindingKind.VAL);
-                checkBlock(attempted.catchBody(), caught, generics, expectedReturn, self);
+                Ast.RuntimeCallExpr rethrow = boundedCaughtRethrow(attempted);
+                if (rethrow != null) checkedCaughtRethrows.add(rethrow);
+                try {
+                    checkBlock(attempted.catchBody(), caught, generics, expectedReturn, self);
+                } finally {
+                    if (rethrow != null) checkedCaughtRethrows.remove(rethrow);
+                }
                 caughtExit = env.initializationSnapshot();
             }
 
@@ -4175,9 +4195,15 @@ public final class TypeChecker {
         if (stmt instanceof Ast.ForStmt loop) {
             Env loopEnv = new Env(env);
             if (loop.initializer() != null) checkStatement(loop.initializer(), loopEnv, generics, expectedReturn, self);
-            if (loop.condition() != null) requireAssignable(typeOf(loop.condition(), loopEnv, generics, self), Primitive.BOOL, "for condition");
-            Map<Env.Binding, Set<String>> afterEntryCheck = env.initializationSnapshot();
-            if (loop.update() != null) typeOf(loop.update(), loopEnv, generics, self);
+            Map<Env.Binding, Set<String>> afterEntryCheck;
+            repeatedConstructorExpressionDepth++;
+            try {
+                if (loop.condition() != null) requireAssignable(typeOf(loop.condition(), loopEnv, generics, self), Primitive.BOOL, "for condition");
+                afterEntryCheck = env.initializationSnapshot();
+                if (loop.update() != null) typeOf(loop.update(), loopEnv, generics, self);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             checkLoopBlock(loop.body(), loopEnv, generics, expectedReturn, self);
             env.restoreInitialization(afterEntryCheck);
             return;
@@ -4185,7 +4211,12 @@ public final class TypeChecker {
         if (stmt instanceof Ast.DoWhileStmt loop) {
             Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
             checkLoopBlock(loop.body(), env, generics, expectedReturn, self);
-            requireAssignable(typeOf(loop.condition(), env, generics, self), Primitive.BOOL, "do-while condition");
+            repeatedConstructorExpressionDepth++;
+            try {
+                requireAssignable(typeOf(loop.condition(), env, generics, self), Primitive.BOOL, "do-while condition");
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             env.restoreInitialization(before);
             return;
         }
@@ -4850,9 +4881,14 @@ public final class TypeChecker {
             requireRuntimeValue(right, "binary right operand");
             return switch (binary.operator()) {
                 case "^^" -> {
-                    requireAssignable(left, Primitive.BOOL, "logical operand");
-                    requireAssignable(right, Primitive.BOOL, "logical operand");
-                    yield Primitive.BOOL;
+                    // Owner decision 2026-11-20: ^^ is integer XOR only.
+                    if (left == Primitive.BOOL || right == Primitive.BOOL) {
+                        throw new IllegalArgumentException(
+                                "boolean '^^' operator is not allowed: '^^' is integer XOR; use Xor(bool, bool)");
+                    }
+                    requireInteger(left, "integer XOR left operand");
+                    requireInteger(right, "integer XOR right operand");
+                    yield Primitive.INT;
                 }
                 case "&", "|", "^", "<<<", ">>>", "ashr" -> {
                     requireInteger(left, "bitwise left operand");
@@ -5009,6 +5045,12 @@ public final class TypeChecker {
                 if (runtime.arguments().size() != 1) throw new IllegalArgumentException("typeof expects one operand");
                 typeOf(runtime.arguments().getFirst(), env, generics, self);
                 return new Named("TypeInfo", List.of());
+            }
+            if (runtime.operation().equals("$caught_rethrow")) {
+                if (!checkedCaughtRethrows.contains(runtime) || runtime.arguments().size() != 1
+                        || typeOf(runtime.arguments().getFirst(), env, generics, self) != Unknown.INSTANCE)
+                    throw new IllegalArgumentException("strict rethrow requires the original checked catch binding");
+                return Primitive.VOID;
             }
             if (isExceptionalEffect(runtime) || runtime.operation().equals("recover")) {
                 if (runtime.arguments().size() != 1) {
@@ -10345,6 +10387,13 @@ public final class TypeChecker {
                                             + "field '" + field.owner().name() + "." + field.field().name()
                                             + "' is immutable/final; cannot reassign fixed class field");
                         }
+                        // A single syntactic write may execute repeatedly at a loop backedge.
+                        // Until constructor CFG initialization is checked, do not admit it.
+                        if (loopDepth > 0 || repeatedConstructorExpressionDepth > 0) {
+                            throw new IllegalArgumentException(
+                                    "field '" + field.owner().name() + "." + field.field().name()
+                                            + "' is immutable/final; constructor initialization in a loop body requires a single-execution proof");
+                        }
                         if (constructorFixedFieldWrites == null
                                 || !constructorFixedFieldWrites.add(field.field().name())) {
                             throw new IllegalArgumentException(
@@ -12775,6 +12824,18 @@ public final class TypeChecker {
                     yield new Function(List.of(), Primitive.VOID);
                 }
                 case "add", "push" -> new Function(List.of(list.element()), Primitive.VOID);
+                // Persistent updates return a NEW list and never mutate the receiver. Copying
+                // elements must not alias owners, so only scalar Copy elements are admitted.
+                case "appended", "prepended", "updated" -> {
+                    if (!(list.element() == Primitive.INT || list.element() == Primitive.BOOL
+                            || list.element() == Primitive.FLOAT || list.element() == Primitive.STRING)) {
+                        throw new IllegalArgumentException("collection " + member
+                                + " requires a scalar Copy element (int, bool, float or string)");
+                    }
+                    yield member.equals("updated")
+                            ? new Function(List.of(Primitive.INT, list.element()), new ListType(list.element()))
+                            : new Function(List.of(list.element()), new ListType(list.element()));
+                }
                 case "pop" -> new Function(List.of(),
                         new Named("Option", List.of(list.element())));
                 case "reserve" -> new Function(List.of(Primitive.INT), Primitive.VOID);
@@ -13077,6 +13138,7 @@ public final class TypeChecker {
                     case "+" -> Math.addExact(a, b);
                     case "-" -> Math.subtractExact(a, b);
                     case "*" -> Math.multiplyExact(a, b);
+                    case "^^" -> a ^ b;
                     case "eq", "==" -> a.longValue() == b.longValue();
                     case "neq", "!=" -> a.longValue() != b.longValue();
                     case "<" -> a < b;
@@ -13090,7 +13152,6 @@ public final class TypeChecker {
                 return switch (operator) {
                     case "&&" -> a && b;
                     case "||" -> a || b;
-                    case "^^" -> a ^ b;
                     case "eq", "==" -> a.equals(b);
                     case "neq", "!=" -> !a.equals(b);
                     default -> null;
@@ -16744,9 +16805,32 @@ public final class TypeChecker {
         return false;
     }
 
+    private static Ast.RuntimeCallExpr boundedCaughtRethrow(Ast.TryStmt attempted) {
+        if (attempted.catchBody().size() != 1
+                || !(attempted.catchBody().getFirst() instanceof Ast.IfStmt branch)
+                || branch.branches().size() != 1 || branch.elseBody().size() != 1)
+            return null;
+        Ast.IfBranch matched = branch.branches().getFirst();
+        if (!(matched.condition() instanceof Ast.TypeTestExpr test)
+                || !(test.value() instanceof Ast.NameExpr tested)
+                || !tested.name().equals(attempted.errorName())
+                || !test.targetType().name().equals("ArithmeticOverflowError")
+                || !test.targetType().arguments().isEmpty() || test.binding() != null
+                || matched.body().size() != 1
+                || !(matched.body().getFirst() instanceof Ast.ReturnStmt)
+                || !(branch.elseBody().getFirst() instanceof Ast.ExprStmt other)
+                || !(other.expression() instanceof Ast.RuntimeCallExpr runtime)
+                || !runtime.operation().equals("$caught_rethrow")
+                || runtime.arguments().size() != 1
+                || !(runtime.arguments().getFirst() instanceof Ast.NameExpr rethrown)
+                || !rethrown.name().equals(attempted.errorName()))
+            return null;
+        return runtime;
+    }
+
     static boolean isExceptionalEffect(Ast.RuntimeCallExpr runtime) {
         String op = runtime.operation();
-        return op.equals("throw") || op.equals("raise") || op.equals("panic");
+        return op.equals("throw") || op.equals("raise") || op.equals("panic") || op.equals("$caught_rethrow");
     }
 
     /**

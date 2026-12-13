@@ -31,7 +31,7 @@ jobs:
           javac -Xlint:all -Werror -d "$RUNNER_TEMP" experiments/mailbox-spsc-v1/MailboxSpscHandoffV1.java
           timeout 40 java -cp "$RUNNER_TEMP" MailboxSpscHandoffV1
           timeout 40 java -Xint -cp "$RUNNER_TEMP" MailboxSpscHandoffV1
-          test "$(git hash-object experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java)" = 740079ce5d0195a91843ae36022432bd281bcd55
+          test "$(git hash-object experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java)" = 5711e849a2d3dc45d08b9bc069a73b370f6cfd72
           javac -Xlint:all -Werror -d "$RUNNER_TEMP" experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java
           timeout 40 java -cp "$RUNNER_TEMP" MailboxMpscCancelV1
           timeout 40 java -Xint -cp "$RUNNER_TEMP" MailboxMpscCancelV1
