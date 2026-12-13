@@ -1,0 +1,58 @@
+name: Actor memory slice bulk refund retry regression
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/runtime/ActorMemorySliceBulkRefundRetryTest.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - '.github/workflows/actor-memory-slice-bulk-refund-retry.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact bulk refund retry regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=ActorMemorySliceBulkRefundRetryTest clean test
+          cat > "$RUNNER_TEMP/CheckRefundReport.java" <<'JAVA'
+          import java.nio.file.*;
+          import java.util.*;
+          import javax.xml.parsers.*;
+          class CheckRefundReport {
+              public static void main(String[] args) throws Exception {
+                  var factory = DocumentBuilderFactory.newInstance();
+                  factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+                  var root = factory.newDocumentBuilder().parse(Path.of(args[0]).toFile()).getDocumentElement();
+                  if (!root.getTagName().equals("testsuite") || !root.getAttribute("tests").equals("2")) throw new AssertionError("test count");
+                  for (String key : List.of("errors", "failures", "skipped"))
+                      if (!root.getAttribute(key).equals("0")) throw new AssertionError(key);
+                  var cases = root.getElementsByTagName("testcase");
+                  if (cases.getLength() != 2) throw new AssertionError("case count");
+                  var names = new HashSet<String>();
+                  for (int i = 0; i < cases.getLength(); i++) {
+                      var test = (org.w3c.dom.Element) cases.item(i);
+                      if (!test.getAttribute("classname").equals("dev.oreslang.runtime.ActorMemorySliceBulkRefundRetryTest")) throw new AssertionError("class");
+                      names.add(test.getAttribute("name"));
+                  }
+                  if (!names.equals(Set.of("failedBulkRefundRetainsDebtAndLaterCloseRetriesWithoutRepeatingCleanup", "concurrentRetryAndDuplicateCloseSettleBulkDebtExactlyOnce"))) throw new AssertionError(names);
+                  System.out.println("ACTUAL_BULK_REFUND_RETRY_PASS tests=2");
+              }
+          }
+          JAVA
+          java "$RUNNER_TEMP/CheckRefundReport.java" target/surefire-reports/TEST-dev.oreslang.runtime.ActorMemorySliceBulkRefundRetryTest.xml
+          git diff --exit-code HEAD --

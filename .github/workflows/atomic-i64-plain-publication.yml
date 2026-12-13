@@ -1,0 +1,31 @@
+name: Atomic i64 ordinary-data publication (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/AtomicI64Cell.java'
+      - 'experiments/AtomicI64PlainPublication.java'
+      - '.github/workflows/atomic-i64-plain-publication.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publication:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and exercise actual runtime cell
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object src/main/java/dev/oreslang/runtime/AtomicI64Cell.java
+          mkdir -p "$RUNNER_TEMP/atomic-publication"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/atomic-publication" src/main/java/dev/oreslang/runtime/AtomicI64Cell.java experiments/AtomicI64PlainPublication.java
+          for mode in -Xint -Xmixed -Xcomp; do
+            timeout 70s java "$mode" -cp "$RUNNER_TEMP/atomic-publication" AtomicI64PlainPublication
+          done

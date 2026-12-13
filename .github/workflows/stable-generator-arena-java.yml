@@ -1,0 +1,38 @@
+name: Stable generator arena Java reference
+on:
+  pull_request:
+    paths:
+      - 'tests/StableGeneratorArenaReplay.java'
+      - 'tests/stable_generator_incarnation.smt2'
+      - 'tests/fixtures/stable-generator-arena-v1.trace'
+      - '.github/workflows/stable-generator-arena-java.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify and execute JVM replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/StableGeneratorArenaReplay.java)" = '01b91ab3ee1725122857ae8fec2e2e2b3dcb2a56'
+          test "$(git hash-object tests/fixtures/stable-generator-arena-v1.trace)" = 'f59348632f48e36802783638763d5ccd4047c3c2'
+          test "$(git hash-object tests/stable_generator_incarnation.smt2)" = 'c23d69c9eab25ca7539d15cc62fdb750c873dbb6'
+          javac -Xlint:all -Werror -d /tmp/arena-java tests/StableGeneratorArenaReplay.java
+          for mode in Xint Xcomp; do
+            java "-$mode" -cp /tmp/arena-java StableGeneratorArenaReplay tests/fixtures/stable-generator-arena-v1.trace | tee "/tmp/arena-java-$mode.txt"
+            grep -Fx 'STABLE_JAVA_REPLAY_PASS profiles=5 operations=10421 exhaustion=pass' "/tmp/arena-java-$mode.txt"
+          done
+          if ! command -v z3 >/dev/null; then sudo apt-get update && sudo apt-get install -y z3; fi
+          z3 -smt2 tests/stable_generator_incarnation.smt2 | tee /tmp/arena-java-smt.txt
+          printf '%s\n' 'incarnation-increases' 'unsat' 'generation-increases' 'unsat' 'stale-incarnation-denied' 'unsat' 'stale-generation-denied' 'unsat' 'stop-fences-admission' 'unsat' 'mutant-ignore-incarnation' 'sat' 'mutant-ignore-generation' 'sat' 'mutant-wrap-generation' 'sat' > /tmp/arena-java-expected.txt
+          diff -u /tmp/arena-java-expected.txt /tmp/arena-java-smt.txt
+          test -z "$(git status --porcelain)"

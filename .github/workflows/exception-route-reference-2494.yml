@@ -4,6 +4,8 @@ on:
     paths:
       - 'tools/formal-standalone/VerifyExceptionRoutes.java'
       - 'tools/formal-standalone/VerifyExceptionRouteBoundaries.java'
+      - 'tools/formal-standalone/VerifyExceptionRouteComposition.java'
+      - 'formal/ExceptionRouteComposition.smt2'
       - '.github/workflows/exception-route-reference-2494.yml'
 permissions:
   contents: read
@@ -30,11 +32,18 @@ jobs:
           javac -version
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          javac --release 21 -Xlint:all -Werror -d "$tmp" tools/formal-standalone/VerifyExceptionRoutes.java tools/formal-standalone/VerifyExceptionRouteBoundaries.java
+          javac --release 21 -Xlint:all -Werror -d "$tmp" tools/formal-standalone/VerifyExceptionRoutes.java tools/formal-standalone/VerifyExceptionRouteBoundaries.java tools/formal-standalone/VerifyExceptionRouteComposition.java
           java -Xmx256m -cp "$tmp" VerifyExceptionRoutes | tee "$tmp/route.txt"
           grep -Fx 'PASS 141750 bounded route selections plus five controls (reference only)' "$tmp/route.txt"
           java -Xmx256m -cp "$tmp" VerifyExceptionRouteBoundaries | tee "$tmp/boundaries.txt"
           grep -Fx 'EXCEPTION_ROUTE_BOUNDARY_PASS cases=568701 controls=5' "$tmp/boundaries.txt"
+          java -Xmx256m -cp "$tmp" VerifyExceptionRouteComposition | tee "$tmp/composition.txt"
+          grep -Fx 'EXCEPTION_ROUTE_COMPOSITION_PASS summaries=21 algebra=9261 routes=349440 partitions=549120 incomplete=349440' "$tmp/composition.txt"
+          test "$(git hash-object formal/ExceptionRouteComposition.smt2)" = 9b8c18db6e8037f60725237f7111143397ff751d
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 formal/ExceptionRouteComposition.smt2 | tee "$tmp/smt.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff -u - "$tmp/smt.txt"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

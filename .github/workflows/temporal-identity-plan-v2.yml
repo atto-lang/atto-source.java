@@ -1,0 +1,23 @@
+name: Temporal identity and exception CFG analysis
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/types/TemporalIdentityPlanV2.java','tools/formal-standalone/TemporalIdentityPlanV2Probe.java','.github/workflows/temporal-identity-plan-v2.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/temporal"
+          javac --release 21 -d "$RUNNER_TEMP/temporal" src/main/java/dev/oreslang/types/TemporalIdentityPlanV2.java tools/formal-standalone/TemporalIdentityPlanV2Probe.java
+          timeout 180 java -cp "$RUNNER_TEMP/temporal" dev.oreslang.types.TemporalIdentityPlanV2Probe
+          git diff --exit-code HEAD --

@@ -25,6 +25,7 @@ public final class NominalOccurrenceLedgerV1 {
     private final Entry[] entries;
     private final long sequenceLimit;
     private long issued;
+    private final SupervisorHandoff supervisorHandoff;
     // The emergency cell is embedded in the ledger and never reused after sealing.
     private boolean reserved;
     private Origin emergencyOrigin;
@@ -41,6 +42,7 @@ public final class NominalOccurrenceLedgerV1 {
         this.path = path;
         this.entries = new Entry[capacity];
         this.sequenceLimit = sequenceLimit;
+        this.supervisorHandoff = new SupervisorHandoff(this);
     }
     public enum Refusal { INVALID_PATH, INVALID_PRIMARY, PRIMARY_NOT_LIVE, INVALID_ORIGIN, CAPACITY, SEQUENCE_EXHAUSTED }
     public sealed interface Admission permits Accepted, Unadmitted, Emergency {}
@@ -82,6 +84,30 @@ public final class NominalOccurrenceLedgerV1 {
         if (e.ledger().outstanding() != 1) return new Unadmitted(Refusal.PRIMARY_NOT_LIVE, origin);
         return issueInternal(expectedPath, origin, primary, checkpoint);
     }
+
+    /** Preallocated, single-use capability. Construct and safely publish to the
+     * intended supervisor before actor execution. Only the actor owner may offer;
+     * no general concurrent access to an unsealed ledger is supported. The CAS
+     * publishes the complete frozen ledger; possession is not actor authentication. */
+    public static final class SupervisorHandoff {
+        private static final int LOCAL = 0, OFFERED = 1, CLAIMED = 2;
+        private final NominalOccurrenceLedgerV1 ledger;
+        private final java.util.concurrent.atomic.AtomicInteger phase = new java.util.concurrent.atomic.AtomicInteger(LOCAL);
+        private SupervisorHandoff(NominalOccurrenceLedgerV1 ledger) { this.ledger = ledger; }
+        private boolean offer() { return phase.compareAndSet(LOCAL, OFFERED); }
+        /** Exactly one claimant receives the existing sealed ledger. No new receipt. */
+        public NominalOccurrenceLedgerV1 claim() {
+            return phase.compareAndSet(OFFERED, CLAIMED) ? ledger : null;
+        }
+        public boolean claimed() { return phase.get() == CLAIMED; }
+    }
+    public SupervisorHandoff supervisorHandoff() { return supervisorHandoff; }
+    /** Actor-owned publication after containment completed, not actor termination evidence. */
+    public boolean offerToSupervisor(String expectedPath) {
+        return path.equals(expectedPath) && sealed() && !reserved && supervisorHandoff.offer();
+    }
+    /** Includes the emergency cell, even though it has no ordinary sequence. */
+    public int retainedResponsibility() { return outstanding() + (sealed() ? 1 : 0); }
 
     private boolean locked() { return reserved || emergencyReason != null; }
     public boolean sealed() { return emergencyReason != null; }

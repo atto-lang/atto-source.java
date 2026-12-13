@@ -263,6 +263,66 @@ final class LocalityCarrierPoolTest {
     }
 
     @Test
+    void prestartAdmissionIsRejectedWithoutLosingQueueCapacity() throws Exception {
+        LocalityCarrierPool pool = new LocalityCarrierPool(1, 1, DAEMONS);
+        AtomicInteger ran = new AtomicInteger();
+        try {
+            assertThrows(RejectedExecutionException.class, () -> pool.execute(ran::incrementAndGet));
+            assertThrows(RejectedExecutionException.class, () -> pool.executeNear(ran::incrementAndGet, 0));
+            assertEquals(1, pool.prestartAll());
+            CountDownLatch finished = new CountDownLatch(1);
+            pool.execute(finished::countDown);
+            assertTrue(finished.await(5, TimeUnit.SECONDS));
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(0, ran.get(), "rejected work must never execute");
+        } finally {
+            close(pool);
+        }
+    }
+
+    @Test
+    void failedPartialStartupNeverAdmitsWork() throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        CountDownLatch factoryEntered = new CountDownLatch(1);
+        CountDownLatch failFactory = new CountDownLatch(1);
+        LocalityCarrierPool pool = new LocalityCarrierPool(2, 8, task -> {
+            if (created.getAndIncrement() == 0) return DAEMONS.newThread(task);
+            factoryEntered.countDown();
+            try {
+                if (!failFactory.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test timeout");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+            return null;
+        });
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicInteger ran = new AtomicInteger();
+        Thread starter = Thread.ofPlatform().start(() -> {
+            try {
+                pool.prestartAll();
+            } catch (Throwable expected) {
+                failure.set(expected);
+            }
+        });
+        try {
+            assertTrue(factoryEntered.await(5, TimeUnit.SECONDS));
+            assertThrows(RejectedExecutionException.class, () -> pool.execute(ran::incrementAndGet));
+            assertThrows(RejectedExecutionException.class, () -> pool.executeNear(ran::incrementAndGet, 0));
+        } finally {
+            failFactory.countDown();
+            starter.join(5_000);
+            close(pool);
+        }
+        assertFalse(starter.isAlive());
+        assertTrue(failure.get() instanceof IllegalStateException);
+        assertTrue(pool.isTerminated());
+        assertEquals(0, ran.get());
+        assertThrows(RejectedExecutionException.class, () -> pool.execute(ran::incrementAndGet));
+    }
+
+    @Test
     void invalidConfigurationIsRejected() {
         assertThrows(IllegalArgumentException.class, () -> new LocalityCarrierPool(0, 1, DAEMONS));
         assertThrows(IllegalArgumentException.class, () -> new LocalityCarrierPool(1, 0, DAEMONS));
