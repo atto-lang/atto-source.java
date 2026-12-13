@@ -1,0 +1,30 @@
+name: Actor physical turn handoff retirement
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorPhysicalTurnGate.java'
+      - 'verification/java/dev/oreslang/runtime/ActorPhysicalTurnGateHandoffHostTest.java'
+      - 'src/main/java/dev/oreslang/runtime/ReusableLongStateRegion.java'
+      - '.github/workflows/actor-gate-handoff-retirement.yml'
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head real gate and region regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          mkdir -p /tmp/atto-gate-classes
+          javac -Xlint:all -Werror -d /tmp/atto-gate-classes src/main/java/dev/oreslang/runtime/ActorPhysicalTurnGate.java src/main/java/dev/oreslang/runtime/ReusableLongStateRegion.java verification/java/dev/oreslang/runtime/ActorPhysicalTurnGateHandoffHostTest.java
+          timeout 40 java -cp /tmp/atto-gate-classes dev.oreslang.runtime.ActorPhysicalTurnGateHandoffHostTest
+          timeout 40 java -Xint -cp /tmp/atto-gate-classes dev.oreslang.runtime.ActorPhysicalTurnGateHandoffHostTest
