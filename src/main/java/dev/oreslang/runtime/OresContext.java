@@ -242,6 +242,7 @@ public final class OresContext implements AutoCloseable {
             // by the final physical worker/resource-loan receipt.
             actors.setNativeIoLoanRetirementGate(nativeIo::actorPhysicallyRetired);
             nativeIo.setActorLoanRetiredListener(actors::onNativeIoLoanRetired);
+            nativeIo.bindActorPhysicalReceipts(actors);
             actors.setActorExitHook(gc::retireActorDomain);
 
             this.vm = vm;
@@ -419,6 +420,23 @@ public final class OresContext implements AutoCloseable {
 
     public synchronized Object linkedCodeUnit(String codeUnitId) {
         return linkedCodeUnits.get(codeUnitId);
+    }
+
+    /**
+     * Host/supervisor seam for in-place source actor upgrade: the linked
+     * code unit's actor executor, bound to this context's ActorRuntime. Pass
+     * it to {@code ActorUpgrade.sourceCheckpoint} to move an actor spawned
+     * from another unit of this context onto this unit's code.
+     */
+    public synchronized ActorRuntime.ActorCodeExecutor sourceActorExecutor(String codeUnitId) {
+        Object unit = linkedCodeUnits.get(codeUnitId);
+        if (unit == null) {
+            throw new IllegalArgumentException("code unit is not linked in this context: " + codeUnitId);
+        }
+        if (!(unit instanceof ActorRuntime.ActorCodeExecutor executor)) {
+            throw new IllegalStateException("linked code unit has no source actor executor: " + codeUnitId);
+        }
+        return executor;
     }
 
     public synchronized boolean hasLinkedCodeUnit(String codeUnitId) {
