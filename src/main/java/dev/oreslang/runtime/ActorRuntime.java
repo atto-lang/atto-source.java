@@ -1985,6 +1985,95 @@ public final class ActorRuntime implements AutoCloseable {
         nativeIoLoanRetired = Objects.requireNonNull(gate);
     }
 
+    /**
+     * Trusted host driver enrollment, before acquiring/publishing a resource.
+     * This initial profile deliberately disallows post-STOP enrollment.
+     * No guest-facing API exports the receipt authority.
+     */
+    ActorPhysicalRetirementRegistry.Receipt registerHostPhysicalResource(
+            ActorRef<?> owner, ActorPhysicalRetirementRegistry.Kind kind) {
+        requireSupervisorContext("register host physical resource");
+        requireCallerRuntimeAffinity("register host physical resource");
+        requireBlockingHostContext("register host physical resource");
+        Objects.requireNonNull(owner);
+        Objects.requireNonNull(kind);
+        if (!owner.ownedBy(this)) throw new IllegalArgumentException("foreign resource owner");
+        ActorCell<?> cell = actors.get(owner.id());
+        if (cell == null || cell.ref != owner) throw terminated(owner);
+        synchronized (cell.lifecycleLock) {
+            if (closed.get() || cell.stopped.get() || cell.finalized
+                    || actors.get(owner.id()) != cell) throw terminated(owner);
+            if (cell.physicalResources == null)
+                cell.physicalResources = new ActorPhysicalRetirementRegistry(
+                        ActorPhysicalRetirementRegistry.MAX_PENDING);
+            return cell.physicalResources.register(kind);
+        }
+    }
+
+    /**
+     * Called by the trusted host observer AFTER the physical close/worker
+     * exit, never as a logical cancellation or from the still-live callback.
+     * A non-null release failure quarantines the incarnation. No new
+     * enrollment is permitted after STOP, but settlement remains possible
+     * during runtime shutdown. This is not automatic driver instrumentation.
+     */
+    boolean settleHostPhysicalResource(ActorRef<?> owner,
+            ActorPhysicalRetirementRegistry.Receipt receipt, Throwable releaseFailure) {
+        requireSupervisorContext("settle host physical resource");
+        requireCallerRuntimeAffinity("settle host physical resource");
+        requireBlockingHostContext("settle host physical resource");
+        Objects.requireNonNull(owner);
+        Objects.requireNonNull(receipt);
+        if (!owner.ownedBy(this)) throw new IllegalArgumentException("foreign resource owner");
+        ActorCell<?> cell = actors.get(owner.id());
+        if (cell == null || cell.ref != owner) return false;
+        synchronized (cell.lifecycleLock) {
+            if (cell.finalized || actors.get(owner.id()) != cell || cell.physicalResources == null)
+                return false;
+            boolean settled = cell.physicalResources.settle(receipt, releaseFailure);
+            if (cell.stopped.get()) cell.finalizeStopLocked();
+            cell.lifecycleLock.notifyAll();
+            return settled;
+        }
+    }
+
+    /**
+     * Runtime-only ordinary data-I/O admission. Capture the physical ActorCell
+     * before publishing work, never recover authority from a numeric ID.
+     * Already STOPPED cleanup turns retain the existing native-loan gate;
+     * this initial profile does not introduce new post-STOP receipt admission.
+     * The returned settlement closure belongs to the native operation only.
+     */
+    java.util.function.Consumer<Throwable> enrollCurrentNativePhysicalOperation() {
+        requireCallerRuntimeAffinity("enroll native physical data operation");
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || currentActorRuntime() != this
+                || !currentThreadOwnsActorExecutionLease()) {
+            throw new IllegalStateException("native data receipt requires the actor carrier");
+        }
+        synchronized (cell.lifecycleLock) {
+            if (cell.stopped.get()) return null;
+            if (closed.get() || cell.finalized || actors.get(cell.ref.id()) != cell)
+                throw terminated(cell.ref);
+            if (cell.physicalResources == null)
+                cell.physicalResources = new ActorPhysicalRetirementRegistry(
+                        ActorPhysicalRetirementRegistry.MAX_PENDING);
+            var receipt = cell.physicalResources.register(ActorPhysicalRetirementRegistry.Kind.NATIVE_IO);
+            return failure -> {
+                synchronized (cell.lifecycleLock) {
+                    // The exact cell and receipt are captured at admission.
+                    if (cell.finalized || actors.get(cell.ref.id()) != cell)
+                        throw new IllegalStateException("native receipt after actor retirement");
+                    boolean settled = cell.physicalResources.settle(receipt, failure);
+                    if (failure == null && !settled)
+                        throw new IllegalStateException("native physical receipt not accepted");
+                    if (cell.stopped.get()) cell.finalizeStopLocked();
+                    cell.lifecycleLock.notifyAll();
+                }
+            };
+        }
+    }
+
     /** Wake an already-stopping actor when its final native loan retires. */
     void onNativeIoLoanRetired(ActorId id) {
         ActorCell<?> cell = actors.get(Objects.requireNonNull(id));
@@ -11194,6 +11283,8 @@ public final class ActorRuntime implements AutoCloseable {
         /** True while one source receive owns actor state across suspension. */
         private boolean sourceReceiveSuspended;
         private final Object lifecycleLock = new Object();
+        // Lazy, actor-incarnation-local physical resource receipts; guarded by lifecycleLock.
+        private ActorPhysicalRetirementRegistry physicalResources;
         private final Object executionDomain = new Object();
         private int activeTurns;
         /** Payload/credit state retained by sendAsync before mailbox publication. Guarded by lifecycleLock. */
@@ -12249,6 +12340,18 @@ public final class ActorRuntime implements AutoCloseable {
                         "actor continuation receipts not retired; quarantine arena"));
                 lifecycleLock.notifyAll();
                 return;
+            }
+            if (physicalResources != null) {
+                Throwable physicalFailure = physicalResources.failure();
+                if (physicalFailure != null) {
+                    sourceStopCleanupAborted = true;
+                    recordFinalizationFailure(new OresScheduler.CleanupIncompleteError(
+                            "actor host physical resource release incomplete; quarantine arena",
+                            physicalFailure));
+                    lifecycleLock.notifyAll();
+                    return;
+                }
+                if (!physicalResources.tryRetire()) return;
             }
             abortUpgradesLocked();
             finalized = true;
@@ -13394,6 +13497,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // STOP is single-shot. Reentrant supervisor/host requests must
                 // not re-close a channel or reset the cleanup admission fence.
                 if (!stopped.compareAndSet(false, true)) return;
+                if (physicalResources != null) physicalResources.seal();
                 receiveAdmission.fence();
                 // Capture only the sealed compiler-owned region. This is a
                 // non-guest STOP fence; do not hold lifecycleLock while
