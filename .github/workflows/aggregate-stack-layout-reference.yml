@@ -1,0 +1,34 @@
+name: Java aggregate stack layout reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/AggregateStackLayout.java'
+      - 'tools/formal-standalone/AggregateStackLayoutHarness.java'
+      - '.github/workflows/aggregate-stack-layout-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute standalone logical layout correspondence
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          javac --version
+          mkdir -p "$RUNNER_TEMP/layout"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/layout" src/main/java/dev/oreslang/compiler/AggregateStackLayout.java tools/formal-standalone/AggregateStackLayoutHarness.java
+          actual="$(timeout 120s java -cp "$RUNNER_TEMP/layout" dev.oreslang.compiler.AggregateStackLayoutHarness)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'AGGREGATE_STACK_LAYOUT_PASS cases=629856 accepted=340722 rejected=289134 negatives=8'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

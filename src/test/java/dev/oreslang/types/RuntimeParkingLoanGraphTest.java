@@ -32,4 +32,7 @@ final class RuntimeParkingLoanGraphTest {
         g.markParking(previous);
         assertEquals("root loan",g.firstViolation());
     }
+    @Test void exhaustiveKnownParkingClosureAndDiagnosticOrder() {
+        VerifyRuntimeParkingLoanGraph.main(new String[0]);
+    }
 }

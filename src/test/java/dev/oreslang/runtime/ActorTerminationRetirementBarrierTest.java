@@ -115,10 +115,17 @@ final class ActorTerminationRetirementBarrierTest {
             ExecutionException failedReady = assertThrows(
                     ExecutionException.class,
                     () -> actor.ready().get(5, TimeUnit.SECONDS));
-            assertInstanceOf(IllegalStateException.class, failedReady.getCause());
+            var snapshot = assertInstanceOf(ActorRuntime.ActorFailureSnapshotException.class,
+                    failedReady.getCause());
+            assertEquals(IllegalStateException.class.getName(), snapshot.notice().diagnosticType());
+            assertNull(snapshot.getCause(), "lifecycle observers must not expose the raw failure");
+            assertEquals(0, snapshot.getStackTrace().length);
             assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
             assertTrue(actor.done().isDone());
             assertFalse(actor.isAlive());
+            assertEquals(actor.terminalFailureNotice().orElseThrow(), snapshot.notice());
+            var raw = assertInstanceOf(IllegalStateException.class, actor.failure().orElseThrow());
+            assertEquals("actor factory failed", raw.getMessage());
             assertEquals(0L, runtime.sharedMemoryBytes());
         }
     }

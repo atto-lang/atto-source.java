@@ -1,0 +1,38 @@
+name: Sequential replay content reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayWindowContent.smt2'
+      - 'stdlib/replay_stream.atto'
+      - '.github/workflows/replay-window-content-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact abstract content model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          case "$(git hash-object stdlib/replay_stream.atto)" in
+            ec6927a7a76eab469908a033806e863416126fcd|d223d1ac27c0684214173a8d87429f5aae5484ec) ;;
+            *) echo "Replay source changed; review model assumptions"; exit 1 ;;
+          esac
+          test "$(git hash-object formal/ReplayWindowContent.smt2)" = d9537b02ab99fd5bfe964de903fdbe119ca5188b
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60 z3 -smt2 formal/ReplayWindowContent.smt2 | tee "$RUNNER_TEMP/content-proof.txt"
+          test "$(paste -sd ' ' "$RUNNER_TEMP/content-proof.txt")" = 'unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat'
+          echo 'REPLAY_CONTENT_REFERENCE_PASS unsat=10 sat=4'
+          git diff --exit-code

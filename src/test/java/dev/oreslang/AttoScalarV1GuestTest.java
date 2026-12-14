@@ -1,10 +1,13 @@
 package dev.oreslang;
 
 import dev.oreslang.runtime.LinkedProgramRunner;
+import dev.oreslang.runtime.ExecutionProfile;
+import dev.oreslang.runtime.IsolatePolicy;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,7 +47,7 @@ final class AttoScalarV1GuestTest {
         new Fixture("eager-unused-overflow", "negative", "ff0c520f2bc2efcc3daf032eb61fddc8f0c91d48"),
         new Fixture("removed-modulo", "negative", "45d5794870e93074d9b11b90833a849e96aaa4c1"),
         new Fixture("removed-caret", "negative", "6889c7e83c8d94b906fbfe78723caee9580da6aa"),
-        new Fixture("removed-double-caret", "negative", "7ee99948018e927cce74c9ad0edc1975e4251689")
+        new Fixture("removed-double-caret", "negative", "a78edb7537287b93a42f415c352958c17e1936d8")
     };
 
     private static String gitBlob(byte[] bytes) {
@@ -82,7 +85,7 @@ final class AttoScalarV1GuestTest {
     @Test
     void allNineteenExactSourcesAndManifestArePinnedWithoutGuestClaims() throws Exception {
         Path m=reviewed("contracts/atto-scalar-v1/cases.json");
-        assertEquals("43c4d295a237e483f70722bd90ec10d273b73854",
+        assertEquals("b4f981517b28259f478aac1f005fb9dea6ff009b",
                 gitBlob(Files.readAllBytes(m)), "noncanonical common-source inventory");
         assertEquals(19,CASES.length);
         long positives=Stream.of(CASES).filter(c->c.kind().equals("positive")).count();
@@ -99,6 +102,42 @@ final class AttoScalarV1GuestTest {
                     var compiled=LinkedProgramRunner.validate(entry,Map.of());
                     assertNotNull(compiled);
                     assertEquals(1,compiled.units().size(),"linked source units: "+c.id());
+                }));
+    }
+
+
+    /**
+     * Eight results fit the linked runner's 0..255 host exit-status ABI.
+     * This is actual .atto -> linked Truffle guest execution, not a host
+     * arithmetic reference. Full signed-i64 extremes require a typed guest
+     * return/stdio witness and must NOT be reported from process exit codes.
+     */
+    @TestFactory
+    Stream<DynamicTest> executeEightCanonicalAttoGuestsAndObserveReturnStatus() {
+        Map<String, Integer> expected = Map.of(
+                "canonical-add", 42,
+                "precedence", 14,
+                "parentheses", 20,
+                "type-first-readonly", 42,
+                "typed-const-readonly", 42,
+                "inferred-const-readonly", 42,
+                "pure-call", 42,
+                "type-first-parameter", 42);
+        assertEquals(8, expected.size(), "bounded Java guest witness scope");
+        return Stream.of(CASES).filter(c -> expected.containsKey(c.id()))
+                .map(c -> DynamicTest.dynamicTest("java-atto-exec-" + c.id(), () -> {
+                    Path entry = source(c); // verified byte-for-byte before execution
+                    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+                    ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+                    LinkedProgramRunner.RunResult actual = LinkedProgramRunner.runWithExitStatus(
+                            entry, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
+                            stdout, stderr);
+                    assertNotNull(actual.build(), "missing linked guest build: " + c.id());
+                    assertEquals(1, actual.build().units().size(), "unexpected source closure");
+                    assertEquals(expected.get(c.id()).intValue(), actual.exitStatus(),
+                            "actual Truffle guest return value: " + c.id());
+                    assertEquals("", stdout.toString(StandardCharsets.UTF_8),
+                            "unexpected guest stdout: " + c.id());
                 }));
     }
 

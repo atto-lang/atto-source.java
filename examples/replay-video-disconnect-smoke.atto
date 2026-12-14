@@ -2,8 +2,8 @@
 // receiver-applied ACK, simulated disconnect, then replay the missing chunk.
 // No socket, actor scheduling, FFmpeg, decoder, or codec behavior is claimed here.
 // This file MUST be compiled and executed by each real AttoLang backend.
-import class ReplayWindow from '../stdlib/replay_stream';
-import fnc window from '../stdlib/replay_stream';
+import class ReplayWindow from '../stdlib/replay_stream.atto';
+import fnc window from '../stdlib/replay_stream.atto';
 
 fnc verify(bool condition, String label): void {
   if !condition; do

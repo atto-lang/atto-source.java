@@ -119,6 +119,66 @@ final class ActorSlabHeapTest {
     }
 
     @Test
+    void handleTableLifecycleMatchesNativeBackends() {
+        try (ActorSlabHeap h = new ActorSlabHeap(1 << 20, 1 << 20, 64 * 1024, 3, 2)) {
+            int bits = h.handleSlotBits();
+            byte[] bytes = new byte[32];
+            for (int gen = 1; gen <= h.handleMaxGeneration(); gen++) {
+                for (int slot = 1; slot <= 3; slot++) {
+                    int candidate = (gen << bits) | slot;
+                    long objects = h.liveObjects(), committed = h.committedBytes();
+                    assertEquals(ActorSlabHeap.Status.STALE_HANDLE, h.resolveHandle(candidate).status());
+                    assertEquals(ActorSlabHeap.Status.STALE_HANDLE, h.freeHandle(candidate));
+                    assertEquals(objects, h.liveObjects());
+                    assertEquals(committed, h.committedBytes());
+                    var issued = h.allocateHandle(32, 8);
+                    assertTrue(issued.ok());
+                    assertEquals(candidate, issued.word());
+                    var resolved = h.resolveHandle(issued.word());
+                    assertTrue(resolved.ok());
+                    assertEquals(OK, h.read(resolved.word(), bytes, bytes.length));
+                    for (byte value : bytes) assertEquals(0, value);
+                    java.util.Arrays.fill(bytes, (byte) 0x5a);
+                    assertEquals(OK, h.write(resolved.word(), bytes, bytes.length));
+                    assertEquals(OK, h.freeHandle(issued.word()));
+                    assertEquals(ActorSlabHeap.Status.STALE_HANDLE, h.resolveHandle(issued.word()).status());
+                }
+            }
+            assertEquals(3, h.quarantinedHandles());
+            assertEquals(0, h.liveObjects());
+            assertEquals(ActorSlabHeap.Status.HANDLE_TABLE_FULL, h.allocateHandle(32, 8).status());
+        }
+    }
+
+    @Test
+    void packedHandlePathPreservesResultsAndAccounting() {
+        try (ActorSlabHeap h = new ActorSlabHeap(1 << 20, 1 << 20, 64 * 1024, 16, 0)) {
+            byte[] bytes = new byte[32];
+            long checksum = 0;
+            for (int i = 0; i < 10000; i++) {
+                long allocated = h.allocateHandlePacked(32, 8);
+                assertEquals(OK, ActorSlabHeap.packedStatus(allocated));
+                int handle = ActorSlabHeap.packedWord(allocated);
+                long resolved = h.resolveHandlePacked(handle);
+                assertEquals(OK, ActorSlabHeap.packedStatus(resolved));
+                int word = ActorSlabHeap.packedWord(resolved);
+                assertEquals(OK, h.write(word, bytes, bytes.length));
+                assertEquals(OK, h.read(word, bytes, bytes.length));
+                assertEquals(OK, h.freeHandle(handle));
+                assertEquals(ActorSlabHeap.Status.STALE_HANDLE,
+                    ActorSlabHeap.packedStatus(h.resolveHandlePacked(handle)));
+                checksum += word;
+            }
+            assertEquals(5210000L, checksum);
+            assertEquals(0, h.liveObjects());
+            assertEquals(ActorSlabHeap.Status.INVALID_SIZE,
+                ActorSlabHeap.packedStatus(h.allocatePacked(0, 8)));
+            assertEquals(ActorSlabHeap.Status.INVALID_ALIGNMENT,
+                ActorSlabHeap.packedStatus(h.allocatePacked(8, 3)));
+        }
+    }
+
+    @Test
     void retireIsTerminal() {
         ActorSlabHeap h = new ActorSlabHeap(1 << 20, 1 << 20);
         int r = h.allocate(100, 8).word();
@@ -129,18 +189,18 @@ final class ActorSlabHeapTest {
     }
 
     @Test
-    void goldenV2FailurePathsMatchLlvmRsAndNet() throws Exception {
+    void goldenV3FailurePathsMatchLlvmRsAndNet() throws Exception {
         Path golden = null;
         for (Path dir = Path.of("").toAbsolutePath(); dir != null; dir = dir.getParent()) {
-            Path candidate = dir.resolve("contracts/actor-slab-heap/v1/actor_slab_heap_golden_v2.txt");
+            Path candidate = dir.resolve("contracts/actor-slab-heap/v3/actor_slab_heap_golden_v3.txt");
             if (Files.isRegularFile(candidate)) { golden = candidate; break; }
         }
-        assertNotNull(golden, "golden v2 fixture");
+        assertNotNull(golden, "golden v3 fixture");
         String[] words = Files.readString(golden).trim().split("\\s+");
         List<Integer> got = ActorSlabHeap.goldenScriptV2();
-        assertEquals(words.length, got.size(), "golden v2 length");
+        assertEquals(words.length, got.size(), "golden v3 length");
         for (int i = 0; i < words.length; i++)
-            assertEquals(Long.parseLong(words[i]), Integer.toUnsignedLong(got.get(i)), "golden v2 word " + i);
+            assertEquals(Long.parseLong(words[i]), Integer.toUnsignedLong(got.get(i)), "golden v3 word " + i);
     }
 
     @Test

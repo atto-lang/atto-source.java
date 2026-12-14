@@ -1,0 +1,43 @@
+name: Actor contract and sealed lifecycle reference recovery
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorContractParameterSequence.smt2'
+      - 'formal/ActorSealedFieldObligation.smt2'
+      - 'formal/SealedScalarLifecycleReference.mjs'
+      - '.github/workflows/actor-contract-proof-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Verify exact reference blobs and execute proof controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters formal/ActorContractParameterSequence.smt2)" = 7131e4b10387bbb3126b825c8a312524e88f4d7b
+          test "$(git hash-object --no-filters formal/ActorSealedFieldObligation.smt2)" = ef3d0dce8353b86b9593146833e84282bd425fba
+          test "$(git hash-object --no-filters formal/SealedScalarLifecycleReference.mjs)" = 0167748f0e6b1fe35c43f8eb28b2ef065128f5c3
+          z3 --version
+          a="$(timeout 30s z3 -smt2 formal/ActorContractParameterSequence.smt2)"
+          test "$a" = "$(printf '%s\n' unsat unsat unsat unsat sat sat sat sat sat)"
+          printf '%s\n' "$a"
+          b="$(timeout 30s z3 -smt2 formal/ActorSealedFieldObligation.smt2)"
+          test "$b" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat sat)"
+          printf '%s\n' "$b"
+          timeout 30s node formal/SealedScalarLifecycleReference.mjs | tee "$RUNNER_TEMP/sealed-lifecycle.json"
+          node -e 'const x=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));if(x.reference.states<=1||x.reference.transitions<=1||!Object.values(x.reference.covers).every(Boolean)||Object.keys(x.mutants).length!==9||!Object.values(x.mutants).every(m=>m.why&&m.trace.length))process.exit(1)' "$RUNNER_TEMP/sealed-lifecycle.json"
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'REFERENCE_ONLY; executable_authority=false'

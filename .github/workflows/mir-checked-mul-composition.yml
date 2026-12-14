@@ -1,0 +1,37 @@
+name: Java MIR checked multiplication composition
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', 'tools/formal-standalone/MirCheckedMulCompositionHarness.java', '.github/workflows/mir-checked-mul-composition.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', 'tools/formal-standalone/MirCheckedMulCompositionHarness.java', '.github/workflows/mir-checked-mul-composition.yml']
+permissions:
+  contents: read
+jobs:
+  mir:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Compile actual MIR emitter and execute generated C
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java
+          test "$(git hash-object tools/formal-standalone/MirCheckedMulCompositionHarness.java)" = 4458a03d254558a35c8617c966bae4937fbe98ae
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/LinkedScalarMir.java tools/formal-standalone/MirCheckedMulCompositionHarness.java
+          for cc in gcc clang; do
+            for opt in 0 2; do
+              timeout 120s java -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.MirCheckedMulCompositionHarness "$cc" "$opt" | tee "$RUNNER_TEMP/$cc-$opt.log"
+              grep -E '^MIR_MUL_COMPOSITION_PASS total=2560 accepted=[1-9][0-9]* trapped=[1-9][0-9]* unused_traps=[1-9][0-9]* branch_avoided=[1-9][0-9]*$' "$RUNNER_TEMP/$cc-$opt.log"
+            done
+          done
+          git diff --exit-code HEAD --

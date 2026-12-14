@@ -87,10 +87,21 @@ final class CompilerEffectAnalysisV0Test {
 
     @Test
     void emptySourceAndUnsupportedDeclarationsFailClosed() {
-        var empty = CompilerEffectAnalysisV0.analyze(Parser.parse(""));
+        // Empty source is rejected before an analysis report can exist.
+        var rejected = assertThrows(IllegalArgumentException.class, () -> Parser.parse(""));
+        assertTrue(rejected.getMessage().contains(
+                "a source file must define at least one module or top-level declaration"),
+                rejected::getMessage);
+
+        // A valid declaration-only source still exercises the analyzer's
+        // no-callable path independently of the parser rejection.
+        var empty = CompilerEffectAnalysisV0.analyze(Parser.parse(
+                "define class Box as pub let int value = 0; end"));
         assertEquals(2, empty.exitStatus());
         assertTrue(empty.records().stream().anyMatch(
                 record -> record.contains("reason=no-callables")));
+        assertFalse(empty.records().stream().anyMatch(
+                record -> record.contains("status=known")));
         var unsupported = CompilerEffectAnalysisV0.analyze(Parser.parse(
                 "define class Box as pub let int value = 0; end "
                     + "pub fnc main(): int { return 42; }"));

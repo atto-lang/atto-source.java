@@ -7,11 +7,12 @@ import static dev.oreslang.parser.Token.Type.*;
  * guest compiler own executable semantics; no resource capture or reflection. */
 final class ContextualIntLowering {
     private static final String PREFIX = "atto_context_v1_";
+    private static final int MAX_CONTEXT = 8, MAX_VARIANTS = 16, MAX_SLOTS = 64, MAX_EXPRESSION = 32768;
     private static final Set<Token.Type> ADMITTED = Set.of(DEFINE,CLASS,AS,PUB,STATIC,FNC,END,
         CONST,LET,RETURN,IDENT,INT,LPAREN,RPAREN,LBRACE,RBRACE,COMMA,DOT,SEMICOLON,
         DOUBLE_COLON,COLON,ARROW,EQUAL,PLUS,MINUS,STAR,SLASH,EOF);
     private static final Set<String> RESERVED = Set.of("main","int","bool","void","new","make",
-        "self","constructor","mtd","with","set","copy","move","take","borrow","share","rt",
+        "self","super","constructor","mtd","with","set","copy","move","take","borrow","share","rt",
         "stdio","process","Pointer","Result","Option","Integer","Symbol");
     static List<Token> lower(List<Token> tokens) {
         boolean present=false;
@@ -56,7 +57,7 @@ final class ContextualIntLowering {
         List<String> params(){
             need(LPAREN);List<String> result=new ArrayList<>();
             if(!eat(RPAREN)){
-                do{word("int");result.add(name());if(result.size()>8)throw deny("parameter limit");}while(eat(COMMA));
+                do{word("int");result.add(name());if(result.size()>MAX_CONTEXT)throw deny("parameter limit");}while(eat(COMMA));
                 need(RPAREN);
             }
             return result;
@@ -64,21 +65,22 @@ final class ContextualIntLowering {
         String plain(boolean calls) {
             if(++depth>64)throw deny("expression depth");
             try{
-                String expr=term(calls);
+                StringBuilder expr=new StringBuilder(term(calls));
                 while(token().type()==PLUS||token().type()==MINUS){
-                    String op=token().lexeme();at++;expr+=" "+op+" "+term(calls);
+                    String op=token().lexeme();at++;expr.append(" ").append(op).append(" ").append(term(calls));
+                    if(expr.length()>MAX_EXPRESSION)throw deny("expression budget");
                 }
-                if(expr.length()>32768)throw deny("expression budget");
-                return expr;
+                if(expr.length()>MAX_EXPRESSION)throw deny("expression budget");
+                return expr.toString();
             }finally{depth--;}
         }
         String term(boolean calls){
-            String s=atom(calls);
+            StringBuilder s=new StringBuilder(atom(calls));
             while(token().type()==STAR||token().type()==SLASH){
-                String op=token().lexeme();at++;s+=" "+op+" "+atom(calls);
-                if(s.length()>32768)throw deny("expression budget");
+                String op=token().lexeme();at++;s.append(" ").append(op).append(" ").append(atom(calls));
+                if(s.length()>MAX_EXPRESSION)throw deny("expression budget");
             }
-            return s;
+            return s.toString();
         }
         String atom(boolean calls){
             if(++depth>64)throw deny("expression depth");
@@ -126,7 +128,7 @@ final class ContextualIntLowering {
         String variant(List<Integer> order){
             var key=List.copyOf(order);String old=variants.get(key);
             if(old!=null)return old;
-            if(variants.size()>=16)throw deny("named invocation specialization budget");
+            if(variants.size()>=MAX_VARIANTS)throw deny("named invocation specialization budget");
             String target=PREFIX+"order_"+variants.size();
             var parameters=new ArrayList<String>();
             for(int j:order)parameters.add("int "+schema.get(j));
@@ -136,7 +138,12 @@ final class ContextualIntLowering {
             if(variantSource.length()>65536)throw deny("named specialization budget");
             variants.put(key,target);return target;
         }
+        String nextSlot(){
+            if(slots>=MAX_SLOTS)throw deny("immutable scalar slot budget");
+            return PREFIX+"slot_"+slots++;
+        }
         List<String> captureSlots(){
+                if(contextCount>MAX_SLOTS-slots)throw deny("immutable scalar slot budget");
                 word(owner);need(DOUBLE_COLON);need(LPAREN);
                 boolean named=token().type()==IDENT&&at+1<input.size()&&input.get(at+1).type()==EQUAL;
                 List<String> captured=new ArrayList<>(Collections.nCopies(contextCount,null));
@@ -148,7 +155,7 @@ final class ContextualIntLowering {
                         if(index<0||captured.get(index)!=null)throw deny("unknown or duplicate named context");
                     }
                     String v=plain(false);
-                    String slot=PREFIX+"slot_"+slots++;
+                    String slot=nextSlot();
                     out.append("val int ").append(slot).append(" = ").append(v).append(";\n");
                     captured.set(index,slot);
                 }
@@ -161,7 +168,7 @@ final class ContextualIntLowering {
             List<String> captures=params(),ordinary=params();
             schema=List.copyOf(captures);ordinarySchema=List.copyOf(ordinary);contextCount=captures.size();ordinaryCount=ordinary.size();
             List<String> all=new ArrayList<>(captures);all.addAll(ordinary);
-            if(contextCount<1||contextCount>8||all.size()>16||new HashSet<>(all).size()!=all.size()||all.contains(owner))
+            if(member.equals(owner)||contextCount<1||contextCount>MAX_CONTEXT||all.size()>16||new HashSet<>(all).size()!=all.size()||all.contains(owner))
                 throw deny("invalid context schema");
             for(String parameter:all)locals.put(parameter,parameter);
             if(!eat(ARROW))need(COLON);word("int");need(LBRACE);need(RETURN);
@@ -182,7 +189,7 @@ final class ContextualIntLowering {
                         throw deny("set requires existing scalar let; contextual aliases immutable");
                     need(EQUAL);
                     String value=plain(false);need(SEMICOLON);
-                    String slot=PREFIX+"slot_"+slots++;
+                    String slot=nextSlot();
                     out.append("val int ").append(slot).append(" = ").append(value).append(";\n");
                     locals.put(n,slot);
                     if(out.length()>65536)throw deny("lowering budget");

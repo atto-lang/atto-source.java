@@ -1,0 +1,39 @@
+name: Incremental cache reset correspondence
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - 'tools/formal-standalone/VerifyIncrementalCacheReset.java'
+      - 'src/test/java/dev/oreslang/IncrementalCacheResetTest.java'
+      - '.github/workflows/incremental-cache-reset.yml'
+permissions:
+  contents: read
+jobs:
+  extracted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute extracted cache publication and reset statements
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK21 unavailable}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          git hash-object src/main/java/dev/oreslang/compiler/IncrementalCompiler.java
+          git hash-object tools/formal-standalone/VerifyIncrementalCacheReset.java
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          javac --release 21 -Xlint:all -Werror -d "$tmp" tools/formal-standalone/VerifyIncrementalCacheReset.java
+          timeout 180s java -Xmx256m -cp "$tmp" VerifyIncrementalCacheReset src/main/java/dev/oreslang/compiler/IncrementalCompiler.java | tee "$tmp/out"
+          grep -Fx 'INCREMENTAL_CACHE_RESET_PASS histories=117649 prefixes=705894 eachOp=100842' "$tmp/out"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

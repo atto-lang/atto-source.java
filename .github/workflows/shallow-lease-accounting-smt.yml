@@ -1,0 +1,34 @@
+name: Shallow lease accounting reference model
+on:
+  pull_request:
+    paths:
+      - 'formal/ShallowLeaseAccounting.smt2'
+      - '.github/workflows/shallow-lease-accounting-smt.yml'
+      - 'src/main/java/dev/oreslang/types/GuestClassSlots.java'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay exact model and require ordered results
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ShallowLeaseAccounting.smt2)" = ff5180c3c958af0858f253a0d70061b6b30b2525
+          test "$(git hash-object src/main/java/dev/oreslang/types/GuestClassSlots.java)" = 8c6d9f25d5f5a54cfd2e02de1a458435261a69ca
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          timeout 60s z3 -smt2 formal/ShallowLeaseAccounting.smt2 | tee "$RUNNER_TEMP/actual"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --
+          echo 'SHALLOW_LEASE_ACCOUNTING_PASS unsat=5 sat=4 ABSTRACT_ONLY'

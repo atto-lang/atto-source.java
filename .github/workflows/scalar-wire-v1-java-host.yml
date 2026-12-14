@@ -1,0 +1,33 @@
+name: Java scalar wire candidate (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['tests/host/ScalarWireV1Host.java', '.github/workflows/scalar-wire-v1-java-host.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute independent Java scalar reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/host/ScalarWireV1Host.java)" = f5c5aa02f894d1da8374f26ec4b1ccae2cbe8b78
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" tests/host/ScalarWireV1Host.java
+          for mode in default interpreted; do
+            opts=()
+            if [ "$mode" = interpreted ]; then opts=(-Xint); fi
+            java "${opts[@]}" -cp "$RUNNER_TEMP" ScalarWireV1Host "$RUNNER_TEMP/records" "$RUNNER_TEMP/outcomes"
+            test "$(sha256sum "$RUNNER_TEMP/records" | cut -d ' ' -f1)" = c2b2bed4a2e63ec3104d692b0d70c2748f1e214b93ee9185f2410ec192d3e620
+            test "$(sha256sum "$RUNNER_TEMP/outcomes" | cut -d ' ' -f1)" = 4355f5af26932c61650c3a4cfb5efa0a1b6d2980f99463c566b4bfa95b46259f
+          done
+          git diff --exit-code HEAD --

@@ -1,0 +1,27 @@
+name: CI visibility admission reference model
+on:
+  pull_request:
+    paths:
+      - 'formal/PrivateCiVisibilityAdmissionReference.mjs'
+      - '.github/workflows/ci-visibility-admission-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact abstract admission model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/PrivateCiVisibilityAdmissionReference.mjs)" = a929a560bf6bf6f195631f4ecc9ca0eec82ec005
+          node formal/PrivateCiVisibilityAdmissionReference.mjs
+          git diff --exit-code

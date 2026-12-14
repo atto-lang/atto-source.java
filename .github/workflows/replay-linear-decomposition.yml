@@ -1,0 +1,33 @@
+name: Replay linear remainder decomposition
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayWindowLinearDecomposition.smt2'
+      - 'docs/replay-linear-decomposition.md'
+      - '.github/workflows/replay-linear-decomposition.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact linear proof
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse 'HEAD^{tree}'
+          test "$(git hash-object formal/ReplayWindowLinearDecomposition.smt2)" = 65e5445f4e00b38ad532689c52ad4712ade9f5ef
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 30s z3 -smt2 formal/ReplayWindowLinearDecomposition.smt2 | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code

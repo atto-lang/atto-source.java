@@ -98,6 +98,14 @@ final class DeclarativeExportsParserTest {
                 """));
     }
 
+    @Test void privateOverloadCannotBeDisclosedByFamilyExport() {
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+                export pub fnc calculate;
+                fnc calculate(int x): int { return x; }
+                private fnc calculate(int x, int y): int { return x+y; }
+                """));
+    }
+
     @Test void methodBodiesCannotContainExportDeclarations() {
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 fnc main(): int {

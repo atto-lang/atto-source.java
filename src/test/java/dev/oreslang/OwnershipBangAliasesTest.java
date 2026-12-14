@@ -40,6 +40,8 @@ final class OwnershipBangAliasesTest {
         sameAst("rt share foo", "share! foo", "share!foo");
         sameAst("rt mut borrow foo", "mut borrow! foo", "mut borrow!foo");
         sameAst("rt mut borrow foo", "borrow! mut foo", "borrow!mut foo");
+        assertEquals(source("rt mut borrow foo"), source("borrow!\nmut foo"));
+        assertEquals(source("rt mut borrow foo"), source("borrow! /* checked loan */mut foo"));
         sameAst("rt borrow mut foo", "borrow! mut foo", "borrow!mut foo");
         sameAst("rt mut borrow(foo)", "mut borrow! (foo)", "mut borrow!(foo)");
         sameAst("rt mut borrow(foo)", "borrow! mut (foo)", "borrow!mut(foo)");
@@ -169,6 +171,59 @@ final class OwnershipBangAliasesTest {
                 tooDeep::getMessage);
     }
 
+    private static final String PROJECTED_LOAN_TYPES = """
+            define class LoanItem as
+              pub let int number = 42;
+            end
+            define class LoanSuite as
+              pub val List<LoanItem> tests;
+            end
+            define class OtherItem as
+              pub val int number = 42;
+            end
+            """;
+
+    @Test
+    void fixedTypedProjectedLoanInfersBorrowQualifierWithoutChangingReferent() {
+        String template = PROJECTED_LOAN_TYPES + """
+                fnc inspect(borrow LoanSuite suite): int {
+                  %s
+                  return test_case.number;
+                }
+                """;
+        String explicit = template.formatted(
+                "val borrow LoanItem test_case = rt borrow suite.tests[0];");
+        String canonical = template.formatted(
+                "val LoanItem test_case = borrow! suite.tests[0];");
+        String compatibility = template.formatted(
+                "val LoanItem test_case = rt borrow suite.tests[0];");
+        assertEquals(Parser.parse(explicit), Parser.parse(canonical));
+        assertEquals(Parser.parse(explicit), Parser.parse(compatibility));
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(canonical));
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(canonical.replace(
+                        "val LoanItem test_case", "val OtherItem test_case")));
+    }
+
+    @Test
+    void inferredTypedSharedLoanCannotBecomeAnOwnerOrWriter() {
+        String template = PROJECTED_LOAN_TYPES + """
+                fnc bad(borrow LoanSuite suite): %s {
+                  val LoanItem test_case = borrow! suite.tests[0];
+                  %s
+                }
+                """;
+        for (String body : new String[]{
+                "return take! test_case;",
+                "return test_case;"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(template.formatted("LoanItem", body)), body);
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(template.formatted("int",
+                        "test_case.number = 7; return test_case.number;")));
+    }
+
     @Test
     void bangBorrowRunsTheExistingOwnershipChecker() {
         String base = """
@@ -185,6 +240,27 @@ final class OwnershipBangAliasesTest {
                 """;
         separatorDenied("borrow!item");
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(base.formatted("borrow! item")));
+    }
+
+    @Test
+    void pubSubPublishArgumentCanonicalShareBangMatchesLegacyOwnershipAst() {
+        // Topic.try_publish guest lowering is independent of ownership spelling.
+        // This is a REAL production Parser AST equivalence gate, not a guest test.
+        String program = """
+                pub suspends fnc main(): void {
+                  val String event = "ready";
+                  val group = actor.group("payments");
+                  val topic = group.topic<String>("events", "reliable", 1);
+                  val receipt = topic.try_publish(%s)?;
+                  return;
+                }
+                """;
+        Ast.Program legacy = Parser.parse(program.formatted("rt share event"));
+        assertEquals(legacy, Parser.parse(program.formatted("share! event")));
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse(program.formatted("share!event")));
+        assertThrows(RuntimeException.class,
+                () -> Parser.parse(program.formatted("share !event")),
+                "whitespace between share and ! must not grant ownership authority");
     }
 
     @Test

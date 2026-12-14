@@ -1,0 +1,39 @@
+name: Replay ordered acknowledgement reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayWindowAcknowledgement.smt2'
+      - 'stdlib/replay_stream.atto'
+      - '.github/workflows/replay-acknowledgement-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact model and execute ordered acknowledgement proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          case "$(git hash-object stdlib/replay_stream.atto)" in
+            ec6927a7a76eab469908a033806e863416126fcd|d223d1ac27c0684214173a8d87429f5aae5484ec) ;;
+            *) echo "Replay source changed; review model assumptions"; exit 1 ;;
+          esac
+          test "$(git hash-object formal/ReplayWindowAcknowledgement.smt2)" = b9578310174d7ef56c2ea81f635071a7f0e3cf08
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/ReplayWindowAcknowledgement.smt2 | tee "$RUNNER_TEMP/replay-ack-proof.txt"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/replay-ack-expected.txt"
+          diff -u "$RUNNER_TEMP/replay-ack-expected.txt" "$RUNNER_TEMP/replay-ack-proof.txt"
+          git diff --exit-code
+          echo 'REPLAY_ACK_REFERENCE_PASS unsat=7 sat=4'

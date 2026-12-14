@@ -1,0 +1,40 @@
+name: Java profiling policy scalar guests (JVM)
+on:
+  pull_request:
+    paths:
+      - 'library/core/perf_policy.atto'
+      - 'src/test/java/dev/oreslang/PerfPolicyGuestTest.java'
+      - 'src/test/resources/atto/perf-policy/**'
+      - '.github/workflows/perf-policy-jvm.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Verify exact source checkout and corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse 'HEAD^{tree}'
+          git hash-object library/core/perf_policy.atto src/test/java/dev/oreslang/PerfPolicyGuestTest.java
+          test "$(git hash-object --no-filters src/test/resources/atto/perf-policy/vectors.tsv)" = e9d2de3d6cd75bd3ead08c4b3e29c99b0bcc34b7
+      - name: Compile and execute original policy guests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=PerfPolicyGuestTest -DfailIfNoTests=true test
+          test -s target/surefire-reports/TEST-dev.oreslang.PerfPolicyGuestTest.xml

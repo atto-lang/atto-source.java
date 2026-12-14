@@ -60,6 +60,26 @@ public final class ActorAdtDataWireV1Smoke {
             new ActorAdtDataWireV1.SomeErr("a".repeat(257));
             throw new AssertionError("unbounded Err payload encoded");
         } catch (IllegalArgumentException expected) { }
+        // Independent two-byte UTF-8 oracle plus canonical re-encode.
+        int accepted = 0;
+        for (int a=0; a<256; a++) for (int b=0; b<256; b++) {
+            byte[] wire = hex("4154414401010202000000");
+            wire[9]=(byte)a; wire[10]=(byte)b;
+            boolean valid=(a<128 && b<128)||(a>=194 && a<=223 && b>=128 && b<=191);
+            if (valid) {
+                check(Arrays.equals(ActorAdtDataWireV1.encode(ActorAdtDataWireV1.decode(wire)),wire),"UTF8 reencode"); accepted++;
+            } else deny(wire);
+        }
+        check(accepted==18304,"UTF8 domain count");
+        for (int n=0;n<65536;n++) {
+            byte[] wire=hex("41544144010102010078");
+            wire[7]=(byte)n; wire[8]=(byte)(n>>>8);
+            if(n==1) check(ActorAdtDataWireV1.decode(wire).equals(new ActorAdtDataWireV1.SomeErr("x")),"length 1");
+            else deny(wire);
+        }
+        for(int t=3;t<256;t++){byte[] wire=hex("41544144010100");wire[6]=(byte)t;deny(wire);}
+        roundTrip(new ActorAdtDataWireV1.SomeErr("\uFEFF"),"415441440101020300efbbbf");
+        System.out.println("ADT_DOMAIN_PASS|utf8=65536|accepted=18304|lengths=65536|tags=253");
         System.out.println("JAVA_ADT_DATA_WIRE_V1_PASS|profiles=6|control_authority=none|guest_execution=no");
     }
 }

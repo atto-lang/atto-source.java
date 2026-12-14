@@ -116,10 +116,28 @@ final class DeterministicActorDispatchTest {
     }
 
     private static Trace run(long seed, Trace replay) throws Exception {
+        return run(seed, replay, false, false);
+    }
+
+    // A and B represent response and timeout notifications. These are real
+    // controlled actor turns, not a virtual timer or a compiled guest handler.
+    private static Trace run(long seed, Trace replay, boolean terminalScenario,
+                             boolean faulty) throws Exception {
         if (replay != null && replay.seed() != seed)
             throw new IllegalStateException("replay seed mismatch");
         ControlledDispatchers driver = new ControlledDispatchers();
         List<String> delivered = new ArrayList<>();
+        List<String> messages = new ArrayList<>();
+        java.util.function.Consumer<String> observe = message -> {
+            boolean first = messages.isEmpty();
+            messages.add(message);
+            delivered.add(message);
+            if (terminalScenario) {
+                boolean duplicate = faulty && !first && messages.getFirst().equals("B:2");
+                delivered.add(first ? "terminal:first" :
+                        duplicate ? "terminal:duplicate" : "terminal:ignored");
+            }
+        };
         var config = new ActorRuntime.DispatcherConfig(1, 1, 1, 8);
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(),
                 config, Runnable::run, ActorRuntime.ControlDispatcher.unavailable(),
@@ -127,13 +145,13 @@ final class DeterministicActorDispatchTest {
             var left = runtime.<Integer>spawnShared(() -> (message, context) -> {
                 assertSame(runtime, ActorRuntime.currentActorRuntime());
                 assertTrue(ActorRuntime.currentActorGeneration().isPresent());
-                delivered.add("A:" + message);
+                observe.accept("A:" + message);
                 context.self().stop();
             });
             var right = runtime.<Integer>spawnShared(() -> (message, context) -> {
                 assertSame(runtime, ActorRuntime.currentActorRuntime());
                 assertTrue(ActorRuntime.currentActorGeneration().isPresent());
-                delivered.add("B:" + message);
+                observe.accept("B:" + message);
                 context.self().stop();
             });
 
@@ -166,7 +184,7 @@ final class DeterministicActorDispatchTest {
             if (!left.awaitTermination(1, TimeUnit.SECONDS)
                     || !right.awaitTermination(1, TimeUnit.SECONDS))
                 throw new IllegalStateException("actor did not reach physical termination");
-            if (delivered.size() != 2)
+            if (messages.size() != 2)
                 throw new IllegalStateException("lost or duplicated actor delivery");
             Trace result = new Trace(seed, List.copyOf(decisions), List.copyOf(delivered));
             if (replay != null && (!replay.equals(result)))
@@ -280,5 +298,42 @@ final class DeterministicActorDispatchTest {
                     "deterministic dispatch controls turns but must not reorder a FIFO mailbox");
             assertTrue(ref.awaitTermination(1, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void orderDependentTerminalFailureReplaysAndRepairDiverges() throws Exception {
+        Long responseFirst = null;
+        Long timeoutFirst = null;
+        for (long seed = 0; seed < 64; seed++) {
+            Trace trace = run(seed, null);
+            if (trace.observed().getFirst().equals("A:1")) {
+                responseFirst = seed;
+            } else if (trace.observed().getFirst().equals("B:2")) {
+                timeoutFirst = seed;
+            }
+            if (responseFirst != null && timeoutFirst != null) break;
+        }
+        assertNotNull(responseFirst);
+        assertNotNull(timeoutFirst);
+
+        Trace safe = run(responseFirst, null, true, true);
+        assertEquals(List.of("A:1", "terminal:first", "B:2", "terminal:ignored"),
+                safe.observed());
+        assertEquals(safe, run(responseFirst, safe, true, true));
+
+        Trace failure = run(timeoutFirst, null, true, true);
+        assertEquals(List.of("B:2", "terminal:first", "A:1", "terminal:duplicate"),
+                failure.observed());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertEquals(failure, run(timeoutFirst, failure, true, true));
+        }
+
+        Trace repaired = run(timeoutFirst, null, true, false);
+        assertEquals(List.of("B:2", "terminal:first", "A:1", "terminal:ignored"),
+                repaired.observed());
+        assertEquals(repaired, run(timeoutFirst, repaired, true, false));
+        long failingSeed = timeoutFirst;
+        assertThrows(IllegalStateException.class,
+                () -> run(failingSeed, failure, true, false));
     }
 }

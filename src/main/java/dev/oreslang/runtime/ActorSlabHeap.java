@@ -15,9 +15,10 @@ import java.util.List;
  * sized by page count, not object count. Guest references are 4-byte
  * {@code int} words on every JVM, independent of compressed oops:
  * <ul>
- *   <li><b>Offset32</b> = {@code offset / 8 + 1} (the cross-backend word): no
+ *   <li><b>Scaled8-plus1 Ref32 (historically Offset32)</b> = {@code offset / 8 + 1} (the cross-backend word): no
  *   per-object metadata, for compiler-proven actor-local lifetimes. Rejects
- *   null, foreign, interior, unallocated and freed words, not ABA.</li>
+ *   null, interior, unallocated and freed words, not ABA or foreign heap
+ *   identity. Raw free cannot release a Handle32-owned allocation.</li>
  *   <li><b>Handle32</b> = {@code (generation << slotBits) | (slot + 1)} through
  *   an 8-byte table entry: capacity-sized slot bits, FIFO reuse, exhausted
  *   slots quarantined, never wrapped.</li>
@@ -43,10 +44,25 @@ public final class ActorSlabHeap implements AutoCloseable {
     private static final int CLASSES = CLASS_BYTES.length;
     private static final int BITMAP_BITS = (HEADER_BYTES - 16) * 8;
     private static final int NONE = 0;
+    // Internal table state; never part of a public Handle32 word.
+    private static final int HANDLE_LIVE = 1 << 31;
     private static final long MAX_SPAN = Integer.MAX_VALUE & ~(long) (PAGE_BYTES - 1); // direct buffer limit
 
     public enum Status { OK, OUT_OF_MEMORY, BUDGET_EXCEEDED, INVALID_SIZE, INVALID_ALIGNMENT, INVALID_REF,
         STALE_HANDLE, HANDLE_TABLE_FULL, INVALID_CONFIG, RETIRED }
+
+    // Cache the enum lookup once; Status.values() would clone an array per failure.
+    private static final Status[] STATUS_VALUES = Status.values();
+
+    /** Internal host result: high 32 bits = status ordinal; low 32 bits = exact word.
+     * Not a guest or wire ABI. Decode only values returned by this allocator.
+     */
+    public static Status packedStatus(long result) { return STATUS_VALUES[(int) (result >>> 32)]; }
+    public static int packedWord(long result) { return (int) result; }
+    private static long pack(Status status, int word) {
+        return ((long) status.ordinal() << 32) | Integer.toUnsignedLong(word);
+    }
+    private static Result unpack(long result) { return new Result(packedStatus(result), packedWord(result)); }
 
     /** Result word for allocate/resolve: valid only when {@code status == OK}. */
     public record Result(Status status, int word) {
@@ -64,6 +80,10 @@ public final class ActorSlabHeap implements AutoCloseable {
     private short[] live = new short[0], freeHead = new short[0], bump = new short[0];
     private int[] prev = new int[0], next = new int[0], run = new int[0];
     private long[] bitmap = new long[0]; // BITMAP_BITS / 64 words per page
+    // Only mixed Handle32 heaps need the second page-indexed ownership bitmap.
+    private final boolean tracksHandleOwnership;
+    private final boolean fixedOwnershipMetadata;
+    private long[] handleOwned = new long[0];
     private final int[] partial = new int[CLASSES];
     private int handleBase, handleCapacity, slotBits, maxGen, freeSlotHead, freeSlotTail, quarantined;
     private boolean retired;
@@ -72,14 +92,32 @@ public final class ActorSlabHeap implements AutoCloseable {
     public ActorSlabHeap(long reserveBytes, long budgetBytes) { this(reserveBytes, budgetBytes, 64 * 1024, 0, 0); }
 
     public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity, int handleGenerationBits) {
+        this(reserveBytes, budgetBytes, commitGranule, handleCapacity, handleGenerationBits, Long.MAX_VALUE);
+    }
+
+    /** Separate conservative cap for the ownership bitmap payload, not guest committed memory. */
+    public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity,
+                         int handleGenerationBits, long ownershipMetadataBudget) {
+        this(reserveBytes, budgetBytes, commitGranule, handleCapacity, handleGenerationBits, ownershipMetadataBudget, false);
+    }
+
+    /** Fixed mode allocates the entire sidecar once, eliminating replacement bitmap peaks. */
+    public ActorSlabHeap(long reserveBytes, long budgetBytes, int commitGranule, int handleCapacity,
+                         int handleGenerationBits, long ownershipMetadataBudget, boolean fixedOwnershipMetadata) {
         long reserveL = reserveBytes / PAGE_BYTES * PAGE_BYTES;
         if (reserveL == 0 || budgetBytes <= 0 || budgetBytes > reserveL || reserveL > MAX_SPAN)
             throw new IllegalArgumentException("invalid actor slab heap configuration");
+        tracksHandleOwnership = handleCapacity != 0;
+        this.fixedOwnershipMetadata = fixedOwnershipMetadata;
         reserve = (int) reserveL;
         budget = (int) budgetBytes;
         granule = Math.max(commitGranule, PAGE_BYTES) / PAGE_BYTES * PAGE_BYTES;
         maxPages = reserve / PAGE_BYTES;
         metadataBytes = maxPages;
+        if (ownershipMetadataBudget < 0 || ownershipMetadataReservationBytes() > ownershipMetadataBudget)
+            throw new IllegalArgumentException("handle ownership metadata budget exceeded");
+        if (tracksHandleOwnership && fixedOwnershipMetadata)
+            handleOwned = new long[maxPages * (BITMAP_BITS / 64)];
         if (handleCapacity != 0) {
             Status s = initHandles(handleCapacity, handleGenerationBits);
             if (s != Status.OK) throw new IllegalArgumentException("invalid Handle32 profile: " + s);
@@ -98,7 +136,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         }
         int count = (int) (((long) capacity * 8 + HEADER_BYTES + PAGE_BYTES - 1) / PAGE_BYTES);
         long taken = takePages(count);
-        if (taken < 0) return Status.values()[(int) -taken];
+        if (taken < 0) return STATUS_VALUES[(int) -taken];
         int first = (int) taken;
         resetPage(first);
         kind[first] = META;
@@ -122,6 +160,12 @@ public final class ActorSlabHeap implements AutoCloseable {
     public long committedBytes() { return committed; }
     public long liveBlockBytes() { return liveBlockBytes; }
     public long metadataBytes() { return metadataBytes; }
+    /** Worst-case sidecar payload reservation; excludes Java array headers and GC overhead. */
+    public long ownershipMetadataReservationBytes() {
+        return retired || !tracksHandleOwnership ? 0 : (long) maxPages * (BITMAP_BITS / 8);
+    }
+    /** Current sidecar array payload (not a process RSS measurement). */
+    public long ownershipMetadataBytes() { return (long) handleOwned.length * Long.BYTES; }
     public int quarantinedHandles() { return quarantined; }
     public int handleSlotBits() { return slotBits; }
     public int handleMaxGeneration() { return maxGen; }
@@ -159,6 +203,8 @@ public final class ActorSlabHeap implements AutoCloseable {
         next = java.util.Arrays.copyOf(next, slots);
         run = java.util.Arrays.copyOf(run, slots);
         bitmap = java.util.Arrays.copyOf(bitmap, slots * (BITMAP_BITS / 64));
+        if (tracksHandleOwnership && !fixedOwnershipMetadata)
+            handleOwned = java.util.Arrays.copyOf(handleOwned, slots * (BITMAP_BITS / 64));
         pageSlots = slots;
     }
 
@@ -166,6 +212,8 @@ public final class ActorSlabHeap implements AutoCloseable {
         kind[p] = UNUSED; cls[p] = 0; live[p] = 0; freeHead[p] = 0; bump[p] = 0;
         prev[p] = NONE; next[p] = NONE; run[p] = 0;
         java.util.Arrays.fill(bitmap, p * (BITMAP_BITS / 64), (p + 1) * (BITMAP_BITS / 64), 0L);
+        if (tracksHandleOwnership)
+            java.util.Arrays.fill(handleOwned, p * (BITMAP_BITS / 64), (p + 1) * (BITMAP_BITS / 64), 0L);
     }
 
     /** First page index, or a negative {@code -Status.ordinal()} on failure. */
@@ -243,19 +291,22 @@ public final class ActorSlabHeap implements AutoCloseable {
     private static int encode(int offset) { return offset / 8 + 1; } // offset < 2 GiB: always fits
 
     // ---- Offset32 -----------------------------------------------------------
-    public Result allocate(long bytes, long align) {
-        if (retired) return new Result(Status.RETIRED, 0);
-        if (bytes <= 0) return new Result(Status.INVALID_SIZE, 0);
-        if (align <= 0 || (align & (align - 1)) != 0 || align > MAX_ALIGNMENT) return new Result(Status.INVALID_ALIGNMENT, 0);
+    public Result allocate(long bytes, long align) { return unpack(allocatePacked(bytes, align)); }
+
+    /** Primitive result for the warmed actor-owned allocation path. */
+    public long allocatePacked(long bytes, long align) {
+        if (retired) return pack(Status.RETIRED, 0);
+        if (bytes <= 0) return pack(Status.INVALID_SIZE, 0);
+        if (align <= 0 || (align & (align - 1)) != 0 || align > MAX_ALIGNMENT) return pack(Status.INVALID_ALIGNMENT, 0);
         align = Math.max(align, 8);
         int c = bytes <= MAX_SMALL ? classFor(bytes, align) : -1;
-        if (c < 0) return allocateLarge(bytes);
+        if (c < 0) return allocateLargePacked(bytes);
         int index;
         if (partial[c] != NONE) {
             index = partial[c] - 1;
         } else {
             long taken = takePages(1);
-            if (taken < 0) return new Result(Status.values()[(int) -taken], 0);
+            if (taken < 0) return pack(STATUS_VALUES[(int) -taken], 0);
             index = (int) taken;
             resetPage(index);
             kind[index] = SMALL;
@@ -281,14 +332,14 @@ public final class ActorSlabHeap implements AutoCloseable {
         zero(offset, size);
         liveBlockBytes += size;
         liveObjects += 1;
-        return new Result(Status.OK, encode(offset));
+        return pack(Status.OK, encode(offset));
     }
 
-    private Result allocateLarge(long bytes) {
-        if (bytes > reserve) return new Result(Status.OUT_OF_MEMORY, 0);
+    private long allocateLargePacked(long bytes) {
+        if (bytes > reserve) return pack(Status.OUT_OF_MEMORY, 0);
         int count = (int) ((bytes + HEADER_BYTES + PAGE_BYTES - 1) / PAGE_BYTES);
         long taken = takePages(count);
-        if (taken < 0) return new Result(Status.values()[(int) -taken], 0);
+        if (taken < 0) return pack(STATUS_VALUES[(int) -taken], 0);
         int first = (int) taken;
         resetPage(first);
         kind[first] = LARGE;
@@ -301,40 +352,69 @@ public final class ActorSlabHeap implements AutoCloseable {
         livePages += count;
         liveBlockBytes += payload;
         liveObjects += 1;
-        return new Result(Status.OK, encode(offset));
+        return pack(Status.OK, encode(offset));
     }
 
-    /** {page, block-or-run, usable, large?1:0} or null with {@code lastStatus} set. */
-    private Status lastStatus;
-    private int[] locate(int word) {
-        if (retired) { lastStatus = Status.RETIRED; return null; }
-        lastStatus = Status.INVALID_REF;
-        if (word == 0) return null;
-        long offset = (Integer.toUnsignedLong(word) - 1) * 8;
-        if (offset >= reserve) return null;
+    /** Scaled8-plus1 geometry only: -1 means invalid. Not allocation authority.
+     * The theoretical encoding span is distinct from the direct-buffer limit.
+     */
+    static long checkedRegionOffset(int word, long regionBytes, long accessBytes) {
+        if (word == 0 || regionBytes < 0 || regionBytes > 0xffffffffL * 8L || accessBytes <= 0) return -1;
+        long offset = (Integer.toUnsignedLong(word) - 1L) * 8L;
+        return offset < regionBytes && accessBytes <= regionBytes - offset ? offset : -1;
+    }
+
+    /** Usable bytes, or a negative status ordinal; never allocates a location array. */
+    private int locate(int word) {
+        if (retired) return -Status.RETIRED.ordinal();
+        long offset = checkedRegionOffset(word, reserve, 1);
+        if (offset < 0) return -Status.INVALID_REF.ordinal();
         int index = (int) (offset / PAGE_BYTES);
         int within = (int) (offset % PAGE_BYTES);
-        if (index >= highWater || within < HEADER_BYTES) return null;
+        if (index >= highWater || within < HEADER_BYTES) return -Status.INVALID_REF.ordinal();
         if (kind[index] == SMALL) {
             int size = CLASS_BYTES[cls[index]];
-            if ((within - HEADER_BYTES) % size != 0) return null;
+            if ((within - HEADER_BYTES) % size != 0) return -Status.INVALID_REF.ordinal();
             int block = (within - HEADER_BYTES) / size;
-            if (block >= Short.toUnsignedInt(bump[index]) || !bit(index, block)) return null;
-            lastStatus = Status.OK;
-            return new int[] {index, block, size, 0};
+            if (block >= Short.toUnsignedInt(bump[index]) || !bit(index, block))
+                return -Status.INVALID_REF.ordinal();
+            return size;
         }
-        if (kind[index] == LARGE && within == HEADER_BYTES) { // META is never an object
-            lastStatus = Status.OK;
-            return new int[] {index, run[index], run[index] * PAGE_BYTES - HEADER_BYTES, 1};
-        }
-        return null;
+        if (kind[index] == LARGE && within == HEADER_BYTES) // META is never an object
+            return run[index] * PAGE_BYTES - HEADER_BYTES;
+        return -Status.INVALID_REF.ordinal();
     }
 
-    public Status free(int word) {
-        int[] at = locate(word);
-        if (at == null) return lastStatus;
-        int index = at[0], block = at[1], usable = at[2];
-        if (at[3] == 1) {
+    // Caller has already validated that word identifies a live object.
+    private int ownershipBit(int offset) {
+        int page = offset / PAGE_BYTES;
+        int block = kind[page] == LARGE ? 0
+                : (offset % PAGE_BYTES - HEADER_BYTES) / CLASS_BYTES[cls[page]];
+        return page * BITMAP_BITS + block;
+    }
+    private boolean isHandleOwned(int offset) {
+        if (!tracksHandleOwnership) return false;
+        int bit = ownershipBit(offset);
+        return (handleOwned[bit >>> 6] & (1L << (bit & 63))) != 0;
+    }
+    private void setHandleOwned(int offset, boolean owned) {
+        int bit = ownershipBit(offset);
+        long mask = 1L << (bit & 63);
+        if (owned) handleOwned[bit >>> 6] |= mask;
+        else handleOwned[bit >>> 6] &= ~mask;
+    }
+
+    public Status free(int word) { return freeInternal(word, false); }
+
+    private Status freeInternal(int word, boolean viaHandle) {
+        int usable = locate(word);
+        if (usable < 0) return STATUS_VALUES[-usable];
+        int offset = (int) ((Integer.toUnsignedLong(word) - 1) * 8);
+        if (isHandleOwned(offset) != viaHandle) return Status.INVALID_REF;
+        if (viaHandle) setHandleOwned(offset, false);
+        int index = offset / PAGE_BYTES;
+        int block = kind[index] == LARGE ? run[index] : (offset % PAGE_BYTES - HEADER_BYTES) / usable;
+        if (kind[index] == LARGE) {
             zero(index * PAGE_BYTES + HEADER_BYTES, usable);
             pushFreeRun(index, block);
             freePages += block;
@@ -368,18 +448,18 @@ public final class ActorSlabHeap implements AutoCloseable {
 
     /** Checked copy-out; {@code length} must fit the live block. */
     public Status read(int word, byte[] into, int length) {
-        int[] at = locate(word);
-        if (at == null) return lastStatus;
-        if (length < 0 || length > at[2] || length > into.length) return Status.INVALID_SIZE;
+        int usable = locate(word);
+        if (usable < 0) return STATUS_VALUES[-usable];
+        if (length < 0 || length > usable || length > into.length) return Status.INVALID_SIZE;
         mem.get((int) ((Integer.toUnsignedLong(word) - 1) * 8), into, 0, length);
         return Status.OK;
     }
 
     /** Checked copy-in; {@code length} must fit the live block. */
     public Status write(int word, byte[] from, int length) {
-        int[] at = locate(word);
-        if (at == null) return lastStatus;
-        if (length < 0 || length > at[2] || length > from.length) return Status.INVALID_SIZE;
+        int usable = locate(word);
+        if (usable < 0) return STATUS_VALUES[-usable];
+        if (length < 0 || length > usable || length > from.length) return Status.INVALID_SIZE;
         mem.put((int) ((Integer.toUnsignedLong(word) - 1) * 8), from, 0, length);
         return Status.OK;
     }
@@ -392,35 +472,76 @@ public final class ActorSlabHeap implements AutoCloseable {
         mem.putInt(handleBase + slot * 8 + 4, gen);
     }
 
-    public Result allocateHandle(long bytes, long align) {
-        if (retired) return new Result(Status.RETIRED, 0);
-        if (handleCapacity == 0 || freeSlotHead == NONE) return new Result(Status.HANDLE_TABLE_FULL, 0);
-        Result obj = allocate(bytes, align);
-        if (!obj.ok()) return obj;
+    public Result allocateHandle(long bytes, long align) { return unpack(allocateHandlePacked(bytes, align)); }
+
+    /** Primitive handle allocation result; no Result object on the warmed path. */
+    public long allocateHandlePacked(long bytes, long align) {
+        if (retired) return pack(Status.RETIRED, 0);
+        if (handleCapacity == 0 || freeSlotHead == NONE) return pack(Status.HANDLE_TABLE_FULL, 0);
+        long obj = allocatePacked(bytes, align);
+        if (packedStatus(obj) != Status.OK) return obj;
         int slot = freeSlotHead - 1;
         int nx = entryWord(slot), gen = entryGen(slot);
         freeSlotHead = nx;
         if (nx == NONE) freeSlotTail = NONE;
-        writeEntry(slot, obj.word(), gen);
-        return new Result(Status.OK, (gen << slotBits) | (slot + 1));
+        int word = packedWord(obj);
+        setHandleOwned((int) ((Integer.toUnsignedLong(word) - 1) * 8), true);
+        writeEntry(slot, word, gen | HANDLE_LIVE);
+        return pack(Status.OK, (gen << slotBits) | (slot + 1));
     }
 
-    public Result resolveHandle(int handle) {
+    // Host authority is separate from the four-byte storage word. One issuer
+    // object per heap; no reference to the backing heap is retained by a ticket.
+    private final Object handleIssuer = new Object();
+    public static final class ScopedHandle {
+        private final Object issuer;
+        private int word;
+        private ScopedHandle(Object issuer, int word) { this.issuer = issuer; this.word = word; }
+        public int word() { return word; }
+    }
+    public record ScopedResult(Status status, ScopedHandle handle) {}
+    public ScopedResult allocateScopedHandle(long bytes, long align) {
+        // Preallocate the envelope and success result before mutation.
+        ScopedHandle ticket = new ScopedHandle(handleIssuer, 0);
+        ScopedResult success = new ScopedResult(Status.OK, ticket);
+        long result = allocateHandlePacked(bytes, align);
+        if (packedStatus(result) != Status.OK) return new ScopedResult(packedStatus(result), null);
+        ticket.word = packedWord(result);
+        return success;
+    }
+    public Result resolveScopedHandle(ScopedHandle handle) {
         if (retired) return new Result(Status.RETIRED, 0);
+        if (handle == null || handle.issuer != handleIssuer) return new Result(Status.INVALID_REF, 0);
+        return resolveHandle(handle.word);
+    }
+    public Status freeScopedHandle(ScopedHandle handle) {
+        if (retired) return Status.RETIRED;
+        if (handle == null || handle.issuer != handleIssuer) return Status.INVALID_REF;
+        return freeHandle(handle.word);
+    }
+
+    public Result resolveHandle(int handle) { return unpack(resolveHandlePacked(handle)); }
+
+    /** Primitive lookup result; does not allocate a Result object. */
+    public long resolveHandlePacked(int handle) {
+        if (retired) return pack(Status.RETIRED, 0);
         int slot1 = handle & ((1 << slotBits) - 1);
-        if (handleCapacity == 0 || slot1 == 0 || slot1 > handleCapacity) return new Result(Status.INVALID_REF, 0);
+        if (handleCapacity == 0 || slot1 == 0 || slot1 > handleCapacity) return pack(Status.INVALID_REF, 0);
         int w = entryWord(slot1 - 1), gen = entryGen(slot1 - 1);
-        if (gen == 0 || (handle >>> slotBits) != gen || w == 0) return new Result(Status.STALE_HANDLE, 0);
-        return new Result(Status.OK, w);
+        if ((gen & HANDLE_LIVE) == 0 || (handle >>> slotBits) != (gen & ~HANDLE_LIVE) || w == 0)
+            return pack(Status.STALE_HANDLE, 0);
+        if (locate(w) < 0 || !isHandleOwned((int) ((Integer.toUnsignedLong(w) - 1) * 8)))
+            return pack(Status.STALE_HANDLE, 0);
+        return pack(Status.OK, w);
     }
 
     public Status freeHandle(int handle) {
-        Result r = resolveHandle(handle);
-        if (!r.ok()) return r.status();
-        Status s = free(r.word());
+        long r = resolveHandlePacked(handle);
+        if (packedStatus(r) != Status.OK) return packedStatus(r);
+        Status s = freeInternal(packedWord(r), true);
         if (s != Status.OK) return s;
         int slot = (handle & ((1 << slotBits) - 1)) - 1;
-        int gen = entryGen(slot);
+        int gen = entryGen(slot) & ~HANDLE_LIVE;
         if (gen == maxGen) {
             writeEntry(slot, NONE, 0); // quarantine: never wrap, never reuse
             quarantined++;
@@ -439,6 +560,7 @@ public final class ActorSlabHeap implements AutoCloseable {
         if (!retired) zero(0, committed);
         mem = ByteBuffer.allocateDirect(0);
         committed = 0;
+        handleOwned = new long[0];
         retired = true;
         liveObjects = liveBlockBytes = livePages = freePages = metadataBytes = 0;
     }

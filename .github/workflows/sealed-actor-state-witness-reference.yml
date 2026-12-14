@@ -1,0 +1,34 @@
+name: Sealed actor state witness finite reference
+on:
+  pull_request:
+    paths:
+      - 'formal/SealedActorStateWitnessReference.mjs'
+      - '.github/workflows/sealed-actor-state-witness-reference.yml'
+      - 'src/main/java/dev/oreslang/types/ActorContractWitness.java'
+      - 'src/main/java/dev/oreslang/types/TypeChecker.java'
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact model and independent mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/SealedActorStateWitnessReference.mjs)" = 'b3bd40705c58eb0eb229799cdc104f7ef1f22bbd'
+          actual="$(timeout 60s node formal/SealedActorStateWitnessReference.mjs)"
+          test "$actual" = '{"checks":250000,"accepted":10816,"rejected":239184,"nonemptyAccepted":816,"mutants":{"ignoreType":848,"ignoreBinding":848,"ignoreInitialization":848,"ignoreOwner":3584,"ignoreDuplicates":848,"ignoreMethodCollision":848,"projectPrivateFields":816,"grantRuntimeAuthority":10816}}'
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'

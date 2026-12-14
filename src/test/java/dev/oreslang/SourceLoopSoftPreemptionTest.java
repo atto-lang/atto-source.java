@@ -2,6 +2,14 @@ package dev.oreslang;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
+import dev.oreslang.runtime.ExecutionProfile;
+import dev.oreslang.runtime.IsolatePolicy;
+import dev.oreslang.runtime.LinkedProgramRunner;
+import org.junit.jupiter.api.io.TempDir;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
@@ -511,22 +519,26 @@ final class SourceLoopSoftPreemptionTest {
     }
 
     @Test
-    void synchronousFreeFunctionCpuLoopRemainsScalarAcrossActorCall()
+    void synchronousFreeFunctionCpuLoopRemainsScalarAcrossActorCall(@TempDir Path scratch)
             throws Exception {
         // A free synchronous helper reached from receive must not run its CPU
         // backedges inline or implicitly change its scalar return to Future.
-        String output = runAtto("""
-                fnc count_in_helper(n: int): int {
+        Files.writeString(scratch.resolve("helper.atto"), """
+                pub fnc count_in_helper(n: int): int {
                   let value = 0;
                   while value < n do
                     value = value + 1;
                   done
                   return value;
                 }
+                """);
+        Path entry = scratch.resolve("main.atto");
+        Files.writeString(entry, """
+                import fnc count_in_helper from "./helper.atto";
 
                 define actor Worker as
                   receive(ActorMail<String> mail): void {
-                    self.send(count_in_helper(4096));
+                    self.send(imports::count_in_helper(4096));
                     self.end();
                     return;
                   }
@@ -544,6 +556,12 @@ final class SourceLoopSoftPreemptionTest {
                   return;
                 }
                 """);
+        var out = new ByteArrayOutputStream();
+        var linked = LinkedProgramRunner.run(entry, IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(), Set.of(), Map.of(), out,
+                new ByteArrayOutputStream());
+        assertEquals(2, linked.units().size());
+        String output = out.toString(StandardCharsets.UTF_8);
         assertTrue(output.startsWith("4096|"),
                 "synchronous source helper did not preserve scalar result: " + output);
         assertTrue(Long.parseLong(output.substring("4096|".length())) > 0,
@@ -777,6 +795,97 @@ final class SourceLoopSoftPreemptionTest {
                 """));
     }
 
+    @Test
+    @Timeout(60)
+    void oversubscribedNestedCpuActorsPreservePeerProgressAcrossCarrierCounts()
+            throws Exception {
+        final String setting = "ores.runtime.actor.shared.parallelism";
+        final String previous = System.getProperty(setting);
+        try {
+            for (int carriers : new int[]{1, 2, 4}) {
+                System.setProperty(setting, Integer.toString(carriers));
+                int greedy = carriers + 1;
+                StringBuilder source = new StringBuilder("""
+                        define actor Greedy as
+                          spin_forever(): void {
+                            while true do
+                              let n = 1 + 1;
+                            done
+                          }
+                          receive(ActorMail<String> mail): void {
+                            self.send("entered");
+                            self.spin_forever();
+                          }
+                        end
+
+                        define actor Peer as
+                          let int count;
+                          on_start(): void {
+                            self.count = 0;
+                            return;
+                          }
+                          receive(ActorMail<String> mail): void {
+                            if mail.value == "stop" then
+                              self.end();
+                              return;
+                            fi
+                            self.count = self.count + 1;
+                            self.send(self.count);
+                            return;
+                          }
+                        end
+
+                        pub async routine main(): void {
+                          val peer = spawn Peer();
+                          await peer.get_ready();
+                        """);
+                for (int i = 0; i < greedy; i++) {
+                    source.append("  val g").append(i).append(" = spawn Greedy();\n");
+                    source.append("  await g").append(i).append(".get_ready();\n");
+                }
+                for (int i = 0; i < greedy; i++) {
+                    source.append("  g").append(i).append(".send(\"start\");\n");
+                    source.append("  val entered").append(i).append(" = (await g")
+                          .append(i).append(".outputs.next()).value.unwrap();\n");
+                }
+                source.append("""
+                          let i = 1;
+                          while i <= 64 do
+                            peer.send("tick");
+                            val reply = (await peer.outputs.next()).value.unwrap();
+                            if reply.value != i then
+                              stdio.stdout.write("replayed-or-reordered");
+                              return;
+                            fi
+                            i = i + 1;
+                          done
+                          peer.send("stop");
+                        """);
+                for (int i = 0; i < greedy; i++)
+                    source.append("  g").append(i).append(".stop();\n");
+                for (int i = 0; i < greedy; i++)
+                    source.append("  await g").append(i).append(".get_done();\n");
+                source.append("""
+                          await peer.get_done();
+                          stdio.stdout.write("64|");
+                          stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                          return;
+                        }
+                        """);
+                assertTrue(!source.toString().contains("rt cooperate"));
+                String output = runAtto(source.toString());
+                assertTrue(output.startsWith("64|"), "carriers=" + carriers + ": " + output);
+                long handoffs = Long.parseLong(output.substring(3));
+                assertTrue(handoffs > 0, "no automatic handoffs: " + carriers);
+                System.out.println("JAVA_OVERSUBSCRIBED_ACTOR_PASS carriers=" + carriers
+                        + " greedy=" + greedy + " replies=64 handoffs=" + handoffs);
+            }
+        } finally {
+            if (previous == null) System.clearProperty(setting);
+            else System.setProperty(setting, previous);
+        }
+    }
+
     private static String runAtto(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(
@@ -787,6 +896,49 @@ final class SourceLoopSoftPreemptionTest {
                 .allowAllAccess(false)
                 .out(output)
                 .build()) {
+            context.eval(source);
+        }
+        return output.toString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void trustedHostQuantumChangesActualSourceTaskCooperation() throws Exception {
+        String source = """
+                async fnc count(): int {
+                  let total = 0;
+                  for (let i = 0; i < 4096; i = i + 1) {
+                    total = total + 1;
+                  }
+                  return total;
+                }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await count());
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """;
+        String frequent = runConfigured(source, 128);
+        String sparse = runConfigured(source, 65536);
+        assertTrue(frequent.startsWith("4096|"), frequent);
+        assertTrue(sparse.startsWith("4096|"), sparse);
+        // The clock threshold is effectively disabled; allow independent watchdog
+        // requests but require the frequent threshold to produce real handoffs.
+        long frequentCount = Long.parseLong(frequent.substring("4096|".length()));
+        long sparseCount = Long.parseLong(sparse.substring("4096|".length()));
+        assertTrue(frequentCount >= 1, frequent);
+        assertTrue(frequentCount > sparseCount, frequent + " vs " + sparse);
+    }
+
+    private static String runConfigured(String sourceText, int backedges) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Source source = Source.newBuilder(OresLanguage.ID, sourceText, "source-loop-quantum.ores")
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).allowExperimentalOptions(true)
+                .option("ores.SourceQuantumBackedges", Integer.toString(backedges))
+                .option("ores.SourceQuantumNanos", Long.toString(Long.MAX_VALUE))
+                .out(output).build()) {
             context.eval(source);
         }
         return output.toString(StandardCharsets.UTF_8);

@@ -1,0 +1,34 @@
+name: Bounded async trace independent JVM audit
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/OresAsyncTrace.java'
+      - 'tests/async-trace/AsyncTraceBoundedAudit.java'
+      - '.github/workflows/async-trace-bounded-audit.yml'
+permissions:
+  contents: read
+jobs:
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute independent exact JVM source audit
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresAsyncTrace.java)" = 3fc15062c854ee0d6cf24b6e1f2957ac4d0d645f
+          test "$(git hash-object tests/async-trace/AsyncTraceBoundedAudit.java)" = 2c7bae3850f2da23021b073f816be237317f41f7
+          java --version
+          mkdir -p "$RUNNER_TEMP/trace-classes"
+          javac -encoding UTF-8 -d "$RUNNER_TEMP/trace-classes" src/main/java/dev/oreslang/runtime/OresAsyncTrace.java tests/async-trace/AsyncTraceBoundedAudit.java
+          timeout 30s java -cp "$RUNNER_TEMP/trace-classes" AsyncTraceBoundedAudit | tee "$RUNNER_TEMP/trace.txt"
+          grep -Fx 'ATTO_ASYNC_TRACE_AUDIT_PASS compression=100000 cap=96 attachments=32' "$RUNNER_TEMP/trace.txt"
+          git diff --exit-code

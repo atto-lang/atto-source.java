@@ -114,6 +114,8 @@ public final class OresKeyedMap<K, V> {
     private final ValueDomain valueDomain;
     private final KeyDomain domain;
     private final EntryValidator entryValidator;
+    // Immutable presence contract, installed before this map is published.
+    private final Set<String> requiredStringKeys;
     // Replaced atomically after bulk admission; all callers hold this monitor.
     private LinkedHashMap<K, V> entries = new LinkedHashMap<>();
     // Tracked while holding this map's monitor; never expose a mutable view.
@@ -132,6 +134,16 @@ public final class OresKeyedMap<K, V> {
             KeyDomain domain,
             ValueDomain valueDomain,
             EntryValidator entryValidator) {
+        this(domain, valueDomain, entryValidator, Set.of());
+    }
+
+    private OresKeyedMap(KeyDomain domain, ValueDomain valueDomain,
+            EntryValidator entryValidator, Set<String> requiredStringKeys) {
+        this.requiredStringKeys = Set.copyOf(requiredStringKeys);
+        if (!this.requiredStringKeys.isEmpty() && (domain != KeyDomain.STRING
+                || valueDomain == ValueDomain.JSON)) {
+            throw new IllegalArgumentException("required keys need non-JSON String Map");
+        }
         this.domain = Objects.requireNonNull(domain, "key domain");
         this.valueDomain = Objects.requireNonNull(valueDomain, "value domain");
         this.entryValidator = Objects.requireNonNull(entryValidator, "entry validator");
@@ -162,6 +174,32 @@ public final class OresKeyedMap<K, V> {
                 KeyDomain.STRING,
                 values,
                 Objects.requireNonNull(validator, "entry validator"));
+    }
+
+    /**
+     * Compiler-owned construction primitive. Required keys are detached from
+     * caller metadata; the new instance is not published until the whole
+     * initial batch and required presence have been validated.
+     */
+    static <V> OresKeyedMap<String, V> schemaStringKeys(
+            EntryValidator validator, Set<String> required,
+            Map<String, ? extends V> initial) {
+        Objects.requireNonNull(required, "required Map keys");
+        if (required.size() > MAX_ENTRIES) {
+            throw new IllegalArgumentException("too many required Map keys");
+        }
+        Set<String> snapshot = Set.copyOf(required);
+        if (snapshot.size() > MAX_ENTRIES) {
+            throw new IllegalArgumentException("too many required Map keys");
+        }
+        for (String key : snapshot) checkStringKey(key);
+        OresKeyedMap<String, V> map = new OresKeyedMap<>(
+                KeyDomain.STRING, ValueDomain.ANY, validator, snapshot);
+        map.putAll(initial);
+        if (!map.entries.keySet().containsAll(snapshot)) {
+            throw new IllegalArgumentException("missing required Map key at construction");
+        }
+        return map;
     }
 
     /** Host-only constructor defaults to explicit dynamic values. */
@@ -571,6 +609,9 @@ public final class OresKeyedMap<K, V> {
     private synchronized Lookup<V> takeUnderMonitor(Object key) {
         rejectReentrantMutation();
         checkKey(key);
+        if (requiredStringKeys.contains(key)) {
+            throw new IllegalArgumentException("cannot remove required Map key");
+        }
         V existing = entries.get(key);
         if (existing == null) return Lookup.missing();
         int refundBytes = wireKeyBytes(key);
@@ -602,6 +643,9 @@ public final class OresKeyedMap<K, V> {
 
     private synchronized void clearUnderMonitor() {
         rejectReentrantMutation();
+        if (!requiredStringKeys.isEmpty()) {
+            throw new IllegalArgumentException("cannot clear Map with required keys");
+        }
         entries.clear();
         storedKeyWireBytes = 0L;
     }
