@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class PipeTemplateTextTest {
     @Test void staticTemplatesAndLocations() {
-        var tokens = new Lexer("@#|A | B\r\n` ' \"|#; @||").scan();
+        var tokens = new Lexer("@@#|A | B\r\n` ' \"#|; @||").scan();
         assertEquals(Token.Type.STRING, tokens.get(0).type());
         assertEquals("A | B\r\n` ' \"", tokens.get(0).lexeme());
         assertEquals(1, tokens.get(0).line());
@@ -19,13 +19,16 @@ final class PipeTemplateTextTest {
     }
 
     @Test void escapeAndFenceBoundary() {
-        var tokens = new Lexer("@##|a |# b \\| \\\\ \\${x}|##;").scan();
+        var tokens = new Lexer("@@##|a |# b \\| \\\\ \\${x}##|;").scan();
         assertEquals("a |# b | \\ ${x}", tokens.get(0).lexeme());
         assertEquals(Token.Type.SEMICOLON, tokens.get(1).type());
-        assertEquals("a |# b", new Lexer("@##|a |# b|##").scan().get(0).lexeme());
+        assertEquals("a |# b", new Lexer("@@@##|a |# b##|").scan().get(0).lexeme());
     }
 
     @Test void legacyControlsRemain() {
+        assertEquals("a | b", new Lexer("@@333|a | b333|").scan().get(0).lexeme());
+        assertEquals("a | b", new Lexer("@@<<EOF|a | b<<EOF|").scan().get(0).lexeme());
+        assertEquals("EOF|", new Lexer("@@EOF|EOF\\|EOF|").scan().get(0).lexeme());
         var annotation = new Lexer("@Doc").scan();
         assertEquals(Token.Type.AT, annotation.get(0).type());
         assertEquals(Token.Type.IDENT, annotation.get(1).type());
@@ -37,7 +40,7 @@ final class PipeTemplateTextTest {
     }
 
     @Test void malformedAndUnsupportedRejectBeforeTokenPublication() {
-        for (String input : new String[]{"@|x", "@##|x|#", "@|x\\", "@" + "#".repeat(33) + "|x|"}) {
+        for (String input : new String[]{"@|x", "@@##|x#|", "@|x\\", "@@" + "#".repeat(65) + "|x|", "@@|x|", "@@bad tag|", "@@é|", "@@EOF"}) {
             var error = assertThrows(IllegalArgumentException.class, () -> new Lexer(input).scan());
             assertTrue(error.getMessage().contains("E_PIPE_TEMPLATE_"));
         }
