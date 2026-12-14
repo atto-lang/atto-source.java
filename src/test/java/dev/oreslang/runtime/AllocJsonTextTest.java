@@ -46,6 +46,27 @@ final class AllocJsonTextTest {
     }
 
     @Test
+    void jsonNumbersAndUnicodeEscapeHexDigitsMustBeAscii() {
+        for (String invalid : new String[]{
+                "1\u0662", "1.\u0662", "1e\u0662", "-1\uFF12",
+                "\"\\u00" + '\u0661' + "0\"",
+                "\"\\u00" + '\uFF21' + "0\"",
+                "{\"a\":1,\"\\u006" + '\uFF11' + "\":2}"
+        }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> AllocJsonText.parse(invalid), invalid);
+        }
+        assertEquals("12", OresJsonValue.stringify(AllocJsonText.parse("12")));
+        assertEquals("\"A\"", OresJsonValue.stringify(AllocJsonText.parse("\"\\u0041\"")));
+        assertEquals("\"é\"", OresJsonValue.stringify(AllocJsonText.parse("\"\\u00e9\"")));
+        assertEquals("\"é\"", OresJsonValue.stringify(AllocJsonText.parse("\"\\u00E9\"")));
+        // Unicode itself is legal in literal string content, not grammar digits.
+        assertEquals("\"٢\"", OresJsonValue.stringify(AllocJsonText.parse("\"٢\"")));
+        assertThrows(IllegalArgumentException.class,
+                () -> AllocJsonText.parse("{\"a\":1,\"\\u0061\":2}"));
+    }
+
+    @Test
     void rejectsTrailingCommaCommentsAndTrailingData() {
         assertThrows(
                 IllegalArgumentException.class,

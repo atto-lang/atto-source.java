@@ -263,7 +263,7 @@ public final class AllocJsonText {
             int value = 0;
             for (int i = 0; i < 4; i++) {
                 char c = source.charAt(at++);
-                int digit = Character.digit(c, 16);
+                int digit = asciiHexDigit(c);
                 if (digit < 0) {
                     throw error("non-hex digit in unicode escape");
                 }
@@ -279,20 +279,20 @@ public final class AllocJsonText {
 
             if (source.charAt(at) == '0') {
                 at++;
-                if (!end() && Character.isDigit(source.charAt(at))) {
+                if (!end() && asciiDigit(source.charAt(at))) {
                     throw error("leading zero in JSON number");
                 }
             } else {
                 if (!digit19(source.charAt(at))) {
                     throw error("expected JSON value");
                 }
-                while (!end() && Character.isDigit(source.charAt(at))) at++;
+                while (!end() && asciiDigit(source.charAt(at))) at++;
             }
 
             if (!end() && source.charAt(at) == '.') {
                 at++;
                 int digits = at;
-                while (!end() && Character.isDigit(source.charAt(at))) at++;
+                while (!end() && asciiDigit(source.charAt(at))) at++;
                 if (digits == at) {
                     throw error("fraction requires at least one digit");
                 }
@@ -305,7 +305,7 @@ public final class AllocJsonText {
                     at++;
                 }
                 int digits = at;
-                while (!end() && Character.isDigit(source.charAt(at))) at++;
+                while (!end() && asciiDigit(source.charAt(at))) at++;
                 if (digits == at) {
                     throw error("exponent requires at least one digit");
                 }
@@ -321,6 +321,18 @@ public final class AllocJsonText {
             } catch (NumberFormatException malformed) {
                 throw error("invalid JSON number");
             }
+        }
+
+        // JSON grammar is ASCII even when strings contain arbitrary Unicode.
+        private static boolean asciiDigit(char c) {
+            return c >= '0' && c <= '9';
+        }
+
+        private static int asciiHexDigit(char c) {
+            if (asciiDigit(c)) return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
         }
 
         private static boolean digit19(char c) {
