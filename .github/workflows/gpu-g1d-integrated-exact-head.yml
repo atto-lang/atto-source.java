@@ -8,6 +8,7 @@ on:
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/main/java/dev/oreslang/compiler/Gpu*.java'
       - 'src/test/java/dev/oreslang/Gpu*.java'
+      - 'tests/gpu-launch-footprints/GpuLaunchFootprintsExhaustiveOracle.java'
       - 'src/test/java/dev/oreslang/AttoGpuExplicitLaunchAdmissionTest.java'
       - '.github/workflows/gpu-g1d-integrated-exact-head.yml'
   workflow_dispatch:
@@ -60,6 +61,20 @@ jobs:
             java -version 2>&1
             mvn -version
           } | tee "$receipt"
+
+      - name: Exhaustive independent byte-footprint oracle (HOST ONLY)
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=src/main/java/dev/oreslang/compiler/GpuLaunchFootprints.java
+          oracle=tests/gpu-launch-footprints/GpuLaunchFootprintsExhaustiveOracle.java
+          for file in "$source" "$oracle"; do
+            test "$(git hash-object "$file")" = "$(git rev-parse "HEAD:$file")"
+          done
+          classes="$(mktemp -d)"
+          trap 'rm -rf "$classes"' EXIT
+          javac -Xlint:all -Werror -d "$classes" "$source" "$oracle"
+          java -ea -cp "$classes" GpuLaunchFootprintsExhaustiveOracle
 
       - name: Run exact-head compiler and integrated GPU source JUnit
         shell: bash
