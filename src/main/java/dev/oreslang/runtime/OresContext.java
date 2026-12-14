@@ -305,9 +305,14 @@ public final class OresContext implements AutoCloseable {
     }
 
     static Throwable closeBufferedOutput(Throwable failure, AsyncStdioLogs out, AsyncStdioLogs err) {
-        try { out.close(); }
+        long deadline = AsyncStdioLogs.closeDeadlineNanos();
+        try { out.beginClose(); }
         catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
-        try { err.close(); }
+        try { err.beginClose(); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        try { out.awaitCloseUntil(deadline); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        try { err.awaitCloseUntil(deadline); }
         catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
         return failure;
     }

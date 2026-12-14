@@ -444,4 +444,45 @@ final class ExecutionAffineStdioRuntimeTest {
         assertEquals("diagnostic", diagnostics.toString());
         assertThrows(IllegalStateException.class, () -> err.tryAdmitImmediate("late"));
     }
+
+    @Test void idlePeerFinalFlushStartsBeforeBlockedDescriptorJoin() throws Exception {
+        CountDownLatch blocked = new CountDownLatch(1), release = new CountDownLatch(1);
+        CountDownLatch peerFlushed = new CountDownLatch(1);
+        Writer stalled = new Writer() {
+            @Override public void write(char[] c, int off, int len) { }
+            @Override public void flush() throws IOException {
+                blocked.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("gate timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); throw new IOException(e);
+                }
+            }
+            @Override public void close() { }
+        };
+        Writer idle = new Writer() {
+            @Override public void write(char[] c, int off, int len) { }
+            @Override public void flush() { peerFlushed.countDown(); }
+            @Override public void close() { }
+        };
+        AsyncStdioLogs out = new AsyncStdioLogs(new PrintWriter(stalled));
+        AsyncStdioLogs err = new AsyncStdioLogs(new PrintWriter(idle));
+        var completion = new java.util.concurrent.CompletableFuture<Throwable>();
+        Thread closer = Thread.ofPlatform().daemon(true).start(() -> {
+            try {
+                Throwable failure = OresContext.sealBufferedOutput(null, out, err);
+                completion.complete(OresContext.closeBufferedOutput(failure, out, err));
+            } catch (Throwable e) { completion.completeExceptionally(e); }
+        });
+        try {
+            assertTrue(blocked.await(2, TimeUnit.SECONDS));
+            assertTrue(peerFlushed.await(2, TimeUnit.SECONDS), "idle peer flush delayed by join");
+            assertFalse(completion.isDone());
+            assertThrows(IllegalStateException.class, () -> out.tryAdmitImmediate("late"));
+            assertThrows(IllegalStateException.class, () -> err.tryAdmitImmediate("late"));
+        } finally { release.countDown(); }
+        assertNull(completion.get(5, TimeUnit.SECONDS));
+        closer.join(2000);
+        assertFalse(closer.isAlive());
+    }
 }

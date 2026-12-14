@@ -412,15 +412,28 @@ public final class AsyncStdioLogs implements AutoCloseable {
      * flushed by software.
      */
     @Override public void close() {
-        Thread worker;
+        long deadline = closeDeadlineNanos();
+        beginClose();
+        awaitCloseUntil(deadline);
+    }
+
+    static long closeDeadlineNanos() {
+        return System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(CLOSE_TIMEOUT_MILLIS);
+    }
+
+    // Start both descriptor workers before either bounded join. In particular,
+    // a previously idle descriptor still needs its independent final flush.
+    void beginClose() {
         sealAdmission();
         synchronized (lock) {
-            // A context may have used only synchronous stdout. Spawn the
-            // drain worker on close to perform that last host flush off-carrier.
             if (drain == null && failure == null) startDrainLocked();
-            worker = drain;
-            if (worker != null) wake.release();
+            if (drain != null) wake.release();
         }
+    }
+
+    void awaitCloseUntil(long deadlineNanos) {
+        Thread worker;
+        synchronized (lock) { worker = drain; }
         if (worker == null) {
             synchronized (lock) {
                 if (failure != null) throw new IllegalStateException("async stdio drain failed", failure);
@@ -431,7 +444,12 @@ public final class AsyncStdioLogs implements AutoCloseable {
             throw new IllegalStateException("async stdio drain cannot join itself");
         }
         try {
-            worker.join(CLOSE_TIMEOUT_MILLIS);
+            long remaining = deadlineNanos - System.nanoTime();
+            if (remaining > 0 && worker.isAlive()) {
+                long millis = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remaining);
+                int nanos = (int)(remaining - java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis));
+                worker.join(millis, nanos);
+            }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("interrupted while flushing async stdio", interrupted);
