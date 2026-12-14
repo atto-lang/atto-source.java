@@ -1,0 +1,66 @@
+name: Pipe template lexical and compiler integration
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/**'
+      - 'src/test/java/dev/oreslang/parser/**'
+      - 'verification/*Pipe*Witness.java'
+      - '.github/workflows/pipe-template-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/parser/**'
+      - 'src/test/java/dev/oreslang/parser/**'
+      - 'verification/*Pipe*Witness.java'
+      - '.github/workflows/pipe-template-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host-boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run exact-head static, dynamic and configured SQL suffix witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          parser=src/main/java/dev/oreslang/parser
+          "$JAVA_HOME_21_X64/bin/javac" -Xlint:all -Werror -d "$work" \
+            "$parser/TemplateBoundaries.java" "$parser/PipeTemplateText.java" \
+            "$parser/RawStringFence.java" "$parser/ConfiguredSqlLiteralV1.java" \
+            verification/PipeTemplateTextWitness.java verification/PipeTemplateInterpolationWitness.java verification/ConfiguredPipeSqlWitness.java
+          for witness in PipeTemplateTextWitness PipeTemplateInterpolationWitness ConfiguredPipeSqlWitness; do
+            "$JAVA_HOME_21_X64/bin/java" -Xmx256m -ea -cp "$work" "dev.oreslang.parser.$witness"
+          done
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object "$parser/TemplateBoundaries.java" "$parser/PipeTemplateText.java" "$parser/RawStringFence.java" "$parser/ConfiguredSqlLiteralV1.java" verification/PipeTemplateTextWitness.java verification/PipeTemplateInterpolationWitness.java verification/ConfiguredPipeSqlWitness.java
+  compiler-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Run compiler lexer and AST regression tests
+        run: mvn -B -ntp -Dtest=PipeTemplateTextTest,ConfiguredPipeSqlLiteralTest,RawStringFenceLexerTest test
