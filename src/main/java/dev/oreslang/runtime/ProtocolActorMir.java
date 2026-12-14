@@ -59,6 +59,8 @@ public final class ProtocolActorMir {
         private final Plan plan;
         private ActorRuntime.ActorRef<Object> actor;
         private int turn;
+        private int currentState;
+        private Integer pendingDestination;
         private long result;
         private boolean stopping;
         private boolean cancellationObserved;
@@ -90,12 +92,16 @@ public final class ProtocolActorMir {
             try {
                 if (resumed.initial()) {
                     actor = plan.spawn(runtime, image, guest.actor());
+                    currentState = plan.actor(guest.actor()).initial();
                     return OresScheduler.await(actor.ready());
                 }
                 if (resumed.failure() != null) throw asException(resumed.failure());
                 if (turn != 0) acceptReceipt(resumed.value());
                 if (turn == guest.turns().size()) return awaitStop();
                 var outgoing = guest.turns().get(turn++);
+                var actorPlan = plan.actor(guest.actor());
+                int tag = actorPlan.tags().get(outgoing.message());
+                pendingDestination = actorPlan.edges().get(new EdgeKey(currentState, tag));
                 long[] payload = outgoing.payload().stream().mapToLong(Long::longValue).toArray();
                 actor.send(plan.encode(guest.actor(), outgoing.message(), payload));
                 return OresScheduler.await(actor.outputs().next());
@@ -112,8 +118,9 @@ public final class ProtocolActorMir {
                     || !output.actorId().equals(actor.id()))
                 throw new IllegalStateException("Missing protocol guest receipt");
             Receipt receipt = Receipt.decode(output.value());
-            if (receipt.turn() != turn || output.sequence() + 1 != turn)
-                throw new IllegalStateException("Unexpected protocol guest receipt order");
+            if (output.sequence() != turn - 1L)
+                throw new IllegalStateException("Unexpected protocol guest output order");
+            currentState = receipt.checkedDestination(actor.generation(), turn, currentState, pendingDestination);
             if (turn - 1 == guest.result()) result = receipt.status().code;
         }
 
@@ -244,9 +251,11 @@ public final class ProtocolActorMir {
                 throw new SecurityException("invalid protocol actor mail/state authority");
             int source = state.current;
             Status status = dispatch(mail.value(), context.runtime(), state);
-            var domain = ActorRuntime.currentActorExecutionContext().allocationDomain();
+            // Every local spawn has a fresh runtime-wide generation. In this
+            // profile it also serves as the ordinal in the existing receipt.
+            long generation = context.self().generation();
             var receipt = littleEndian(RECEIPT_BYTES).put(RECEIPT_MAGIC)
-                    .putLong(domain.domain()).putLong(domain.generation()).putLong(Math.addExact(mail.sequence(), 1))
+                    .putLong(generation).putLong(generation).putLong(Math.addExact(mail.sequence(), 1))
                     .put((byte) status.code).putShort((short) source).putShort((short) state.current);
             try {
                 context.runtime().emitCurrentActorOutput(receipt.array());
@@ -319,6 +328,20 @@ public final class ProtocolActorMir {
 
     public record Receipt(long actorOrdinal, long generation, long turn, Status status,
                           int source, int destination) {
+        int checkedDestination(long incarnation, long expectedTurn, int current, Integer committedDestination) {
+            if (actorOrdinal != incarnation || generation != incarnation || turn != expectedTurn
+                    || source != current)
+                throw new IllegalStateException("Protocol guest receipt does not match the pending turn");
+            if (status == Status.COMMITTED) {
+                if (committedDestination == null || destination != committedDestination)
+                    throw new IllegalStateException("Protocol guest receipt does not match the compiled edge");
+                return destination;
+            }
+            if (destination != current || (status == Status.ILLEGAL_EDGE) != (committedDestination == null))
+                throw new IllegalStateException("Inconsistent rejected protocol guest receipt");
+            return current;
+        }
+
         public static Receipt decode(Object value) {
             byte[] bytes = privateFrame(value, RECEIPT_BYTES);
             if (bytes == null || bytes.length != RECEIPT_BYTES
