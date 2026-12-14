@@ -115,7 +115,7 @@ public final class SemanticTraceBuffer {
     private final AutoTraceRecorder gate;
     private final AtomicReferenceArray<Completed> slots;
     private final AtomicInteger cursor = new AtomicInteger();
-    private final AtomicInteger dropped = new AtomicInteger();
+    private final TelemetryLossCounter dropped = new TelemetryLossCounter();
 
     public SemanticTraceBuffer(AutoTraceRecorder gate, int capacity) {
         this.gate = Objects.requireNonNull(gate, "gate");
@@ -154,7 +154,7 @@ public final class SemanticTraceBuffer {
         while (true) {
             int index = cursor.get();
             if (index >= slots.length()) {
-                dropped.getAndUpdate(v -> v == Integer.MAX_VALUE ? v : v + 1);
+                dropped.record();
                 return;
             }
             if (cursor.compareAndSet(index, index + 1)) {
@@ -180,6 +180,9 @@ public final class SemanticTraceBuffer {
     }
 
     public int droppedCount() {
-        return dropped.get();
+        return dropped.count();
     }
+
+    /** Coherent loss report; legacy count alone may be a lower bound. */
+    TelemetryLossCounter.Report lossReport() { return dropped.report(); }
 }

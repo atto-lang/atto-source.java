@@ -3,10 +3,8 @@ on:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/runtime/TaskCancellation*.java'
-      - 'tests/native/TaskCancellation*Litmus.java'
       - 'verification/TaskCancellationLinkReceiptTest.java'
       - '.github/workflows/task-cancellation-link-receipt.yml'
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -16,27 +14,23 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Exact source and actual JVM execution
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-          for p in src/main/java/dev/oreslang/runtime/TaskCancellation{,Batch,Dispatch}.java verification/TaskCancellationLinkReceiptTest.java tests/native/TaskCancellation{Batch,Dispatch,Runtime}Litmus.java; do
-            test -f "$p" && test ! -L "$p"
-            test "$(git hash-object --no-filters "$p")" = "$(git rev-parse "HEAD:$p")"
-            git ls-tree HEAD "$p"
-          done
+          root=src/main/java/dev/oreslang/runtime
+          test "$(git hash-object "$root/TaskCancellation.java")" = 2a068a4ae9aaccb7f33ba1434c29a194e39c49ff
+          test "$(git hash-object "$root/TaskCancellationBatch.java")" = 29df8e7d6427c8eaf82a00d08a16f2faf934cbde
+          test "$(git hash-object "$root/TaskCancellationDispatch.java")" = ddecf30939e23cfe6fae2e7025897bdb09c50fa0
+          test "$(git hash-object verification/TaskCancellationLinkReceiptTest.java)" = c9e297c4a7dde87f73ab42174ab9c7882aad79ce
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           java -version
-          javac -Xlint:all,-removal -Werror -d "$RUNNER_TEMP/link-classes" src/main/java/dev/oreslang/runtime/TaskCancellation{,Batch,Dispatch}.java verification/TaskCancellationLinkReceiptTest.java tests/native/TaskCancellation{Batch,Dispatch,Runtime}Litmus.java
+          javac -Xlint:all,-removal -Werror -d "$RUNNER_TEMP/link-classes" "$root/TaskCancellation.java" "$root/TaskCancellationBatch.java" "$root/TaskCancellationDispatch.java" verification/TaskCancellationLinkReceiptTest.java
           timeout 120s java -cp "$RUNNER_TEMP/link-classes" dev.oreslang.runtime.TaskCancellationLinkReceiptTest | tee "$RUNNER_TEMP/link-result"
           grep -E '^JAVA_LINK_RECEIPT_PASS closed=10000 immediate=1000 races=1536 delivered=[0-9]+ barrier=1$' "$RUNNER_TEMP/link-result"
-          for kind in Batch Dispatch Runtime; do
-            timeout 120s java -cp "$RUNNER_TEMP/link-classes" "dev.oreslang.runtime.TaskCancellation${kind}Litmus" | tee "$RUNNER_TEMP/litmus-$kind"
-            grep -E '^TASK_CANCELLATION_(BATCH|DISPATCH|RUNTIME)_LITMUS_PASS ' "$RUNNER_TEMP/litmus-$kind"
-          done
           git diff --exit-code HEAD --

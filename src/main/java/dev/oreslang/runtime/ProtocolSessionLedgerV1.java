@@ -13,7 +13,13 @@ final class ProtocolSessionLedgerV1 {
             Objects.requireNonNull(to); Objects.requireNonNull(reply); }
     }
     private record Key(String state, String request) { }
-    private enum Phase { OWNED, PREPARED, ADMITTED, COMMITTED }
+    private enum Phase { OWNED, PREPARED, ADMITTED, COMMITTED, REPLY_READY }
+    enum PrepareKind { PREPARED, INVALID_AUTHORITY, INVALID_TRANSITION, RETIRED_ORDINAL }
+    record Preparation(PrepareKind kind, Pending ticket) { }
+    enum StageReply { STAGED, ALREADY_STAGED, NOT_COMMITTED, WRONG_REPLY, INVALID_AUTHORITY }
+    enum ClaimKind { CLAIMED, PENDING, INVALID_AUTHORITY }
+    record ClaimReply(ClaimKind kind, Handle handle) { }
+    enum AwaitSettlement { NOT_ADMITTED, OUTCOME_UNKNOWN, COMMITTED, DISCARDED_REPLY, INVALID_AUTHORITY }
     enum Cancellation { REJECTED, NOT_ADMITTED, OUTCOME_UNKNOWN, COMMITTED }
     static final class Handle {
         private final long session, generation;
@@ -26,9 +32,10 @@ final class ProtocolSessionLedgerV1 {
     static final class Pending {
         private final long session, generation, ordinal;
         private final Rule rule;
-        private Pending(long session, long generation, long ordinal, Rule rule) {
+        private final boolean arbitrated;
+        private Pending(long session, long generation, long ordinal, Rule rule, boolean arbitrated) {
             this.session = session; this.generation = generation;
-            this.ordinal = ordinal; this.rule = rule;
+            this.ordinal = ordinal; this.rule = rule; this.arbitrated = arbitrated;
         }
     }
     private static final class Slot {
@@ -65,20 +72,32 @@ final class ProtocolSessionLedgerV1 {
         return Optional.of(h);
     }
     synchronized Optional<Pending> prepare(Handle handle, String request) {
+        return Optional.ofNullable(prepareMode(handle, request, false).ticket());
+    }
+    synchronized Preparation prepareOutcome(Handle handle, String request) {
+        return prepareMode(handle, request, false);
+    }
+    synchronized Preparation prepareArbitrated(Handle handle, String request) {
+        return prepareMode(handle, request, true);
+    }
+    private Preparation prepareMode(Handle handle, String request, boolean arbitrated) {
         Slot s = live(handle);
-        if (s == null) return Optional.empty();
+        if (s == null) return new Preparation(PrepareKind.INVALID_AUTHORITY, null);
         Rule r = rules.get(new Key(handle.state, request));
-        if (r == null) return Optional.empty();
-        if (s.ordinal == limit) { slots.remove(handle.session); return Optional.empty(); }
-        var p = new Pending(handle.session, generation, ++s.ordinal, r);
+        if (r == null) return new Preparation(PrepareKind.INVALID_TRANSITION, null);
+        if (s.ordinal == limit) {
+            slots.remove(handle.session);
+            return new Preparation(PrepareKind.RETIRED_ORDINAL, null);
+        }
+        var p = new Pending(handle.session, generation, ++s.ordinal, r, arbitrated);
         s.handle = null; s.pending = p; s.phase = Phase.PREPARED;
-        return Optional.of(p);
+        return new Preparation(PrepareKind.PREPARED, p);
     }
     synchronized boolean admit(Pending p) { return advance(p, Phase.PREPARED, Phase.ADMITTED); }
     synchronized boolean commit(Pending p) { return advance(p, Phase.ADMITTED, Phase.COMMITTED); }
     synchronized Optional<Handle> reply(Pending p, Object response) {
         Slot s = live(p);
-        if (s == null || s.phase != Phase.COMMITTED || response == null || response.getClass() != p.rule.reply())
+        if (s == null || p.arbitrated || s.phase != Phase.COMMITTED || response == null || response.getClass() != p.rule.reply())
             return Optional.empty();
         var h = new Handle(p.session, generation, p.rule.to());
         s.pending = null; s.handle = h; s.phase = Phase.OWNED;
@@ -86,14 +105,45 @@ final class ProtocolSessionLedgerV1 {
     }
     synchronized Cancellation cancelOutcome(Pending p) {
         Slot s = live(p);
-        if (s == null) return Cancellation.REJECTED;
+        if (s == null || p.arbitrated) return Cancellation.REJECTED;
         var outcome = switch (s.phase) {
             case PREPARED -> Cancellation.NOT_ADMITTED;
             case ADMITTED -> Cancellation.OUTCOME_UNKNOWN;
             case COMMITTED -> Cancellation.COMMITTED;
-            case OWNED -> throw new IllegalStateException("pending authority invariant");
+            case OWNED, REPLY_READY -> throw new IllegalStateException("pending authority invariant");
         };
         slots.remove(p.session); return outcome;
+    }
+    /** Trusted reply descriptor only: no payload, authentication or physical acknowledgment. */
+    synchronized StageReply stageReply(Pending p, Class<?> descriptor) {
+        Slot s = live(p);
+        if (s == null || !p.arbitrated) return StageReply.INVALID_AUTHORITY;
+        if (descriptor != p.rule.reply()) return StageReply.WRONG_REPLY;
+        if (s.phase == Phase.REPLY_READY) return StageReply.ALREADY_STAGED;
+        if (s.phase != Phase.COMMITTED) return StageReply.NOT_COMMITTED;
+        s.phase = Phase.REPLY_READY;
+        return StageReply.STAGED;
+    }
+    synchronized ClaimReply claimReply(Pending p) {
+        Slot s = live(p);
+        if (s == null || !p.arbitrated) return new ClaimReply(ClaimKind.INVALID_AUTHORITY, null);
+        if (s.phase != Phase.REPLY_READY) return new ClaimReply(ClaimKind.PENDING, null);
+        var h = new Handle(p.session, generation, p.rule.to());
+        s.pending = null; s.handle = h; s.phase = Phase.OWNED;
+        return new ClaimReply(ClaimKind.CLAIMED, h);
+    }
+    synchronized AwaitSettlement settleAwait(Pending p) {
+        Slot s = live(p);
+        if (s == null || !p.arbitrated) return AwaitSettlement.INVALID_AUTHORITY;
+        var result = switch (s.phase) {
+            case PREPARED -> AwaitSettlement.NOT_ADMITTED;
+            case ADMITTED -> AwaitSettlement.OUTCOME_UNKNOWN;
+            case COMMITTED -> AwaitSettlement.COMMITTED;
+            case REPLY_READY -> AwaitSettlement.DISCARDED_REPLY;
+            case OWNED -> throw new IllegalStateException("pending authority invariant");
+        };
+        slots.remove(p.session);
+        return result;
     }
     boolean cancel(Pending p) { return cancelOutcome(p) != Cancellation.REJECTED; }
     synchronized boolean abort(Handle h) {
