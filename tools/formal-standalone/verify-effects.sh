@@ -32,7 +32,12 @@ javac -Xlint:all -Werror -d "$tmp" \
   "$root/src/main/java/dev/oreslang/compiler/NominalOccurrenceLedgerV1.java" \
   "$root/tools/formal-standalone/VerifyNominalOccurrenceLedger.java" \
   "$root/tools/formal-standalone/VerifyNominalCleanupOccurrence.java" \
-  "$root/tools/formal-standalone/VerifyNominalRefusalOrigin.java"
+  "$root/tools/formal-standalone/VerifyNominalRefusalOrigin.java" \
+  "$root/tools/formal-standalone/VerifyNominalEmergencyContainment.java" \
+  "$root/tools/formal-standalone/VerifyNominalHeapFailure.java" \
+  "$root/tools/formal-standalone/ProbeEmergencyAllocations.java" \
+  "$root/tools/formal-standalone/VerifyNominalSupervisorHandoff.java" \
+  "$root/tools/formal-standalone/ProbeSupervisorHandoffAllocations.java"
 java -Xmx256m -cp "$tmp" VerifyEffectClosure | tee "$tmp/effects.log"
 grep -Fx 'PASS 9216 invocation-context checks' "$tmp/effects.log"
 grep -Fx 'PASS 40 hostile diagnostic identity checks' "$tmp/effects.log"
@@ -74,3 +79,18 @@ grep -Fx 'PASS 2400 primary/cleanup/nested occurrence cases; STRUCTURAL_ONLY' "$
 
 java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalRefusalOrigin | tee "$tmp/nominal-refusal.log"
 grep -Fx 'PASS 3600 refusal origin and retry cases; STRUCTURAL_ONLY' "$tmp/nominal-refusal.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalEmergencyContainment | tee "$tmp/nominal-emergency.log"
+grep -Fx 'PASS 1200 injected OOM cases; capacity, sequence, reentry and success controls; STRUCTURAL_ONLY' "$tmp/nominal-emergency.log"
+
+java -Xmx16m -cp "$tmp" dev.oreslang.compiler.VerifyNominalHeapFailure | tee "$tmp/nominal-heap-failure.log"
+grep -Fx 'PASS JVM heap allocation failure at prepublication seam; STRUCTURAL_ONLY' "$tmp/nominal-heap-failure.log"
+
+java -Xint -Xmx128m -cp "$tmp" dev.oreslang.compiler.ProbeEmergencyAllocations | tee "$tmp/nominal-emergency-allocations.log"
+grep -Fx 'PASS 40000 measured emergency invocations; zero allocated bytes' "$tmp/nominal-emergency-allocations.log"
+
+java -Xmx256m -cp "$tmp" dev.oreslang.compiler.VerifyNominalSupervisorHandoff | tee "$tmp/nominal-supervisor-handoff.log"
+grep -Fx 'PASS 2000 four-contender supervisor handoffs; STRUCTURAL_ONLY' "$tmp/nominal-supervisor-handoff.log"
+
+java -Xint -Xmx128m -cp "$tmp" dev.oreslang.compiler.ProbeSupervisorHandoffAllocations | tee "$tmp/nominal-supervisor-allocations.log"
+grep -Fx 'PASS 30000 measured handoff operations; offer=0 claim=0 duplicate=0 bytes' "$tmp/nominal-supervisor-allocations.log"
