@@ -230,4 +230,65 @@ final class ExecutionAffineStdioRuntimeTest {
         assertThrows(IllegalStateException.class, () -> logs.tryAdmitImmediate("B"));
     }
 
+
+    @Test void blockedStdoutDoesNotDelayStderrOrUnrelatedWorkOnOneCarrier() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        StringBuilder stdout = new StringBuilder();
+        StringWriter stderr = new StringWriter();
+        Writer gated = new Writer() {
+            @Override public void write(char[] c, int offset, int count) throws IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(15, TimeUnit.SECONDS)) throw new IOException("gate timeout");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt(); throw new IOException(failure);
+                }
+                stdout.append(c, offset, count);
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        try (AsyncStdioLogs out = new AsyncStdioLogs(new PrintWriter(gated));
+             AsyncStdioLogs err = new AsyncStdioLogs(new PrintWriter(stderr));
+             OresScheduler scheduler = new OresScheduler(1)) {
+            try {
+                String frame = "x".repeat(65_536);
+                for (int i = 0; i < 64; i++) out.admitBuffered(frame).get(2, TimeUnit.SECONDS);
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                AtomicInteger evaluations = new AtomicInteger(), turns = new AtomicInteger();
+                AtomicReference<ExecutionContext> owner = new AtomicReference<>();
+                OresFuture<Integer> waiting = scheduler.start(resume -> {
+                    if (turns.getAndIncrement() == 0) {
+                        owner.set(OresScheduler.currentExecutionContext());
+                        assertEquals(1, evaluations.incrementAndGet());
+                        return OresScheduler.stdioAdmission(out, "KEEP");
+                    }
+                    assertSame(owner.get(), OresScheduler.currentExecutionContext());
+                    assertNull(resume.failure());
+                    assertEquals(1, evaluations.get());
+                    return OresScheduler.done(42);
+                });
+                eventually(() -> out.pendingAdmissionCount() == 1);
+                assertEquals(7, scheduler.startSync(() -> {
+                    assertTrue(err.tryAdmitImmediate("diagnostic\n"));
+                    return 7;
+                }).get(2, TimeUnit.SECONDS));
+                err.flushAsync().get(2, TimeUnit.SECONDS);
+                assertEquals("diagnostic\n", stderr.toString());
+                assertEquals(0, err.pendingAdmissionCount());
+                assertFalse(waiting.isDone());
+                assertEquals(1, turns.get());
+                assertEquals(1, out.pendingAdmissionCount());
+                release.countDown();
+                assertEquals(42, waiting.get(5, TimeUnit.SECONDS));
+                out.flushAsync().get(5, TimeUnit.SECONDS);
+                assertEquals(frame.repeat(64) + "KEEP", stdout.toString());
+                assertEquals(2, turns.get());
+                assertEquals(1, evaluations.get());
+                assertEquals(0, out.pendingAdmissionCount());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
 }
