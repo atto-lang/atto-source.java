@@ -17,6 +17,13 @@ final class OwnerCompletionPump {
             this.identity=identity; this.slot=slot; this.generation=generation;
         }
     }
+    // Trusted host scratch, exclusively owned until reserveInto returns.
+    // Snapshot all three fields before reusing scratch. Never expose this raw ABI to guests.
+    static final class ReservationScratch {
+        Object pumpIdentity;
+        int slot;
+        long generation;
+    }
     private static final byte FREE=0, RESERVED=1, READY=2, RUNNING=3;
     private final Thread owner=Thread.currentThread();
     private final Object identity=new Object();
@@ -60,6 +67,35 @@ final class OwnerCompletionPump {
             --freeCount; generations[i]=t.generation; phases[i]=RESERVED; ++live;
             return t;
         } finally {lock.unlock();}
+    }
+    boolean reserveInto(ReservationScratch out){
+        Objects.requireNonNull(out,"scratch");
+        lock.lock();
+        try {
+            if(sealed||freeCount==0)return false; // leave output unchanged
+            int i=free[freeCount-1];
+            long g=generations[i]+1;
+            out.pumpIdentity=identity; out.slot=i; out.generation=g;
+            --freeCount;generations[i]=g;phases[i]=RESERVED;++live;
+            return true;
+        }finally{lock.unlock();}
+    }
+    private boolean validScalar(Object id,int slot,long generation){
+        return id==identity&&slot>=0&&slot<phases.length&&generations[slot]==generation&&phases[slot]==RESERVED;
+    }
+    boolean completeScalar(Object id,int slot,long generation,long value){
+        lock.lock();
+        try{
+            if(!validScalar(id,slot,generation))return false;
+            values[slot]=value;phases[slot]=READY;ready[tail]=slot;tail=advance(tail);++count;changed.signal();return true;
+        }finally{lock.unlock();}
+    }
+    boolean cancelScalar(Object id,int slot,long generation){
+        lock.lock();
+        try{
+            if(!validScalar(id,slot,generation))return false;
+            release(slot);changed.signal();return true;
+        }finally{lock.unlock();}
     }
     boolean complete(Ticket t,long value){
         lock.lock();
