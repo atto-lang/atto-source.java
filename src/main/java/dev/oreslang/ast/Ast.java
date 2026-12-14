@@ -1944,12 +1944,18 @@ public final class Ast {
      * at the original lexical position; only a checked call plan may map it
      * to a formal ABI slot. It is not independently executable.
      */
-    public record NamedArgExpr(String name, Expr value) implements Expr {
+    public record NamedArgExpr(String name, Expr value, boolean pun) implements Expr {
+        public NamedArgExpr(String name, Expr value) {
+            this(name, value, false);
+        }
         public NamedArgExpr {
             if (name == null || name.isBlank()) {
                 throw new IllegalArgumentException("named argument name cannot be blank");
             }
             java.util.Objects.requireNonNull(value, "named argument value");
+            if (pun && (!(value instanceof NameExpr lexical) || !name.equals(lexical.name()))) {
+                throw new IllegalArgumentException("named argument pun requires its unresolved lexical name");
+            }
         }
     }
 

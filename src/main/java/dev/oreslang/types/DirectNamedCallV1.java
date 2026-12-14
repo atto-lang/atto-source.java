@@ -21,7 +21,14 @@ public final class DirectNamedCallV1 {
                 && type.arguments().stream().allMatch(t -> copyType(t, depth + 1));
         return type.arguments().isEmpty() && (type.name().equals("int") || type.name().equals("bool"));
     }
+    public static boolean supportsLexicalPunType(Ast.TypeRef type) {
+        return copyType(type, 0);
+    }
     public static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target) {
+        return bind(call, target, named -> false);
+    }
+    static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target,
+            java.util.function.Predicate<Ast.NamedArgExpr> provedNonPair) {
         if (call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent() || !hasNamed(call)
                 || !(call.callee() instanceof Ast.NameExpr name) || !name.name().equals(target.name())
                 || target.actorKind() != Ast.ActorKind.NONE || target.async() || target.suspends()
@@ -36,11 +43,33 @@ public final class DirectNamedCallV1 {
             if (item instanceof Ast.SpreadExpr) throw unsupported();
             if (item instanceof Ast.NamedArgExpr named) {
                 if (named.value() instanceof Ast.SpreadExpr) throw unsupported();
+                if (named.pun() && !provedNonPair.test(named)) {
+                    throw new IllegalArgumentException("NAMED_PUN_TYPE_UNSUPPORTED: checked non-Pair source type required; Pair payload/key lowering is not enabled");
+                }
                 inputs.add(CheckedCallPlan.InputSlot.named(named.name(), i));
             } else inputs.add(CheckedCallPlan.InputSlot.positional(i));
         }
         return CheckedCallPlan.required(target.parameters().stream().map(Ast.Param::name).toList(), inputs);
     }
+    /**
+     * Replay shape only for the exact source pun objects already admitted by
+     * a checker-issued, program-local dispatch plan. This does not prove types
+     * or authorize execution and never replaces the checker entry point.
+     */
+    public static CheckedCallPlan replayCheckedShape(Ast.CallExpr call, Ast.FunctionDecl target,
+            List<Ast.NamedArgExpr> checkedPuns) {
+        List<Ast.NamedArgExpr> sourcePuns = call.arguments().stream()
+                .filter(a -> a instanceof Ast.NamedArgExpr n && n.pun())
+                .map(a -> (Ast.NamedArgExpr) a).toList();
+        if (sourcePuns.size() != checkedPuns.size())
+            throw new IllegalArgumentException("checked pun provenance count mismatch");
+        for (int i = 0; i < sourcePuns.size(); i++) {
+            if (sourcePuns.get(i) != checkedPuns.get(i))
+                throw new IllegalArgumentException("checked pun provenance identity mismatch");
+        }
+        return bind(call, target, n -> checkedPuns.stream().anyMatch(p -> p == n));
+    }
+
     public static List<Ast.Expr> sourceArguments(Ast.CallExpr call) {
         return call.arguments().stream().map(a -> a instanceof Ast.NamedArgExpr n ? n.value() : a).toList();
     }
