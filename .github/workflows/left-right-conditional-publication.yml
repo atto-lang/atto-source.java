@@ -1,0 +1,31 @@
+name: Left-right revision-checked Java host probe
+on:
+  pull_request:
+    paths:
+      - 'experiments/VersionedLeftRightProbe.java'
+      - '.github/workflows/left-right-conditional-publication.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'experiments/VersionedLeftRightProbe.java'
+      - '.github/workflows/left-right-conditional-publication.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -Xlint:all -Werror experiments/VersionedLeftRightProbe.java
+          for mode in -Xint -Xmixed -Xcomp; do timeout 45s java "$mode" -cp experiments VersionedLeftRightProbe; done
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'

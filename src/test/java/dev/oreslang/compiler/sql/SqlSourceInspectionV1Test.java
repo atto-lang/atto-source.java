@@ -49,6 +49,8 @@ final class SqlSourceInspectionV1Test {
                 "sql<>\"select id,note from orders where id = :id\"",
                 "sql<Postgres>'select id,note from orders where id = :id'",
                 "sql<trim=false>|'select id,note from orders where id = :id'|",
+                "sql<>@|select id,note from orders where id = :id|",
+                "sql<>@@SQL|select id,note from orders where id = :idSQL|",
                 "sql<Postgres, trim=true>||'\r\n select id,note from orders where id = :id \r\n'||;",
                 "sql<Postgres, trim=true>|` select id,note from orders where id = :id `|"))
             assertEquals(expected, SqlSourceInspectionV1.inspect(SCHEMA + configured), configured);
@@ -64,6 +66,8 @@ final class SqlSourceInspectionV1Test {
                 "sql<trim=dynamic>\"select id from orders\"",
                 "sql<Postgres,trim=true,trim=false>\"select id from orders\"",
                 "sql<interpolate=true>\"select id from orders\"",
+                "sql<>@|select id from orders where id = ${x}|",
+                "sql<>@@SQL|select id from ordersSQL|; let x = 1;",
                 "sql<>||'select id from orders'|",
                 "sql<>\"select id from orders\"; sql<>\"select id from orders\"",
                 "sql<>|'select id from orders'|; let x = 1;",

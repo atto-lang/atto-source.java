@@ -253,6 +253,64 @@ final class TelemetryUsingSpanLanguageTest {
         }
     }
 
+    @Test
+    void closesEachScopeBeforeTheNextGuestOutputEvenWithContextStillOpen() throws Exception {
+        TelemetrySpanScope.enableExistingSites(100, 10_000, "boundary.");
+        try {
+            long started = TelemetrySpanScope.startedCount();
+            long ended = TelemetrySpanScope.endedCount();
+            String[] markers = {"inside", "inner_closed", "outer_closed", "reacquired", "closed_again"};
+            long[] expectedStarts = {2, 2, 2, 3, 3};
+            long[] expectedEnds = {0, 1, 2, 2, 3};
+            int[] seen = {0};
+            java.io.OutputStream observer = new java.io.OutputStream() {
+                private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+
+                @Override
+                public void write(int value) {
+                    if (value != '\n') {
+                        line.write(value);
+                        return;
+                    }
+                    int index = seen[0]++;
+                    assertTrue(index < markers.length, "unexpected guest output");
+                    assertEquals(markers[index], line.toString(StandardCharsets.UTF_8).trim());
+                    line.reset();
+                    assertEquals(started + expectedStarts[index], TelemetrySpanScope.startedCount(),
+                            "acquisition count at " + markers[index]);
+                    assertEquals(ended + expectedEnds[index], TelemetrySpanScope.endedCount(),
+                            "release must precede guest output at " + markers[index]);
+                }
+            };
+            Source source = Source.newBuilder(OresLanguage.ID, """
+                    pub async fnc main(): void {
+                      using telemetry.span("boundary.outer") as outer {
+                        using telemetry.span("boundary.inner") as inner {
+                          stdio.println("inside");
+                        }
+                        stdio.println("inner_closed");
+                      }
+                      stdio.println("outer_closed");
+                      using telemetry.span("boundary.reacquire") as again {
+                        stdio.println("reacquired");
+                      }
+                      stdio.println("closed_again");
+                      return;
+                    }
+                    """, "using-release-boundary.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).build();
+            try (Context context = Context.newBuilder(OresLanguage.ID)
+                    .allowAllAccess(false).out(observer).build()) {
+                context.eval(source);
+                assertEquals(markers.length, seen[0],
+                        "all observations must occur before context teardown");
+                assertEquals(ended + 3, TelemetrySpanScope.endedCount());
+            }
+        } finally {
+            TelemetrySpanScope.disableExistingSites();
+        }
+    }
+
     private static String run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(OresLanguage.ID, sourceText, "using-telemetry-span.atto")

@@ -4443,7 +4443,7 @@ public final class Parser {
                     "cfg", "Cfg", "inline", "Inline", "expand", "GenerateBuilder",
                     "GenerateSchema", "GenerateClient", "ActorMessage",
                     "PipelineStage", "RequiresState",
-                    "Critical", "RequiresPermission", "Permission",
+                    "Critical", "Effects", "RequiresPermission", "Permission",
                     "GrantPermission", "Unsafe", "Trusted", "Untrusted",
                     "AllowAll", "CallerRole", "CallableBy", "ActorMiddleware",
                     "ActorMaxThreads",
@@ -4607,6 +4607,12 @@ public final class Parser {
                 visibilitySeen = true;
                 visibility = Ast.Visibility.PRIVATE;
             } else if (match(ASYNC)) {
+                // The explicitly canonical Atto profile uses the suspension
+                // effect marker, not the legacy async callable modifier.
+                // Preserve the unversioned migration parser's Task/Future
+                // semantics; never silently rewrite async into susp.
+                if (canonicalAttoSource)
+                    throw error(previous(), "E_LEGACY_ASYNC: async modifier is forbidden in canonical Atto; use susp or suspends");
                 if (asyncSeen) throw error(previous(), "duplicate 'async' modifier");
                 asyncSeen = true;
                 async = true;
@@ -5282,6 +5288,17 @@ public final class Parser {
                     return Ast.TypeRef.functionType(params, first);
                 }
 
+                // The explicit dot distinguishes the return-first list from
+                // legacy Fnc<R, (P)> (whose result is the grouped type P).
+                // Never reinterpret the undotted legacy form.
+                if (looksLikeDottedCallableArgumentList()) {
+                    consume(COMMA, "expected ',' before callable parameter list");
+                    consume(LPAREN, "expected '(' before callable parameters");
+                    List<Ast.TypeRef> params = parseFunctionTypeParametersAfterOpen();
+                    consume(DOT, "expected '.' after callable parameter list");
+                    consume(GT, "expected '>' after dotted callable signature");
+                    return Ast.TypeRef.functionType(params, first);
+                }
                 args.add(first);
                 while (match(COMMA)) args.add(parseTypeRef());
                 consume(GT, "expected '>' after type arguments");
@@ -5461,6 +5478,23 @@ public final class Parser {
         }
         Ast.TypeRef result = parseTypeRef();
         return Ast.TypeRef.functionType(params, result);
+    }
+
+    // Pure lookahead: identify the top-level close of the parenthesized
+    // parameter list, not a nested callable/tuple close. No parser state changes.
+    private boolean looksLikeDottedCallableArgumentList() {
+        if (!check(COMMA) || !checkNext(LPAREN)) return false;
+        int depth = 0;
+        for (int i = current + 1; i < tokens.size(); i++) {
+            Token.Type type = tokens.get(i).type();
+            if (type == LPAREN) depth++;
+            else if (type == RPAREN && --depth == 0)
+                return i + 1 < tokens.size() && tokens.get(i + 1).type() == DOT
+                        && !(i + 2 < tokens.size()
+                            && (tokens.get(i + 2).type() == ARROW || tokens.get(i + 2).type() == FAT_ARROW));
+            else if (type == EOF || type == SEMICOLON) return false;
+        }
+        return false;
     }
 
     private List<Ast.TypeRef> parseFunctionTypeParametersAfterOpen() {
@@ -7182,7 +7216,7 @@ public final class Parser {
     private Ast.Expr parseDirectIntrinsicTupleInitializer(Ast.TypeRef type) {
         // Direct local typed empty Record only. The checker still authenticates
         // the declared nominal/builtin type; do not consult call overloads.
-        if (canonicalAttoSource && type != null && type.name().equals("Record")
+        if (type != null && type.name().equals("Record")
                 && type.arguments().isEmpty() && !type.inferArguments()
                 && check(LBRACE) && checkNext(RBRACE)
                 && current + 2 < tokens.size() && tokens.get(current + 2).type() == SEMICOLON) {
@@ -7314,6 +7348,24 @@ public final class Parser {
         }
         if (transfer) initializer = requireLiteralBindingTransfer(initializer);
         initializer = resolveDirectContextualEmptyMap(type, initializer);
+        // A fixed local with an explicit shared loan initializer names the
+        // referent type, not a new owner. Both contextual bang and legacy rt
+        // borrow lower to the same RuntimeCallExpr. Normalize before either
+        // type or ownership admission; retain the declared nominal target
+        // so a wrong referent annotation still fails type checking.
+        // VAL's legacy referent flag can be true even without an explicit mut.
+        // Preserve that flag exactly as in the explicitly typed shared-loan
+        // form; the borrowed type, not that flag, governs write authority.
+        // Fixed readonly const is also a referent annotation, never a new owner.
+        // Rebindable locals, mutable const, mutable loans and inferred aliases
+        // are outside this narrow migration slice.
+        if ((kind == Ast.BindingKind.VAL
+                || (kind == Ast.BindingKind.CONST && !mutableReferent))
+                && inferredTypeName == null && type != null && !type.isBorrow()
+                && initializer instanceof Ast.RuntimeCallExpr loan
+                && loan.operation().equals("borrow") && loan.arguments().size() == 1) {
+            type = Ast.TypeRef.borrowed(type, false);
+        }
         consumeExpressionStatementTerminator(initializer, "binding should end with ';'");
         return new Ast.BindingStmt(kind, type, name, initializer, mutableReferent, inferredTypeName);
     }
@@ -10391,13 +10443,19 @@ public final class Parser {
     }
 
     private boolean looksLikeTypedTaskBlock() {
+        return looksLikeTypedTaskSuffix(false);
+    }
+
+    private boolean looksLikeTypedTaskSuffix(boolean scheduling) {
         if (!checkNext(LT)) return false;
         int depth = 0;
         for (int i = current + 1; i < tokens.size() && i - current <= 256; i++) {
             Token.Type type = tokens.get(i).type();
             if (type == LT) depth++;
             else if (type == GT && --depth == 0)
-                return i + 1 < tokens.size() && tokens.get(i + 1).type() == LBRACE;
+                return i + 1 < tokens.size() && (scheduling
+                        ? tokens.get(i + 1).lexeme().equals("with")
+                        : tokens.get(i + 1).type() == LBRACE);
             else if (type == SEMICOLON || type == LBRACE || type == RBRACE || type == EOF)
                 return false;
         }
@@ -10519,19 +10577,28 @@ public final class Parser {
             return new Ast.AwaitExpr(operand);
         }
 
-        // Forward-port the typed task expression from #1781. Contextual
-        // names and generic calls remain distinct from task<T> { ... }.
-        if (check(IDENT) && peek().lexeme().equals("task") && (checkNext(LBRACE) || looksLikeTypedTaskBlock())) {
+        // Contextual names and generic calls remain distinct from task<T>.
+        // Only an exactly empty scheduling profile can use the existing AST.
+        if (check(IDENT) && peek().lexeme().equals("task")
+                && (checkNext(LBRACE) || looksLikeTypedTaskBlock()
+                    || (current + 1 < tokens.size() && tokens.get(current + 1).lexeme().equals("with"))
+                    || looksLikeTypedTaskSuffix(true))) {
             advance();
             Ast.TypeRef payload = null;
             if (match(LT)) {
                 payload = parseTypeRef();
                 consume(GT, "expected '>' after task payload");
-                // This incremental slice is deliberately primitive-only.
-                if (!payload.arguments().isEmpty() || payload.inferArguments()
-                        || !java.util.Set.of("int", "bool", "string", "String", "void").contains(payload.name()))
-                    throw error(previous(), "E_UNSUPPORTED: explicit task payload requires checked primitive lowering");
             }
+            if (isContextualIdentifier("with")) {
+                Token site = advance();
+                if (!match(LBRACE) || !match(RBRACE)) {
+                    throw error(site, "E_TASK_OPTIONS_UNSUPPORTED: nonempty task scheduling requires typed runtime admission");
+                }
+            }
+            // Empty options never widen the existing primitive-only payload profile.
+            if (payload != null && (!payload.arguments().isEmpty() || payload.inferArguments()
+                    || !java.util.Set.of("int", "bool", "string", "String", "void").contains(payload.name())))
+                throw error(previous(), "E_UNSUPPORTED: explicit task payload requires checked primitive lowering");
             return new Ast.TaskExpr(Ast.ExecutionDomain.CPU, parseBlock(), false,
                     false, false, null, null, List.of(), payload);
         }
@@ -11595,12 +11662,16 @@ public final class Parser {
                 && tokens.get(current + 2).type() == VAL) return parseClosedRecur();
         // Canonical expression-position braces are a Record constructor,
         // never a statement block or a dynamic Map fallback.
-        if (canonicalAttoSource && check(DOT) && checkNext(LBRACE)
+        if (check(DOT) && checkNext(LBRACE)
                 && adjacent(tokens.get(current), tokens.get(current + 1))) {
             advance();
             return parseAnonymousRecord(true);
         }
-        if (canonicalAttoSource && check(LBRACE)) return parseAnonymousRecord(false);
+        // Ordinary source execution uses the compatibility parser, not strict
+        // admission. Admit only unmistakable named brace expressions there;
+        // leave unclassified braces and statement blocks on their old path.
+        if (check(LBRACE) && (canonicalAttoSource || startsNamedBraceRecord()))
+            return parseAnonymousRecord(false);
         // Closed single-break value expression, not a general loop CFG.
         // Preserve contextual loop(...) callable references and ordinary
         // statement loops; only expression-position loop followed by {
@@ -11716,6 +11787,9 @@ public final class Parser {
             consume(LPAREN, "expected '(' after actor type");
             List<Ast.Expr> args = parseArgumentsUntil(RPAREN);
             consume(RPAREN, "expected ')' after actor spawn arguments");
+            if (isContextualIdentifier("with") && !checkNext(LBRACE)) {
+                throw error(peek(), "E_SPAWN_OPTIONS_UNSUPPORTED: typed scheduling policy requires runtime admission");
+            }
             // Grouped spawn options bind to spawn, not immutable with-update.
             // The empty profile has no requests or expressions to evaluate.
             // Preserve ordinary spawn defaults and all ordinary type/runtime checks.
@@ -12567,6 +12641,18 @@ public final class Parser {
                 args.add(new Ast.SpreadExpr(parseExpression()));
                 continue;
             }
+            if (match(COLON)) {
+                Token nameToken = consume(IDENT, "named argument shorthand requires an identifier");
+                String name = nameToken.lexeme();
+                if (!check(COMMA) && !check(terminator)) {
+                    throw error(peek(), "named argument shorthand requires a single identifier");
+                }
+                // A Pair may contribute a different key; lexical duplicate
+                // checks would be premature until the typed binder resolves it.
+                namedStarted = true;
+                args.add(new Ast.NamedArgExpr(name, new Ast.NameExpr(name), true));
+                continue;
+            }
             if (check(IDENT) && (checkNext(COLON) || (canonicalAttoSource && checkNext(EQUAL)))) {
                 namedStarted = true;
                 String name = advance().lexeme();
@@ -13213,6 +13299,14 @@ public final class Parser {
     // consumed as named fields; standalone Pair expression ABI is separate.
     // Braced quoted-colon Map syntax and empty literal classification remain
     // separate, unsupported in this slice, rather than silently misclassified.
+    private boolean startsNamedBraceRecord() {
+        if (!check(LBRACE) || current + 2 >= tokens.size()) return false;
+        Token.Type first = tokens.get(current + 1).type();
+        Token.Type second = tokens.get(current + 2).type();
+        return (first == COLON && second == IDENT)
+                || (first == IDENT && (second == COLON || second == EQUAL));
+    }
+
     private Ast.ObjectExpr parseAnonymousRecord(boolean explicit) {
         consume(LBRACE, "expected '{' before Record");
         List<Ast.ObjectField> fields = new ArrayList<>();
@@ -13274,6 +13368,45 @@ public final class Parser {
         } while (!check(RBRACE));
         consume(RBRACE, "expected '}' after Record literal (fields require commas)");
         return new Ast.ObjectExpr(fields, Ast.ObjectKind.RECORD, List.of());
+    }
+
+    /** Parse a standalone scheduling clause for compiler analysis only.
+     * No task/spawn node is constructed; expression typing and lowering are separate. */
+    public static PlacementSyntax<Ast.Expr> parsePlacementPreview(
+            String source, PlacementSyntax.Target target) {
+        Parser parser = new Parser(new Lexer(source).scan());
+        PlacementSyntax<Ast.Expr> result = parser.parsePlacementClause(target);
+        parser.consume(EOF, "expected end of placement clause");
+        return result;
+    }
+
+    private PlacementSyntax<Ast.Expr> parsePlacementClause(PlacementSyntax.Target target) {
+        if (!isContextualIdentifier("with"))
+            throw error(peek(), "E_PLACEMENT_SYNTAX: expected with");
+        advance();
+        if (match(LBRACE)) {
+            var builder = new PlacementSyntax.Builder<Ast.Expr>(target);
+            if (!check(RBRACE)) {
+                do {
+                    if (check(RBRACE)) break; // optional trailing comma
+                    Token key = consume(IDENT, "expected scheduling field");
+                    PlacementSyntax.Field field;
+                    try { field = builder.field(key.lexeme()); }
+                    catch (IllegalArgumentException failure) { throw error(key, failure.getMessage()); }
+                    consume(COLON, "expected ':' after scheduling field");
+                    builder.add(field, parseExpression());
+                } while (match(COMMA));
+            }
+            consume(RBRACE, "expected '}' after scheduling fields");
+            return builder.finish();
+        }
+        if (match(LPAREN)) {
+            Ast.Expr policy = parseExpression();
+            consume(RPAREN, "expected ')' after scheduling policy");
+            return PlacementSyntax.named(policy);
+        }
+        return PlacementSyntax.named(new Ast.NameExpr(
+                consume(IDENT, "expected typed scheduling policy").lexeme()));
     }
 
     // Closed syntax-only shape: cannot enter executable Ast.Expr visitors.
