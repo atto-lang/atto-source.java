@@ -90,13 +90,19 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
      */
     private static final class CohortRetirement {
         final long anchorId;
+        final int firstSlot;
+        final RootRestartGroup group;
         final SupervisorFailureEscrowV1.RestartMember[] selected;
+        ActorSupervisorRestartCircuit.RestartPlan budgetPlan;
         // All mutable fields guarded by recovery lock.
         int remaining;
         boolean acceptingReceipts;
         boolean verifying;
-        CohortRetirement(long anchorId, SupervisorFailureEscrowV1.RestartMember[] selected) {
+        CohortRetirement(long anchorId, int firstSlot, RootRestartGroup group,
+                SupervisorFailureEscrowV1.RestartMember[] selected) {
             this.anchorId = anchorId;
+            this.firstSlot = firstSlot;
+            this.group = group;
             this.selected = selected.clone();
             this.remaining = selected.length;
         }
@@ -274,8 +280,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
 
     /**
      * Explicit trusted-host retirement-only operation for a managed guardian
-     * cohort. This is NOT automatic group restart, a restart budget decision,
-     * a physical-quiescence receipt, or authority to publish replacements.
+     * cohort. Records a group budget decision after atomic fencing, but
+     * is NOT automatic group restart or authority to publish replacements.
      *
      * Close replacement admission for the entire roster before releasing the
      * recovery lock. Then fence the selected suffix/all members in the ledger
@@ -327,12 +333,39 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             int first = strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL
                     ? 0 : anchor.slot;
             selected = java.util.Arrays.copyOfRange(roster, first, roster.length);
-            retirement = new CohortRetirement(failedNode, selected);
+            retirement = new CohortRetirement(failedNode, first, group, selected);
             group.retirement = retirement;
             group.retirementOnly = true;
         }
         // No recovery lock may be held while entering the ledger.
         bridge.fenceRestartCohort(failedNode, terminal.generation(), selected);
+        synchronized (lock) {
+            try {
+                var group = retirement.group;
+                var anchor = rootPolicies.get(failedNode);
+                if (controlFault.get() != null)
+                    throw new IllegalStateException("CONTROL fault before cohort budget admission");
+                // A terminal ledger notice is NOT proof of physical release.
+                // Charge the complete selected span once; escalation still
+                // permits retirement, never replacement.
+                var plan = group.circuit.onExitAwaitingQuiescence(anchor.slot,
+                        terminal.generation(), ActorSupervisorRestartCircuit.RestartPolicy.PERMANENT,
+                        ActorSupervisorRestartCircuit.ExitClass.NORMAL, strategy,
+                        group.clock.getAsLong());
+                retirement.budgetPlan = plan;
+                if (plan.kind() == ActorSupervisorRestartCircuit.DecisionKind.RESTART) {
+                    if (plan.firstChild() != retirement.firstSlot
+                            || plan.width() != selected.length
+                            || plan.chargedRestarts() != selected.length)
+                        throw new IllegalStateException("cohort budget span mismatch");
+                } else if (plan.kind() != ActorSupervisorRestartCircuit.DecisionKind.ESCALATE) {
+                    throw new IllegalStateException("unexpected cohort budget decision");
+                }
+            } catch (RuntimeException | Error failure) {
+                controlFault.compareAndSet(null, failure);
+                throw failure;
+            }
+        }
         // Do not batch cancellation requests. The next slot must wait for
         // the previous selected subtree's independently verified release.
         requestNextCohortRetirement(retirement, selected[selected.length - 1]);
@@ -397,6 +430,21 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             synchronized (lock) {
                 if (controlFault.get() != null || !retirement.acceptingReceipts)
                     return false;
+                // Record the same exact generation in the circuit before
+                // advancing the coordinator. Escalated plans have no pending
+                // replacement slots, but must still retire physically.
+                if (retirement.budgetPlan.kind() == ActorSupervisorRestartCircuit.DecisionKind.RESTART) {
+                    int slot = retirement.firstSlot + retirement.remaining - 1;
+                    try {
+                        if (!retirement.group.circuit.acknowledgeQuiesced(slot, generation,
+                                retirement.group.clock.getAsLong()))
+                            throw new IllegalStateException("circuit rejected verified cohort receipt");
+                    } catch (RuntimeException | Error failure) {
+                        controlFault.compareAndSet(null, failure);
+                        retirement.acceptingReceipts = false;
+                        throw failure;
+                    }
+                }
                 retirement.remaining--;
                 next = retirement.remaining == 0 ? null
                         : retirement.selected[retirement.remaining - 1];
@@ -408,6 +456,32 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             return true;
         } finally {
             synchronized (lock) { retirement.verifying = false; }
+        }
+    }
+
+    /** Detached budget evidence; never a replacement permit. */
+    ActorSupervisorRestartCircuit.RestartPlan cohortBudgetPlan(long anchorNode) {
+        runtime.requireSupervisorShutdownAuthority("inspect supervisor cohort budget");
+        synchronized (lock) {
+            var anchor = rootPolicies.get(anchorNode);
+            var retirement = anchor == null ? null : anchor.group.retirement;
+            if (retirement == null || retirement.anchorId != anchorNode
+                    || retirement.budgetPlan == null)
+                throw new IllegalStateException("cohort budget not decided");
+            return retirement.budgetPlan;
+        }
+    }
+
+    /** Diagnostic only; zero never authorizes a successor. */
+    ActorSupervisorRestartCircuit.Snapshot cohortBudgetSnapshot(long anchorNode) {
+        runtime.requireSupervisorShutdownAuthority("inspect supervisor cohort budget counters");
+        synchronized (lock) {
+            var anchor = rootPolicies.get(anchorNode);
+            var retirement = anchor == null ? null : anchor.group.retirement;
+            if (retirement == null || retirement.anchorId != anchorNode
+                    || retirement.budgetPlan == null)
+                throw new IllegalStateException("cohort budget not decided");
+            return retirement.group.circuit.snapshot(retirement.group.clock.getAsLong());
         }
     }
 

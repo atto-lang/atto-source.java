@@ -742,6 +742,11 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                 assertTrue(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
             }
             int selectedCount = strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL ? 3 : 2;
+            var budget = recovery.cohortBudgetPlan(nodes.get(1));
+            assertEquals(ActorSupervisorRestartCircuit.DecisionKind.RESTART, budget.kind());
+            assertEquals(selectedCount, budget.chargedRestarts());
+            assertEquals(selectedCount, recovery.cohortBudgetSnapshot(nodes.get(1)).acceptedReplacementRestarts());
+            assertEquals(0, recovery.cohortBudgetSnapshot(nodes.get(1)).quiescedPendingReplacements());
             assertEquals(selectedCount, recovery.cohortQuiescenceRemaining(nodes.get(1)));
             assertFalse(recovery.acknowledgeRetiredCohortMember(
                     nodes.get(1), nodes.get(1), anchor.generation()), "wrong receipt order");
@@ -758,6 +763,7 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                     nodes.get(1), nodes.get(2), later.generation()));
             assertFalse(recovery.acknowledgeRetiredCohortMember(
                     nodes.get(1), nodes.get(2), later.generation()), "duplicate receipt");
+            assertEquals(1, recovery.cohortBudgetSnapshot(nodes.get(1)).quiescedPendingReplacements());
             int callsBeforePending = verifierCalls.get();
             assertFalse(recovery.acknowledgeRetiredCohortMember(
                     nodes.get(1), nodes.get(1), anchor.generation()), "failure not acknowledged");
@@ -777,6 +783,11 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
                         nodes.get(1), nodes.get(0), earlier.generation()));
             }
             assertEquals(0, recovery.cohortQuiescenceRemaining(nodes.get(1)));
+            var finalBudget = recovery.cohortBudgetSnapshot(nodes.get(1));
+            assertEquals(selectedCount, finalBudget.pendingReplacements());
+            assertEquals(selectedCount, finalBudget.quiescedPendingReplacements());
+            assertEquals(selectedCount, finalBudget.acceptedReplacementRestarts());
+            assertEquals(budget, recovery.cohortBudgetPlan(nodes.get(1)));
             for (long node : nodes) {
                 assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.COHORT_RETIREMENT_ONLY,
                         recovery.restartBlocker(node));
@@ -929,6 +940,43 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.CONTROL_FAILED,
                     recovery.restartBlocker(nodes.get(1)));
             assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(1)));
+        }
+    }
+
+    @Test
+    void cohortBudgetEscalationStillRetiresEverySelectedGeneration() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control, ref -> true);
+            ActorRuntime.ActorRef<String> anchor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { throw new IllegalStateException("anchor"); });
+            ActorRuntime.ActorRef<String> sibling = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var nodes = recovery.attachRestartManagedRoots(java.util.List.of(anchor, sibling),
+                    new ActorSupervisorRestartCircuit.Config(2, 1, 1000, 0, 0, 0));
+            sibling.getReady().get(5, TimeUnit.SECONDS);
+            anchor.send("fail");
+            assertThrows(ExecutionException.class, () -> anchor.done().get(5, TimeUnit.SECONDS));
+            recovery.retireRestartManagedCohort(nodes.get(0),
+                    ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL);
+            var plan = recovery.cohortBudgetPlan(nodes.get(0));
+            assertEquals(ActorSupervisorRestartCircuit.DecisionKind.ESCALATE, plan.kind());
+            assertEquals(0, plan.chargedRestarts());
+            assertTrue(sibling.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(recovery.acknowledgeRetiredCohortMember(nodes.get(0), nodes.get(1),
+                    sibling.generation()));
+            assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(0)), () -> { }));
+            assertTrue(recovery.acknowledgeRetiredCohortMember(nodes.get(0), nodes.get(0),
+                    anchor.generation()));
+            assertEquals(0, recovery.cohortQuiescenceRemaining(nodes.get(0)));
+            var budget = recovery.cohortBudgetSnapshot(nodes.get(0));
+            assertEquals(0, budget.acceptedReplacementRestarts());
+            assertEquals(0, budget.pendingReplacements());
+            assertEquals(0, budget.quiescedPendingReplacements());
+            assertEquals(1, budget.escalations());
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(0)));
+            assertNull(recovery.controlFault());
         }
     }
 }

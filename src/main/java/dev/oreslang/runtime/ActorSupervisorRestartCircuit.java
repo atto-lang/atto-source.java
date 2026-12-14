@@ -99,9 +99,9 @@ final class ActorSupervisorRestartCircuit {
     private final boolean[] live;
 
     /**
-     * Selected generations are logically fenced immediately. The failed child
-     * is already physically quiesced when its terminal CONTROL notice arrives;
-     * selected siblings must be acknowledged explicitly before replacement.
+     * Selected generations are logically fenced immediately. Early terminal
+     * notices require explicit physical quiescence for every selected member;
+     * the legacy entry point requires an already-quiesced anchor.
      */
     private final boolean[] restartPending;
     private final boolean[] restartQuiesced;
@@ -260,6 +260,22 @@ final class ActorSupervisorRestartCircuit {
             ExitClass exitClass,
             Strategy strategy,
             long nowNanos) {
+        return decideExit(childIndex, actorGeneration, policy, exitClass, strategy, nowNanos, true);
+    }
+
+    /** Early terminal notice is not a physical release receipt. The trusted
+     * coordinator must subsequently acknowledge EVERY selected generation,
+     * including the triggering child, in reverse declaration order. */
+    synchronized RestartPlan onExitAwaitingQuiescence(
+            int childIndex, long actorGeneration, RestartPolicy policy,
+            ExitClass exitClass, Strategy strategy, long nowNanos) {
+        return decideExit(childIndex, actorGeneration, policy, exitClass, strategy, nowNanos, false);
+    }
+
+    private RestartPlan decideExit(
+            int childIndex, long actorGeneration, RestartPolicy policy,
+            ExitClass exitClass, Strategy strategy, long nowNanos,
+            boolean anchorAlreadyQuiesced) {
         requireChild(childIndex);
         Objects.requireNonNull(policy, "policy");
         Objects.requireNonNull(exitClass, "exitClass");
@@ -280,8 +296,8 @@ final class ActorSupervisorRestartCircuit {
                     "stale-or-already-planned-generation");
         }
 
-        // Terminal CONTROL is published only after physical finalization, so
-        // the failed generation itself is already quiesced at this boundary.
+        // Legacy onExit requires physical finalization before invocation.
+        // Early terminal notices use onExitAwaitingQuiescence instead.
         live[childIndex] = false;
 
         if (escalated) {
@@ -397,12 +413,12 @@ final class ActorSupervisorRestartCircuit {
         consecutiveAttempts[childIndex] = attempt;
         long delay = restartDelayNanos(childIndex, actorGeneration, attempt);
 
-        // Fence the complete episode before returning the plan. The failed
-        // child is already quiesced; siblings are not.
+        // Fence the complete episode before returning the plan. Only the
+        // legacy caller may assert that the anchor was already quiesced.
         for (int i = first; i < end; ++i) {
             live[i] = false;
             restartPending[i] = true;
-            restartQuiesced[i] = i == childIndex;
+            restartQuiesced[i] = i == childIndex && anchorAlreadyQuiesced;
             restartEpisode[i] = decisionSequence;
             restartDecidedAtNanos[i] = nowNanos;
             restartDelayNanos[i] = delay;
