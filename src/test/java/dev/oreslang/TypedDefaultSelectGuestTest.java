@@ -102,10 +102,25 @@ final class TypedDefaultSelectGuestTest {
             "val Future<int> result = try select { default: -> { return 42; } };",
             "val Future<int> result = select { default: -> { return true; } };",
             "val Future<int> result = select { default: -> { return missing; } };",
-            "val Future<int> result = select { default: -> {} };",
-            "val Future<int> result = select { default: -> { return 1"+ " + 1".repeat(64)+"; } };"
+            "val Future<int> result = select { default: -> {} };"
         }) assertThrows(IllegalArgumentException.class,
             () -> OresCompiler.parseAndTypeCheck("pub async fnc main(): void { val Channel<int> incoming = Channel.new<int>(1); "+body+" return; }"),body);
+    }
+
+    // #2118 admitted general block-arm value-select lowering through a checked
+    // lambda. Its normal expression rules are distinct from the restricted
+    // counted projection's 64-node cloning budget.
+    @Test void generalBlockDefaultExecutesButOversizedCountedProjectionRejects() throws Exception {
+        String expression = "1" + " + 1".repeat(64);
+        assertEquals("65", run("pub async fnc main(): void { val Future<int> result = "
+                + "select { default: -> { return " + expression
+                + "; } }; stdio.stdout.write(await result); return; }"));
+        String projection = "n" + " + 1".repeat(64);
+        String source = "pub async fnc main(): void { val Channel<int> incoming = Channel.new<int>(1); "
+                + "val Future<Array<int>> result = select<int>(1) { when readch incoming: int n -> { return "
+                + projection + "; } }; val Array[int] values = await result; return; }";
+        var failure = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(source));
+        assertTrue(failure.getMessage().contains("restricted scalar read/Future slice"), failure::getMessage);
     }
 
     @Test void typedSelectBraceAndOverFormsReturnTrackedFuture() throws Exception {
