@@ -7260,9 +7260,18 @@ public final class ActorRuntime implements AutoCloseable {
         final boolean firstClose;
         final List<ActorCell<?>> snapshot;
         synchronized (runtimeLifecycleLock) {
+            snapshot = List.copyOf(actors.values());
+            if (!closed.get()) {
+                // Staging is serialized with runtimeLifecycleLock. Fence every
+                // registered member before publishing the runtime close flag.
+                // Already committed cohorts retain normal termination semantics.
+                for (ActorCell<?> cell : snapshot) {
+                    var member = cell.ref.restartActivation;
+                    if (member != null) member.fenceTermination();
+                }
+            }
             firstClose = closed.compareAndSet(false, true);
             if(firstClose)ipcIngressRegistry.close();
-            snapshot = List.copyOf(actors.values());
         }
         for (ActorCell<?> cell : snapshot) cell.stop();
         if (firstClose && physicalTurnGate != null) physicalTurnGate.close();
