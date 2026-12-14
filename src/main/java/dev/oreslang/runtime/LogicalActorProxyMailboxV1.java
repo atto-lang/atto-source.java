@@ -344,6 +344,28 @@ public final class LogicalActorProxyMailboxV1 implements AutoCloseable {
         }
     }
 
+    /** Trusted observation only; never reserves dispatch or refunds credit. */
+    DispatchPoll peekDispatchOutcome() {
+        synchronized (lock) {
+            if (closed) return CLOSED_POLL;
+            DispatchPoll blocked = blockedDispatchLocked();
+            if (blocked != null) return blocked;
+            return new DispatchPoll(DispatchStatus.MESSAGE, queued.peekFirst());
+        }
+    }
+
+    /** Compare exact physical head under the dispatch lock before mutation. */
+    DispatchPoll replayPollDispatch(long sequence, byte[] payload) {
+        synchronized (lock) {
+            if (closed || blockedDispatchLocked() != null) return null;
+            Envelope head = queued.peekFirst();
+            if (head.messageSequence() != sequence || !java.util.Arrays.equals(head.payload, payload)) return null;
+            DispatchPoll result = new DispatchPoll(DispatchStatus.MESSAGE, head);
+            dispatchLocked(head);
+            return result;
+        }
+    }
+
     private DispatchPoll blockedDispatchLocked() {
         if (dispatchFrozen) return FROZEN_POLL;
         if (highestDispatchedSequence - completionWatermark >= maxMessages)
