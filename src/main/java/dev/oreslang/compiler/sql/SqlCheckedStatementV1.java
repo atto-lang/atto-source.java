@@ -21,6 +21,15 @@ public final class SqlCheckedStatementV1 {
     public static SqlCheckedStatementV1 check(SqlQueryCheckerV1 checker, String source) {
         return new SqlCheckedStatementV1(Objects.requireNonNull(checker).check(source));
     }
+    /**
+     * Compile-time fragments only. The checker attests every synthesized marker
+     * and its positional origin before any runtime value can reach JDBC.
+     */
+    public static SqlCheckedPipeStatementV1 checkPipeParts(SqlQueryCheckerV1 checker, List<String> text) {
+        var checked = Objects.requireNonNull(checker).checkPipeParts(text);
+        return new SqlCheckedPipeStatementV1(new SqlCheckedStatementV1(checked), checked.params());
+    }
+
     public boolean mutates() { return query.mutates(); }
     public List<SqlQueryCheckerV1.ResultColumn> columns() { return List.copyOf(query.columns()); }
     public int parameterCount() { return positions.size(); }
