@@ -23,6 +23,8 @@ on:
       - 'verification/SqlAsyncBudgetWitness.java'
       - 'verification/SqlTerminationWitness.java'
       - 'src/main/java/dev/oreslang/parser/SqlSourceInspectionV1.java'
+      - 'src/test/java/dev/oreslang/compiler/sql/SqlPipePrefixRefinementV1Test.java'
+      - 'src/test/java/dev/oreslang/compiler/sql/SqlPipeEvaluationOrderV1Test.java'
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/main/java/dev/oreslang/parser/Lexer.java'
       - 'src/main/java/dev/oreslang/parser/Token.java'
@@ -81,4 +83,4 @@ jobs:
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/sql-fold" src/main/java/dev/oreslang/compiler/sql/SqlBindingPlanV1.java verification/SqlBindingFoldRefinementWitness.java
           java -Xmx256m -ea -cp "$RUNNER_TEMP/sql-fold" dev.oreslang.compiler.sql.SqlBindingFoldRefinementWitness
       - name: Actual checker and pinned SQLite JDBC integration
-        run: mvn -B -ntp -Dtest=SqlQueryCheckerV1Test,SqlCheckedStatementV1Test,SqlSourceInspectionV1Test,SqlAttestedReadPlanV1Test test
+        run: mvn -B -ntp -Dtest=SqlQueryCheckerV1Test,SqlCheckedStatementV1Test,SqlSourceInspectionV1Test,SqlAttestedReadPlanV1Test,SqlCheckedPipeStatementV1Test,SqlPipeEvaluationOrderV1Test,SqlPipePrefixRefinementV1Test test
