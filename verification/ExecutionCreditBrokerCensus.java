@@ -29,7 +29,54 @@ public final class ExecutionCreditBrokerCensus {
         for(var t:threads){t.join(5000);need(!t.isAlive());}
         if(failure.get()!=null)throw new AssertionError(failure.get());
     }
+
+    private static void mixedLaneTraces() {
+      int traces=0, transitions=0;
+      var ls=new ExecutionCreditBrokerV1.Lane[]{SHARED,CONTROL};
+      var foreign=new ExecutionCreditBrokerV1(1,2).tryAcquire(SHARED).lease();
+      for(int cap=1;cap<=2;cap++)for(int code=0;code<59049;code++){
+        var b=new ExecutionCreditBrokerV1(cap,2);
+        int[] phase=new int[2], epochs=new int[2];
+        var receipts=new ExecutionCreditBrokerV1.Lease[2];
+        ExecutionCreditBrokerV1.Lease stale=null;
+        boolean pending=false;int digits=code;
+        for(int step=0;step<5;step++){
+          int op=digits%9;digits/=9;
+          int used=(phase[0]!=0?1:0)+(phase[1]!=0?1:0);
+          try {
+            if(op<2){
+              boolean allowed=phase[op]==0&&epochs[op]<2&&used<cap&&!(op==0&&pending&&used+1==cap);
+              var got=b.tryAcquire(ls[op]);
+              need(got.status()==(allowed?OK:DENIED)&&(got.lease()!=null)==allowed);
+              if(allowed){epochs[op]++;need(got.lease().epochBits()==epochs[op]);receipts[op]=got.lease();phase[op]=1;}
+            }else if(op==2){
+              boolean allowed=phase[0]==1;
+              need(b.cancel(receipts[0])==(allowed?OK:DENIED));
+              if(allowed)phase[0]=2;
+            }else if(op==3){
+              need(b.retire(receipts[0],false)==DENIED);
+            }else if(op==4||op==5){
+              int i=op-4;boolean allowed=phase[i]!=0;
+              need(b.retire(receipts[i],true)==(allowed?OK:DENIED));
+              if(allowed){if(stale==null)stale=receipts[i];phase[i]=0;}
+            }else if(op==6||op==7){
+              pending=op==6;need(b.setControlPending(pending)==OK);
+            }else{
+              var r=stale==null?foreign:stale;
+              need(b.cancel(r)==DENIED);need(b.retire(r,true)==DENIED);
+            }
+            var s=b.snapshot();
+            need(s!=null&&s.used()==(phase[0]!=0?1:0)+(phase[1]!=0?1:0)&&s.capacity()==cap&&s.controlPending()==pending);
+          }catch(AssertionError e){throw new AssertionError("cap="+cap+" trace="+code+" step="+step+" op="+op,e);}
+          transitions++;
+        }
+        traces++;
+      }
+      need(traces==118098&&transitions==590490);
+      System.out.println("MIXED_CREDIT_PASS traces="+traces+" transitions="+transitions);
+    }
     public static void main(String[] args) throws Exception {
+        mixedLaneTraces();
         int cases=0;
         for(int cap=1;cap<=4;cap++)for(int mask=0;mask<16;mask++){
             int used=Integer.bitCount(mask);if(used>cap)continue;
