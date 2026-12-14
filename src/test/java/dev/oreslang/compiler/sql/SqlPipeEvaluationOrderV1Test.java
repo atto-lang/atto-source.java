@@ -26,7 +26,7 @@ final class SqlPipeEvaluationOrderV1Test {
         var db = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Connection.class},
             (o,m,a) -> { assertEquals("prepareStatement",m.getName()); events.add("prepare"); return stmt; });
         Supplier<Long> repeated = () -> { events.add("int"); return 7L; };
-        assertSame(stmt, plan().prepareEvaluated(db,List.of(repeated,() -> { events.add("text"); return "x' --"; },repeated)));
+        assertSame(stmt, plan().prepareEvaluated(db,List.<Supplier<?>>of(repeated,() -> { events.add("text"); return "x' --"; },repeated)));
         assertEquals(List.of("int","text","int","prepare","setLong:1:7","setString:2:x' --","setLong:3:7"),events);
     }
     @Test void everyFailurePrefixStopsBeforeDriverAndLaterEffects() {
