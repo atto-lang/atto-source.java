@@ -161,6 +161,35 @@ public class StdinDescriptorBrokerProbe {
         System.out.println("PASS per-demand stream cancellation: 12 outcome/order cases and close/revoke fences");
     }
 
+
+    private static void heldStreamSelection(){
+        for(int outcome=0;outcome<4;outcome++){
+            var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);var l=g.open();
+            var a=g.reserveNext(l.token());check(a.result().status()==PENDING&&a.token()!=null);
+            var p=g.drive();check(p.action()==READ_CHUNK);
+            byte[] bytes=outcome==0?new byte[]{88,10,89,10}:outcome==3?new byte[]{(byte)255,10}:null;
+            check(g.completeChunk(p.ticket(),bytes,outcome==2)==ACCEPTED);
+            if(outcome!=2)check(g.drive().action()==PUBLISHED);
+            check(g.retire(a.token())&&g.wakeToken()==a.token()&&g.abandon(a.token()));
+            var b=g.reserveNext(l.token());check(b.result().status()==PENDING&&b.token()!=a.token()&&g.wakeToken()==null);
+            check(g.dispatch(b.token()).status()==PENDING&&g.drive().action()==IDLE);
+            check(g.next(l.token()).result().status()==READ_BUSY&&g.reserveNext(l.token()).result().status()==READ_BUSY);
+            check(g.retire(b.token())&&g.wakeToken()==b.token()&&g.abandon(b.token()));
+            check(g.dispatch(b.token()).status()==STALE_LEASE);
+            var c=g.reserveNext(l.token());check(c.result().status()==PENDING&&c.token()!=b.token());
+            check(!g.abandon(a.token())&&!g.retire(b.token())&&g.retire(c.token()));
+            check(g.wakeToken()==c.token()&&g.dispatch(b.token()).status()==STALE_LEASE);
+            var r=g.dispatch(c.token());check(r.status()==(outcome==0?RECORD:outcome==1?EOF:outcome==2?SOURCE_FAILURE:INVALID_RECORD));
+            check(g.dispatch(c.token()).status()==STALE_LEASE);
+            if(outcome==0){check(r.record().equals("X"));var d=g.next(l.token());
+                check(d.result().status()==PENDING&&g.retire(d.token())&&g.drive().action()==PUBLISHED);
+                check(g.dispatch(d.token()).record().equals("Y")&&g.close(l.token()));
+            }else check(g.reserveNext(l.token()).result().status()==STALE_LEASE);
+            g.revoke();check(g.quiescent());
+        }
+        System.out.println("PASS held stream selection: staged record and terminal outcomes remain unconsumed until commit");
+    }
+
     private static void persistentStreamGate(){
         var g=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
         var other=new StdinDescriptorBroker.StdinStreamContinuation(8,16);
@@ -210,6 +239,7 @@ public class StdinDescriptorBrokerProbe {
         continuationGate();
         levelWake();
         queuedWakeAuthority();
+        heldStreamSelection();
         streamDemandCancellation();
         persistentStreamGate();
         byte[] input="😀\r\n\nlast".getBytes(StandardCharsets.UTF_8);
