@@ -37,7 +37,7 @@ final class ActorSupervisorRestartCircuitTest {
         assertEquals(DecisionKind.STALE, duplicate.kind());
         assertEquals(1, c.snapshot(151).staleNotices());
 
-        c.admitGeneration(1, 11, 160);
+        c.admitGeneration(1, 11, 150 + first.delayNanos());
         assertEquals(11, c.generation(1));
         assertFalse(c.restartPending(1));
     }
@@ -78,14 +78,23 @@ final class ActorSupervisorRestartCircuitTest {
         assertEquals(4, c.snapshot(10).restartsInWindow());
         for (int i = 0; i < 4; ++i) assertTrue(c.restartPending(i));
 
+        // Physical sibling finalization is proved in reverse order;
+        // the failed child (index 2) was already quiesced by terminal CONTROL.
+        assertTrue(c.acknowledgeQuiesced(3, 4, 11));
+        assertTrue(c.acknowledgeQuiesced(1, 2, 11));
+        assertTrue(c.acknowledgeQuiesced(0, 1, 11));
+
+        // Replacements publish in declaration order.
+        long replacementTime = 10 + plan.delayNanos();
+        for (int i = 0; i < 4; ++i) c.admitGeneration(i, 10 + i, replacementTime);
+
         // A fresh episode cannot sneak past the full budget.
-        for (int i = 0; i < 4; ++i) c.admitGeneration(i, 10 + i, 20);
         var exhausted = c.onExit(
                 0, 10, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
-                Strategy.ONE_FOR_ONE, 21);
+                Strategy.ONE_FOR_ONE, replacementTime + 1);
         assertEquals(DecisionKind.ESCALATE, exhausted.kind());
         assertEquals(0, exhausted.chargedRestarts());
-        assertEquals(1, c.snapshot(21).escalations());
+        assertEquals(1, c.snapshot(replacementTime + 1).escalations());
     }
 
     @Test
@@ -119,17 +128,20 @@ final class ActorSupervisorRestartCircuitTest {
         assertEquals(1, first.attempt());
         assertTrue(first.delayNanos() >= 100);
 
-        c.admitGeneration(0, 2, 110);
+        long secondStart = 100 + first.delayNanos();
+        c.admitGeneration(0, 2, secondStart);
+        long secondExit = secondStart + 100;
         var second = c.onExit(
                 0, 2, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
-                Strategy.ONE_FOR_ONE, 210);
+                Strategy.ONE_FOR_ONE, secondExit);
         assertEquals(2, second.attempt());
         assertTrue(second.delayNanos() >= 200);
 
-        c.admitGeneration(0, 3, 220);
+        long thirdStart = secondExit + second.delayNanos();
+        c.admitGeneration(0, 3, thirdStart);
         var stable = c.onExit(
                 0, 3, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
-                Strategy.ONE_FOR_ONE, 1_500);
+                Strategy.ONE_FOR_ONE, thirdStart + 1_000);
         assertEquals(1, stable.attempt(),
                 "a generation stable for the reset period starts a new backoff episode");
         assertTrue(stable.delayNanos() >= 100);
@@ -155,13 +167,18 @@ final class ActorSupervisorRestartCircuitTest {
                 "same trace must produce the same dephasing");
         assertTrue(a.delayNanos() >= 1_000 && a.delayNanos() <= 1_125);
 
+        long now = 1;
+        long delay = a.delayNanos();
         for (long generation = 56; generation < 70; ++generation) {
-            left.admitGeneration(0, generation, generation);
+            now += delay;
+            left.admitGeneration(0, generation, now);
             var p = left.onExit(
                     0, generation, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
-                    Strategy.ONE_FOR_ONE, generation);
+                    Strategy.ONE_FOR_ONE, now);
+            assertEquals(DecisionKind.RESTART, p.kind());
             assertTrue(p.delayNanos() <= 8_000,
                     "backoff plus spread must never exceed the configured cap");
+            delay = p.delayNanos();
         }
     }
 
@@ -180,12 +197,12 @@ final class ActorSupervisorRestartCircuitTest {
                 Strategy.ONE_FOR_ONE, 110).kind(),
                 "restart exactly at the half-open cutoff still counts");
 
-        // The escalated generation is terminal. Start a new externally admitted
-        // generation only to prove the old budget entry expires after cutoff.
-        c.admitGeneration(0, 3, 111);
-        assertEquals(DecisionKind.RESTART, c.onExit(
-                0, 3, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
-                Strategy.ONE_FOR_ONE, 111).kind());
+        // History still expires, but expiry is not parent recovery authority.
+        assertEquals(0, c.snapshot(111).restartsInWindow());
+        assertTrue(c.escalated());
+        assertThrows(IllegalStateException.class,
+                () -> c.admitGeneration(0, 3, 111));
+        assertEquals(2L, c.generation(0));
     }
 
     @Test
@@ -221,7 +238,153 @@ final class ActorSupervisorRestartCircuitTest {
         assertFalse(c.restartPending(0));
         assertFalse(c.restartPending(1));
         assertEquals(0, c.snapshot(1).acceptedReplacementRestarts());
+        assertTrue(c.escalated());
+        assertThrows(IllegalStateException.class,
+                () -> c.admitGeneration(0, 2, 1_002));
+        assertEquals(0, c.snapshot(1_002).acceptedReplacementRestarts());
     }
+
+    @Test
+    void groupRestartRequiresPhysicalQuiescenceAndReverseStopOrder() {
+        var c = new ActorSupervisorRestartCircuit(
+                config(4, 16, 10_000, 0, 0, 0));
+        for (int i = 0; i < 4; ++i) c.admitGeneration(i, i + 1L, 0);
+
+        var plan = c.onExit(
+                1, 2, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.ONE_FOR_ALL, 10);
+        assertEquals(DecisionKind.RESTART, plan.kind());
+        assertTrue(c.restartQuiesced(1),
+                "the failed child's terminal notice already proves finalization");
+        assertFalse(c.restartQuiesced(0));
+        assertFalse(c.restartQuiesced(2));
+        assertFalse(c.restartQuiesced(3));
+
+        assertThrows(IllegalStateException.class,
+                () -> c.admitGeneration(0, 10, 11),
+                "replacement must not start before sibling quiescence");
+
+        assertThrows(IllegalStateException.class,
+                () -> c.acknowledgeQuiesced(2, 3, 11),
+                "child 3 must quiesce before child 2");
+
+        assertTrue(c.acknowledgeQuiesced(3, 4, 11));
+        assertTrue(c.acknowledgeQuiesced(2, 3, 11));
+        assertTrue(c.acknowledgeQuiesced(0, 1, 11));
+
+        assertThrows(IllegalStateException.class,
+                () -> c.admitGeneration(2, 12, 12),
+                "replacement starts must follow declaration order");
+
+        c.admitGeneration(0, 10, 12);
+        c.admitGeneration(1, 11, 12);
+        c.admitGeneration(2, 12, 12);
+        c.admitGeneration(3, 13, 12);
+
+        var snapshot = c.snapshot(12);
+        assertEquals(0, snapshot.pendingReplacements());
+        assertEquals(0, snapshot.quiescedPendingReplacements());
+    }
+
+    @Test
+    void staleQuiescenceProofCannotUnlockReplacement() {
+        var c = new ActorSupervisorRestartCircuit(
+                config(3, 8, 1_000, 0, 0, 0));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, i + 1L, 0);
+
+        c.onExit(
+                1, 2, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.REST_FOR_ONE, 10);
+
+        assertFalse(c.acknowledgeQuiesced(2, 99, 11));
+        assertEquals(1, c.snapshot(11).staleQuiescenceAcks());
+        assertThrows(IllegalStateException.class,
+                () -> c.admitGeneration(2, 20, 12));
+
+        assertTrue(c.acknowledgeQuiesced(2, 3, 12));
+        c.admitGeneration(1, 20, 13);
+        c.admitGeneration(2, 21, 13);
+    }
+
+    @Test
+    void overlappingRestForOneEpisodesEscalateWithoutErasingFirstPlan() {
+        var c = new ActorSupervisorRestartCircuit(
+                config(5, 32, 10_000, 0, 0, 0));
+        for (int i = 0; i < 5; ++i) c.admitGeneration(i, i + 1L, 0);
+
+        var younger = c.onExit(
+                3, 4, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.REST_FOR_ONE, 10);
+        assertEquals(DecisionKind.RESTART, younger.kind());
+        assertTrue(c.restartPending(3));
+        assertTrue(c.restartPending(4));
+
+        var older = c.onExit(
+                1, 2, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.REST_FOR_ONE, 11);
+        assertEquals(DecisionKind.ESCALATE, older.kind());
+        assertEquals("overlapping-restart-episode", older.reason());
+        assertEquals(0, older.chargedRestarts());
+
+        var snapshot = c.snapshot(11);
+        assertEquals(1, snapshot.overlappingEpisodeEscalations());
+        assertEquals(2, snapshot.pendingReplacements(),
+                "escalation must not erase the already-admitted restart episode");
+        assertTrue(c.restartPending(3));
+        assertTrue(c.restartPending(4));
+        assertTrue(c.escalated());
+        assertTrue(c.acknowledgeQuiesced(4, 5, 12));
+        // Even the formerly authorized younger episode cannot start after
+        // escalation. Keep its physical cleanup receipts for the parent.
+        assertThrows(IllegalStateException.class,
+                () -> c.admitGeneration(3, 20, 12));
+        assertThrows(IllegalStateException.class,
+                () -> c.admitGeneration(1, 20, 12));
+        var later = c.onExit(0, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ONE, 13);
+        assertEquals(DecisionKind.ESCALATE, later.kind());
+        assertEquals(0, later.chargedRestarts());
+        assertEquals(2, c.snapshot(13).pendingReplacements());
+        assertEquals(2L, c.snapshot(13).acceptedReplacementRestarts());
+    }
+
+    @Test
+    void longMinValueIsAValidMonotonicClockOrigin() {
+        var c = new ActorSupervisorRestartCircuit(
+                config(1, 2, 100, 0, 0, 0));
+        c.admitGeneration(0, 1, Long.MIN_VALUE);
+        assertEquals(0, c.snapshot(Long.MIN_VALUE).clockRegressions());
+
+        var plan = c.onExit(
+                0, 1, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.ONE_FOR_ONE, Long.MIN_VALUE + 1);
+        assertEquals(DecisionKind.RESTART, plan.kind());
+        assertEquals(1, c.snapshot(Long.MIN_VALUE + 1).restartsInWindow());
+    }
+
+    @Test
+    void restartHistoryIsBoundedByConfiguredPrimitiveRingCapacity() {
+        var c = new ActorSupervisorRestartCircuit(
+                config(1, 2, 10, 0, 0, 0));
+
+        c.admitGeneration(0, 1, 0);
+        assertEquals(DecisionKind.RESTART, c.onExit(
+                0, 1, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.ONE_FOR_ONE, 1).kind());
+        c.admitGeneration(0, 2, 2);
+        assertEquals(DecisionKind.RESTART, c.onExit(
+                0, 2, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.ONE_FOR_ONE, 3).kind());
+
+        c.admitGeneration(0, 3, 20);
+        assertEquals(DecisionKind.RESTART, c.onExit(
+                0, 3, RestartPolicy.PERMANENT, ExitClass.ABNORMAL,
+                Strategy.ONE_FOR_ONE, 20).kind());
+        assertEquals(1, c.snapshot(20).restartsInWindow(),
+                "expired ring entries must be reclaimed before new admission");
+    }
+
+
     @Test
     void signedNanoTimeOriginAndNaturalWrapRemainMonotonic() {
         var negative = new ActorSupervisorRestartCircuit(
@@ -244,4 +407,105 @@ final class ActorSupervisorRestartCircuitTest {
         assertEquals(0, crossing.snapshot(Long.MIN_VALUE + 4).clockRegressions());
     }
 
+    @Test
+    void cumulativeClockExhaustionDoesNotPublishRejectedRawSample() {
+        var c = new ActorSupervisorRestartCircuit(
+                config(1, 2, 100, 0, 0, 0));
+        c.snapshot(0);
+        c.snapshot(Long.MAX_VALUE);
+        assertThrows(IllegalStateException.class, () -> c.snapshot(Long.MIN_VALUE));
+        assertEquals(0, c.snapshot(Long.MAX_VALUE).clockRegressions());
+        assertThrows(IllegalStateException.class, () -> c.snapshot(Long.MIN_VALUE));
+        assertEquals(0, c.snapshot(Long.MAX_VALUE).restartsInWindow());
+    }
+
+    @Test
+    void replacementExitBeforeGroupCompletesEscalatesWithoutNewCharge() {
+        for (RestartPolicy policy : RestartPolicy.values()) {
+            var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+            for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+            assertEquals(DecisionKind.RESTART, c.onExit(0, 1, RestartPolicy.PERMANENT,
+                    ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1).kind());
+            assertTrue(c.acknowledgeQuiesced(2, 1, 2));
+            assertTrue(c.acknowledgeQuiesced(1, 1, 2));
+            c.admitGeneration(0, 2, 3);
+            var decision = c.onExit(0, 2, policy, ExitClass.NORMAL, Strategy.ONE_FOR_ONE, 4);
+            assertEquals(DecisionKind.ESCALATE, decision.kind());
+            assertEquals(0, decision.chargedRestarts());
+            assertEquals(3L, c.snapshot(4).acceptedReplacementRestarts());
+            assertEquals(2, c.snapshot(4).pendingReplacements());
+            assertTrue(c.escalated());
+            assertThrows(IllegalStateException.class, () -> c.admitGeneration(1, 2, 5));
+        }
+    }
+
+    @Test
+    void completedGroupReleasesEpisodeMembershipForLaterRestart() {
+        var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, 1, 0);
+        assertEquals(DecisionKind.RESTART, c.onExit(0, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1).kind());
+        assertTrue(c.acknowledgeQuiesced(2, 1, 2));
+        assertTrue(c.acknowledgeQuiesced(1, 1, 2));
+        for (int i = 0; i < 3; ++i) c.admitGeneration(i, 2, 3);
+        assertEquals(DecisionKind.RESTART, c.onExit(0, 2, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ONE, 4).kind());
+        assertEquals(4L, c.snapshot(4).acceptedReplacementRestarts());
+        assertFalse(c.escalated());
+    }
+
+    @Test
+    void inactiveGroupMemberEscalatesBeforeChargingOrInventingQuiescence() {
+        for (Strategy strategy : new Strategy[] { Strategy.ONE_FOR_ALL, Strategy.REST_FOR_ONE }) {
+            for (boolean retired : new boolean[] { false, true }) {
+                var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+                c.admitGeneration(0, 1, 0);
+                c.admitGeneration(1, 1, 0);
+                if (retired) {
+                    c.admitGeneration(2, 1, 0);
+                    assertEquals(DecisionKind.NO_RESTART, c.onExit(2, 1, RestartPolicy.TEMPORARY,
+                            ExitClass.NORMAL, Strategy.ONE_FOR_ONE, 1).kind());
+                }
+                var plan = c.onExit(0, 1, RestartPolicy.PERMANENT,
+                        ExitClass.ABNORMAL, strategy, 2);
+                assertEquals(DecisionKind.ESCALATE, plan.kind());
+                assertEquals("inactive-restart-member", plan.reason());
+                assertEquals(0, plan.chargedRestarts());
+                assertEquals(0L, c.snapshot(2).acceptedReplacementRestarts());
+                assertEquals(0, c.snapshot(2).pendingReplacements());
+                assertFalse(c.acknowledgeQuiesced(2, retired ? 1 : 0, 3));
+                assertThrows(IllegalStateException.class, () -> c.admitGeneration(2, 2, 3));
+            }
+        }
+    }
+
+    @Test
+    void unrelatedInactiveMemberDoesNotBlockOneForOne() {
+        var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+        c.admitGeneration(1, 1, 0);
+        var plan = c.onExit(1, 1, RestartPolicy.PERMANENT,
+                ExitClass.ABNORMAL, Strategy.ONE_FOR_ONE, 1);
+        assertEquals(DecisionKind.RESTART, plan.kind());
+        assertEquals(1, plan.chargedRestarts());
+        c.admitGeneration(1, 2, 2);
+        assertFalse(c.escalated());
+    }
+
+    @Test
+    void exhaustedGenerationInSelectedSpanEscalatesBeforeCharging() {
+        for (int exhausted : new int[] { 0, 2 }) {
+            var c = new ActorSupervisorRestartCircuit(config(3, 12, 100, 0, 0, 0));
+            for (int i = 0; i < 3; ++i) {
+                c.admitGeneration(i, i == exhausted ? Long.MAX_VALUE : 1, 0);
+            }
+            var plan = c.onExit(0, exhausted == 0 ? Long.MAX_VALUE : 1,
+                    RestartPolicy.PERMANENT, ExitClass.ABNORMAL, Strategy.ONE_FOR_ALL, 1);
+            assertEquals(DecisionKind.ESCALATE, plan.kind());
+            assertEquals("restart-generation-exhausted", plan.reason());
+            assertEquals(0, plan.chargedRestarts());
+            assertEquals(0, c.snapshot(1).pendingReplacements());
+            assertEquals(0L, c.snapshot(1).acceptedReplacementRestarts());
+            assertThrows(IllegalStateException.class, () -> c.admitGeneration(1, 2, 2));
+        }
+    }
 }
