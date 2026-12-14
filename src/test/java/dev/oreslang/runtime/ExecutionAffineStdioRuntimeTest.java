@@ -230,4 +230,77 @@ final class ExecutionAffineStdioRuntimeTest {
         assertThrows(IllegalStateException.class, () -> logs.tryAdmitImmediate("B"));
     }
 
+
+    @Test void twoFullDescriptorsCannotCaptureTheOnlyGuestCarrier() throws Exception {
+        CountDownLatch entered = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        final class GatedSink extends Writer {
+            final StringBuilder text = new StringBuilder();
+            @Override public void write(char[] c, int off, int len) throws IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(15, TimeUnit.SECONDS)) throw new IOException("gate timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                text.append(c, off, len);
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        }
+        GatedSink out = new GatedSink(), err = new GatedSink();
+        try (AsyncStdioLogs stdout = new AsyncStdioLogs(new PrintWriter(out));
+             AsyncStdioLogs stderr = new AsyncStdioLogs(new PrintWriter(err));
+             OresScheduler scheduler = new OresScheduler(1)) {
+            try {
+                String frame = "x".repeat(65_536);
+                for (int i = 0; i < 64; i++) {
+                    stdout.admitBuffered(frame).get(2, TimeUnit.SECONDS);
+                    stderr.admitBuffered(frame).get(2, TimeUnit.SECONDS);
+                }
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                AtomicInteger outTurns = new AtomicInteger(), errTurns = new AtomicInteger();
+                AtomicReference<Thread> carrier = new AtomicReference<>();
+                OresFuture<Integer> first = scheduler.start(resume -> {
+                    if (outTurns.getAndIncrement() == 0) {
+                        carrier.set(Thread.currentThread());
+                        return OresScheduler.stdioAdmission(stdout, "OUT\n");
+                    }
+                    assertNull(resume.failure());
+                    return OresScheduler.done(41);
+                });
+                eventually(() -> stdout.pendingAdmissionCount() == 1);
+                OresFuture<Integer> second = scheduler.start(resume -> {
+                    if (errTurns.getAndIncrement() == 0) {
+                        assertSame(carrier.get(), Thread.currentThread());
+                        return OresScheduler.stdioAdmission(stderr, "ERR\n");
+                    }
+                    assertNull(resume.failure());
+                    return OresScheduler.done(42);
+                });
+                eventually(() -> stderr.pendingAdmissionCount() == 1);
+                assertEquals(7, scheduler.startSync(() -> {
+                    assertSame(carrier.get(), Thread.currentThread());
+                    return 7;
+                }).get(2, TimeUnit.SECONDS));
+                assertEquals(1, outTurns.get());
+                assertEquals(1, errTurns.get());
+                assertFalse(first.isDone());
+                assertFalse(second.isDone());
+                // Neither sink can make progress until the unrelated task runs.
+                release.countDown();
+                assertEquals(41, first.get(5, TimeUnit.SECONDS));
+                assertEquals(42, second.get(5, TimeUnit.SECONDS));
+                stdout.flushAsync().get(5, TimeUnit.SECONDS);
+                stderr.flushAsync().get(5, TimeUnit.SECONDS);
+                assertEquals(2, outTurns.get());
+                assertEquals(2, errTurns.get());
+                assertEquals(frame.repeat(64) + "OUT\n", out.text.toString());
+                assertEquals(frame.repeat(64) + "ERR\n", err.text.toString());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
 }
