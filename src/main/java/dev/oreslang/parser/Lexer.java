@@ -125,7 +125,7 @@ public final class Lexer {
                     add(match('.') ? ELLIPSIS : RANGE_DOTS);
                 } else add(DOT);
             }
-            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
+            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> annotationOrPipeTemplate(); case '`' -> template(); case '+' -> add(PLUS);
             case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> pipeOrRawString(); case '&' -> add(AMP);
             case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
             case '⧖', '∂' -> add(SUSPENDS);
@@ -273,6 +273,28 @@ public final class Lexer {
         // Do not mark it as an ordinary quote-spelled label.
         tokens.add(new Token(STRING, source.substring(span.payloadStart(), span.payloadEnd()),
                 tokenLine, startColumn));
+    }
+
+    private void annotationOrPipeTemplate() {
+        if (PipeTemplateText.openingPipe(source, start) < 0) {
+            add(AT);
+            return;
+        }
+        int tokenLine = line;
+        PipeTemplateText.Span span;
+        try {
+            span = PipeTemplateText.scan(source, start);
+        } catch (IllegalArgumentException e) {
+            throw error(e.getMessage());
+        }
+        while (current < span.end()) {
+            char c = advance();
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
+        }
+        // Static templates share the existing string value representation.
+        // Quote provenance remains zero, as for existing raw fences.
+        tokens.add(new Token(STRING, span.value(), tokenLine, startColumn));
     }
 
     private void template() {
