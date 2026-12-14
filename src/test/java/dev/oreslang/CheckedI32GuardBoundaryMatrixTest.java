@@ -86,7 +86,7 @@ final class CheckedI32GuardBoundaryMatrixTest {
                                 }
                             }
                             assertNotNull(id);
-                            assertTrue(id.matches("[a-z0-9-]+") && ids.add(id));
+                            assertTrue(id.matches("[a-z][a-z0-9-]+") && ids.add(id));
                             assertNotNull(source);
                             assertTrue("ADMIT".equals(admission) || "E_CHECKED_I32_UNPROVEN".equals(admission));
                             assertEquals(15, expected.size());
@@ -99,7 +99,23 @@ final class CheckedI32GuardBoundaryMatrixTest {
             assertNull(p.nextToken());
         }
         assertEquals(15, vectors.size());
+        assertEquals(15, new HashSet<>(vectors).size());
         assertEquals(12, cases.size());
+        int admitted = 0, denied = 0, overflows = 0;
+        for (Fixture f : cases) {
+            long traps = f.expected().stream().filter("CHECKED_OVERFLOW"::equals).count();
+            overflows += Math.toIntExact(traps);
+            if ("ADMIT".equals(f.admission())) {
+                assertEquals(0L, traps, f.id());
+                admitted++;
+            } else {
+                assertTrue(traps > 0, f.id());
+                denied++;
+            }
+        }
+        assertEquals(10, admitted);
+        assertEquals(2, denied);
+        assertEquals(3, overflows);
         return new Corpus(List.copyOf(vectors), List.copyOf(cases));
     }
 
