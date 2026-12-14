@@ -17,8 +17,9 @@ import java.util.function.Function;
 /**
  * Intentionally small first source-to-CONTROL lowering slice.
  *
- * Compiles exactly one guest-defined on_panic(Failure) with the explicit
- * self.stop() or self.stop(f) decision, where f is the typed Failure binder.
+ * Compiles an empty declaration into a STOP policy, or checks one explicit
+ * on_panic(Failure) hook targeting the delivered failure. The caller chooses
+ * the STOP-only profile through the compiler entry point.
  * Other statements, effects, hooks and suspension
  * fail at compile time; this is NOT the general Oreslang evaluator.
  *
@@ -81,7 +82,7 @@ public final class SourceSupervisorLowering {
                     throw new SecurityException("foreign supervisor failure");
                 }
                 requireFinalizedFailure(group, notice);
-                // This instruction was emitted from the checked guest AST.
+                // The compiler emits this instruction for the selected STOP policy.
                 // No guest callback runs on the failed child carrier.
                 return CompletableFuture.completedFuture(
                         SupervisorProcess.Directive.STOP);
@@ -181,7 +182,7 @@ public final class SourceSupervisorLowering {
      * continue rejecting source supervisors until all hooks/effects are lowered.
      */
     public static StopOnlySupervisor compile(String source) {
-        return compile(Parser.parse(Objects.requireNonNull(source, "source")));
+        return compile(Parser.parseStopOnlySupervisor(Objects.requireNonNull(source, "source")));
     }
 
     public static StopOnlySupervisor compile(Ast.Program program) {
@@ -200,7 +201,9 @@ public final class SourceSupervisorLowering {
         }
         Ast.SupervisorDecl target =
                 (Ast.SupervisorDecl) module.declarations().getFirst();
-        if (target == null) throw unsupported("missing supervisor declaration");
+        if (target.hooks().isEmpty()) {
+            return new StopOnlySupervisor(target.name(), false, false, false);
+        }
         if (target.hooks().size() != 1) {
             throw unsupported("only on_panic is executable in the STOP slice");
         }

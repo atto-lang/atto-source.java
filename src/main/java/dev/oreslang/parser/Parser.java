@@ -19,12 +19,23 @@ public final class Parser {
     }
 
     private final List<Token> tokens;
+    private final boolean stopOnlySupervisor;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private int current;
     private boolean suppressRefinementOperators;
 
     public Parser(List<Token> tokens) {
+        this(tokens, false);
+    }
+
+    private Parser(List<Token> tokens, boolean stopOnlySupervisor) {
         this.tokens = List.copyOf(tokens);
+        this.stopOnlySupervisor = stopOnlySupervisor;
+    }
+
+    /** Parses a source file for the explicit STOP-only compiler entry point. */
+    public static Ast.Program parseStopOnlySupervisor(String source) {
+        return new Parser(new Lexer(source).scan(), true).parseProgram();
     }
 
     public static Ast.Program parse(String source) {
@@ -831,7 +842,7 @@ public final class Parser {
         }
         consume(end, braces ? "expected '}' after supervisor declaration"
                             : "expected 'end' after supervisor declaration");
-        if (!names.contains("on_panic")) {
+        if (!names.contains("on_panic") && !(stopOnlySupervisor && hooks.isEmpty())) {
             throw error(previous(), "supervisor must define on_panic(Failure)");
         }
         return new Ast.SupervisorDecl(name, visibility, hooks);
