@@ -221,6 +221,60 @@ final class ActorSupervisorRestartCircuit {
     }
 
     /**
+     * Atomically commit the logical generations of one fully retired episode.
+     * Runtime publication must separately reserve dormant actors, authenticate
+     * the roster and publish/rollback the actual actor registry transaction.
+     * This method does not create actors or grant a physical resource receipt.
+     *
+     * The supplied roster is the entire original episode in declaration order;
+     * a partially admitted episode cannot be converted into a batch commit.
+     * Validation of every slot precedes all generation/episode mutations.
+     * Monotonic clock observation may advance even on denied admission,
+     * just as for the single-slot admission API.
+     */
+    synchronized void admitCohortGenerations(long decisionSequence, int firstChild,
+            long[] replacements, long nowNanos) {
+        Objects.requireNonNull(replacements, "replacements");
+        if (decisionSequence <= 0 || firstChild < 0 || firstChild >= config.childCount()
+                || replacements.length == 0
+                || replacements.length > config.childCount() - firstChild) {
+            throw new IllegalArgumentException("invalid cohort activation span");
+        }
+        // Copy before validation so a caller cannot change validated values
+        // before they are installed. No guest callbacks occur under this lock.
+        long[] admitted = replacements.clone();
+        requireMonotonicTime(nowNanos);
+        if (escalated) throw new IllegalStateException("restart circuit escalated");
+        int end = firstChild + admitted.length;
+        for (int i = 0; i < config.childCount(); ++i) {
+            boolean selected = i >= firstChild && i < end;
+            if ((restartEpisode[i] == decisionSequence) != selected) {
+                throw new IllegalStateException("activation does not cover exact episode");
+            }
+            if (!selected) continue;
+            if (live[i] || !restartPending[i] || !restartQuiesced[i]) {
+                throw new IllegalStateException("episode not entirely retired and pending");
+            }
+            if (admitted[i - firstChild] <= generation[i]) {
+                throw new IllegalStateException("replacement generation must increase");
+            }
+            if (nonNegativeElapsed(nowNanos, restartDecidedAtNanos[i])
+                    < restartDelayNanos[i]) {
+                throw new IllegalStateException("cohort restart backoff not elapsed");
+            }
+        }
+        // No fallible work after this boundary: publish all logical slots
+        // under one monitor and clear the entire episode. Other synchronized
+        // circuit operations can observe either the old or the new roster.
+        for (int i = firstChild; i < end; ++i) {
+            generation[i] = admitted[i - firstChild];
+            startedAtNanos[i] = nowNanos;
+            live[i] = true;
+            clearRestartState(i);
+        }
+    }
+
+    /**
      * Record physical finalization of one selected old sibling. A duplicate or
      * stale generation returns false; an out-of-order quiescence proof is a
      * runtime orchestration bug and fails closed.

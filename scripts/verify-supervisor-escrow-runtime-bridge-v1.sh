@@ -37,8 +37,8 @@ verify_blob src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalo
 
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java 203e2bfeb9ccbe65302bda7da9260d12f94e4710
 
-verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 18bf050ed991f68d0db0aa301016ccafba737a13
-verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java 61f0133fe34aaf063ae64740e1b7437eb6376edc
+verify_blob src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java 0b7a5a1f01e6c116a2fcaa0890f431d116762c8b
+verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java ad765c38bc63dc5c07edd69a300c0c09f0e9c33f
 verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java f964986439a57bbcf11ebc1ee5d030c452910155
 
 # The existing dependency-free saturated-allocation host lane remains mandatory.
@@ -58,7 +58,7 @@ suites=(
   'SupervisorEscrowSubtreeRecoveryIntegrationTest:18'
   'SupervisorEscrowAdmissionLinearizationIntegrationTest:7'
   'SupervisorEscrowInheritedChildRaceIntegrationTest:7'
-  'ActorSupervisorRestartCircuitTest:23'
+  'ActorSupervisorRestartCircuitTest:26'
   'ActorSupervisorRestartSignedWrapTest:6'
 )
 test_names=()
@@ -83,7 +83,7 @@ for spec in "${suites[@]}"; do
     }
   done
 done
-echo 'PASS exact-source supervisor gate: 37 real ActorRuntime + 29 restart-circuit JUnit tests (66 total), 0 failed/errored/skipped'
+echo 'PASS exact-source supervisor gate: 37 real ActorRuntime + 32 restart-circuit JUnit tests (69 total), 0 failed/errored/skipped'
 test "$(git rev-parse HEAD)" = "$actual_head" || {
   echo 'GIT_HEAD_CHANGED_DURING_TEST' >&2; exit 6;
 }
