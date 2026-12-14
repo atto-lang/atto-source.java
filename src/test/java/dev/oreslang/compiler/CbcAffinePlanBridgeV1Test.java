@@ -20,6 +20,15 @@ final class CbcAffinePlanBridgeV1Test {
         assertEquals(2,v.symbols().size());
         assertEquals(4,v.blocks().size());
     }
+    @Test void sourceCheckedOlderOwnerTransferStillAdmitted() {
+        var p=OresCompiler.elaborateAffineDropsStrictAtto("""
+                fnc compute(Array<int> a, Array<int> b, bool flag): Array<int> {
+                    return rt take a;
+                }
+                """);
+        assertTrue(p.returnsOwner());
+        assertEquals(2,CbcAffinePlanBridgeV1.validate(p).symbols().size());
+    }
     @Test void validBranchTransfersReturnAndDropsOtherOwner() {
         var p=plan(new Branch("flag",
                 new Transfer(1,RETURN_SLOT,new Drop(2,new Finish())),

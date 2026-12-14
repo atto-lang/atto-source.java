@@ -5,7 +5,7 @@ import static dev.oreslang.compiler.CbcOwnershipMirV1.*;
 
 /** Mandatory second validator for the restricted checked affine-drop plan only.
  * The original verifier still checks element types, identity, LIFO and returns.
- * This projection checks slot occupancy and disposition, not physical allocation. */
+ * This projection checks slot occupancy, disposition and normal-only exit channels, not physical allocation. */
 final class CbcAffinePlanBridgeV1 {
     private static final int MAX_NODES=4097;
     private CbcAffinePlanBridgeV1() {}
@@ -44,6 +44,6 @@ final class CbcAffinePlanBridgeV1 {
             }
             blocks.add(new Block(p.id(),ops,edges));
         }
-        return CbcOwnershipMirV1.validate(symbols.stream().map(n->new Symbol(slot(n),Type.RESOURCE)).toList(),blocks,"entry");
+        return CbcNormalCfgV1.validate(symbols.stream().map(n->new Symbol(slot(n),Type.RESOURCE)).toList(),blocks,"entry");
     }
 }
