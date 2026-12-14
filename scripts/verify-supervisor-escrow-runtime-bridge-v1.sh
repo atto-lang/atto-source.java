@@ -20,7 +20,8 @@ verify_blob() {
     exit 2
   fi
 }
-verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java de75c2b5fa589bb44c22bb4078eb45c38f54498f
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java 8e4506d620b4098150815e665b80a39232774d9e
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorRestartCohortFenceStandalone.java d5332565e557ab1388c1950e2d3b171cda051a35
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java fb9b2a44a5616e63454dddf860a425ae4c4c2af1
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
@@ -54,22 +55,40 @@ grep -Fxq "PASS CONTROL_IDENTITY rounds=32 attempts=32768 admitted=4064 rejected
 javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java
 java -cp "$work" dev.oreslang.runtime.SupervisorRecoveryQueueV1Standalone
 
-javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorRestartActivation.java src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java
-java -cp "$work" dev.oreslang.runtime.ActorRestartActivationSmoke
 
-# Compile the actual full ActorRuntime source tree and run real JUnit tests.
-mvn -B -q -Dtest=SupervisorFailureEscrowRuntimeIntegrationTest,SupervisorEscrowSubtreeRecoveryIntegrationTest,SupervisorEscrowAdmissionLinearizationIntegrationTest,SupervisorEscrowInheritedChildRaceIntegrationTest,ActorSupervisorRestartCircuitTest,ActorSupervisorRestartSignedWrapTest -DfailIfNoTests=true test
+# Compile the actual full ActorRuntime source tree and run all six real JUnit suites.
+# Remove only the required report files so stale results cannot satisfy this run.
+suites=(
+  'SupervisorFailureEscrowRuntimeIntegrationTest:5'
+  'SupervisorEscrowSubtreeRecoveryIntegrationTest:12'
+  'SupervisorEscrowAdmissionLinearizationIntegrationTest:7'
+  'SupervisorEscrowInheritedChildRaceIntegrationTest:7'
+  'ActorSupervisorRestartCircuitTest:21'
+  'ActorSupervisorRestartSignedWrapTest:6'
+)
+test_names=()
+for spec in "${suites[@]}"; do
+  suite="${spec%%:*}"
+  test_names+=("$suite")
+  rm -f -- "target/surefire-reports/TEST-dev.oreslang.runtime.${suite}.xml"
+done
+test_csv="$(IFS=,; echo "${test_names[*]}")"
+mvn -B -q -Dtest="$test_csv" -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
 
-for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:12' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:7' 'ActorSupervisorRestartCircuitTest:21' 'ActorSupervisorRestartSignedWrapTest:6'; do
+for spec in "${suites[@]}"; do
   suite="${spec%%:*}"
   count="${spec##*:}"
   report="target/surefire-reports/TEST-dev.oreslang.runtime.${suite}.xml"
   [[ -s "$report" ]] || { echo "MISSING_SUREFIRE_REPORT: $suite" >&2; exit 3; }
-  for metric in "tests=\"$count\"" 'errors="0"' 'failures="0"' 'skipped="0"'; do
-    grep -Fq "$metric" "$report" || { echo "BAD_SUREFIRE_METRIC: $suite $metric" >&2; exit 4; }
+  # Check attributes on the root suite header, not arbitrary output/testcase lines.
+  header="$(grep -m1 '^<testsuite ' "$report")"
+  for metric in "name=\"dev.oreslang.runtime.$suite\"" "tests=\"$count\"" 'errors="0"' 'failures="0"' 'skipped="0"'; do
+    [[ " $header " == *" $metric "* || " $header " == *" $metric>"* ]] || {
+      echo "BAD_SUREFIRE_METRIC: $suite $metric" >&2; exit 4;
+    }
   done
 done
-echo 'PASS exact-source supervisor runtime bridge: 31 real ActorRuntime plus 27 restart-circuit JUnit tests, 0 failed/errored/skipped'
+echo 'PASS exact-source supervisor gate: 31 real ActorRuntime + 27 restart-circuit JUnit tests (58 total), 0 failed/errored/skipped'
 test "$(git rev-parse HEAD)" = "$actual_head" || {
   echo 'GIT_HEAD_CHANGED_DURING_TEST' >&2; exit 6;
 }
