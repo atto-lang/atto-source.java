@@ -36,7 +36,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
     enum RestartBlocker {
         READY, CONTROL_FAILED, UNKNOWN_NODE, ALREADY_REPLACED, STILL_ALIVE, PENDING_FAILURE,
         DATA_ADMISSIONS_IN_FLIGHT, CHILD_STILL_RUNNING,
-        PHYSICAL_RELEASE_UNVERIFIED, PARENT_UNAVAILABLE, RESTART_ESCALATED
+        PHYSICAL_RELEASE_UNVERIFIED, PARENT_UNAVAILABLE, RESTART_ESCALATED, COHORT_RETIREMENT_ONLY
     }
 
     static final class RestartPermit {
@@ -94,10 +94,14 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         // Guarded by the recovery lock. Runtime attachment happens outside
         // that lock; no new decision may overtake an in-flight attachment.
         boolean attaching;
+        // Sticky until a future parent-owned cohort activation protocol exists.
+        boolean retirementOnly;
+        final int memberCount;
         RootRestartGroup(ActorSupervisorRestartCircuit.Config config,
                 java.util.function.LongSupplier clock) {
             this.clock = Objects.requireNonNull(clock, "clock");
             this.circuit = new ActorSupervisorRestartCircuit(config);
+            this.memberCount = config.childCount();
         }
     }
 
@@ -253,6 +257,71 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
     }
 
+    /**
+     * Explicit trusted-host retirement-only operation for a managed guardian
+     * cohort. This is NOT automatic group restart, a restart budget decision,
+     * a physical-quiescence receipt, or authority to publish replacements.
+     *
+     * Close replacement admission for the entire roster before releasing the
+     * recovery lock. Then fence the selected suffix/all members in the ledger
+     * without holding that lock (runtime publication acquires ledger before
+     * recovery). Queue structured cancellation only after the atomic fence.
+     * A rejected ledger transaction leaves the roster retirement-only; an
+     * external parent must reconcile it. Unselected actors remain unfenced.
+     * Cancellation request order does not prove physical retirement order.
+     */
+    void retireRestartManagedCohort(long failedNode,
+            ActorSupervisorRestartCircuit.Strategy strategy) {
+        runtime.requireSupervisorShutdownAuthority("retire supervisor restart cohort");
+        Objects.requireNonNull(strategy, "strategy");
+        if (strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ONE)
+            throw new IllegalArgumentException("use existing single-slot recovery");
+        var terminal = bridge.snapshot().get(failedNode);
+        if (terminal == null || terminal.alive() || !terminal.fenced())
+            throw new IllegalStateException("cohort retirement requires terminal anchor");
+        final SupervisorFailureEscrowV1.RestartMember[] selected;
+        synchronized (lock) {
+            var anchor = rootPolicies.get(failedNode);
+            if (controlFault.get() != null || anchor == null)
+                throw new IllegalStateException("unknown or faulted managed cohort");
+            var group = anchor.group;
+            if (group.attaching || group.retirementOnly || group.circuit.escalated())
+                throw new IllegalStateException("cohort not available for retirement");
+            var roster = new SupervisorFailureEscrowV1.RestartMember[group.memberCount];
+            for (var entry : rootPolicies.entrySet()) {
+                var policy = entry.getValue();
+                if (policy.group != group) continue;
+                long node = entry.getKey();
+                var ref = refs.get(node);
+                if (policy.plan != null || issued.stream().anyMatch(p -> p.oldNodeId == node)
+                        || ref == null || roster[policy.slot] != null
+                        || ref.generation() != group.circuit.generation(policy.slot))
+                    throw new IllegalStateException("cohort roster or pending restart conflict");
+                roster[policy.slot] = new SupervisorFailureEscrowV1.RestartMember(
+                        node, ref.generation());
+            }
+            for (var member : roster) {
+                if (member == null) throw new IllegalStateException("incomplete cohort roster");
+            }
+            if (roster[anchor.slot].id() != failedNode
+                    || roster[anchor.slot].generation() != terminal.generation())
+                throw new IllegalStateException("stale terminal cohort anchor");
+            int first = strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL
+                    ? 0 : anchor.slot;
+            selected = java.util.Arrays.copyOfRange(roster, first, roster.length);
+            group.retirementOnly = true;
+        }
+        // No recovery lock may be held while entering the ledger.
+        bridge.fenceRestartCohort(failedNode, terminal.generation(), selected);
+        // The queue may already contain the triggering terminal event. These
+        // requests are idempotent; physical stop order is not yet certified.
+        for (int i = selected.length - 1; i >= 0; i--)
+            failedFromRuntime(selected[i].id());
+        if (controlFault.get() != null)
+            throw new IllegalStateException("cohort fenced but CONTROL cancellation faulted",
+                    controlFault.get());
+    }
+
     /** Called only from the already-fenced runtime failure publication path. */
     void failedFromRuntime(long failedNode) {
         boolean submit = false;
@@ -374,6 +443,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         synchronized (lock) {
             if (successorIds.containsKey(nodeId)) return RestartBlocker.ALREADY_REPLACED;
             RootRestartPolicy policy = rootPolicies.get(nodeId);
+            if (policy != null && policy.group.retirementOnly)
+                return RestartBlocker.COHORT_RETIREMENT_ONLY;
             if (policy != null && policy.group.circuit.escalated())
                 return RestartBlocker.RESTART_ESCALATED;
         }
@@ -438,6 +509,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                 throw new IllegalStateException("restart already reserved or committed");
             }
             if (policy != null) {
+                if (policy.group.retirementOnly)
+                    throw new IllegalStateException("cohort retirement-only; replacement denied");
                 if (policy.group.attaching)
                     throw new IllegalStateException("cohort replacement attachment in progress");
                 // Only a trusted nonblocking monotonic clock may be injected.
@@ -476,7 +549,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             throw new IllegalStateException("stale restart permit or CONTROL fault");
         RootRestartPolicy policy = rootPolicies.get(permit.oldNodeId);
         if (policy == null) return 0L;
-        if (policy.group.circuit.escalated() || policy.plan == null)
+        if (policy.group.retirementOnly || policy.group.circuit.escalated() || policy.plan == null)
             throw new IllegalStateException("restart permit no longer admitted");
         long elapsed = policy.group.clock.getAsLong() - policy.decidedAt;
         if (elapsed < 0L) throw new IllegalStateException("restart clock regressed");
@@ -711,6 +784,8 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                 // Early timing denial must leave the permit intact. If actor
                 // attachment later fails, successor -1 keeps the old node
                 // permanently fenced; no second attempt spends the budget.
+                if (policy.group.retirementOnly)
+                    throw new IllegalStateException("cohort retirement-only; replacement denied");
                 if (policy.group.attaching)
                     throw new IllegalStateException("cohort replacement attachment in progress");
                 policy.group.circuit.admitGeneration(policy.slot, replacement.generation(),

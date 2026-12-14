@@ -218,6 +218,14 @@ final class SupervisorFailureEscrowRuntimeBridgeV1 {
         }
     }
 
+    /** Trusted coordinator slow path. No recovery or actor lifecycle lock
+     * may be held by the caller; the ledger serializes final DATA admission. */
+    void fenceRestartCohort(long failedId, long failedGeneration,
+            SupervisorFailureEscrowV1.RestartMember[] members) {
+        runtime.requireSupervisorShutdownAuthority("fence supervisor restart cohort");
+        ledger.fenceRestartCohort(failedId, failedGeneration, members);
+    }
+
     /** Preliminary check only; not a commit or authorization to enqueue. */
     boolean mayAdmitFromRuntime(long id, long generation) {
         return ledger.mayAdmit(id, generation);
