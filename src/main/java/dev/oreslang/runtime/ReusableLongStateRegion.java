@@ -140,14 +140,14 @@ public final class ReusableLongStateRegion implements AutoCloseable {
     /** Releases one scalar, zeroes it, and permanently rejects stale handles. */
     public synchronized void remove(long handle) {
         int slot = requireLive(handle);
-        if (generations[slot] == MAX_GENERATION) {
-            throw new IllegalStateException("region handle generation exhausted");
-        }
         live[slot] = false;
         values[slot] = 0L;
-        ++generations[slot];
-        freeSlots[freeCount++] = slot;
         --liveCount;
+        // The last generation can be released, but its slot is never reused.
+        if (generations[slot] < MAX_GENERATION) {
+            ++generations[slot];
+            freeSlots[freeCount++] = slot;
+        }
     }
 
     /**
