@@ -36,8 +36,8 @@ jobs:
           "$JAVA_HOME_21_X64/bin/javac" -Xlint:all -Werror -d "$work" \
             "$parser/TemplateBoundaries.java" "$parser/PipeTemplateText.java" "$parser/SourceAdmissionV1.java" \
             "$parser/RawStringFence.java" "$parser/ConfiguredSqlLiteralV1.java" \
-            verification/PipeTemplateTextWitness.java verification/PipeTemplateInterpolationWitness.java verification/ConfiguredPipeSqlWitness.java
-          for witness in PipeTemplateTextWitness PipeTemplateInterpolationWitness ConfiguredPipeSqlWitness; do
+            verification/PipeTemplateTextWitness.java verification/PipeTemplateInterpolationWitness.java verification/ConfiguredPipeSqlWitness.java verification/PipeTemplateRawRefinementWitness.java
+          for witness in PipeTemplateTextWitness PipeTemplateInterpolationWitness ConfiguredPipeSqlWitness PipeTemplateRawRefinementWitness; do
             "$JAVA_HOME_21_X64/bin/java" -Xmx256m -ea -cp "$work" "dev.oreslang.parser.$witness"
           done
           sql=src/main/java/dev/oreslang/compiler/sql
