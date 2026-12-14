@@ -77,4 +77,97 @@ public final class ActorAdtScopedReplayMailboxV1 implements AutoCloseable {
     }
     synchronized LogicalActorProxyMailboxV1.Snapshot snapshot(){return inner.snapshot();}
     @Override public synchronized void close(){inner.close();java.util.Arrays.fill(active,null);}
+
+    /** Exclusive preloaded host scheduler; physical completion remains separate.
+     * No actual guest dispatcher, timer, or production authority is implied. */
+    public static final class Scheduler implements AutoCloseable {
+        public record Scope(long receiver,long incarnation,int slots,int bytes,int budget,
+                            java.util.List<Head> messages) {}
+        private final java.util.List<ActorAdtScopedReplayMailboxV1> boxes=new java.util.ArrayList<>();
+        private final int expected;
+        private int consumed;
+        private boolean failed,finished,busy,closed;
+
+        public Scheduler(java.util.List<Scope> scopes,int expectedSteps) {
+            if(scopes.size()<1||scopes.size()>64||expectedSteps<0||expectedSteps>65536)
+                throw new IllegalArgumentException("schedule bounds");
+            expected=expectedSteps;
+            var receivers=new HashSet<Long>();
+            try {
+                for(var scope:scopes){
+                    if(!receivers.add(scope.receiver())||scope.messages().size()>scope.slots())
+                        throw new IllegalArgumentException("schedule scope");
+                    var box=new ActorAdtScopedReplayMailboxV1(scope.receiver(),scope.incarnation(),
+                        scope.slots(),scope.bytes(),scope.budget());
+                    boxes.add(box);
+                    for(var head:scope.messages())box.admit(head.id(),head.value());
+                }
+            } catch(RuntimeException|Error e){close();throw e;}
+        }
+        private void ready(){
+            if(busy)throw new IllegalStateException("reentrant schedule");
+            if(failed)throw new IllegalStateException("poisoned schedule");
+            if(finished||closed)throw new IllegalStateException("finished schedule");
+        }
+        private static int compare(Id a,Id b){
+            long[] aa={a.sender(),a.senderIncarnation(),a.sequence(),a.receiver(),a.receiverIncarnation()};
+            long[] bb={b.sender(),b.senderIncarnation(),b.sequence(),b.receiver(),b.receiverIncarnation()};
+            for(int i=0;i<aa.length;i++){
+                int c=Long.compareUnsigned(aa[i],bb[i]);if(c!=0)return c;
+            }
+            return 0;
+        }
+        private java.util.List<Head> heads(){
+            var heads=new java.util.ArrayList<Head>();
+            for(var box:boxes){var head=box.replayHead();if(head!=null)heads.add(head);}
+            heads.sort((a,b)->compare(a.id(),b.id()));
+            return heads;
+        }
+        public synchronized java.util.List<Id> enabled(){
+            ready();return heads().stream().map(Head::id).toList();
+        }
+        public synchronized int consumed(){return consumed;}
+        public synchronized Receipt step(int ordinal,java.util.List<Id> expectedEnabled,Id selected,
+                                         ActorAdtDataWireV1.Value value){
+            ready();busy=true;
+            try{
+                if(ordinal!=consumed||ordinal>=expected||expectedEnabled.size()>boxes.size())
+                    throw new IllegalStateException("ordinal or bounds");
+                // A hostile custom List can execute callbacks; the busy fence
+                // prevents nested mutation while the expected list is copied.
+                var supplied=java.util.List.copyOf(expectedEnabled);
+                var heads=heads();
+                if(!heads.stream().map(Head::id).toList().equals(supplied))
+                    throw new IllegalStateException("enabled set");
+                var head=heads.stream().filter(h->h.id().equals(selected)).findFirst()
+                    .orElseThrow(()->new IllegalStateException("choice"));
+                if(!head.value().equals(value))throw new IllegalStateException("payload");
+                var box=boxes.stream().filter(b->b.receiver==selected.receiver()&&
+                    b.incarnation==selected.receiverIncarnation()).findFirst().orElseThrow();
+                var receipt=box.replayPoll(head);
+                if(receipt==null)throw new IllegalStateException("dispatch");
+                consumed++;return receipt;
+            }catch(RuntimeException|Error e){failed=true;throw e;}
+            finally{busy=false;}
+        }
+        public synchronized void complete(Receipt receipt){
+            ready();Objects.requireNonNull(receipt);
+            var id=receipt.head().id();
+            var box=boxes.stream().filter(b->b.receiver==id.receiver()&&b.incarnation==id.receiverIncarnation())
+                .findFirst().orElseThrow(()->new IllegalArgumentException("completion scope"));
+            box.complete(receipt);
+        }
+        public synchronized void finish(){
+            ready();
+            if(consumed!=expected||boxes.stream().anyMatch(b->b.snapshot().retainedMessages()!=0||
+                b.snapshot().retainedBytes()!=0)){
+                failed=true;throw new IllegalStateException("incomplete schedule");
+            }
+            finished=true;
+        }
+        @Override public synchronized void close(){
+            if(busy)throw new IllegalStateException("reentrant schedule");
+            if(!closed){closed=true;for(var box:boxes)box.close();}
+        }
+    }
 }

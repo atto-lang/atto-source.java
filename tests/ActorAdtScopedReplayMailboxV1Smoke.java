@@ -47,6 +47,51 @@ public final class ActorAdtScopedReplayMailboxV1Smoke {
                 check(failure.get()==null&&count.get()==1&&m.snapshot().retainedBytes()==0);
             }
         }
+        schedule();
         System.out.println("JAVA_SCOPED_REPLAY_PASS races=128");
+    }
+
+    static ActorAdtScopedReplayMailboxV1.Scheduler session(){
+        var a=id(1,1);
+        var b=new ActorAdtScopedReplayMailboxV1.Id(1,1,2,3,1);
+        return new ActorAdtScopedReplayMailboxV1.Scheduler(java.util.List.of(
+            new ActorAdtScopedReplayMailboxV1.Scheduler.Scope(3,1,1,7,2,java.util.List.of(
+                new ActorAdtScopedReplayMailboxV1.Head(b,new None()))),
+            new ActorAdtScopedReplayMailboxV1.Scheduler.Scope(2,1,1,7,2,java.util.List.of(
+                new ActorAdtScopedReplayMailboxV1.Head(a,new None())))),2);
+    }
+    static void schedule(){
+        var a=id(1,1);var b=new ActorAdtScopedReplayMailboxV1.Id(1,1,2,3,1);
+        for(var order:java.util.List.of(java.util.List.of(a,b),java.util.List.of(b,a))){
+            try(var s=session()){
+                check(s.enabled().equals(java.util.List.of(a,b)));
+                var first=s.step(0,s.enabled(),order.getFirst(),new None());
+                var second=s.step(1,s.enabled(),order.getLast(),new None());
+                deny(()->s.complete(new ActorAdtScopedReplayMailboxV1.Receipt(first.physicalSequence(),first.head())));
+                s.complete(first);s.complete(second);s.finish();check(s.consumed()==2);
+                deny(s::finish);
+            }
+        }
+        try(var s=session()){
+            var trap=new java.util.AbstractList<ActorAdtScopedReplayMailboxV1.Id>(){
+                public int size(){deny(s::close);return 2;}
+                public ActorAdtScopedReplayMailboxV1.Id get(int i){deny(s::finish);return i==0?a:b;}
+            };
+            var first=s.step(0,trap,a,new None());s.complete(first);
+            var second=s.step(1,s.enabled(),b,new None());s.complete(second);s.finish();
+        }
+        for(int i=0;i<4;i++){
+            try(var s=session()){
+                final int mode=i;
+                deny(()->s.step(mode==0?1:0,mode==1?java.util.List.of(a):java.util.List.of(a,b),
+                    mode==2?id(9,1):a,mode==3?new SomeOk(1):new None()));
+                check(s.consumed()==0);deny(()->s.step(0,java.util.List.of(a,b),a,new None()));deny(s::finish);
+            }
+        }
+        try(var s=session()){
+            var first=s.step(0,s.enabled(),a,new None());s.complete(first);
+            s.step(1,s.enabled(),b,new None());deny(s::finish); // uncompleted receipt
+        }
+        System.out.println("JAVA_SCOPED_SCHEDULER_PASS orders=2");
     }
 }
