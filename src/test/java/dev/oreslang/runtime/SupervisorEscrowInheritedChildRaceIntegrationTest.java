@@ -353,4 +353,46 @@ final class SupervisorEscrowInheritedChildRaceIntegrationTest {
         }
     }
 
+
+    @Test
+    void activeActorReleaseFailureRetainsSlotAndPreventsSuccessfulTermination() throws Exception {
+        ActorRuntime runtime = new ActorRuntime();
+        boolean injected = false;
+        try {
+            ActorRuntime.ActorRef<String> actor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            actor.getReady().get(5, TimeUnit.SECONDS);
+            var cellsField = ActorRuntime.class.getDeclaredField("actors");
+            cellsField.setAccessible(true);
+            var cells = (java.util.Map<?, ?>) cellsField.get(runtime);
+            Object cell = cells.get(actor.id());
+            assertNotNull(cell);
+            var sliceField = cell.getClass().getDeclaredField("memorySlice");
+            sliceField.setAccessible(true);
+            var slice = (ActorRuntime.ActorMemorySlice) sliceField.get(cell);
+            var reserve = ActorRuntime.ActorMemorySlice.class.getDeclaredMethod(
+                    "reserve", long.class, String.class);
+            reserve.setAccessible(true);
+            reserve.invoke(slice, 32L, "isolated finalization fault");
+            var aggregate = ActorRuntime.class.getDeclaredField("privateMemoryBytes");
+            aggregate.setAccessible(true);
+            ((java.util.concurrent.atomic.AtomicLong) aggregate.get(runtime)).set(0L);
+            injected = true;
+            runtime.cancel(actor);
+            assertFalse(actor.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(1, runtime.quarantinedActiveActorCount());
+            assertEquals(1, runtime.actorCount());
+            assertEquals(32L, slice.usedBytes());
+            assertSame(cell, cells.get(actor.id()));
+            assertFalse(actor.done().isDone());
+        } finally {
+            if (injected) {
+                assertThrows(IllegalStateException.class, runtime::close);
+                assertEquals(1, runtime.actorCount());
+            } else {
+                runtime.close();
+            }
+        }
+    }
+
 }

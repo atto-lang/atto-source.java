@@ -468,6 +468,7 @@ public final class ActorRuntime implements AutoCloseable {
     // Unpublished quarantines remain charged. Guarded by runtimeLifecycleLock.
     private ActorUnpublishedCleanupV1.Ticket unpublishedQuarantine;
     private int unpublishedQuarantineCount;
+    private final AtomicInteger activeReclamationQuarantineCount = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong privateMemoryBytes = new AtomicLong();
     private final AtomicLong sharedMemoryBytes = new AtomicLong();
@@ -812,6 +813,8 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public int actorCount() { return actorCount.get(); }
+
+    public int quarantinedActiveActorCount() { return activeReclamationQuarantineCount.get(); }
 
     public int quarantinedUnpublishedActorCount() {
         synchronized (runtimeLifecycleLock) { return unpublishedQuarantineCount; }
@@ -7377,7 +7380,8 @@ public final class ActorRuntime implements AutoCloseable {
         // (or while a resumed continuation could still hold a memory loan).
         // A later close() can retry after the missing carrier exits.
         if (interrupted) Thread.currentThread().interrupt();
-        if (!stillRunning.isEmpty() || !dispatchersTerminated || interrupted) {
+        if (!stillRunning.isEmpty() || !dispatchersTerminated || interrupted
+                || activeReclamationQuarantineCount.get() != 0) {
             if (interrupted) {
                 for (ActorCell<?> cell : snapshot) {
                     if (!cell.finalized() && !stillRunning.contains(cell.ref.id())) {
@@ -7388,7 +7392,8 @@ public final class ActorRuntime implements AutoCloseable {
             throw new IllegalStateException(
                     "ActorRuntime close did not observe full actor termination/carrier exit: "
                             + stillRunning.size() + " actor(s) still running, dispatchersTerminated="
-                            + dispatchersTerminated);
+                            + dispatchersTerminated + ", active reclamation quarantine="
+                            + activeReclamationQuarantineCount.get());
         }
 
         synchronized (runtimeLifecycleLock) {
@@ -7596,6 +7601,7 @@ public final class ActorRuntime implements AutoCloseable {
         private boolean finalCleanupStarted;
         private volatile boolean finalCleanupActive;
         private boolean finalized;
+        private final ActorReclamationBarrierV1 reclamation = new ActorReclamationBarrierV1();
         private volatile ActorTurnWatchdog.Lease watchdogLease;
         private long turnStartedWallNanos;
         private long turnStartedCpuNanos = -1L;
@@ -7930,31 +7936,41 @@ public final class ActorRuntime implements AutoCloseable {
                     || scheduled.get()
                     || carrierActive
                     || !children.isEmpty()) return;
-            finalized = true;
-            OresScheduler scheduler = sourceScheduler;
-            sourceScheduler = null;
-            if (scheduler != null) {
-                try {
+            if (!reclamation.begin()) return;
+            try {
+                OresScheduler scheduler = sourceScheduler;
+                if (scheduler != null) {
                     scheduler.close();
-                } catch (RuntimeException ignored) {
-                    // Actor teardown remains authoritative; source scheduler
-                    // cancellation is best-effort after the actor has finalized.
+                    sourceScheduler = null;
                 }
+                drainMailboxReservations();
+                staticSelectCursors.clear();
+                codeActorState = null;
+                Throwable terminalOutput = ref.terminationCause.get();
+                outputStream.close(terminalOutput);
+                for (ActorShardLease lease : List.copyOf(shardLeases)) {
+                    lease.revokeFromActorStop();
+                }
+                shardLeases.clear();
+                for (ActorShardSnapshotLease snapshot : List.copyOf(shardSnapshotLeases)) {
+                    snapshot.revokeFromActorStop();
+                }
+                shardSnapshotLeases.clear();
+                if (memorySlice != null) memorySlice.close();
+                reclamation.confirm();
+            } catch (RuntimeException | Error failure) {
+                // Keep the registered cell, its actor charge and CONTROL
+                // binding. A failed cleanup is not an exit receipt. Do not
+                // retry a potentially partial release or settle DONE.
+                reclamation.quarantine(failure);
+                activeReclamationQuarantineCount.incrementAndGet();
+                lifecycleLock.notifyAll();
+                if (failure instanceof VirtualMachineError fatal) throw fatal;
+                if (failure instanceof ThreadDeath fatal) throw fatal;
+                if (failure instanceof LinkageError fatal) throw fatal;
+                return;
             }
-            drainMailboxReservations();
-            staticSelectCursors.clear();
-            codeActorState = null;
-            Throwable terminalOutput = ref.terminationCause.get();
-            outputStream.close(terminalOutput);
-            for (ActorShardLease lease : List.copyOf(shardLeases)) {
-                lease.revokeFromActorStop();
-            }
-            shardLeases.clear();
-            for (ActorShardSnapshotLease snapshot : List.copyOf(shardSnapshotLeases)) {
-                snapshot.revokeFromActorStop();
-            }
-            shardSnapshotLeases.clear();
-            if (memorySlice != null) memorySlice.close();
+            finalized = true;
             // The physical actor finalization barrier has passed. Do not
             // conflate this with all external FFI/arena leases being released.
             SupervisorEscrowBinding escrowBinding =
@@ -8009,7 +8025,7 @@ public final class ActorRuntime implements AutoCloseable {
         private void awaitFinalized(long remainingNanos) throws InterruptedException {
             long deadline = System.nanoTime() + Math.max(0L, remainingNanos);
             synchronized (lifecycleLock) {
-                while (!finalized) {
+                while (!finalized && !reclamation.quarantined()) {
                     long remaining = deadline - System.nanoTime();
                     if (remaining <= 0) return;
                     long millis = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remaining));
@@ -8547,7 +8563,7 @@ public final class ActorRuntime implements AutoCloseable {
             List<OresFuture<?>> pending;
             List<DrainWaiter> failedDrainWaiters;
             synchronized (lifecycleLock) {
-                if (finalized) return;
+                if (finalized || reclamation.quarantined()) return;
                 // The ledger monitor orders precommit termination against publication.
                 // A commit that already won is not undone here; normal terminal handling follows.
                 var member = ref.restartActivation;

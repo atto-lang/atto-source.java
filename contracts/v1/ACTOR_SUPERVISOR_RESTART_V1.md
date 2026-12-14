@@ -245,3 +245,28 @@ canonical traces across 8450 inputs (local and aggregate charges 0..64,
 failure bit 0..1), each with three close observations. The C reference
 asserts charge conservation and sticky rejection. These are reference models,
 not execution of an Atto compiler or proof of physical reclamation.
+
+## Active actor reclamation quarantine
+
+Carrier exit and stopped admission are necessary but insufficient for finalization.
+The actor lifecycle monitor owns a one-shot reclamation barrier: WAITING,
+RECLAIMING, CONFIRMED or sticky QUARANTINED. Scheduler, mailbox, output-close,
+shard and private-slice cleanup must return normally before the existing
+finalization path publishes its terminal receipt and refunds the actor slot.
+A failure during these stages retains the actor registry entry, CONTROL binding
+and charged slot. The runtime does not retry uncertain cleanup, signal DONE,
+or report successful termination. Waiting for finalization may return early
+on quarantine, with a false termination result. Runtime shutdown rejects
+quarantine instead of resetting aggregate capacity. Previously active
+quarantine has its own counter. Fatal VM errors remain fatal.
+
+This barrier does not authenticate external physical allocator receipts, does
+not cover all failures in later CONTROL/group unregistration, and does not
+prove direct-buffer physical deallocation or pending output reclamation.
+Earlier terminateTree operations before this barrier need separate auditing.
+No administrative refund authority is introduced.
+
+The Java barrier harness exhausts all 65536 eight-event histories with an
+independent scalar oracle. The independent JavaScript memory-accounting
+reference also matches the existing Java/C trace over all 8450 inputs;
+this is reference parity, not production backend execution.

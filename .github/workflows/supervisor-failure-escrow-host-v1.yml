@@ -36,6 +36,9 @@ on:
       - 'src/test/java/dev/oreslang/runtime/ActorUnpublishedQuarantineSmoke.java'
       - 'formal/director/MemoryReleaseModel.java'
       - 'formal/director/memory_release_model.c'
+      - 'src/main/java/dev/oreslang/runtime/ActorReclamationBarrierV1.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorReclamationBarrierSmoke.java'
+      - 'formal/director/memory_release_model.mjs'
   workflow_dispatch:
 
 permissions:
