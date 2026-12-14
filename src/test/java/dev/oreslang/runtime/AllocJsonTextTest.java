@@ -171,6 +171,29 @@ final class AllocJsonTextTest {
     }
 
     @Test
+    void exactDecodedKeyIdentitySurvivesHashCollisions() {
+        // Java String collision, and the Zorde base-257 rolling-hash collision.
+        assertNotEquals("Aa", "BB");
+        assertEquals("Aa".hashCode(), "BB".hashCode());
+        for (String wire : new String[]{
+                "{\"Aa\":1,\"BB\":2}",
+                "{\"BB\":2,\"Aa\":1}",
+                "{\"WMeHpAB\":1,\"TZIrKXH\":2}",
+                "{\"TZIrKXH\":2,\"WMeHpAB\":1}"
+        }) {
+            assertEquals(wire, OresJsonValue.stringify(AllocJsonText.parse(wire)));
+        }
+        for (String duplicate : new String[]{
+                "{\"Aa\":1,\"BB\":2,\"\\u0041a\":3}",
+                "{\"WMeHpAB\":1,\"TZIrKXH\":2,\"\\u0057MeHpAB\":3}"
+        }) {
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> AllocJsonText.parse(duplicate));
+            assertTrue(failure.getMessage().contains("duplicate object key"), failure.getMessage());
+        }
+    }
+
+    @Test
     void parseReturnsCanonicalJsonObjectRuntimeNotHostMap() {
         OresJsonValue parsed = AllocJsonText.parse("{\"x\":1}");
         assertInstanceOf(OresJsonValue.ObjectValue.class, parsed);
