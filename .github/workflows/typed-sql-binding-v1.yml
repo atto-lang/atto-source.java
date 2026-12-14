@@ -11,6 +11,7 @@ on:
       - 'src/main/java/dev/oreslang/parser/ConfiguredSqlLiteralV1.java'
       - 'src/main/java/dev/oreslang/parser/RawStringFence.java'
       - 'verification/SqlBindingPlanWitness.java'
+      - 'verification/SqlBindingFoldRefinementWitness.java'
       - 'verification/SqlSchemaRowWitness.java'
       - 'verification/SqlMaterializedReadWitness.java'
       - 'verification/SqlOwnedReadSessionWitness.java'
@@ -74,5 +75,10 @@ jobs:
           java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlAsyncBudgetWitness
           java -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlTerminationWitness
           java -ea -cp "$RUNNER_TEMP/sql-bind" dev.oreslang.compiler.sql.SqlTerminationWitness
+      - name: Production refinement against independent positional oracle
+        run: |
+          set -euo pipefail
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/sql-fold" src/main/java/dev/oreslang/compiler/sql/SqlBindingPlanV1.java verification/SqlBindingFoldRefinementWitness.java
+          java -Xmx256m -ea -cp "$RUNNER_TEMP/sql-fold" dev.oreslang.compiler.sql.SqlBindingFoldRefinementWitness
       - name: Actual checker and pinned SQLite JDBC integration
         run: mvn -B -ntp -Dtest=SqlQueryCheckerV1Test,SqlCheckedStatementV1Test,SqlSourceInspectionV1Test,SqlAttestedReadPlanV1Test test
