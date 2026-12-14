@@ -276,7 +276,7 @@ public final class Lexer {
     }
 
     private void annotationOrPipeTemplate() {
-        if (PipeTemplateText.openingPipe(source, start) < 0) {
+        if (!PipeTemplateText.hasOpener(source, start)) {
             add(AT);
             return;
         }
