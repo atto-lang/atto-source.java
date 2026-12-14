@@ -19,8 +19,6 @@ final class SqlPipePrefixRefinementV1Test {
     record Trace(List<String> events, String terminal) {}
     private static final String UNIT = "x".repeat(262145);
     private static final String LARGE = "x".repeat(1048577);
-    private static final SqlQueryCheckerV1 CHECKER = new SqlQueryCheckerV1(
-        List.of(table("items", col("id",INT),col("name",TEXT),nullable("note",TEXT))));
     private long checked, success, denied, driverFailures, early;
     private static Trace oracle(List<Boolean> slots, List<Outcome> values, boolean prepareFails, int bindFailure) {
         var trace = new ArrayList<String>();
@@ -43,11 +41,22 @@ final class SqlPipePrefixRefinementV1Test {
         return new Trace(trace,"success");
     }
     private static SqlCheckedPipeStatementV1 plan(List<Boolean> slots) {
-        var text = new ArrayList<String>();
-        for (int i=0;i<slots.size();i++)
-            text.add((i==0?"select id from items where ":" or ")+(slots.get(i)?"note=":"name="));
-        text.add("");
-        return SqlCheckedStatementV1.checkPipeParts(CHECKER,text);
+        // A comparison predicate does not admit SQL NULL even against a
+        // nullable column. Use distinct INSERT columns to exercise the
+        // checker-attested nullable parameter contract, never forge a plan.
+        var columns = new SqlQueryCheckerV1.Column[slots.size()];
+        var names = new ArrayList<String>();
+        for (int i=0;i<slots.size();i++) {
+            String name = "c"+i;
+            names.add(name);
+            columns[i]=slots.get(i)?nullable(name,TEXT):col(name,TEXT);
+        }
+        var checker=new SqlQueryCheckerV1(List.of(table("items",columns)));
+        var text=new ArrayList<String>();
+        text.add("insert into items("+String.join(",",names)+") values(");
+        for(int i=1;i<slots.size();i++)text.add(",");
+        text.add(")");
+        return SqlCheckedStatementV1.checkPipeParts(checker,text);
     }
     private static Trace actual(SqlCheckedPipeStatementV1 plan, List<Outcome> values, boolean prepareFails, int bindFailure) {
         var events = new ArrayList<String>();
