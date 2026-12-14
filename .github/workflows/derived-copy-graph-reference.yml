@@ -1,0 +1,29 @@
+name: Bounded derived graph copy reference
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/derived-copy-graph-reference.mjs'
+      - '.github/workflows/derived-copy-graph-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  abstract-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute bounded reference
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          echo "HEAD=$EXPECTED TREE=$(git rev-parse 'HEAD^{tree}')"
+          node --version
+          node tests/formal/derived-copy-graph-reference.mjs
+          echo "SCOPE=ABSTRACT_BOUNDED_REFERENCE_ONLY"

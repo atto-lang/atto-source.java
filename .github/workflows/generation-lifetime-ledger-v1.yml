@@ -1,0 +1,31 @@
+name: Generation lifetime ledger V1
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/GenerationLifetimeLedgerV1.java'
+      - 'tools/formal-standalone/GenerationLifetimeLedgerV1Harness.java'
+      - '.github/workflows/generation-lifetime-ledger-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/GenerationLifetimeLedgerV1.java'
+      - 'tools/formal-standalone/GenerationLifetimeLedgerV1Harness.java'
+      - '.github/workflows/generation-lifetime-ledger-v1.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Strict compile and independent histories
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/classes"
+          "${JAVA_HOME_21_X64:?}/bin/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/GenerationLifetimeLedgerV1.java tools/formal-standalone/GenerationLifetimeLedgerV1Harness.java
+          "${JAVA_HOME_21_X64}/bin/java" -Xmx256m -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.GenerationLifetimeLedgerV1Harness | tee "$RUNNER_TEMP/generation.log"
+          grep -E '^GENERATION_LIFETIME_V1_PASS histories=248832 steps=1244160 accepted=[0-9]+ denied=[0-9]+ directed=15$' "$RUNNER_TEMP/generation.log"

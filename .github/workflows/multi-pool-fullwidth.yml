@@ -1,0 +1,48 @@
+name: Full-width host ledger differential and arithmetic proof
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java'
+      - 'verification/multi-pool-fullwidth-oracle.mjs'
+      - 'verification/multi-pool-fullwidth.smt2'
+      - 'verification/MultiPoolFullwidth.java'
+      - '.github/workflows/multi-pool-fullwidth.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual host ledger and abstract proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java)" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object verification/multi-pool-fullwidth-oracle.mjs)" = 4e5e73c76da0d80b699b0c5d5f80a1ae400aead6
+          test "$(git hash-object verification/multi-pool-fullwidth.smt2)" = e39f3a44f19363c09e5c9db58c57d17d1ae6ca44
+          test "$(git hash-object verification/MultiPoolFullwidth.java)" = a13d35e6836c7a585860ee8d262623e4650e8454
+          node verification/multi-pool-fullwidth-oracle.mjs > "$RUNNER_TEMP/trace"
+          echo "2cdd8a7bc5c52dceb3c2ed6cb037712f5dea8b13be772753eab45b9dee54662a  $RUNNER_TEMP/trace" | sha256sum --check
+          expected='FULLWIDTH_LEDGER_PASS histories=2048 steps=65536'
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java verification/MultiPoolFullwidth.java
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            test "$(timeout 60s java "${flags[@]}" -cp "$RUNNER_TEMP/classes" MultiPoolFullwidth < "$RUNNER_TEMP/trace")" = "$expected"
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 verification/multi-pool-fullwidth.smt2 > "$RUNNER_TEMP/proof"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/proof"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo "$expected; abstract_smt_checks=8; guest_executed=false"

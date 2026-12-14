@@ -65,8 +65,11 @@ final class ActorAffinitySoftSpillTest {
 
     @Test
     void physicalExecutionLaneIsReportedAfterIdleSteal() throws Exception {
+        java.util.concurrent.ExecutorService[] workers = {
+                Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor()
+        };
         ActorAffinityDispatcher dispatcher = new ActorAffinityDispatcher(
-                2, 8, new int[0], ignored -> Executors.newSingleThreadExecutor(),
+                2, 8, new int[0], index -> workers[index],
                 false, TimeUnit.MICROSECONDS.toNanos(10));
         CountDownLatch homeEntered = new CountDownLatch(1);
         CountDownLatch releaseHome = new CountDownLatch(1);
@@ -95,6 +98,10 @@ final class ActorAffinitySoftSpillTest {
             assertTrue(stolen.await(5, TimeUnit.SECONDS));
             assertEquals(1, actualLane.get(), "hint must follow the winning carrier");
             assertEquals(1, executions.get(), "steal and original queue race exactly once");
+            // The guest callback signals before StealProbe.run increments its
+            // completed-steal counter. A FIFO marker on the actual worker
+            // establishes completion without a sleep or weakening the assertion.
+            workers[1].submit(() -> {}).get(5, TimeUnit.SECONDS);
             assertEquals(1, dispatcher.steals());
         } finally {
             releaseHome.countDown();

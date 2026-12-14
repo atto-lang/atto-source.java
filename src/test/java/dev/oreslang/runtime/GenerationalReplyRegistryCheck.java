@@ -38,7 +38,14 @@ public final class GenerationalReplyRegistryCheck {
         check(stale.cancel(actor));
         var next = registry.reserve(actor, child, String.class);
         check(oldHandle != next.localHandle());
+        check((int) oldHandle == (int) next.localHandle());
         check(!stale.reply(child, "late"));
+        check(!stale.cancel(actor));
+        check(!stale.timeout(actor));
+        check(!stale.reject(child, new IllegalStateException("late failure")));
+        check(registry.pendingCount() == 1);
+        check(next.state() == GenerationalReplyRegistry.State.PENDING);
+        check(!next.result().toCompletableFuture().isDone());
         deny(() -> next.reply(supervisor, "forged"));
         deny(() -> next.cancel(child));
         check(next.reply(child, "new"));

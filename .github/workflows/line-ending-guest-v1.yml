@@ -1,0 +1,31 @@
+name: Java shared line-ending guest parity
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/LineEndingGuestV1Test.java'
+      - 'contracts/conformance/line-ending-guest-v1.json'
+      - '.github/workflows/line-ending-guest-v1.yml'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Verify exact source and run actual linked Java guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object contracts/conformance/line-ending-guest-v1.json)" = 8502f060767c510d3552545a8110489fc63c76dc
+          mvn -B -ntp -Dtest=LineEndingGuestV1Test -DfailIfNoTests=true test
