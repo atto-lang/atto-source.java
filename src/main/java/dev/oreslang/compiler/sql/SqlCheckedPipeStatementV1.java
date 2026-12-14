@@ -41,6 +41,42 @@ public final class SqlCheckedPipeStatementV1 {
         return statement.snapshotArguments(arguments);
     }
 
+    /**
+     * Trusted synchronous compiler/host adapter for prechecked hole expressions.
+     * The caller supplies owner-confined evaluators, never guest authority.
+     * Snapshot the roster before effects; evaluate each occurrence once in order,
+     * stop on failure or invalid value, and only publish a complete binding list.
+     */
+    public List<Object> evaluateHoles(List<? extends java.util.function.Supplier<?>> expressions) {
+        Objects.requireNonNull(expressions);
+        if (expressions.size() != parameters.size())
+            throw new IllegalArgumentException("E_SQL_BIND_NAMES");
+        var evaluators = List.copyOf(expressions);
+        var values = new java.util.ArrayList<Object>(parameters.size());
+        int remainingText = 1048576;
+        for (int i = 0; i < parameters.size(); i++) {
+            Object value = evaluators.get(i).get();
+            var p = parameters.get(i);
+            // Reuse the actual binder's admission policy for each distinct hole.
+            var slot = new SqlBindingPlanV1.Parameter(p.name(),
+                    SqlBindingPlanV1.Kind.valueOf(p.type().name()), p.nullable());
+            SqlBindingPlanV1.of(List.of(slot), java.util.Collections.singletonMap(p.name(), value));
+            if (value instanceof String text) {
+                if (text.length() > remainingText)
+                    throw new IllegalArgumentException("E_SQL_BIND_TEXT_BUDGET");
+                remainingText -= text.length();
+            }
+            values.add(value);
+        }
+        return java.util.Collections.unmodifiableList(values);
+    }
+
+    public PreparedStatement prepareEvaluated(Connection connection,
+            List<? extends java.util.function.Supplier<?>> expressions) throws SQLException {
+        Objects.requireNonNull(connection);
+        return prepare(connection, evaluateHoles(expressions));
+    }
+
     public PreparedStatement prepare(Connection connection, List<?> values) throws SQLException {
         return statement.prepare(connection, freeze(values));
     }
