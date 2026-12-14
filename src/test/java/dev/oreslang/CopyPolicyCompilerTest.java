@@ -376,7 +376,7 @@ final class CopyPolicyCompilerTest {
     }
 
     @Test
-    void returningOrdinaryClassFieldAliasDoesNotClone() {
+    void returningBorrowedNonCopyFieldAsOwnerIsRejected() {
         String source = """
                 define class Resource as
                   pub val int token = 8;
@@ -388,11 +388,13 @@ final class CopyPolicyCompilerTest {
                   return holder.resource;
                 }
                 """;
-        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(source));
+        assertTrue(failure.getMessage().contains("E_BORROW"), failure.getMessage());
     }
 
     @Test
-    void passingOrdinaryClassFieldAliasDoesNotClone() {
+    void passingBorrowedNonCopyFieldToTakingParameterIsRejected() {
         String source = """
                 define class Resource as
                   pub val int token = 8;
@@ -400,13 +402,15 @@ final class CopyPolicyCompilerTest {
                 define class Holder as
                   pub val Resource resource = new Resource();
                 end
-                fnc consume(Resource resource): void { return; }
+                fnc consume(take! Resource resource): void { return; }
                 fnc bad(Holder holder): void {
                   consume(holder.resource);
                   return;
                 }
                 """;
-        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(source));
+        assertTrue(failure.getMessage().contains("E_BORROW"), failure.getMessage());
     }
 
     @Test

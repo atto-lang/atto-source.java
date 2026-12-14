@@ -20,7 +20,7 @@ final class PipelineStopBangAdmissionTest {
                 "return 42 pipe! 41;",
                 "return 42 rpipe 41;",
                 "return 42 rpipe! 41;",
-                "return 42 rpipe!/* boundary */41;",
+                "return 42 rpipe! /* boundary */41;",
                 "return 42 pipe! spawn Worker();",
                 "return 42 pipe! 41 rpipe! 8;",
         }) {
@@ -38,9 +38,10 @@ final class PipelineStopBangAdmissionTest {
                 "return 42 rpipe!spawn Worker();",
                 "return twice <| 21 rpipe!suffix;",
                 "return 42 pipe!! 41;",
+                "return 42 rpipe!/* boundary */41;",
         }) {
             IllegalArgumentException failure = rejected(source);
-            assertTrue(failure.getMessage().contains("E_PIPE_BANG_BOUNDARY"),
+            assertTrue(failure.getMessage().contains("E_BANG_KEYWORD_WHITESPACE"),
                     () -> source + ": " + failure.getMessage());
         }
     }
@@ -51,9 +52,9 @@ final class PipelineStopBangAdmissionTest {
             assertTrue(failure.getMessage().contains("E_STOP_BACKEND_UNSUPPORTED"),
                     () -> source + ": " + failure.getMessage());
         }
-        for (String source : new String[] { "stop!worker;", "stop!self;", "stop!! worker;" }) {
+        for (String source : new String[] { "stop!worker;", "stop!self;", "stop!! worker;", "stop!/* boundary */self;" }) {
             IllegalArgumentException failure = rejected(source);
-            assertTrue(failure.getMessage().contains("E_STOP_BANG_BOUNDARY"),
+            assertTrue(failure.getMessage().contains("E_BANG_KEYWORD_WHITESPACE"),
                     () -> source + ": " + failure.getMessage());
         }
     }
@@ -68,5 +69,33 @@ final class PipelineStopBangAdmissionTest {
                 return 0;
             }
             """));
+    }
+
+    @Test void functionalPipelineCannotHideActorOperator() {
+        for (String body : new String[] {
+                "return 42 |> twice pipe! 41;",
+                "return twice <| 42 rpipe! 41;",
+                "return (42 pipe! 41);",
+                "return (42 rpipe! 41);"
+        }) {
+            var failure = rejected(body);
+            assertTrue(failure.getMessage().contains("E_PIPE_BACKEND_UNSUPPORTED"),
+                    () -> body + ": " + failure.getMessage());
+        }
+    }
+
+    @Test void stopSelfAndUnderscoreSuffixKeepDistinctAdmissionDiagnostics() {
+        for (String body : new String[] { "stop self;", "stop! self;", "stop! /* boundary */self;" }) {
+            var failure = rejected(body);
+            assertTrue(failure.getMessage().contains("E_STOP_BACKEND_UNSUPPORTED"),
+                    () -> body + ": " + failure.getMessage());
+        }
+        for (String body : new String[] { "stop!_worker;", "stop!41;", "return 42 pipe!_worker;",
+                "return 42 rpipe!_worker;" }) {
+            var failure = rejected(body);
+            String expected = "E_BANG_KEYWORD_WHITESPACE";
+            assertTrue(failure.getMessage().contains(expected),
+                    () -> body + ": " + failure.getMessage());
+        }
     }
 }

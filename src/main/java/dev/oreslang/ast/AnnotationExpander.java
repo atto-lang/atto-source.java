@@ -32,7 +32,9 @@ public final class AnnotationExpander {
     public static Ast.Program expand(Ast.Program program) {
         List<Ast.ModuleDecl> modules = new ArrayList<>(program.modules().size());
         for (Ast.ModuleDecl module : program.modules()) modules.add(expandModule(module));
-        return new Ast.Program(program.namespace(), program.imports(), modules);
+        // Preserve the file export ledger across all annotation rewrites.
+        // Dropping it would silently alter cross-unit visibility and ABI.
+        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports());
     }
 
     public static boolean isGeneratedFromJsonSetter(Ast.MethodDecl method) {
@@ -130,7 +132,7 @@ public final class AnnotationExpander {
                 declarations.add(declaration);
             }
         }
-        return new Ast.ModuleDecl(module.name(), module.annotations(), module.contracts(), declarations);
+        return new Ast.ModuleDecl(module.name(), module.annotations(), module.contracts(), declarations, module.visibility());
     }
 
     private static Ast.ClassDecl expandClass(Ast.ClassDecl klass) {
@@ -152,8 +154,13 @@ public final class AnnotationExpander {
             }
             String methodSignature = signature(method.name(), method.arity());
             if (signatures.putIfAbsent(methodSignature, method) != null) {
-                throw new IllegalArgumentException("duplicate method signature '" + klass.name() + "."
-                        + methodSignature + "' in @FromJson accessor admission");
+                // This index is built for every class, even when no JSON
+                // accessor is requested. Preserve the general method-slot
+                // diagnostic and fail closed before synthesizing accessors.
+                throw new IllegalArgumentException("method '" + klass.name() + "." + method.name()
+                        + "' already has arity " + method.arity()
+                        + "; overload identity is name + arity only; "
+                        + "parameter types and return types do not participate");
             }
         }
 

@@ -1,5 +1,6 @@
 package dev.oreslang.runtime;
 
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CancellationException;
@@ -82,7 +83,8 @@ final class OresTimersTest {
         }
     }
 
-    @Test
+    // Exercise late timer terminal notification versus physical slot retirement.
+    @RepeatedTest(128)
     void timeoutFailureDetachesProducerWithoutCancellingIt() throws Exception {
         try (OresTimers timers = new OresTimers()) {
             int permits = OresTimers.availableGlobalTimerSlots();

@@ -1,0 +1,58 @@
+name: Linked Native Image host admission
+on:
+  pull_request:
+    paths:
+      - 'scripts/verify-linked-native-host-admission.sh'
+      - 'src/main/java/**'
+      - 'pom.xml'
+      - '.github/workflows/linked-native-host-admission.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/verify-linked-native-host-admission.sh'
+      - 'src/main/java/**'
+      - 'pom.xml'
+      - '.github/workflows/linked-native-host-admission.yml'
+permissions:
+  contents: read
+jobs:
+  native-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Build actual Native Image host
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object scripts/verify-linked-native-host-admission.sh)" = 41701cb2bb13b095db0a25ec1f2fac0bd3771782
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          native-image --version | tee "$RUNNER_TEMP/native-version.txt"
+          grep -F 'Oracle GraalVM 25.3.4.1' "$RUNNER_TEMP/native-version.txt"
+          mvn -B -ntp -Pnative-aot -DskipTests package
+          test -x target/ores-aot
+          file target/ores-aot
+          sha256sum target/ores-aot
+      - name: Real linked native-host guest execution and denials
+        run: |
+          set -euo pipefail
+          sh scripts/verify-linked-native-host-admission.sh target/ores-aot
+      - name: Verify unchanged exact source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

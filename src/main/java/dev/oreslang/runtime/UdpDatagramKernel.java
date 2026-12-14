@@ -30,24 +30,21 @@ final class UdpDatagramKernel implements AutoCloseable {
         @Override public byte[] bytes() { return bytes.clone(); }
     }
 
-    private static final InetAddress LOOPBACK;
-    static {
-        try {
-            LOOPBACK = InetAddress.getByAddress(new byte[] {127, 0, 0, 1});
-        } catch (java.net.UnknownHostException impossible) {
-            throw new ExceptionInInitializerError(impossible);
-        }
-    }
+    // Construct numeric address at authorized socket admission, not in the
+    // Native Image heap. Reuse it for this socket's send/receive operations.
+    private final InetAddress loopback;
 
     private final DatagramChannel channel;
     private final PermissionGate permission;
     private final int bindPort;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    private UdpDatagramKernel(DatagramChannel channel, PermissionGate permission, int bindPort) {
+    private UdpDatagramKernel(DatagramChannel channel, PermissionGate permission, int bindPort,
+                              InetAddress loopback) {
         this.channel = channel;
         this.permission = permission;
         this.bindPort = bindPort;
+        this.loopback = loopback;
     }
 
     static UdpDatagramKernel bindLoopback(int port, PermissionGate permission) throws IOException {
@@ -55,11 +52,12 @@ final class UdpDatagramKernel implements AutoCloseable {
         if (port < 0 || port > 65535) throw new IllegalArgumentException("UDP bind port must be 0..65535");
         // Authorization MUST precede even opening the descriptor.
         permission.require("127.0.0.1:" + port, "udp.bind");
+        InetAddress loopback = InetAddress.getByAddress(new byte[] {127, 0, 0, 1});
         DatagramChannel channel = DatagramChannel.open(StandardProtocolFamily.INET);
         try {
             channel.configureBlocking(false);
-            channel.bind(new InetSocketAddress(LOOPBACK, port));
-            return new UdpDatagramKernel(channel, permission, port);
+            channel.bind(new InetSocketAddress(loopback, port));
+            return new UdpDatagramKernel(channel, permission, port, loopback);
         } catch (IOException | RuntimeException failure) {
             channel.close();
             throw failure;
@@ -95,7 +93,7 @@ final class UdpDatagramKernel implements AutoCloseable {
         permission.require("127.0.0.1:" + peerPort, "udp.send_to");
         // Snapshot before sending: caller mutation never changes an outstanding send.
         byte[] detached = source.clone();
-        int sent = channel.send(ByteBuffer.wrap(detached), new InetSocketAddress(LOOPBACK, peerPort));
+        int sent = channel.send(ByteBuffer.wrap(detached), new InetSocketAddress(loopback, peerPort));
         if (sent == 0 && detached.length != 0) return SendOutcome.WOULD_BLOCK;
         if (sent != detached.length) throw new IOException("UDP did not send a whole datagram");
         // For zero bytes, DatagramChannel.send returns 0 on success. The
@@ -114,7 +112,7 @@ final class UdpDatagramKernel implements AutoCloseable {
         if (source == null) return null;
         if (!(source instanceof InetSocketAddress peer)
                 || !(peer.getAddress() instanceof Inet4Address)
-                || !LOOPBACK.equals(peer.getAddress())
+                || !loopback.equals(peer.getAddress())
                 || peer.getPort() < 1) {
             throw new SecurityException("UDP packet source outside numeric IPv4 loopback");
         }

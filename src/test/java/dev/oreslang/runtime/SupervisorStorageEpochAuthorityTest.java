@@ -251,6 +251,125 @@ final class SupervisorStorageEpochAuthorityTest {
         }
     }
 
+    @Test void physicalEffectLoansBlockTakeoverAndSurviveCancellation() {
+        var store = new Store();
+        try (var runtime = new ActorRuntime()) {
+            var gate = runtime.createSupervisor().registerStoragePartition("effects", store);
+            var first = gate.activate();
+            var effect = gate.tryBeginEffect(first);
+            assertNotNull(effect);
+            gate.cancel(first);
+            assertFalse(gate.physicallyQuiescent());
+            assertThrows(SupervisorStorageEpochAuthority.QuiescencePendingException.class, gate::activate);
+            assertEquals(1, store.fsyncReservations);
+            assertThrows(SecurityException.class, () -> gate.tryBeginEffect(first));
+            effect.close();
+            effect.close();
+            assertTrue(gate.physicallyQuiescent());
+            var next = gate.activate();
+            assertEquals(2, next.generation());
+            assertThrows(SecurityException.class, () -> gate.tryBeginEffect(first));
+            try (var loan = gate.tryBeginEffect(next)) { assertNotNull(loan); }
+            assertTrue(gate.physicallyQuiescent());
+        }
+    }
+
+    @Test void boundedEffectLoansAndForeignActivation() {
+        try (var runtime = new ActorRuntime()) {
+            var supervisor = runtime.createSupervisor();
+            var gate = supervisor.registerStoragePartition("effects", new Store());
+            var other = supervisor.registerStoragePartition("other", new Store());
+            var first = gate.activate();
+            var foreign = other.activate();
+            assertThrows(SecurityException.class, () -> gate.tryBeginEffect(foreign));
+            var loans = new SupervisorStorageEpochAuthority.PendingEffect[1024];
+            for (int i=0;i<loans.length;i++) {
+                loans[i]=gate.tryBeginEffect(first);
+                assertNotNull(loans[i]);
+            }
+            assertNull(gate.tryBeginEffect(first));
+            loans[0].close();
+            loans[0].close();
+            loans[0]=gate.tryBeginEffect(first);
+            assertNotNull(loans[0]);
+            assertNull(gate.tryBeginEffect(first));
+            assertThrows(SupervisorStorageEpochAuthority.QuiescencePendingException.class, gate::activate);
+            for (var loan:loans) loan.close();
+            assertTrue(gate.physicallyQuiescent());
+            assertEquals(2, gate.activate().generation());
+        }
+    }
+
+    @Test void physicalEffectLoanRemainsAccountedAfterRuntimeClose() {
+        var runtime = new ActorRuntime();
+        var gate = runtime.createSupervisor().registerStoragePartition("effects", new Store());
+        var first = gate.activate();
+        var effect = gate.tryBeginEffect(first);
+        assertNotNull(effect);
+        runtime.close();
+        assertFalse(gate.physicallyQuiescent());
+        effect.close();
+        effect.close();
+        assertTrue(gate.physicallyQuiescent());
+    }
+
+    @Test void reentrantEnqueueCannotActivateOrDispatchBeforeCallbackReturns() {
+        var store = new Store();
+        try (var runtime = new ActorRuntime()) {
+            var gate = runtime.createSupervisor().registerStoragePartition("reentry", store);
+            var first = gate.activate();
+            var io = gate.beginIo(first);
+            assertTrue(gate.enqueueCommitIfCurrent(io, () -> {
+                io.close();
+                assertFalse(gate.physicallyQuiescent());
+                assertThrows(IllegalStateException.class, gate::activate);
+                assertEquals(1, store.fsyncReservations);
+                assertFalse(gate.dispatchCommitIfCurrent(io, () -> fail("nested dispatch")));
+            }));
+            assertTrue(gate.physicallyQuiescent());
+            assertTrue(gate.dispatchCommitIfCurrent(io, () -> { }));
+            assertEquals(2, gate.activate().generation());
+        }
+    }
+
+    @Test void reentrantReservationCannotPublishNestedGeneration() {
+        try (var runtime = new ActorRuntime()) {
+            var ref = new AtomicReference<SupervisorStorageEpochAuthority>();
+            var store = new SupervisorStorageEpochAuthority.DurableGenerationStore() {
+                long epoch;
+                public long currentGeneration() { return epoch; }
+                public long reserveAndSyncNext(long expected, String token) {
+                    assertEquals(epoch, expected);
+                    assertFalse(ref.get().physicallyQuiescent());
+                    assertThrows(IllegalStateException.class, ref.get()::activate);
+                    return ++epoch;
+                }
+            };
+            var gate = runtime.createSupervisor().registerStoragePartition("reserve", store);
+            ref.set(gate);
+            assertEquals(1, gate.activate().generation());
+            assertEquals(2, gate.activate().generation());
+        }
+    }
+
+    @Test void retirementDuringReservationCannotReturnAnActivation() {
+        try (var runtime = new ActorRuntime()) {
+            var ref = new AtomicReference<SupervisorStorageEpochAuthority>();
+            var store = new SupervisorStorageEpochAuthority.DurableGenerationStore() {
+                public long currentGeneration() { return 0; }
+                public long reserveAndSyncNext(long expected, String token) {
+                    ref.get().close();
+                    return expected+1;
+                }
+            };
+            var gate = runtime.createSupervisor().registerStoragePartition("retire", store);
+            ref.set(gate);
+            assertThrows(IllegalStateException.class, gate::activate);
+            assertThrows(IllegalStateException.class, gate::activate);
+            assertTrue(gate.physicallyQuiescent());
+        }
+    }
+
     @Test void crossPartitionIoAndRuntimeShutdownCannotAuthorizeOldWork() {
         var runtime = new ActorRuntime();
         var s = runtime.createSupervisor();

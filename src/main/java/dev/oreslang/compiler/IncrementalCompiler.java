@@ -7,12 +7,9 @@ import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,6 +41,47 @@ public final class IncrementalCompiler {
     private record ImportBinding(Ast.ImportDecl declaration, String resolvedTarget) { }
     private PackageLayout legacyLayout = PackageLayout.NONE;
     private PackageLayout strictLayout = PackageLayout.NONE;
+
+    // One immutable observation per committed transaction. Writers still own
+    // the compiler monitor: observation never grants AST or admission authority.
+    private volatile CacheObservation observation =
+            new CacheObservation(0, Map.of(), Map.of());
+
+    public record UnitObservation(String sourceDigest, String abiDigest,
+                                  String packageId, String namespace,
+                                  Set<String> dependencies) {
+        public UnitObservation {
+            dependencies = Set.copyOf(dependencies);
+        }
+    }
+
+    public record CacheObservation(long revision,
+                                   Map<String, UnitObservation> legacy,
+                                   Map<String, UnitObservation> strict) {
+        public CacheObservation {
+            legacy = Map.copyOf(legacy);
+            strict = Map.copyOf(strict);
+        }
+    }
+
+    /** Detached metadata only; a single volatile read, without the compiler monitor. */
+    public CacheObservation observeCache() {
+        return observation;
+    }
+
+    // Called under the writer monitor, before mutating any committed cache.
+    private CacheObservation prepareObservation(boolean strictAtto,
+                                                Map<String, CompiledUnit> next) {
+        var metadata = new LinkedHashMap<String, UnitObservation>();
+        next.forEach((id, unit) -> metadata.put(id, new UnitObservation(
+                unit.sourceDigest(), unit.abiDigest(), unit.packageId(),
+                unit.namespace(), unit.dependencies())));
+        CacheObservation prior = observation;
+        long revision = Math.incrementExact(prior.revision());
+        return strictAtto
+                ? new CacheObservation(revision, prior.legacy(), metadata)
+                : new CacheObservation(revision, metadata, prior.strict());
+    }
 
     // Raw AST is the input to semantic analysis (which expands annotations
     // itself). The expanded AST is used for graph linking and ABI indexing.
@@ -120,11 +158,14 @@ public final class IncrementalCompiler {
                 throw new IllegalArgumentException("import resolutions require a nonempty source inventory");
             // The input map is a complete source snapshot, including removals.
             // A later re-add must not reuse a checked result for deleted files.
+            CacheObservation published = prepareObservation(strictAtto, Map.of());
+            BuildResult result = new BuildResult(Map.of(), Set.of(), Set.of(), List.of(), Set.of());
             selectedCache.clear();
             selectedParsedCache.clear();
             selectedBindingCache.clear();
             if (strictAtto) strictLayout = layout; else legacyLayout = layout;
-            return new BuildResult(Map.of(), Set.of(), Set.of(), List.of(), Set.of());
+            observation = published;
+            return result;
         }
 
         LinkedHashMap<String, String> normalized = new LinkedHashMap<>();
@@ -172,6 +213,14 @@ public final class IncrementalCompiler {
             stagedParsed.put(id, unit);
             parsed.put(id, unit.program());
             abiHashes.put(id, unit.abiDigest());
+        }
+
+        // Revalidate the complete current package snapshot before any cache
+        // reuse or per-file type checking. Metadata only: no executable slots.
+        if (!layout.equals(PackageLayout.NONE)) {
+            Map<String, Ast.Program> rawUnits = new LinkedHashMap<>();
+            stagedParsed.forEach((id, unit) -> rawUnits.put(id, unit.rawProgram()));
+            PackageReceiverPreflight.validate(layout, rawUnits);
         }
 
         if (strictAtto) {
@@ -295,7 +344,8 @@ public final class IncrementalCompiler {
                                 strictAtto, dev.oreslang.runtime.AttoCheckedI64Profile.select(normalized.get(id), id));
                 checked = analysis.program();
                 OwnershipChecker.checkWithImportedClasses(
-                        checked, linked.ownershipClasses(), analysis.shortInferredAliases());
+                        checked, linked.ownershipClasses(), analysis.shortInferredAliases(),
+                        linkedImportedModules(id, parsed.get(id), parsed, normalizedImportResolutions));
             } catch (IllegalArgumentException invalid) {
                 Ast.Program sourceProgram = parsed.get(id);
                 String moduleName = sourceProgram.modules().size() == 1
@@ -318,6 +368,10 @@ public final class IncrementalCompiler {
 
         // Publish syntax, imported bindings and checked units together ONLY
         // after all graph validation, type/ownership checks have succeeded.
+        CacheObservation published = prepareObservation(strictAtto, next);
+        BuildResult result = new BuildResult(
+                Map.copyOf(next), Set.copyOf(rebuilt), Set.copyOf(reused),
+                initializationGroups, Set.copyOf(reparsed));
         selectedCache.clear();
         selectedCache.putAll(next);
         selectedParsedCache.clear();
@@ -325,12 +379,8 @@ public final class IncrementalCompiler {
         selectedBindingCache.clear();
         selectedBindingCache.putAll(resolvedBindings);
         if (strictAtto) strictLayout = layout; else legacyLayout = layout;
-        return new BuildResult(
-                Map.copyOf(next),
-                Set.copyOf(rebuilt),
-                Set.copyOf(reused),
-                initializationGroups,
-                Set.copyOf(reparsed));
+        observation = published;
+        return result;
     }
 
     /** Imported source modules by local alias, from their resolved units. */
@@ -347,11 +397,23 @@ public final class IncrementalCompiler {
                         id, imported, parsed.keySet(), importResolutions);
                 Ast.Program target = targetId == null ? null : parsed.get(targetId);
                 if (target == null) continue;
+                java.util.Set<String> privateModules = new java.util.HashSet<>();
+                for (Ast.ModuleDecl module : target.modules()) {
+                    if (!module.name().equals(Parser.ROOT_MODULE)
+                            && module.visibility() != Ast.Visibility.PUBLIC) privateModules.add(module.name());
+                }
+                String leaked = ImportedMemberScan.firstReference(program, imported.namespace(), privateModules);
+                if (leaked != null) {
+                    throw new IllegalArgumentException("module '" + leaked + "' in '" + imported.path()
+                            + "' is private and is not exported through 'import * as "
+                            + imported.namespace() + "'");
+                }
                 for (Ast.ModuleDecl module : target.modules()) {
                     if (!module.name().equals(Parser.ROOT_MODULE)) continue;
                     Ast.ModuleDecl qualified = ForeignModuleQualifier.qualify(imported.namespace(), module);
                     if (result.putIfAbsent(imported.namespace(), new Ast.ModuleDecl(imported.namespace(),
-                            qualified.annotations(), qualified.contracts(), qualified.declarations())) != null) {
+                            qualified.annotations(), qualified.contracts(), qualified.declarations(),
+                            Ast.Visibility.PUBLIC)) != null) {
                         throw new IllegalArgumentException(
                                 "duplicate imported module binding '" + imported.namespace() + "'");
                     }
@@ -472,7 +534,8 @@ public final class IncrementalCompiler {
                 for (String moduleName : imported.names()) {
                     Ast.ModuleDecl selected = null;
                     for (Ast.ModuleDecl module : source.modules()) {
-                        if (!module.name().equals(moduleName)) continue;
+                        if (!module.name().equals(moduleName)
+                                || module.visibility() != Ast.Visibility.PUBLIC) continue;
                         if (selected != null) {
                             throw new IllegalArgumentException(
                                     "ambiguous linked module '" + moduleName + "'");
@@ -517,6 +580,10 @@ public final class IncrementalCompiler {
                 Ast.ClassDecl resolved = null;
                 Map<String, Ast.TypeAliasDecl> classAliases = Map.of();
                 for (Ast.ModuleDecl module : source.modules()) {
+                    // Visibility of an inner class is not a substitute for
+                    // visibility of its owning module.
+                    if (!module.name().equals(Parser.ROOT_MODULE)
+                            && module.visibility() != Ast.Visibility.PUBLIC) continue;
                     for (Ast.Decl declaration : module.declarations()) {
                         if (declaration instanceof Ast.ClassDecl klass
                                 && klass.name().equals(name)
@@ -555,6 +622,8 @@ public final class IncrementalCompiler {
     }
 
     public synchronized void clear() {
+        CacheObservation published = new CacheObservation(
+                Math.incrementExact(observation.revision()), Map.of(), Map.of());
         cache.clear();
         strictAttoCache.clear();
         parsedCache.clear();
@@ -563,6 +632,7 @@ public final class IncrementalCompiler {
         strictAttoImportBindingCache.clear();
         legacyLayout = PackageLayout.NONE;
         strictLayout = PackageLayout.NONE;
+        observation = published;
     }
 
     /**
@@ -789,7 +859,8 @@ public final class IncrementalCompiler {
         abi.append("namespace=").append(program.namespace() == null ? "" : program.namespace()).append('\n');
 
         for (Ast.ModuleDecl module : program.modules()) {
-            abi.append("module ").append(module.name()).append('\n');
+            abi.append("module ").append(module.name())
+                    .append(" visibility=").append(module.visibility()).append('\n');
             for (String contract : module.contracts().stream()
                     .map(IncrementalCompiler::typeRef).sorted().toList()) {
                 abi.append(" module-contract ").append(contract).append('\n');
@@ -870,7 +941,8 @@ public final class IncrementalCompiler {
                 for (Ast.ProtectedStateField state : klass.sealedStateFields()) {
                     abi.append(" sealed-state=")
                             .append(state.name()).append(':')
-                            .append(typeRef(state.type())).append('\n');
+                            .append(typeRef(state.type())).append(':')
+                            .append(state.bindingKind()).append('\n');
                 }
             }
             // Computed class indexing is checked against the complete instance-field
@@ -1173,12 +1245,7 @@ public final class IncrementalCompiler {
     }
 
     private static String digest(String source) {
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (Exception impossible) {
-            throw new IllegalStateException(impossible);
-        }
+        return NamespaceArtifactIdentity.sourceDigest(source);
     }
 
     public record CompiledUnit(
@@ -1206,37 +1273,40 @@ public final class IncrementalCompiler {
          * digests in unit order. An importer of a namespace needs re-checking
          * only when this digest changes.
          */
+        public Map<NamespaceArtifactIdentity.Key, String> structuredNamespaceInterfaces() {
+            Map<NamespaceArtifactIdentity.Key, Map<String, String>> grouped = new java.util.TreeMap<>();
+            for (CompiledUnit unit : units.values()) {
+                var key = new NamespaceArtifactIdentity.Key(unit.packageId(), unit.namespace());
+                grouped.computeIfAbsent(key, ignored -> new java.util.TreeMap<>())
+                        .put(unit.unitId(), unit.abiDigest());
+            }
+            Map<NamespaceArtifactIdentity.Key, String> out = new LinkedHashMap<>();
+            grouped.forEach((key, members) -> out.put(key, NamespaceArtifactIdentity.namespaceInterface(key, members)));
+            return Map.copyOf(out);
+        }
+
         public Map<String, String> namespaceInterfaces() {
-            java.util.TreeMap<String, StringBuilder> grouped = new java.util.TreeMap<>();
-            for (CompiledUnit unit : new java.util.TreeMap<>(units).values()) {
-                String key = unit.packageId() + "#" + (unit.namespace() == null ? "" : unit.namespace());
-                grouped.computeIfAbsent(key, ignored -> new StringBuilder())
-                        .append(unit.unitId()).append('=').append(unit.abiDigest()).append('\n');
-            }
-            LinkedHashMap<String, String> out = new LinkedHashMap<>();
-            grouped.forEach((key, text) -> out.put(key, digest(text.toString())));
+            Map<String, String> out = new LinkedHashMap<>();
+            structuredNamespaceInterfaces().forEach((key, value) -> out.put(key.displayKey(), value));
             return Map.copyOf(out);
         }
 
-        /** Interface digest per package, over its namespaces' interface digests. */
+        /** Interface digest per package, over structured namespace identities. */
         public Map<String, String> packageInterfaces() {
-            java.util.TreeMap<String, StringBuilder> grouped = new java.util.TreeMap<>();
-            for (Map.Entry<String, String> ns : new java.util.TreeMap<>(namespaceInterfaces()).entrySet()) {
-                String pkg = ns.getKey().substring(0, ns.getKey().indexOf('#'));
-                grouped.computeIfAbsent(pkg, ignored -> new StringBuilder())
-                        .append(ns.getKey()).append('=').append(ns.getValue()).append('\n');
-            }
-            LinkedHashMap<String, String> out = new LinkedHashMap<>();
-            grouped.forEach((key, text) -> out.put(key, digest(text.toString())));
+            Map<String, Map<NamespaceArtifactIdentity.Key, String>> grouped = new java.util.TreeMap<>();
+            structuredNamespaceInterfaces().forEach((key, value) ->
+                    grouped.computeIfAbsent(key.packageId(), ignored -> new java.util.TreeMap<>()).put(key, value));
+            Map<String, String> out = new LinkedHashMap<>();
+            grouped.forEach((pkg, members) -> out.put(pkg, NamespaceArtifactIdentity.packageInterface(pkg, members)));
             return Map.copyOf(out);
         }
 
-        /** (package#namespace) groups that contain a re-checked unit. */
+        /** (package#namespace) display groups that contain a re-checked unit. */
         public Set<String> rebuiltNamespaces() {
             LinkedHashSet<String> out = new LinkedHashSet<>();
             for (String id : rebuiltUnits) {
                 CompiledUnit unit = units.get(id);
-                if (unit != null) out.add(unit.packageId() + "#" + (unit.namespace() == null ? "" : unit.namespace()));
+                if (unit != null) out.add(new NamespaceArtifactIdentity.Key(unit.packageId(), unit.namespace()).displayKey());
             }
             return Set.copyOf(out);
         }

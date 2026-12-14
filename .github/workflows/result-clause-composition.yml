@@ -1,0 +1,34 @@
+name: Result clause composition reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ResultClauseComposition.mjs'
+      - 'formal/LeadingLambdaResultContract.mjs'
+      - 'src/main/java/dev/oreslang/**'
+      - 'src/test/java/dev/oreslang/LeadingLambdaResultContractTest.java'
+      - 'pom.xml'
+      - '.github/workflows/result-clause-composition.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify immutable checkout and both independent models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD^{tree}
+          test "$(git hash-object formal/LeadingLambdaResultContract.mjs)" = 0df577940319ac61ac6b2e10144a307b233940d6
+          test "$(node formal/LeadingLambdaResultContract.mjs)" = '{"cases":3072,"accepted":18,"rejected":3054,"nested":55296,"mutants":{"lastWins":3024,"ignoreBullet":114,"ignoreType":30,"leakOuter":705}}'
+          node formal/ResultClauseComposition.mjs
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"

@@ -134,13 +134,44 @@ final class OptionResultSemanticsTest {
                 """)));
     }
 
+    // Spec #249 makes failed unwrap an ordinary checked error. Explicit expect
+    // remains terminal; keep both controls rather than dropping the panic test.
     @Test
-    void unwrapNoneRaisesLanguagePanicThatOrdinaryCatchCannotSwallow() throws Exception {
+    void checkedUnwrapNoneRoutesToOrdinaryCatchExactlyOnce() throws Exception {
         String program = """
                 define module app
                   pub fnc main(): void {
                     try {
-                      None.unwrap();
+                      val Option<int> absent = None;
+                      absent.unwrap();
+                      stdio.println("unexpected");
+                    } catch (err) {
+                      stdio.println("caught");
+                    }
+                    stdio.println("continued");
+                    return;
+                  }
+                end
+                """;
+        var output = new ByteArrayOutputStream();
+        Source source = Source.newBuilder(OresLanguage.ID, program, "option-checked.ores")
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(output).build()) {
+            context.eval(source);
+        }
+        assertEquals("caught\ncontinued", output.toString(StandardCharsets.UTF_8).trim().replace("\r", ""));
+    }
+
+    @Test
+    void expectNoneRemainsTerminalAndOrdinaryCatchCannotSwallowIt() throws Exception {
+        String program = """
+                define module app
+                  pub fnc main(): void {
+                    try {
+                      val Option<int> absent = None;
+                      absent.expect("terminal-option-control");
+                      stdio.println("unexpected");
                     } catch (err) {
                       stdio.println("caught");
                     }
@@ -148,19 +179,17 @@ final class OptionResultSemanticsTest {
                   }
                 end
                 """;
-
-        Source source = Source.newBuilder(OresLanguage.ID, program, "option-panic.ores")
-                .mimeType(OresLanguage.MIME_TYPE)
-                .build();
-
+        var output = new ByteArrayOutputStream();
+        Source source = Source.newBuilder(OresLanguage.ID, program, "option-terminal.ores")
+                .mimeType(OresLanguage.MIME_TYPE).build();
         Throwable thrown;
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(false)
-                .build()) {
+                .allowAllAccess(false).out(output).build()) {
             thrown = assertThrows(Throwable.class, () -> context.eval(source));
         }
         assertNotNull(thrown.getMessage());
-        assertTrue(thrown.getMessage().contains("Option::unwrap"));
+        assertTrue(thrown.getMessage().contains("terminal-option-control"), thrown::getMessage);
+        assertEquals("", output.toString(StandardCharsets.UTF_8).trim());
     }
 
     @Test
@@ -227,17 +256,19 @@ final class OptionResultSemanticsTest {
 
     @Test
     void ownedSumValuesCannotHideStackBorrows() {
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 define class Box as
                 end
 
                 fnc bad(): void {
                   let Box box = new Box();
-                  val maybe = Some(&box);
+                  val maybe = Some(rt borrow box);
                   return;
                 }
-                """)));
-        assertTrue(error.getMessage().contains("cannot store a borrow"));
+                """), "canonical borrow syntax must reach semantic admission");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(parsed));
+        assertTrue(error.getMessage().contains("cannot store a borrow"), error::getMessage);
     }
 
     @Test

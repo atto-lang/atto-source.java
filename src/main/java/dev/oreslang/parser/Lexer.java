@@ -122,12 +122,11 @@ public final class Lexer {
             case '[' -> add(LBRACKET); case ']' -> add(RBRACKET); case ',' -> add(COMMA);
             case '.' -> {
                 if (match('.')) {
-                    if (!match('.')) throw error("unexpected '..'; argument spread uses '...'");
-                    add(ELLIPSIS);
+                    add(match('.') ? ELLIPSIS : RANGE_DOTS);
                 } else add(DOT);
             }
             case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
-            case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> add(match('>') ? PIPE_FORWARD : PIPE); case '&' -> add(AMP);
+            case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> pipeOrRawString(); case '&' -> add(AMP);
             case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
             case '⧖', '∂' -> add(SUSPENDS);
             case '-' -> add(match('>') ? ARROW : MINUS);
@@ -241,6 +240,41 @@ public final class Lexer {
         }
     }
 
+    // A narrow first slice: only unambiguous value-start contexts. In particular,
+    // GT, LBRACE and PIPE are not admission contexts: checked providers, records
+    // and lambda delimiters need parser-aware disambiguation in a later slice.
+    private boolean rawFenceValueStart() {
+        if (tokens.isEmpty()) return true;
+        return switch (tokens.get(tokens.size() - 1).type()) {
+            case EQUAL, COLON_ASSIGN, RETURN, LPAREN, COMMA -> true;
+            default -> false;
+        };
+    }
+
+    private void pipeOrRawString() {
+        int quoteOffset = rawFenceValueStart() ? RawStringFence.quoteOffset(source, start) : -1;
+        if (quoteOffset < 0) {
+            add(match('>') ? PIPE_FORWARD : PIPE);
+            return;
+        }
+        int tokenLine = line;
+        RawStringFence.Span span;
+        try {
+            span = RawStringFence.scan(source, start, quoteOffset);
+        } catch (IllegalArgumentException e) {
+            throw error(e.getMessage());
+        }
+        while (current < span.end()) {
+            char c = advance();
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
+        }
+        // Raw payload is already source-admitted and must not be escape-decoded.
+        // Do not mark it as an ordinary quote-spelled label.
+        tokens.add(new Token(STRING, source.substring(span.payloadStart(), span.payloadEnd()),
+                tokenLine, startColumn));
+    }
+
     private void template() {
         int tokenLine = line;
         int end = TemplateLiterals.closingBacktick(source, current);
@@ -309,6 +343,23 @@ public final class Lexer {
     }
 
     private void number() {
+        // 0b / 0o / 0x integer literals (with '_' separators between digits).
+        if (source.charAt(start) == '0' && (peek() == 'b' || peek() == 'B' || peek() == 'o'
+                || peek() == 'O' || peek() == 'x' || peek() == 'X')) {
+            char mark = Character.toLowerCase(peek());
+            String allowed = mark == 'b' ? "01" : mark == 'o' ? "01234567" : "0123456789abcdefABCDEF";
+            advance();
+            if (allowed.indexOf(peek()) < 0) throw error("malformed 0" + mark + " integer literal");
+            while (allowed.indexOf(peek()) >= 0 || peek() == '_') {
+                if (peek() == '_' && allowed.indexOf(peekNext()) < 0) {
+                    throw error("malformed 0" + mark + " integer separator");
+                }
+                advance();
+            }
+            if (isIdentPart(peek())) throw error("malformed 0" + mark + " integer literal");
+            add(INT);
+            return;
+        }
         // All decimal runs use one lexical separator rule, including actor
         // configuration integers, floating-point fractions, imaginary
         // literals and exponents. Never normalize malformed input in the

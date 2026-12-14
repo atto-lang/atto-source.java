@@ -3,6 +3,7 @@ package dev.oreslang;
 import dev.oreslang.parser.Lexer;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.ast.Ast;
+import dev.oreslang.compiler.OresCompiler;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,36 @@ final class AttoEqualityGuestParityTest {
             context.eval(source);
         }
         assertEquals(expected, output.toString(StandardCharsets.UTF_8).replace("\r\n", "\n"));
+    }
+
+    @Test
+    void strictNamedRemaindersComposeWithEqualityAndSelect() throws Exception {
+        for (String expression : new String[]{
+                "Integer.rem(-7, 3) eq -1",
+                "Integer.mod(-7, 3) eq 2",
+                "Integer.rem(Integer.mod(-7, 3), 3) eq 2"}) {
+            String program = "pub fnc main(): int { return (" + expression + ") ? 17 : 2; }";
+            OresCompiler.parseAndTypeCheckStrictAtto(program);
+            try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
+                Source source = Source.newBuilder(OresLanguage.ID, program, "remainder.atto")
+                        .mimeType(OresLanguage.MIME_TYPE).build();
+                assertEquals(17L, context.eval(source).asLong(), expression);
+            }
+        }
+    }
+
+    @Test
+    void strictRemainderWidthRequiresExactInputsAndMatchingComparison() {
+        IllegalArgumentException unknownWidth = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                        "pub fnc main(): bool { val i8 x = 7; return Integer.rem(x, 3) eq 1; }"));
+        assertTrue(unknownWidth.getMessage().contains("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH"),
+                unknownWidth::getMessage);
+        IllegalArgumentException mismatch = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                        "pub fnc main(): bool { val i8 x = 1; return Integer.mod(7, 3) eq x; }"));
+        assertTrue(mismatch.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
+                mismatch::getMessage);
     }
 
     @Test

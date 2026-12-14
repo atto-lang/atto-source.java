@@ -460,6 +460,10 @@ JNIEXPORT jint JNICALL Java_dev_oreslang_runtime_NativeCarrierExecutor_nativeCpu
     if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return errno;
     if (!bind) return CPU_ISSET(cpu, &allowed) ? 0 : EINVAL;
     cpu_set_t selected; CPU_ZERO(&selected); CPU_SET(cpu, &selected);
+    /* The complete current mask is already the requested singleton. Unlike
+     * sched_getcpu(), this observation cannot mistake a wider allowed mask for
+     * strict affinity. No cached evidence survives an external mask change. */
+    if (CPU_EQUAL(&allowed, &selected)) return 0;
     return sched_setaffinity(0, sizeof selected, &selected) == 0 ? 0 : errno;
 #else
     (void)cpu; (void)bind;

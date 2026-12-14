@@ -99,6 +99,48 @@ public final class LinkedProgramRunner {
         return validate(entryFile, System.getenv());
     }
 
+    /**
+     * Single-source check against compiler-owned libraries only: a source
+     * whose every import names a core/alloc/std unit is linked with those
+     * units' checked interfaces (no filesystem, project or package lookup).
+     * Returns null when any import needs project resolution, so callers keep
+     * their opaque single-unit behaviour.
+     */
+    public static Ast.Program checkAgainstCompilerLibraries(String source) {
+        Ast.Program program = Parser.parse(source);
+        if (program.imports().isEmpty()) return null;
+        String id = "@source/inline.atto";
+        LinkedHashMap<String, MixedSourceUnit> units = new LinkedHashMap<>();
+        LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
+        SourceAdmissionBudget budget = new SourceAdmissionBudget();
+        try {
+            for (Ast.ImportDecl imported : program.imports()) {
+                ImportRules.validate(imported);
+                String path = imported.path();
+                if (CoreLibrarySources.isLayeredLibraryImport(path)) {
+                    CoreLibrarySources.LibraryUnit library = CoreLibrarySources.libraryUnit(path);
+                    recordImportResolution(importResolutions, id, path, library.unitId());
+                    collectLayeredLibraryClosure(library, units, importResolutions, budget, 1);
+                } else if (CoreLibrarySources.isStdImport(path)) {
+                    recordImportResolution(importResolutions, id, path, CoreLibrarySources.unitId(path));
+                    collectStdImportClosure(path, units, importResolutions, budget, 1);
+                } else if (CoreLibrarySources.isOresCoreImport(path)) {
+                    recordImportResolution(importResolutions, id, path, CoreLibrarySources.oresCoreUnitId(path));
+                    collectOresCoreImportClosure(path, units, importResolutions, budget, 1);
+                } else {
+                    return null;
+                }
+            }
+        } catch (IOException unreadable) {
+            throw new java.io.UncheckedIOException(unreadable);
+        }
+        LinkedHashMap<String, String> sources = new LinkedHashMap<>();
+        sources.put(id, source);
+        sources.putAll(oresSources(units));
+        IncrementalCompiler.BuildResult build = new IncrementalCompiler().compile(sources, importResolutions);
+        return build.units().get(id).program();
+    }
+
     public static IncrementalCompiler.BuildResult validate(
             Path entryFile,
             Map<String, String> environment) throws IOException {
@@ -110,6 +152,12 @@ public final class LinkedProgramRunner {
             Map<String, String> environment,
             IsolatePolicy policy,
             PermissionCheckMode permissionCheckMode) throws IOException {
+        return validate(entryFile, environment, policy, permissionCheckMode, false);
+    }
+
+    public static IncrementalCompiler.BuildResult validate(
+            Path entryFile, Map<String, String> environment, IsolatePolicy policy,
+            PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto) throws IOException {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
@@ -117,11 +165,14 @@ public final class LinkedProgramRunner {
         LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
         // The v2 legacy manifest is an explicit closed scalar namespace
         // profile. Use the same compiler and policy-controlled runner below.
-        PackageLayout pinnedLayout= PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
+        if (strictStandaloneAtto) PinnedNamespaceFilePlan.rejectForStrictStandalone(entryFile);
+        PackageLayout pinnedLayout = strictStandaloneAtto ? null
+                : PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
         if (pinnedLayout == null) {
             OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
             projectConfig.requireStdJavaBackend();
-            collectImportClosure(entry, units, projectConfig, importResolutions,
+            if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
+            else collectImportClosure(entry, units, projectConfig, importResolutions,
                     new SourceAdmissionBudget(), 0);
         }
         ensureJavaEntryContainsOres(entry, units);
@@ -138,9 +189,12 @@ public final class LinkedProgramRunner {
         }
 
         Map<String, String> sources = oresSources(units);
-        IncrementalCompiler.BuildResult build =
-                new IncrementalCompiler().compile(sources, importResolutions, pinnedLayout == null ? PackageLayout.NONE : pinnedLayout);
-        Map<String, Ast.Program> programs = parsePrograms(sources);
+        IncrementalCompiler compiler = new IncrementalCompiler();
+        PackageLayout layout = pinnedLayout == null ? PackageLayout.NONE : pinnedLayout;
+        IncrementalCompiler.BuildResult build = strictStandaloneAtto
+                ? compiler.compileStrictAtto(sources, importResolutions, layout)
+                : compiler.compile(sources, importResolutions, layout);
+        Map<String, Ast.Program> programs = parsePrograms(sources, strictStandaloneAtto);
         if (policy != null) {
             for (Ast.Program program : programs.values()) {
                 CapabilityChecker.check(program, policy, permissionCheckMode);
@@ -241,7 +295,7 @@ public final class LinkedProgramRunner {
             WorkflowHostServiceRegistry.Service trustedWorkflowService) throws IOException {
         return runWithExitStatusInternal(entryFile, policy, permissions,
                 permissionCheckMode, executionProfile, allowedHostClasses,
-                environment, out, err, trustedWorkflowService, null);
+                environment, out, err, trustedWorkflowService, null, false);
     }
 
     public static RunResult runWithExitStatus(
@@ -256,7 +310,7 @@ public final class LinkedProgramRunner {
             OutputStream err) throws IOException {
         return runWithExitStatusInternal(entryFile, policy, permissions,
                 permissionCheckMode, executionProfile, allowedHostClasses,
-                environment, out, err, null, null);
+                environment, out, err, null, null, false);
     }
 
     /** Explicit host input admission; existing embedding APIs retain empty stdin. */
@@ -268,7 +322,59 @@ public final class LinkedProgramRunner {
         policy.require(IsolatePolicy.Capability.STDIN, "host stdin admission");
         return runWithExitStatusInternal(entryFile, policy, permissions,
                 permissionCheckMode, executionProfile, allowedHostClasses,
-                environment, out, err, null, java.util.Objects.requireNonNull(input));
+                environment, out, err, null, java.util.Objects.requireNonNull(input), false);
+    }
+
+    /**
+     * Explicit compiler-host qualification only. The normal linked and strict
+     * standalone compiler admission paths remain unchanged. No implicit
+     * fallback, host imports, source cache or ambient guest environment.
+     */
+    public static int qualifyClosedBufferedStdio(
+            Path entryFile, String sourceText, IsolatePolicy policy,
+            RuntimePermissions permissions, PermissionCheckMode permissionCheckMode,
+            ExecutionProfile profile, OutputStream out, OutputStream err) throws IOException {
+        Path entry = entryFile.toAbsolutePath().normalize();
+        if (!entry.toString().endsWith(".atto") || !Files.isRegularFile(entry)
+                || sourceText == null) {
+            throw new IllegalArgumentException("closed buffered stdio requires explicit .atto source");
+        }
+        PinnedNamespaceFilePlan.rejectForStrictStandalone(entryFile);
+        policy.require(IsolatePolicy.Capability.STDOUT, "closed buffered stdio qualification");
+        // This host-only lane uses a thread-confined proof. Do not presume
+        // the lease crosses an adversarial isolate/process boundary.
+        if (policy.adversarial()) {
+            throw new IllegalArgumentException("closed buffered stdio qualification does not support adversarial isolates");
+        }
+        String id = unitId(entry);
+        Source source = Source.newBuilder(OresLanguage.ID, sourceText, id)
+                .mimeType(OresLanguage.MIME_TYPE).cached(false).buildLiteral();
+        Context.Builder builder = policy.restrictedContextBuilder(
+                profile, Set.of(), permissions, permissionCheckMode)
+                .out(forwardingStream(java.util.Objects.requireNonNull(out)))
+                .err(forwardingStream(java.util.Objects.requireNonNull(err)));
+        // This explicit host qualification can intentionally use the no-JIT
+        // native interpreter. Build-info still reports that distinction.
+        // Do not suppress other engine diagnostics or guest failures.
+        if (!profile.guestJitAllowed()) builder.option("engine.WarnInterpreterOnly", "false");
+        int result;
+        try (Context context = builder.build();
+             OresLanguage.PrecheckedProgramScope ignored = OresLanguage.openClosedBufferedStdio(id, sourceText)) {
+            result = requireExitStatus(context.eval(source));
+        }
+        // Context.close drains accepted records before status reaches OresMain.
+        return result;
+    }
+
+    /** Explicit strict standalone source profile; the existing policy and execution path are unchanged. */
+    public static RunResult runStrictStandaloneAtto(
+            Path entryFile, IsolatePolicy policy, RuntimePermissions permissions,
+            PermissionCheckMode permissionCheckMode, ExecutionProfile executionProfile,
+            Set<String> allowedHostClasses, Map<String, String> environment,
+            InputStream input, OutputStream out, OutputStream err) throws IOException {
+        if (input != null) policy.require(IsolatePolicy.Capability.STDIN, "host stdin admission");
+        return runWithExitStatusInternal(entryFile, policy, permissions, permissionCheckMode,
+                executionProfile, allowedHostClasses, environment, out, err, null, input, true);
     }
 
     private static RunResult runWithExitStatusInternal(
@@ -282,7 +388,7 @@ public final class LinkedProgramRunner {
             OutputStream out,
             OutputStream err,
             WorkflowHostServiceRegistry.Service trustedWorkflowService,
-            InputStream input) throws IOException {
+            InputStream input, boolean strictStandaloneAtto) throws IOException {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
@@ -290,11 +396,14 @@ public final class LinkedProgramRunner {
         LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
         // The v2 legacy manifest is an explicit closed scalar namespace
         // profile. Use the same compiler and policy-controlled runner below.
-        PackageLayout pinnedLayout= PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
+        if (strictStandaloneAtto) PinnedNamespaceFilePlan.rejectForStrictStandalone(entryFile);
+        PackageLayout pinnedLayout = strictStandaloneAtto ? null
+                : PinnedNamespaceFilePlan.loadIfPresent(entryFile, units, importResolutions);
         if (pinnedLayout == null) {
             OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
             projectConfig.requireStdJavaBackend();
-            collectImportClosure(entry, units, projectConfig, importResolutions,
+            if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
+            else collectImportClosure(entry, units, projectConfig, importResolutions,
                     new SourceAdmissionBudget(), 0);
         }
         ensureJavaEntryContainsOres(entry, units);
@@ -309,9 +418,17 @@ public final class LinkedProgramRunner {
         }
 
         Map<String, String> sources = oresSources(units);
-        IncrementalCompiler.BuildResult build =
-                new IncrementalCompiler().compile(sources, importResolutions, pinnedLayout == null ? PackageLayout.NONE : pinnedLayout);
-        Map<String, Ast.Program> programs = parsePrograms(sources);
+        IncrementalCompiler compiler = new IncrementalCompiler();
+        PackageLayout layout = pinnedLayout == null ? PackageLayout.NONE : pinnedLayout;
+        IncrementalCompiler.BuildResult build = strictStandaloneAtto
+                ? compiler.compileStrictAtto(sources, importResolutions, layout)
+                : compiler.compile(sources, importResolutions, layout);
+        Map<String, Ast.Program> programs = parsePrograms(sources, strictStandaloneAtto);
+        Map<String, CheckedLinkedImportAdmission> checkedAdmissions = new LinkedHashMap<>();
+        for (var unit : build.units().values()) {
+            var admission = CheckedLinkedImportAdmission.forUnit(unit, build, units, importResolutions);
+            if (admission != null) checkedAdmissions.put(unit.unitId(), admission);
+        }
         int exitStatus = 0;
         String entryId = unitId(entry);
         MixedSourceUnit entryUnit = units.get(entryId);
@@ -335,7 +452,14 @@ public final class LinkedProgramRunner {
                 // map, never inherit the JVM's ambient process environment.
                 builder.environment(admittedGuestEnvironment(policy, permissions, environment));
                 if (out != null) builder.out(forwardingStream(out));
-                if (err != null) builder.err(forwardingStream(err));
+                if (err != null) {
+                    builder.err(forwardingStream(err));
+                    // Engine diagnostics are host messages, not guest stderr.
+                    // Preserve them on the host's non-closing diagnostic stream
+                    // for the developer profile. Do not broaden adversarial
+                    // output authority or suppress interpreter-fallback warnings.
+                    if (!policy.adversarial()) builder.logHandler(forwardingStream(System.err));
+                }
                 if (input != null) builder.in(new FilterInputStream(input) {
                     @Override public void close() { /* host retains ownership */ }
                 });
@@ -356,12 +480,14 @@ public final class LinkedProgramRunner {
 
                     for (String id : ids) {
                         IncrementalCompiler.CompiledUnit unit = build.units().get(id);
+                        CheckedLinkedImportAdmission admission = checkedAdmissions.get(id);
                         Source source = Source.newBuilder(OresLanguage.ID, unit.sourceText(), id)
                                 .mimeType(OresLanguage.MIME_TYPE)
+                                .cached(admission == null)
                                 .buildLiteral();
-                        try (OresLanguage.PrecheckedProgramScope ignored =
-                                OresLanguage.openPrecheckedProgram(
-                                        id, unit.sourceText(), unit.program())) {
+                        try (OresLanguage.PrecheckedProgramScope ignored = admission == null
+                                ? OresLanguage.openPrecheckedProgram(id, unit.sourceText(), unit.program())
+                                : OresLanguage.openCheckedLinkedProgram(admission)) {
                             parsedUnits.put(id, context.parse(source));
                         }
                     }
@@ -488,10 +614,11 @@ public final class LinkedProgramRunner {
         }
     }
 
-    private static Map<String, Ast.Program> parsePrograms(Map<String, String> sources) {
+    private static Map<String, Ast.Program> parsePrograms(Map<String, String> sources, boolean strictStandaloneAtto) {
         LinkedHashMap<String, Ast.Program> programs = new LinkedHashMap<>();
         for (Map.Entry<String, String> source : sources.entrySet()) {
-            programs.put(source.getKey(), Parser.parse(source.getValue()));
+            programs.put(source.getKey(), strictStandaloneAtto
+                    ? Parser.parseStrictAtto(source.getValue()) : Parser.parse(source.getValue()));
         }
         return programs;
     }
@@ -500,6 +627,27 @@ public final class LinkedProgramRunner {
         LinkedHashMap<String, String> sources = new LinkedHashMap<>();
         for (MixedSourceUnit unit : units.values()) if (unit.hasOresSource()) sources.put(unit.unitId(), unit.oresSource());
         return sources;
+    }
+
+    // No implicit fallback, no foreign islands or import resolution in this initial profile.
+    private static void collectStrictStandaloneAtto(Path entry, Map<String, MixedSourceUnit> units)
+            throws IOException {
+        if (!entry.getFileName().toString().endsWith(".atto") || Files.isSymbolicLink(entry)) {
+            throw new IllegalArgumentException("ATTO_STRICT_STANDALONE: requires a non-symlink .atto file");
+        }
+        BoundedSourceReader.ReadResult source = BoundedSourceReader.readWithByteCount(entry);
+        SourceAdmissionBudget budget = new SourceAdmissionBudget();
+        budget.checkCanAdmitUnit(0);
+        budget.admit(source.byteCount(), 0);
+        MixedSourceUnit mixed = MixedSourceUnit.parse(entry, source.text());
+        if (mixed.hasJavaSource() || !mixed.hasOresSource() || !mixed.foreignIslands().isEmpty()) {
+            throw new IllegalArgumentException("ATTO_STRICT_STANDALONE: foreign or empty source is unsupported");
+        }
+        Ast.Program parsed = Parser.parseStrictAtto(mixed.oresSource());
+        if (!parsed.imports().isEmpty()) {
+            throw new IllegalArgumentException("ATTO_STRICT_STANDALONE: imports require strict linked-graph qualification");
+        }
+        units.put(unitId(entry), mixed);
     }
 
     private static void collectImportClosure(

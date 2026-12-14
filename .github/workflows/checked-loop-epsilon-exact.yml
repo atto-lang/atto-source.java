@@ -1,0 +1,66 @@
+name: Actual checked-loop program-specific Native Image
+on:
+  pull_request:
+    paths: ['src/main/java/**', 'tools/ci/AttoCheckedLoop*.java', 'pom.xml', '.github/workflows/checked-loop-epsilon-exact.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/**', 'tools/ci/AttoCheckedLoop*.java', 'pom.xml', '.github/workflows/checked-loop-epsilon-exact.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Generate actual guest class and build bounded Epsilon native executable
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tools/ci/AttoCheckedLoopBuild.java)" = 879a2eb1e23e3acc42e35aaa70b468d7e2ecd067
+          test "$(git hash-object tools/ci/AttoCheckedLoopAllocationEntry.java)" = e9285d90c56d2f4e98b1afe23380c278cac6f39d
+          test "$(git hash-object tools/ci/AttoCheckedLoopEntry.java)" = 178bb1e19e83844c4c0f1d5d2d5aad0eeb9b966a
+          java -version
+          native-image --version
+          mvn -B -ntp -DskipTests compile dependency:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/cp"
+          cp="$PWD/target/classes:$(cat "$RUNNER_TEMP/cp")"
+          work="$RUNNER_TEMP/checked-loop"
+          mkdir -p "$work/host"
+          javac -proc:none -Xlint:all -Werror -cp "$cp" -d "$work/host" tools/ci/AttoCheckedLoopBuild.java
+          java -cp "$work/host:$cp" AttoCheckedLoopBuild "$work/guest" | tee "$work/build.log"
+          grep -Fx 'CHECKED_LOOP_BUILD_PASS methods=3 depth=2 deterministic=true negative=1' "$work/build.log"
+          runtime="$work/guest/runtime"
+          test -f "$runtime/RtPrimitiveModule.class"
+          sha256sum "$runtime/RtPrimitiveModule.class"
+          javac -proc:none -Xlint:all -Werror -cp "$runtime" -d "$runtime" tools/ci/AttoCheckedLoopAllocationEntry.java tools/ci/AttoCheckedLoopEntry.java
+          java -cp "$runtime" AttoCheckedLoopEntry 17 | tee "$work/jvm.log"
+          grep -Fx 'CHECKED_LOOP_NATIVE_PASS vectors=65544 rotation=17' "$work/jvm.log"
+          native-image --no-fallback --gc=epsilon -O2 -cp "$runtime" -o "$work/loop-alloc" AttoCheckedLoopAllocationEntry | tee "$work/native-build.log"
+          grep -i 'Garbage collector: Epsilon' "$work/native-build.log"
+          file "$work/loop-alloc"
+          sha256sum "$work/loop-alloc"
+          for seed in 17 123456789; do
+            timeout 90s "$work/loop-alloc" -Xmx64m "$seed" | tee "$work/seed-$seed.log"
+            grep -Fx 'CHECKED_LOOP_ALLOCATION_OUTPUT_PASS vectors=65544' "$work/seed-$seed.log"
+            grep -E "^CHECKED_LOOP_ALLOCATION_PASS calls=2097152 bytes=0 control_bytes=[0-9]+ seed=$seed checksum=-?[0-9]+ checksum2=-?[0-9]+$" "$work/seed-$seed.log"
+          done
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git write-tree)" = "$tree"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo ACTUAL_CHECKED_LOOP_EPSILON_PASS
