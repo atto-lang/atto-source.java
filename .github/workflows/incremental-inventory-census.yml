@@ -1,0 +1,35 @@
+name: Shared incremental inventory census Java
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'src/test/java/dev/oreslang/IncrementalInventoryCensusTest.java'
+      - '.github/workflows/incremental-inventory-census.yml'
+permissions: {contents: read}
+jobs:
+  census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Exact-head actual compiler census and existing differential
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=IncrementalInventoryCensusTest,IncrementalCleanGraphDifferentialTest' test | tee "$RUNNER_TEMP/inventory.log"
+          grep -F 'JAVA_INVENTORY_PASS transitions=384 rollback=384' "$RUNNER_TEMP/inventory.log"
+          grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/inventory.log"
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED"

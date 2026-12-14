@@ -1,0 +1,48 @@
+name: Combined result and scalar reference gate
+on:
+  pull_request:
+    paths:
+      - 'formal/LeadingLambdaResultContract.mjs'
+      - 'formal/JointBudgetMachineWidth.smt2'
+      - 'formal/SequenceIndexFrameReference.smt2'
+      - '.github/workflows/combined-result-scalar-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute independent references
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object formal/LeadingLambdaResultContract.mjs)" = 0df577940319ac61ac6b2e10144a307b233940d6
+          test "$(git hash-object formal/JointBudgetMachineWidth.smt2)" = a6fa71de10b7b63d123e09bd83e8192af308d2c8
+          test "$(git hash-object formal/SequenceIndexFrameReference.smt2)" = dd8885e5b09b1f4bf5eb1e71a819730097dfdd99
+          node formal/LeadingLambdaResultContract.mjs > "$RUNNER_TEMP/lambda.out"
+          cat "$RUNNER_TEMP/lambda.out"
+          node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.cases!==3072||x.accepted!==18||x.rejected!==3054||x.nested!==55296||JSON.stringify(x.mutants)!==JSON.stringify({lastWins:3024,ignoreBullet:114,ignoreType:30,leakOuter:705}))process.exit(1)' "$RUNNER_TEMP/lambda.out"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60s z3 -smt2 formal/JointBudgetMachineWidth.smt2 > "$RUNNER_TEMP/budget.out"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/budget.out"
+          cat "$RUNNER_TEMP/budget.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/frame.expected"
+          timeout 60s z3 -smt2 formal/SequenceIndexFrameReference.smt2 > "$RUNNER_TEMP/frame.out"
+          diff -u "$RUNNER_TEMP/frame.expected" "$RUNNER_TEMP/frame.out"
+          cat "$RUNNER_TEMP/frame.out"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'COMBINED_REFERENCE_PASS unsat=13 sat=7 implementation_refinement=false'

@@ -1,0 +1,34 @@
+name: Graph copy allocation and publication reference
+on:
+  pull_request:
+    paths:
+      - 'formal/GraphCopyPublication.smt2'
+      - '.github/workflows/graph-copy-publication-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  solver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact reference and verify full transcript
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          echo "HEAD=$EXPECTED TREE=$(git rev-parse 'HEAD^{tree}')"
+          echo "MODEL_BLOB=$(git hash-object formal/GraphCopyPublication.smt2)"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          z3 -smt2 formal/GraphCopyPublication.smt2 | tee "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          echo 'GRAPH_COPY_SCOPE=ABSTRACT_TRANSITION_LEMMAS_ONLY'

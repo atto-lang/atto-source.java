@@ -400,4 +400,80 @@ final class NativeHttpRollingDispatcherIntegrationTest {
         }
     }
 
+    @Test
+    void rollbackPublishesFreshEpochAndCapacityExhaustionNeverStagesAnotherPool()
+            throws Exception {
+        try (SharedCodeImageStore images = new SharedCodeImageStore();
+             ActorRuntime actors = new ActorRuntime(IsolatePolicy.developer());
+             NativeHttp http = new NativeHttp(actors);
+             HttpClient client = HttpClient.newHttpClient()) {
+            var image = images.publish("rolling/rollback.ores",
+                    Parser.parse("pub routine main(): void { return; }"));
+            var ref = new AtomicReference<>(http);
+            var created = new java.util.ArrayList<VersionCode>();
+            var first = new VersionCode(image, ref, "G1", false, false);
+            var initialHandler = http.handler(first, "RollingWorker",
+                    ActorRuntime.ActorKind.SHARED).pooled(1);
+            initialHandler.warmup().get(8, TimeUnit.SECONDS);
+            var server = http.listen("127.0.0.1", 0, 16, 1024, 30_000);
+            int port = server.port();
+            var initial = new NativeHttpRollingReloadCoordinator.Config(
+                    "rollback", 1, java.util.Map.of("version", "G1"));
+            try (var rolling = new NativeHttpRollingDispatcher(server, 10003L, initialHandler, 3)) {
+                rolling.start();
+                try (var coordinator = new NativeHttpRollingReloadCoordinator(
+                        rolling, initial, (before, next) -> { },
+                        next -> {
+                            var code = new VersionCode(image, ref,
+                                    next.settings().get("version"), false, false);
+                            created.add(code);
+                            return http.handler(code, "RollingWorker",
+                                    ActorRuntime.ActorKind.SHARED).pooled(1);
+                        })) {
+                    assertEquals("G1", client.send(request(port),
+                            HttpResponse.BodyHandlers.ofString()).body());
+                    var second = new NativeHttpRollingReloadCoordinator.Config(
+                            "rollback", 2, java.util.Map.of("version", "G2"));
+                    assertEquals(NativeHttpRollingReloadCoordinator.Status.PUBLISHED,
+                            coordinator.reload(1, second).get(8, TimeUnit.SECONDS).status());
+                    assertEquals("G2", client.send(request(port),
+                            HttpResponse.BodyHandlers.ofString()).body());
+                    // Restore old configuration using a fresh revision and pool;
+                    // never reactivate the retained G1 physical actor.
+                    var rollback = new NativeHttpRollingReloadCoordinator.Config(
+                            "rollback", 3, initial.settings());
+                    var result = coordinator.reload(2, rollback).get(8, TimeUnit.SECONDS);
+                    assertEquals(NativeHttpRollingReloadCoordinator.Status.PUBLISHED, result.status());
+                    assertEquals(3L, result.epoch());
+                    assertEquals(rollback, coordinator.published().config());
+                    assertEquals("G1", client.send(request(port),
+                            HttpResponse.BodyHandlers.ofString()).body());
+                    assertNotEquals(first.actor.get().id(), created.get(1).actor.get().id());
+                    assertEquals(java.util.List.of(1L, 2L), rolling.drainingEpochs());
+                    assertEquals(3, rolling.snapshot().liveGenerations());
+                    // Each rejected transaction must refund its permit. No
+                    // candidate construction is necessary at a known full cap.
+                    for (int attempt = 0; attempt < 12; attempt++) {
+                        var next = new NativeHttpRollingReloadCoordinator.Config(
+                                "rollback", 4, java.util.Map.of("version", "G4"));
+                        var failure = assertThrows(ExecutionException.class,
+                                () -> coordinator.reload(3, next).get(8, TimeUnit.SECONDS));
+                        assertTrue(failure.getCause().getMessage().contains("generation cap"),
+                                failure.toString());
+                        assertEquals(2, created.size());
+                        assertEquals(3L, rolling.snapshot().activeEpoch());
+                        assertEquals(3L, coordinator.published().epoch());
+                    }
+                    assertThrows(IllegalStateException.class,
+                            () -> rolling.acknowledgePhysicallyRetired(1L));
+                    assertEquals(3, rolling.snapshot().liveGenerations());
+                    assertEquals("G1", client.send(request(port),
+                            HttpResponse.BodyHandlers.ofString()).body());
+                    assertEquals(port, server.port());
+                    assertNull(rolling.failure());
+                }
+            }
+        }
+    }
+
 }

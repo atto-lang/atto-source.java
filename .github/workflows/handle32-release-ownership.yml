@@ -1,0 +1,31 @@
+name: Handle32 release ownership
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorSlabHeap.java'
+      - 'src/test/java/dev/oreslang/runtime/Handle32ReleaseOwnershipProbe.java'
+      - '.github/workflows/handle32-release-ownership.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile actual allocator and run release ownership plus golden checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          work="$(mktemp -d)"
+          javac --release 17 -Xlint:all -Werror -d "$work" 'src/main/java/dev/oreslang/runtime/ActorSlabHeap.java' 'src/test/java/dev/oreslang/runtime/Handle32ReleaseOwnershipProbe.java'
+          java -cp "$work" dev.oreslang.runtime.Handle32ReleaseOwnershipProbe
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

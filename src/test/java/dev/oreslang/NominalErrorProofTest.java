@@ -118,11 +118,12 @@ final class NominalErrorProofTest {
     @Test
     void resolverCannotRebindPrimitiveTypeNameToTrustedRoot() {
         Ast.ClassDecl root = klass("define class Error as end");
-        var spoofed = resolver(Map.of("int", root, "Error", root));
         var error = assertThrows(IllegalArgumentException.class, () ->
                 NominalErrorProof.requireNominalError(
-                        Ast.TypeRef.simple("int"), root, spoofed));
-        assertTrue(error.getMessage().contains("does not match"));
+                        Ast.TypeRef.simple("int"), root, reference -> {
+                            throw new AssertionError("primitive payload must be rejected before resolution");
+                        }));
+        assertTrue(error.getMessage().contains("concrete"), error::getMessage);
     }
 
     @Test

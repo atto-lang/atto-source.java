@@ -1,0 +1,32 @@
+name: Sealed field scan reference correspondence
+on:
+  pull_request:
+    paths:
+      - 'ci/formal/ActorSealedFieldScanMain.java'
+      - '.github/workflows/actor-sealed-field-scan-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head standalone reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          test -n "${JAVA_HOME_21_X64:-}"
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          "$JAVA_HOME_21_X64/bin/javac" -version
+          "$JAVA_HOME_21_X64/bin/javac" --release 21 -Xlint:all -Werror -d "$out" ci/formal/ActorSealedFieldScanMain.java
+          "$JAVA_HOME_21_X64/bin/java" -cp "$out" ActorSealedFieldScanMain | tee "$out/actual"
+          printf '%s\n' 'SEALED_FIELD_SCAN_REFERENCE cases=279622 accepted=9029 rejected=270593' > "$out/expected"
+          diff -u "$out/expected" "$out/actual"
+          test -z "$(git status --porcelain)"

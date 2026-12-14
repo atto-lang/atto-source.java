@@ -1,0 +1,39 @@
+name: CBC nominal exit MIR (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Cbc*MirV1.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcNominalExitMirV1Probe.java'
+      - 'formal/CbcNominalExitV1.smt2'
+      - '.github/workflows/cbc-nominal-exit-mir-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head nominal error probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-nominal" src/main/java/dev/oreslang/compiler/CbcOwnershipMirV1.java src/main/java/dev/oreslang/compiler/CbcCheckedExitMirV1.java src/main/java/dev/oreslang/compiler/CbcNominalExitMirV1.java src/test/java/dev/oreslang/compiler/CbcNominalExitMirV1Probe.java
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-nominal" dev.oreslang.compiler.CbcNominalExitMirV1Probe | grep -Fx 'CBC_NOMINAL_EXIT_PASS cases=6300 positive=8 negative=6292 controls=3'
+          git diff --exit-code HEAD --
+      - name: Replay abstract nominal identity obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcNominalExitV1.smt2 > "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --

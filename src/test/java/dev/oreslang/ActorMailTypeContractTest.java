@@ -271,4 +271,85 @@ final class ActorMailTypeContractTest {
         }
     }
 
+
+
+    @Test
+    void payloadBearingNominalEnumsCannotFallThroughOpaqueMailboxTypeGate() {
+        for (String payload : java.util.List.of(
+                "Work.Ready()", "Some(Work.Ready())")) {
+            String source = """
+                    define enum Work as
+                        Ready = 1
+                        Run: List<int> = 2
+                    end
+                    define actor Worker receives String as
+                        receive(ActorMail<String> mail): void { return; }
+                    end
+                    pub routine main(): void {
+                        val worker = spawn Worker();
+                        worker.send(%s);
+                        return;
+                    }
+                    """.formatted(payload);
+            var parsed = Parser.parse(source);
+            IllegalArgumentException failure = assertThrows(
+                    IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+            assertTrue(failure.getMessage().contains("ACTOR_ADT_PAYLOAD_TRANSPORT_UNSUPPORTED"),
+                    payload + ": " + failure.getMessage());
+        }
+    }
+
+    @Test
+    void sameFileNominalEnumMailboxDoesNotBypassActorLexicalIsolation() {
+        String source = """
+                define enum Work as
+                    Ready = 1
+                end
+                define actor Worker as
+                    receive(ActorMail<Work> mail): void { return; }
+                end
+                """;
+        var parsed = Parser.parse(source);
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("same-file nominal enum"),
+                failure::getMessage);
+    }
+
+    @Test
+    void explicitScalarReceivesIsAProtocolDependencyButDoesNotGrantOtherEnums() {
+        String declarations = """
+                define enum Work as
+                    Ready = 1
+                    Run: int = 2
+                end
+                define enum ForeignWork as
+                    Ready = 1
+                end
+                """;
+        String actor = """
+                define actor Worker receives Work as
+                    receive(ActorMail<Work> mail): void { return; }
+                    EXTRA
+                end
+                """;
+        String root = """
+                pub routine main(): void {
+                    val worker = spawn Worker();
+                    worker.send(MESSAGE);
+                    return;
+                }
+                """;
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(declarations
+                + actor.replace("EXTRA", "") + root.replace("MESSAGE", "Work.Run(7)"))));
+        IllegalArgumentException mismatch = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(declarations + actor.replace("EXTRA", "")
+                        + root.replace("MESSAGE", "ForeignWork.Ready()"))));
+        assertTrue(mismatch.getMessage().contains("ActorRef.send mailbox value"), mismatch::getMessage);
+        IllegalArgumentException ambient = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(declarations
+                        + actor.replace("EXTRA", "private unrelated(): ForeignWork { return ForeignWork.Ready(); }"))));
+        assertTrue(ambient.getMessage().contains("same-file nominal enum"), ambient::getMessage);
+    }
+
 }
