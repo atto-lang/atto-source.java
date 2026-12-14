@@ -1,0 +1,42 @@
+name: CBC incremental rank reuse (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Cbc*.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcRank*Probe.java'
+      - 'formal/CbcRankReuseMaskV1.smt2'
+      - '.github/workflows/cbc-rank-reuse-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head incremental certificate replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-reuse" src/main/java/dev/oreslang/compiler/Cbc*MirV1.java src/main/java/dev/oreslang/compiler/CbcRankReuseV1.java src/test/java/dev/oreslang/compiler/CbcRankedExitMirV1Probe.java src/test/java/dev/oreslang/compiler/CbcRankReuseV1Probe.java src/test/java/dev/oreslang/compiler/CbcRankTraceV1Probe.java
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-reuse" dev.oreslang.compiler.CbcRankReuseV1Probe | grep -Fx 'CBC_RANK_REUSE_PASS pairs=294849 reused=21857 invalidated=272992 deletion_only=9449 checked_added_edges=15888 controls=5'
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-reuse" dev.oreslang.compiler.CbcRankTraceV1Probe > "$RUNNER_TEMP/ranks.tsv"
+          printf '%s  %s\n' 94442d4b8dc6cd185104162818c1b0bb13e0fb438fdd421234656bfc2268ba7c "$RUNNER_TEMP/ranks.tsv" | sha256sum -c -
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-reuse" dev.oreslang.compiler.CbcRankReuseV1Probe --trace > "$RUNNER_TEMP/reuse.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/reuse.tsv")" -eq 294849
+          printf '%s  %s\n' b276af1c2ad7acbe7531b72abd23283640f6858cf96c5cc65bb516ee978e6f68 "$RUNNER_TEMP/reuse.tsv" | sha256sum -c -
+          git diff --exit-code HEAD --
+      - name: Replay abstract delta validity equivalence
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcRankReuseMaskV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
