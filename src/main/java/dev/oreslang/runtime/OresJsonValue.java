@@ -299,7 +299,8 @@ public sealed interface OresJsonValue
         }
     }
 
-    private static final class ValidationState {
+    // Interface member classes are implicitly public; keep construction and operations private.
+    final class ValidationState {
         private final OresKeyedMap<?, ?> forbiddenDestination;
         private final IdentityHashMap<Object, Boolean> active =
                 new IdentityHashMap<>();
@@ -379,7 +380,8 @@ public sealed interface OresJsonValue
         return maxUtf8Bytes;
     }
 
-    private static final class JsonStringifier {
+    // No public constructor or encoder operations: only the guarded entry points use this helper.
+    final class JsonStringifier {
         private static final char[] HEX = "0123456789abcdef".toCharArray();
 
         private final int maxUtf8Bytes;
