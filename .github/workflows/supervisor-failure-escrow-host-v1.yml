@@ -34,6 +34,8 @@ on:
       - 'src/test/java/dev/oreslang/runtime/RestartTerminationFenceSmoke.java'
       - 'src/test/java/dev/oreslang/runtime/RestartDeferredCommitSmoke.java'
       - 'src/test/java/dev/oreslang/runtime/ActorUnpublishedQuarantineSmoke.java'
+      - 'formal/director/MemoryReleaseModel.java'
+      - 'formal/director/memory_release_model.c'
   workflow_dispatch:
 
 permissions:

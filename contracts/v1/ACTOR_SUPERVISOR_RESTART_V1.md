@@ -227,3 +227,21 @@ and a separately specified release protocol. The ticket tests inject cleanup
 failures directly; actual ActorCell construction/cleanup fault injection,
 active-actor teardown, byte-level physical release, and cohort rollback
 qualification remain separate work.
+
+## Private memory slice close accounting
+
+Sealing a slice denies future allocation, but does not certify reclamation.
+Close must invalidate known backing blocks, release the aggregate accounting
+charge, and only then clear the local byte charge. If close throws, repeated
+close calls rethrow the original failure rather than claim success or retry
+an uncertain release. A block with a backing buffer still attached is not
+skipped merely because its closed flag was set by an earlier failed wipe.
+This addresses logical byte accounting; direct-buffer detachment is not
+proof of physical release by a native allocator. Recovery of active-actor
+teardown faults remains outstanding.
+
+The independent Java and C bounded reference implementations compare
+canonical traces across 8450 inputs (local and aggregate charges 0..64,
+failure bit 0..1), each with three close observations. The C reference
+asserts charge conservation and sticky rejection. These are reference models,
+not execution of an Atto compiler or proof of physical reclamation.
