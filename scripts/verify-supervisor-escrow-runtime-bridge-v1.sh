@@ -20,7 +20,8 @@ verify_blob() {
     exit 2
   fi
 }
-verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java de75c2b5fa589bb44c22bb4078eb45c38f54498f
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java 8e4506d620b4098150815e665b80a39232774d9e
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorRestartCohortFenceStandalone.java d5332565e557ab1388c1950e2d3b171cda051a35
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java fb9b2a44a5616e63454dddf860a425ae4c4c2af1
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b

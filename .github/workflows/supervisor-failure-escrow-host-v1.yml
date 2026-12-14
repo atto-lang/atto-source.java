@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java'
+      - 'src/test/java/dev/oreslang/runtime/SupervisorRestartCohortFenceStandalone.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowV1Standalone.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java'
