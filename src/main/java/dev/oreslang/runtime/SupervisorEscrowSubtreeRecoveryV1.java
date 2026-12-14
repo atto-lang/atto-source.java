@@ -1,6 +1,5 @@
 package dev.oreslang.runtime;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -122,8 +121,9 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
     private final PhysicalReleaseVerifier physicalRelease;
     private final Map<Long, ActorRuntime.ActorRef<?>> refs = new HashMap<>();
     private final Object lock = new Object();
-    private final ArrayDeque<Long> pendingRoots = new ArrayDeque<>();
-    private final Set<Long> queuedRoots = new HashSet<>();
+    private final SupervisorRecoveryQueueV1 pendingRoots =
+            new SupervisorRecoveryQueueV1(SupervisorFailureEscrowV1.MAX_NODES);
+    private final Runnable controlWake = this::runControlWake;
     private final Set<RestartPermit> issued = new HashSet<>();
     private final Map<Long, Long> successorIds = new HashMap<>();
     // At most one wakeup per exact issued permit. Guarded by lock.
@@ -151,42 +151,40 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
     long attach(ActorRuntime.ActorRef<?> ref, ActorRuntime.ActorRef<?> supervisor) {
         runtime.requireSupervisorShutdownAuthority("attach supervisor recovery actor");
         if (controlFault.get() != null) throw new IllegalStateException("CONTROL fault");
-        // Never hold the coordinator monitor while taking ActorRuntime's
-        // admission/actor lifecycle locks (faults acquire them in reverse).
+        // The bridge now publishes the coordinator ref INSIDE its ledger
+        // admission transaction. A concurrent supervisor failure cannot
+        // observe a registered ledger node without this physical ActorRef.
+        // Do not hold coordinator.lock when acquiring runtime lifecycle locks.
         long nodeId = bridge.attach(ref, supervisor);
-        // The bridge MUST have registered the exact physical ActorRef
-        // before publishing the runtime's CONTROL binding. Do not publish
-        // an after-the-fact ref here: ancestor failure could observe a
-        // ledger child without a cancellable runtime object.
         synchronized (lock) {
             if (refs.get(nodeId) != ref) {
-                throw new IllegalStateException(
-                        "host actor CONTROL attachment was not atomically published");
+                throw new IllegalStateException("host actor CONTROL attachment was not atomically published");
             }
         }
         return nodeId;
     }
 
-    /** Must be invoked before the child is visible to any runtime registry.
-     * The bridge's own publication monitor serializes this step against
-     * supervisor failure, so CONTROL cannot observe a half-published child. */
-    void registerInheritedChildFromRuntime(
-            long nodeId, ActorRuntime.ActorRef<?> child) {
-        Objects.requireNonNull(child, "child");
+    /**
+     * Invoked exclusively by the owning runtime while escrow's monitor is
+     * held and before a spawned child is visible in the actors registry.
+     * Does not execute guest callbacks or schedule CONTROL work.
+     */
+    void registerInheritedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
+        Objects.requireNonNull(ref, "ref");
         synchronized (lock) {
-            if (controlFault.get() != null || refs.containsKey(nodeId)) {
-                throw new IllegalStateException("CONTROL child registration unavailable");
+            if (controlFault.get() != null) {
+                throw new IllegalStateException("CONTROL coordinator is faulted");
             }
-            refs.put(nodeId, child);
+            if (refs.putIfAbsent(nodeId, ref) != null) {
+                throw new IllegalStateException("duplicate registered child CONTROL node");
+            }
         }
     }
 
-    /** Reservation was never published; no terminal notification is allowed. */
-    void rollbackInheritedChildFromRuntime(
-            long nodeId, ActorRuntime.ActorRef<?> child) {
+    void rollbackInheritedChildFromRuntime(long nodeId, ActorRuntime.ActorRef<?> ref) {
         synchronized (lock) {
-            if (refs.get(nodeId) != child || refs.remove(nodeId) != child) {
-                throw new IllegalStateException("CONTROL child rollback ref mismatch");
+            if (refs.get(nodeId) != ref || refs.remove(nodeId) != ref) {
+                throw new IllegalStateException("CONTROL child rollback lost its registration");
             }
         }
     }
@@ -259,7 +257,10 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
     void failedFromRuntime(long failedNode) {
         boolean submit = false;
         synchronized (lock) {
-            if (queuedRoots.add(failedNode)) pendingRoots.addLast(failedNode);
+            if (!pendingRoots.offer(failedNode)) {
+                controlFault.compareAndSet(null, pendingRoots.capacityFailure());
+                return;
+            }
             if (!scheduled && controlFault.get() == null) {
                 scheduled = true;
                 submit = true;
@@ -273,16 +274,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         // lifecycleLock is held by the failing actor. Fail closed instead.
         submitting.set(Boolean.TRUE);
         try {
-            control.execute(() -> {
-                if (Boolean.TRUE.equals(submitting.get())
-                        || ActorRuntime.inActorExecution()
-                        || ActorRuntime.inActorGroupMailmanExecution()) {
-                    controlFault.compareAndSet(null, new IllegalStateException(
-                            "supervision CONTROL executed inline or on an actor carrier"));
-                    return;
-                }
-                drain();
-            });
+            control.execute(controlWake);
         } catch (RuntimeException | Error rejected) {
             controlFault.compareAndSet(null, rejected);
         } finally {
@@ -290,17 +282,28 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         }
     }
 
+    private final IllegalStateException invalidCarrier = new IllegalStateException(
+            "supervision CONTROL executed inline or on an actor carrier");
+
+    private void runControlWake() {
+        if (Boolean.TRUE.equals(submitting.get())
+                || ActorRuntime.inActorExecution()
+                || ActorRuntime.inActorGroupMailmanExecution()) {
+            controlFault.compareAndSet(null, invalidCarrier);
+            return;
+        }
+        drain();
+    }
+
     private void drain() {
         while (controlFault.get() == null) {
             final long root;
             synchronized (lock) {
-                Long next = pendingRoots.pollFirst();
-                if (next == null) {
+                root = pendingRoots.poll();
+                if (root == 0) {
                     scheduled = false;
                     return;
                 }
-                root = next;
-                queuedRoots.remove(root);
             }
             try {
                 cancelRegisteredSubtree(root);
@@ -389,25 +392,30 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
         // cannot erase a logical admission that predates the crash fence.
         if (bridge.dataInFlightInSubtree(nodeId) != 0)
             return RestartBlocker.DATA_ADMISSIONS_IN_FLIGHT;
-        // Report unacknowledged failures before inspecting release evidence,
-        // independent of the snapshot's iteration order.
+        // Gate precedence must be invariant under Map.copyOf() iteration
+        // order. Never consult an external physical-release verifier while
+        // any descendant has an unacknowledged failure CONTROL receipt.
         for (var entry : states.entrySet()) {
             long id = entry.getKey();
-            if (entry.getValue().pending() && (id == nodeId || isBelow(id, nodeId, states)))
-                return RestartBlocker.PENDING_FAILURE;
+            if (id != nodeId && !isBelow(id, nodeId, states)) continue;
+            if (entry.getValue().pending()) return RestartBlocker.PENDING_FAILURE;
         }
-        for (long id : states.keySet()) {
+        // A completed parent is not sufficient while any child still runs.
+        for (var entry : states.entrySet()) {
+            long id = entry.getKey();
             if (id != nodeId && !isBelow(id, nodeId, states)) continue;
             ActorRuntime.ActorRef<?> ref;
             synchronized (lock) { ref = refs.get(id); }
-            if (ref == null || !ref.done().isDone()) return RestartBlocker.CHILD_STILL_RUNNING;
+            if (ref == null || !ref.done().isDone())
+                return RestartBlocker.CHILD_STILL_RUNNING;
         }
-        // Verify the whole subtree is DONE before invoking any external verifier.
-        for (long id : states.keySet()) {
+        // Only after the whole subtree is DONE and fully ACKed may the
+        // authenticated physical verifier inspect external resource receipts.
+        for (var entry : states.entrySet()) {
+            long id = entry.getKey();
             if (id != nodeId && !isBelow(id, nodeId, states)) continue;
             ActorRuntime.ActorRef<?> ref;
             synchronized (lock) { ref = refs.get(id); }
-            if (ref == null || !ref.done().isDone()) return RestartBlocker.CHILD_STILL_RUNNING;
             if (!physicalRelease.independentlyReclaimed(ref))
                 return RestartBlocker.PHYSICAL_RELEASE_UNVERIFIED;
         }

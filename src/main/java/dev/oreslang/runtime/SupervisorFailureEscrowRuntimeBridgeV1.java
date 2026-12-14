@@ -51,10 +51,7 @@ final class SupervisorFailureEscrowRuntimeBridgeV1 {
             }
             parentId = boundParent;
         }
-        long nodeId = nextId.getAndIncrement();
-        if (nodeId < 2) {
-            throw new IllegalStateException("supervisor CONTROL identities exhausted");
-        }
+        long nodeId = SupervisorControlIdentityV1.reserve(nextId);
         // The runtime owns the lock order:
         // runtimeLifecycleLock -> cell.lifecycleLock -> bridge publication.
         // registerFromRuntime publishes the node, exact ActorRef mapping and
@@ -75,7 +72,7 @@ final class SupervisorFailureEscrowRuntimeBridgeV1 {
         // than grant a fake recoverable supervision tree.
         if (ledger.snapshot().size() != 1) {
             throw new IllegalStateException(
-                    "CONTROL recovery must be installed before the first actor attachment");
+                    "CONTROL coordinator must install before first actor attachment");
         }
         recovery = coordinator;
     }
@@ -156,8 +153,7 @@ final class SupervisorFailureEscrowRuntimeBridgeV1 {
         if (!ledger.mayAdmit(parentNodeId, parentGeneration)) {
             throw new IllegalStateException("parent supervisor CONTROL is fenced or stale");
         }
-        long nodeId = nextId.getAndIncrement();
-        if (nodeId < 2) throw new IllegalStateException("CONTROL identities exhausted");
+        long nodeId = SupervisorControlIdentityV1.reserve(nextId);
         ledger.registerChild(nodeId, parentNodeId, child.generation());
         boolean mapped = false;
         try {

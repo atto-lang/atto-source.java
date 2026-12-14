@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -22,8 +23,6 @@ final class SupervisorEscrowAdmissionLinearizationIntegrationTest {
     private static final AtomicReference<CountDownLatch> SPAWN_DONE =
             new AtomicReference<>();
     private static final AtomicReference<Throwable> SPAWN_DENIED =
-            new AtomicReference<>();
-    private static final AtomicReference<ActorRuntime.ActorRef<String>> SPAWNED_CHILD =
             new AtomicReference<>();
 
     @Test
@@ -97,8 +96,6 @@ final class SupervisorEscrowAdmissionLinearizationIntegrationTest {
                     "every successfully returned mailbox send has one DATA permit");
             assertEquals(0, admission.inFlight(), "no permit may be stranded");
             assertEquals(0, bridge.dataInFlightInSubtree(childId));
-            assertNull(bridge.beginDataAdmissionFromRuntime(childId, child.generation()),
-                    "new DATA admission cannot cross completed supervisor fence");
             // Check the public runtime send path, not only a ledger helper:
             // the already-retired generation cannot accept another envelope.
             assertThrows(IllegalStateException.class, () -> child.send("post-fence"));
@@ -106,6 +103,8 @@ final class SupervisorEscrowAdmissionLinearizationIntegrationTest {
             assertEquals(admission.committed(), afterDenied.committed(),
                     "post-fence runtime send improperly committed a DATA permit");
             assertEquals(0, afterDenied.inFlight());
+            assertNull(bridge.beginDataAdmissionFromRuntime(childId, child.generation()),
+                    "new DATA admission cannot cross completed supervisor fence");
         }
     }
 
@@ -139,8 +138,11 @@ final class SupervisorEscrowAdmissionLinearizationIntegrationTest {
         }
     }
 
+    private static final AtomicReference<ActorRuntime.ActorRef<String>> SPAWNED_CHILD =
+            new AtomicReference<>();
+
     @Test
-    void supervisedNestedSpawnRegistersBeforePublicationAndRetiresAfterCrash()
+    void nestedSpawnPublishesControlIdentityBeforeActorVisibilityAndRetiresOnCrash()
             throws Exception {
         var signal = new CountDownLatch(1);
         SPAWN_DONE.set(signal);
@@ -150,53 +152,197 @@ final class SupervisorEscrowAdmissionLinearizationIntegrationTest {
              ExecutorService control = Executors.newSingleThreadExecutor()) {
             var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
             var recovery = new SupervisorEscrowSubtreeRecoveryV1(
-                    runtime, bridge, control, ref -> false);
+                    runtime, bridge, control, ignored -> false);
             ActorRuntime.ActorRef<String> supervisor = runtime.spawnPrivate(
                     ignored -> (message, turn) -> {
                         if ("crash".equals(message)) {
-                            throw new IllegalStateException("supervisor crash");
+                            throw new IllegalStateException("supervisor failure");
                         }
-                        try {
-                            ActorRuntime.ActorRef<String> child = turn.runtime().spawnPrivate(
-                                    nested -> (item, context) -> { });
-                            SPAWNED_CHILD.set(child);
-                        } catch (Throwable failure) {
-                            SPAWN_DENIED.set(failure);
-                        } finally {
-                            SPAWN_DONE.get().countDown();
+                        if ("spawn".equals(message)) {
+                            try {
+                                ActorRuntime.ActorRef<String> child =
+                                        turn.runtime().spawnPrivate(
+                                                nested -> (item, context) -> { });
+                                SPAWNED_CHILD.set(child);
+                            } catch (RuntimeException | Error denied) {
+                                SPAWN_DENIED.set(denied);
+                            } finally {
+                                SPAWN_DONE.get().countDown();
+                            }
                         }
                     });
-            long parentNode = recovery.attach(supervisor, null);
+            long supervisorId = recovery.attach(supervisor, null);
             supervisor.send("spawn");
-            assertTrue(signal.await(5, TimeUnit.SECONDS), "supervised spawn turn stalled");
-            assertNull(SPAWN_DENIED.get(), "CONTROL child registration or publication failed");
+            assertTrue(signal.await(5, TimeUnit.SECONDS), "nested spawn did not settle");
+            assertNull(SPAWN_DENIED.get(), "coordinator-backed nested spawn must succeed");
             ActorRuntime.ActorRef<String> child = SPAWNED_CHILD.get();
-            assertNotNull(child, "runtime must return a registered child ActorRef");
-            long childNode = bridge.snapshot().entrySet().stream()
-                    .filter(e -> e.getValue().parentId() == parentNode
-                            && e.getValue().generation() == child.generation())
-                    .mapToLong(java.util.Map.Entry::getKey)
-                    .findFirst().orElseThrow();
-            assertTrue(bridge.snapshot().get(childNode).alive());
-            assertEquals(2, runtime.actorCount(), "supervised spawn leaked actor slots");
-            child.send("pre-crash DATA");
-            child.getReady().get(5, TimeUnit.SECONDS);
-
+            assertNotNull(child, "spawn returned without child");
+            long childId = bridge.nodeId(child);
+            assertEquals(supervisorId, bridge.snapshot().get(childId).parentId(),
+                    "child must inherit exact CONTROL supervisor generation");
+            assertEquals(2, runtime.actorCount(), "one supervisor and one child");
+            child.send("ping");
             supervisor.send("crash");
             assertThrows(ExecutionException.class,
                     () -> supervisor.done().get(5, TimeUnit.SECONDS));
             assertTrue(child.awaitTermination(5, TimeUnit.SECONDS),
-                    "CONTROL must cancel an inherited supervised child");
-            assertNull(recovery.controlFault(),
-                    "registered nested child must not poison the CONTROL tree");
-            assertThrows(IllegalStateException.class, () -> child.send("after-crash"));
-            assertFalse(bridge.snapshot().get(childNode).alive(),
-                    "child CONTROL node must retire with physical ActorRef");
-            assertEquals(1, bridge.pendingCount(), "supervisor failure notice must survive");
+                    "CONTROL cancellation must retire the newly published child");
+            assertNull(bridge.beginDataAdmissionFromRuntime(childId, child.generation()),
+                    "fenced child must reject new DATA");
+            assertEquals(0, bridge.dataInFlightInSubtree(supervisorId));
+            assertNull(recovery.controlFault(), "CONTROL coordinator must not fault");
+        } finally {
+            SPAWNED_CHILD.set(null);
+            SPAWN_DONE.compareAndSet(signal, null);
+            SPAWN_DENIED.set(null);
+        }
+    }
+
+    @Test
+    void failedChildPublicationRollsBackEscrowNodeWithoutOrphanReservation() {
+        var ledger = new SupervisorFailureEscrowV1();
+        ledger.registerRoot(1L, 1L);
+        ledger.registerChild(2L, 1L, 2L);
+        var applied = new AtomicInteger();
+        assertThrows(IllegalStateException.class,
+                () -> ledger.registerChildAtomically(3L, 2L, 3L, () -> {
+                    applied.incrementAndGet();
+                    throw new IllegalStateException("injected publication failure");
+                }));
+        assertEquals(1, applied.get(), "publisher must have run once");
+        assertFalse(ledger.snapshot().containsKey(3L),
+                "failed child must not survive as a CONTROL reservation");
+        assertEquals(0, ledger.pendingCount(),
+                "registration rollback must not forge a failure notice");
+        ledger.fail(2L);
+        assertThrows(IllegalStateException.class,
+                () -> ledger.registerChildAtomically(4L, 2L, 4L,
+                        () -> applied.incrementAndGet()));
+        assertEquals(1, applied.get(), "fenced parent cannot run publisher");
+        assertFalse(ledger.snapshot().containsKey(4L));
+    }
+
+    private static final AtomicReference<CountDownLatch> RACE_SPAWNING =
+            new AtomicReference<>();
+    private static final AtomicReference<CountDownLatch> RACE_RELEASE =
+            new AtomicReference<>();
+    private static final AtomicReference<CountDownLatch> RACE_FINISHED =
+            new AtomicReference<>();
+    private static final AtomicReference<ConcurrentLinkedQueue<ActorRuntime.ActorRef<String>>>
+            RACE_CHILDREN = new AtomicReference<>();
+    private static final AtomicReference<Throwable> RACE_REJECTED =
+            new AtomicReference<>();
+
+    @Test
+    void cancelRacingSupervisedChildSpawnLeavesNoOrphanActorOrControlReservation()
+            throws Exception {
+        var spawned = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        var children = new ConcurrentLinkedQueue<ActorRuntime.ActorRef<String>>();
+        RACE_SPAWNING.set(spawned);
+        RACE_RELEASE.set(release);
+        RACE_FINISHED.set(finished);
+        RACE_CHILDREN.set(children);
+        RACE_REJECTED.set(null);
+        try (ActorRuntime runtime = new ActorRuntime();
+             ExecutorService control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ignored -> false);
+            ActorRuntime.ActorRef<String> supervisor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        try {
+                            for (int i = 0; i < 128; i++) {
+                                if (i == 16) {
+                                    RACE_SPAWNING.get().countDown();
+                                    if (!RACE_RELEASE.get().await(5, TimeUnit.SECONDS)) {
+                                        throw new IllegalStateException("test cancellation signal timed out");
+                                    }
+                                }
+                                try {
+                                    ActorRuntime.ActorRef<String> child =
+                                            turn.runtime().spawnPrivate(
+                                                    nested -> (item, context) -> { });
+                                    RACE_CHILDREN.get().add(child);
+                                } catch (RuntimeException denied) {
+                                    RACE_REJECTED.set(denied);
+                                    break;
+                                }
+                            }
+                        } finally {
+                            RACE_FINISHED.get().countDown();
+                        }
+                    });
+            recovery.attach(supervisor, null);
+            supervisor.send("spawn");
+            assertTrue(spawned.await(5, TimeUnit.SECONDS));
+            assertEquals(16, children.size(), "expected the initial published cohort");
+            assertTrue(runtime.cancel(supervisor), "cancellation must fence the parent");
+            release.countDown();
+            assertTrue(finished.await(5, TimeUnit.SECONDS),
+                    "actor turn did not settle after supervisor cancellation");
+            assertNotNull(RACE_REJECTED.get(),
+                    "late spawn must fail after parent retirement fence");
+            assertTrue(supervisor.awaitTermination(5, TimeUnit.SECONDS));
+            for (ActorRuntime.ActorRef<String> child : children) {
+                assertTrue(child.awaitTermination(5, TimeUnit.SECONDS),
+                        "published child must be physically retired by parent cancellation");
+            }
+            assertEquals(children.size() + 2, bridge.snapshot().size(),
+                    "cancelled spawn must not leave unpublished CONTROL nodes");
+            assertEquals(0, bridge.pendingCount(),
+                    "structured cancellation must not forge failure CONTROL");
+            assertNull(recovery.controlFault(), "CONTROL coordinator must survive race");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (runtime.actorCount() != 0 && System.nanoTime() < deadline) {
+                Thread.sleep(2);
+            }
+            assertEquals(0, runtime.actorCount(),
+                    "cancelled supervision tree must release all actor slots");
+        } finally {
+            release.countDown();
+            RACE_SPAWNING.set(null);
+            RACE_RELEASE.set(null);
+            RACE_FINISHED.set(null);
+            RACE_CHILDREN.set(null);
+            RACE_REJECTED.set(null);
+        }
+    }
+
+    @Test
+    void supervisedNestedSpawnFailsClosedUntilChildCanRegisterBeforePublication()
+            throws Exception {
+        var signal = new CountDownLatch(1);
+        SPAWN_DONE.set(signal);
+        SPAWN_DENIED.set(null);
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            ActorRuntime.ActorRef<String> supervisor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        try {
+                            turn.runtime().spawnPrivate(
+                                    nested -> (item, context) -> { });
+                        } catch (IllegalStateException denied) {
+                            SPAWN_DENIED.set(denied);
+                        } finally {
+                            SPAWN_DONE.get().countDown();
+                        }
+                    });
+            bridge.attach(supervisor, null);
+            supervisor.send("spawn");
+            assertTrue(signal.await(5, TimeUnit.SECONDS));
+            Throwable failure = SPAWN_DENIED.get();
+            assertNotNull(failure, "unregistered nested child should be rejected");
+            assertTrue(failure.getMessage().contains("atomic CONTROL child registration"));
+            assertEquals(1, runtime.actorCount(),
+                    "nested spawn denial before ActorCell allocation must not leak actor slots");
+            assertEquals(0, bridge.pendingCount(),
+                    "denial must not falsely report supervisor panic");
+            assertTrue(supervisor.isAlive());
         } finally {
             SPAWN_DONE.compareAndSet(signal, null);
             SPAWN_DENIED.set(null);
-            SPAWNED_CHILD.set(null);
         }
     }
 
