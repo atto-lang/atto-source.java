@@ -48,11 +48,16 @@ public final class StdinLeaseHost {
         pending = false;
         if (terminal || kind == Kind.READ) lease = null;
     }
-    public Read request(Lease token) {
+    /** Reserve without consuming a staged record or terminal outcome. */
+    public Read reserve(Lease token) {
         if (!owns(token)) return status(Status.STALE_LEASE);
         if (pending) return status(Status.READ_BUSY);
         pending = true;
-        return poll(token);
+        return status(Status.PENDING);
+    }
+    public Read request(Lease token) {
+        var r=reserve(token);
+        return r.status()==Status.PENDING?poll(token):r;
     }
     public Read poll(Lease token) {
         if (!owns(token)) return status(Status.STALE_LEASE);
