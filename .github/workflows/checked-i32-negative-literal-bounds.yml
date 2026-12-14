@@ -10,6 +10,8 @@ on:
       - 'verification/CheckedI32DivisionBoundsReplay.java'
       - 'verification/CheckedI32ReassociationValidatorReplay.java'
       - 'verification/CheckedI32MultiplyRewriteValidatorReplay.java'
+      - 'verification/CheckedI32RewriteLedgerReplay.java'
+      - 'formal/checked-i32-rewrite-context-ledger.smt2'
       - 'formal/checked-i32-multiply-rewrite-validator.smt2'
       - 'formal/checked-i32-rewrite-interval-validator.smt2'
       - 'formal/checked-i32-division-monotonicity.smt2'
@@ -107,6 +109,14 @@ jobs:
           javac -d "$RUNNER_TEMP/multiply-rewrite" src/main/java/dev/oreslang/compiler/CheckedI32MultiplyRewriteValidator.java verification/CheckedI32MultiplyRewriteValidatorReplay.java
           java -cp "$RUNNER_TEMP/multiply-rewrite" dev.oreslang.compiler.CheckedI32MultiplyRewriteValidatorReplay | tee "$RUNNER_TEMP/multiply-rewrite.log"
           grep -Fx 'CHECKED_I32_MULTIPLY_REWRITE_PASS candidates=74149 proven=22648 retained=51501 witnesses=994901 controls=7' "$RUNNER_TEMP/multiply-rewrite.log"
+      - name: Execute all-context rewrite ledger replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32RewriteLedger.java)" = 347ccbce454ce905cff75b9b168ec4b7cb0b5138
+          test "$(git hash-object verification/CheckedI32RewriteLedgerReplay.java)" = a513b4425cf1d840a6fd920e96c2c3d788020472
+          javac -d "$RUNNER_TEMP/rewrite-ledger" src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java src/main/java/dev/oreslang/compiler/CheckedI32MultiplyRewriteValidator.java src/main/java/dev/oreslang/compiler/CheckedI32RewriteLedger.java verification/CheckedI32RewriteLedgerReplay.java
+          java -cp "$RUNNER_TEMP/rewrite-ledger" dev.oreslang.compiler.CheckedI32RewriteLedgerReplay | tee "$RUNNER_TEMP/rewrite-ledger.log"
+          grep -Fx 'CHECKED_I32_REWRITE_LEDGER_PASS histories=46656 observations=279936 controls=2' "$RUNNER_TEMP/rewrite-ledger.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -152,4 +162,7 @@ jobs:
           test "$(git hash-object formal/checked-i32-multiply-rewrite-validator.smt2)" = 88e63b915bff63f92c5ac7658011ffb3c6321e7b
           timeout 60s z3 formal/checked-i32-multiply-rewrite-validator.smt2 > "$RUNNER_TEMP/multiply-rewrite-proof.log"
           printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/multiply-rewrite-proof.log"
+          test "$(git hash-object formal/checked-i32-rewrite-context-ledger.smt2)" = 269c7a32c994fb839a9b54f7a5fa8572ce1bca04
+          timeout 60s z3 formal/checked-i32-rewrite-context-ledger.smt2 > "$RUNNER_TEMP/rewrite-ledger-proof.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/rewrite-ledger-proof.log"
           git diff --exit-code HEAD --

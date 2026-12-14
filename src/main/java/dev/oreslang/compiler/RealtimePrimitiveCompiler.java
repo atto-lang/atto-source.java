@@ -39,6 +39,7 @@ public final class RealtimePrimitiveCompiler {
     private int visitedStatements;
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops;
     private final Set<Ast.AssignExpr> writes;
+    private final Set<Ast.BinaryExpr> checkedRewrites;
     private int currentNesting;
     private int matchExpressionSlots;
     private static final int MAX_MATCH_EXPRESSION_SLOTS = 64;
@@ -69,13 +70,14 @@ public final class RealtimePrimitiveCompiler {
     private final LinkedHashSet<String> reachable = new LinkedHashSet<>();
 
     private RealtimePrimitiveCompiler(Ast.Program program) {
-        this(program,Map.of(),Set.of());
+        this(program,Map.of(),Set.of(),Set.of());
     }
 
     private RealtimePrimitiveCompiler(Ast.Program program,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
-            Set<Ast.AssignExpr> writes) {
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites) {
         this.loops=loops;
         this.writes=writes;
+        this.checkedRewrites=checkedRewrites;
         if (!program.imports().isEmpty() || program.modules().size() != 1) {
             throw invalid("primitive real-time subset requires one closed module without imports");
         }
@@ -112,7 +114,13 @@ public final class RealtimePrimitiveCompiler {
     static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
             Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
             Set<Ast.AssignExpr> writes) throws IOException {
-        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes);
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,loops,writes,Set.of());
+    }
+
+    static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites) throws IOException {
+        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes,checkedRewrites);
         SourceReport report = compiler.report(entry, arity, budget);
         if (outputDirectory == null) throw invalid("output directory is required");
         Files.createDirectories(outputDirectory);
@@ -613,6 +621,16 @@ public final class RealtimePrimitiveCompiler {
         if (expr instanceof Ast.LiteralExpr lit) return String.valueOf(lit.value());
         if (expr instanceof Ast.NameExpr name) return name.name();
         if (expr instanceof Ast.BinaryExpr b) {
+            // Proof decisions are bound to the exact AST node, never structural equality.
+            // The default modular primitive compiler receives an empty proof set.
+            if (checkedRewrites.contains(b)
+                    && (b.operator().equals("+") || b.operator().equals("*"))
+                    && b.left() instanceof Ast.BinaryExpr inner
+                    && inner.operator().equals(b.operator())) {
+                String op=b.operator();
+                return "(" + emitExpr(inner.left()) + " " + op + " ("
+                        + emitExpr(inner.right()) + " " + op + " " + emitExpr(b.right()) + "))";
+            }
             // Checked source equality is normalized by Parser to eq/neq.
             // Java source is only an intermediate build artifact; translate
             // at emission, never accept an interpreter or dynamic dispatch.

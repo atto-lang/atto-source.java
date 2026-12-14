@@ -5,6 +5,7 @@ on:
       - 'src/test/resources/conformance/checked-i32-guard-boundary-matrix-v1.json'
       - 'src/test/java/dev/oreslang/CheckedI32GuardBoundaryMatrixTest.java'
       - 'src/test/java/dev/oreslang/CheckedI32DeadOperandAdmissionTest.java'
+      - 'src/test/java/dev/oreslang/CheckedI32RewriteEmissionTest.java'
       - 'src/main/java/dev/oreslang/compiler/**'
       - '.github/workflows/checked-i32-guard-matrix-java.yml'
 permissions:
@@ -35,6 +36,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32DeadOperandAdmissionTest' test | tee "$RUNNER_TEMP/dead-controls.log"
           grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/dead-controls.log"
+      - name: Checked rewrite emission and actual guest regressions
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32RewriteEmissionTest' test | tee "$RUNNER_TEMP/rewrite-emission.log"
+          grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/rewrite-emission.log"
       - name: Actual shared-source compilation and execution
         run: |
           set -euo pipefail
