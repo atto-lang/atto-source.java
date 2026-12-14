@@ -1,0 +1,42 @@
+name: CBC rank wire recheck (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Cbc*.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcRankCandidate*Probe.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcRankWireTraceV1Probe.java'
+      - 'formal/CbcRankWireBindingV1.smt2'
+      - '.github/workflows/cbc-rank-wire-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head wire and verified MIR tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-wire" src/main/java/dev/oreslang/compiler/Cbc*MirV1.java src/main/java/dev/oreslang/compiler/CbcRankCandidateWireV1.java src/test/java/dev/oreslang/compiler/CbcRankCandidate*Probe.java src/test/java/dev/oreslang/compiler/CbcRankWireTraceV1Probe.java
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-wire" dev.oreslang.compiler.CbcRankCandidateWireV1Probe | grep -Fx 'CBC_RANK_WIRE_PASS roundtrips=8477 negative=1279 max_nodes=4097 bytes=16528'
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-wire" dev.oreslang.compiler.CbcRankCandidateMirV1Probe | grep -Fx 'CBC_RANK_MIR_WIRE_PASS positive=2 negative=9 immutable=1'
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-wire" dev.oreslang.compiler.CbcRankWireTraceV1Probe > "$RUNNER_TEMP/wire.bin"
+          test "$(wc -c < "$RUNNER_TEMP/wire.bin")" -eq 1369676
+          printf '%s  %s\n' 34115186a855e49e5ae656585ca257304f07e2e520e2856f486d17d96ce4601b "$RUNNER_TEMP/wire.bin" | sha256sum -c -
+          git diff --exit-code HEAD --
+      - name: Replay abstract wire binding and size obligations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcRankWireBindingV1.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
