@@ -123,16 +123,28 @@ public final class AllocJsonText {
             }
 
             int entries = 0;
+            long admittedKeyBytes = 0;
             while (true) {
+                if (entries >= MAX_CONTAINER_ENTRIES) {
+                    throw error("JSON object exceeds entry limit");
+                }
                 whitespace();
                 if (end() || source.charAt(at) != '"') {
                     throw error("object key must be a JSON string");
                 }
 
                 String key = string();
-                if (!seen.add(key)) {
+                if (seen.contains(key)) {
                     throw error("duplicate object key");
                 }
+                // Match the canonical Map's tagged key budget before parsing
+                // any member value or adding a key to the duplicate index.
+                int keyBytes = SymbolPropertyKeyCodec.encodedWireLength(key);
+                if (keyBytes > OresKeyedMap.MAX_KEY_SET_WIRE_BYTES - admittedKeyBytes) {
+                    throw error("JSON object exceeds aggregate key byte budget");
+                }
+                admittedKeyBytes += keyBytes;
+                seen.add(key);
 
                 whitespace();
                 if (end() || source.charAt(at) != ':') {
@@ -142,9 +154,7 @@ public final class AllocJsonText {
 
                 OresJsonValue member = value(depth);
                 fields.put(key, member);
-                if (++entries > MAX_CONTAINER_ENTRIES) {
-                    throw error("JSON object exceeds entry limit");
-                }
+                entries++;
 
                 whitespace();
                 if (end()) throw error("unterminated JSON object");
@@ -169,10 +179,10 @@ public final class AllocJsonText {
             }
 
             while (true) {
-                values.add(value(depth));
-                if (values.size() > MAX_CONTAINER_ENTRIES) {
+                if (values.size() >= MAX_CONTAINER_ENTRIES) {
                     throw error("JSON array exceeds entry limit");
                 }
+                values.add(value(depth));
 
                 whitespace();
                 if (end()) throw error("unterminated JSON array");

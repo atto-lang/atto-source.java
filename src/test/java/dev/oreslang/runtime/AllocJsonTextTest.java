@@ -118,6 +118,59 @@ final class AllocJsonTextTest {
     }
 
     @Test
+    void containerQuotaRejectsBeforeParsingExcessMember() {
+        int cap = Math.min(OresKeyedMap.MAX_ENTRIES, OresJsonValue.MAX_ARRAY_ITEMS);
+        StringBuilder object = new StringBuilder("{");
+        for (int i = 0; i < cap; i++) {
+            if (i != 0) object.append(',');
+            object.append('"').append(i).append("\":0");
+        }
+        assertEquals(cap, ((OresJsonValue.ObjectValue)
+                AllocJsonText.parse(object + "}")).fields().size());
+        IllegalArgumentException objectLimit = assertThrows(IllegalArgumentException.class,
+                () -> AllocJsonText.parse(object + ",\"excess\":["));
+        assertTrue(objectLimit.getMessage().contains("object exceeds entry limit"),
+                objectLimit.getMessage());
+        String array = "[" + "0,".repeat(cap - 1) + "0";
+        assertInstanceOf(OresJsonValue.ArrayValue.class, AllocJsonText.parse(array + "]"));
+        IllegalArgumentException arrayLimit = assertThrows(IllegalArgumentException.class,
+                () -> AllocJsonText.parse(array + ",["));
+        assertTrue(arrayLimit.getMessage().contains("array exceeds entry limit"),
+                arrayLimit.getMessage());
+    }
+
+    @Test
+    void keyQuotaRejectsBeforeParsingMemberValue() {
+        String tooLong = "x".repeat(OresKeyedMap.MAX_TEXT_KEY_BYTES + 1);
+        IllegalArgumentException keyLimit = assertThrows(IllegalArgumentException.class,
+                () -> AllocJsonText.parse("{\"" + tooLong + "\":["));
+        assertTrue(keyLimit.getMessage().contains("key exceeds tagged wire length budget"),
+                keyLimit.getMessage());
+        StringBuilder object = new StringBuilder("{");
+        long remaining = OresKeyedMap.MAX_KEY_SET_WIRE_BYTES;
+        int admitted = 0;
+        while (true) {
+            String prefix = Integer.toString(admitted) + ":";
+            String key = prefix + "x".repeat(OresKeyedMap.MAX_TEXT_KEY_BYTES - prefix.length());
+            int bytes = SymbolPropertyKeyCodec.encodedWireLength(key);
+            if (admitted != 0) object.append(',');
+            object.append('"').append(key).append("\":");
+            if (bytes > remaining) {
+                object.append('['); // malformed value must not mask key quota
+                break;
+            }
+            object.append('0');
+            remaining -= bytes;
+            admitted++;
+        }
+        assertTrue(admitted < OresKeyedMap.MAX_ENTRIES);
+        IllegalArgumentException aggregate = assertThrows(IllegalArgumentException.class,
+                () -> AllocJsonText.parse(object.toString()));
+        assertTrue(aggregate.getMessage().contains("aggregate key byte budget"),
+                aggregate.getMessage());
+    }
+
+    @Test
     void parseReturnsCanonicalJsonObjectRuntimeNotHostMap() {
         OresJsonValue parsed = AllocJsonText.parse("{\"x\":1}");
         assertInstanceOf(OresJsonValue.ObjectValue.class, parsed);
