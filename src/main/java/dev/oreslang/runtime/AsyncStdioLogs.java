@@ -65,6 +65,15 @@ public final class AsyncStdioLogs implements AutoCloseable {
         synchronized (lock) { return waiting.size(); }
     }
 
+    // Host-only accounting witnesses: include an active physical sink record
+    // even after a timeout has revoked its logical delivery.
+    int retainedAcceptedBytes() {
+        synchronized (lock) { return acceptedBytes; }
+    }
+    int retainedAcceptedRecords() {
+        synchronized (lock) { return queue.size() + (inFlight == null ? 0 : 1); }
+    }
+
     // All queue/sequence changes and cancellation arbitration occur under lock.
     private boolean canAdmitLocked(int bytes) {
         return queue.size() + (inFlight == null ? 0 : 1) < QUEUE_CAPACITY
@@ -283,7 +292,8 @@ public final class AsyncStdioLogs implements AutoCloseable {
                 synchronized (lock) {
                     if (error != null && failure == null) failure = error;
                     error = failure;
-                    // Terminal shutdown may already have detached this record.
+                    // Only the worker retires active physical storage. A
+                    // terminal timeout revokes its receipt but keeps its charge.
                     // Never decrement twice or publish success after revocation.
                     if (inFlight != record) return;
                     inFlight = null;
@@ -360,6 +370,15 @@ public final class AsyncStdioLogs implements AutoCloseable {
             failPending(new IllegalStateException("async stdio drain was interrupted", interrupted));
         } catch (Throwable error) {
             failPending(error);
+        } finally {
+            // Exceptional worker exit may bypass the ordinary retirement
+            // block. There is no physical sink invocation left on this stack.
+            synchronized (lock) {
+                if (inFlight != null) {
+                    acceptedBytes -= inFlight.bytes();
+                    inFlight = null;
+                }
+            }
         }
     }
 
@@ -375,12 +394,13 @@ public final class AsyncStdioLogs implements AutoCloseable {
             pending = List.copyOf(barriers);
             barriers.clear();
             rejected = detachWaitingLocked();
-            if (inFlight != null) {
-                revoked.add(inFlight);
-                inFlight = null;
-            }
+            // Logical revocation does not physically retire a blocked sink.
+            // Retain the active record and its item/byte charge until the
+            // worker exits the write/flush path. All queued records can be
+            // discarded immediately because no physical sink owns them.
+            if (inFlight != null) revoked.add(inFlight);
             queue.drainTo(revoked);
-            acceptedBytes = 0;
+            acceptedBytes = inFlight == null ? 0 : inFlight.bytes();
             wake.release();
         }
         rejectWaiting(rejected, terminal);
