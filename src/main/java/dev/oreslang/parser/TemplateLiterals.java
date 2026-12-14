@@ -62,7 +62,7 @@ final class TemplateLiterals {
             char c = source.charAt(at);
             if (c == '"' || c == '\'') {
                 at = skipQuoted(source, at + 1, c);
-            } else if (c == '@' && PipeTemplateText.openingPipe(source, at) >= 0) {
+            } else if (c == '@' && PipeTemplateText.hasOpener(source, at)) {
                 // The old backtick mode cannot balance arbitrary pipe text yet.
                 throw syntax("E_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED");
             } else if (c == 0x60) {
