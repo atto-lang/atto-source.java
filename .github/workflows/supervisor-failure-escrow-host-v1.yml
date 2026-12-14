@@ -30,6 +30,7 @@ on:
       - 'src/test/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1Standalone.java'
       - 'src/test/java/dev/oreslang/runtime/RestartInitializationModelV1Standalone.java'
       - 'src/test/java/dev/oreslang/runtime/SingleSlotPublicationSmoke.java'
+      - 'src/test/java/dev/oreslang/runtime/RestartBoundMemberSmoke.java'
   workflow_dispatch:
 
 permissions:

@@ -151,3 +151,26 @@ entry may exist before readiness, so this is not atomic registry visibility
 or full cohort publication. No physical retirement receipt is inferred from
 DONE or cancellation. A failed initialization leaves the gate closed;
 physical cleanup and quota quarantine still require a runtime-owned receipt.
+
+## Runtime-bound cohort member DATA gate
+
+Each dormant replacement can now bind to an immutable member of a shared
+activation ledger, carrying its relative slot and exact generation. Bound
+members cannot be staged through another runtime or mixed with an unbound
+staging prefix. Normal DATA admission uses the bound member rather than a
+hard-coded slot. Runtime-owned readiness records each member's initialization
+before its non-cancellable receipt settles. Failure aborts the staging ledger.
+The automatic ONE_FOR_ONE path uses this mechanism with a single slot.
+
+The two-member integration tests exercise real readiness and ordinary DATA
+admission through host staging and explicit ledger commit. They do not provide
+a production group restart coordinator: old-generation quiescence, physical
+registry visibility, cancellation versus commit, rollback of every member,
+external effects during initialization and authenticated retirement remain
+separate obligations. A readiness receipt is historical, not proof that the
+member remains alive at cohort commit. No physical quota refund is inferred.
+
+Static audit of ActorRuntime: ordinary DATA uses one mailbox tryWrite path,
+guarded at preflight and publication; authenticated IPC delegates to that send
+path. Continuation mailbox, actor output channel and group outbox are separate
+paths, not covered by the new member predicate as independent side effects.

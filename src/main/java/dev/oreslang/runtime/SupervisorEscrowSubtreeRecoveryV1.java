@@ -630,7 +630,7 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
                     episode, new long[]{job.permit.oldGeneration});
             activation = publication;
             replacement = Objects.requireNonNull(job.spawn.get(), "replacement");
-            runtime.stageAutomaticRestart(replacement, publication, episode);
+            var memberReady = runtime.stageRestartMember(replacement, publication, episode, 0);
             // The internal claim is required all the way through admission.
             // Any competing manual attach or duplicate job loses.
             attachReplacement(job.permit, replacement, null, job);
@@ -639,10 +639,10 @@ final class SupervisorEscrowSubtreeRecoveryV1 {
             // CompletionStage callback or a guest continuation. It may be
             // called under the actor lifecycle monitor; never acquire the
             // coordinator lock or block here.
-            attached.getReady().whenCompleteRuntime((ignored, failure) -> {
+            attached.getReady();
+            memberReady.whenCompleteRuntime((ignored, failure) -> {
                 if (failure == null) {
-                    if (publication.initialized(episode, 0, attached.generation())
-                            && publication.commit(episode)) {
+                    if (publication.commit(episode)) {
                         job.initialized.completeFromRuntime(attached);
                     } else {
                         var denied = new IllegalStateException("replacement publication denied");
