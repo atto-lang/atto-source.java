@@ -1,0 +1,42 @@
+name: Managed contended completion probe
+on:
+  pull_request:
+    paths:
+      - 'verification/java/dev/oreslang/runtime/**'
+      - '.github/workflows/owner-completion-contended.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - name: Exact source qualification
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          lscpu
+          native-image --version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java verification/java/dev/oreslang/runtime/OwnerCompletion{Contended,ContendedAllocation,Differential}Test.java
+          timeout 90 java -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.OwnerCompletionDifferentialTest | tee "$RUNNER_TEMP/diff"
+          grep -Fx 'ATTO_OWNER_TRACE_V1_PASS decisions=65536 digest=58e4eb32c7fc0937' "$RUNNER_TEMP/diff"
+          native-image --no-fallback -cp "$RUNNER_TEMP/classes" -o "$RUNNER_TEMP/contended" dev.oreslang.runtime.OwnerCompletionContendedTest
+          for mode in jvm native; do
+            for run in 1 2 3; do
+              echo "CONTENDED_MODE $mode RUN $run"
+              if test "$mode" = jvm; then timeout 180 java -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.OwnerCompletionContendedAllocationTest; else timeout 180 "$RUNNER_TEMP/contended"; fi | tee "$RUNNER_TEMP/result"
+              grep -Fx 'JAVA_OWNER_CONTENDED_PASS cases=10 completions=620000' "$RUNNER_TEMP/result"
+            done
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
