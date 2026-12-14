@@ -124,4 +124,46 @@ final class CheckedPathProjectionV1Test {
                 """));
         assertEquals(java.util.Set.of("GAP:0"),result);
     }
+    @Test
+    void checkedObligationBundleRetainsAllPathsWithoutInventingDischarge() {
+        String source = "fnc f(): void { try { throw! new Error(\"failure\"); } catch (err) { return; } }";
+        var b=ExceptionalSiteInventoryV1.emitObligationBundle(source,"src/f.atto",COMPATIBILITY,0,0,CLOSED);
+        var original=ExceptionalSiteInventoryV1.emitPathBundle(source,"src/f.atto",COMPATIBILITY,0,0,CLOSED);
+        assertEquals(original.parent(),b.parent());
+        assertEquals(original.path(),b.path());
+        assertTrue(b.obligations().startsWith("atto-path-obligations-v1\t"
+                +ExceptionalSiteSidecarV1.digest(b.path())+"\tPARTIAL\n"));
+        assertTrue(b.obligations().contains("\tISSUE\t0\n"));
+        assertTrue(b.obligations().contains("\tTRANSFER\t0\n"));
+        assertTrue(b.obligations().contains("\tRETURN\n"));
+        assertFalse(b.obligations().contains("\tDISCHARGE"));
+        assertFalse(b.obligations().contains("\tCLAIM"));
+    }
+
+    @Test
+    void cleanSourceAndUnmodeledCallAreDistinct() {
+        var clean=ExceptionalSiteInventoryV1.emitObligationBundle("fnc main(): int { return 42; }",
+                "src/main.atto",STRICT,0,0,CLOSED);
+        assertTrue(clean.obligations().endsWith("N\t0\tRETURN\nZ\t0\t1\n"));
+        var gap=ExceptionalSiteInventoryV1.emitObligationBundle(
+                "fnc f(): int { return 42; }\nfnc main(): int { return f(); }",
+                "src/main.atto",STRICT,0,1,CLOSED);
+        assertTrue(gap.obligations().endsWith("N\t0\tGAP\nZ\t0\t1\n"));
+    }
+
+    @Test
+    void ambiguousTransferAndMissingHintReject() {
+        var k=ExceptionalPathSidecarV1.Kind.class;
+        var nodes=java.util.List.of(
+                new ExceptionalPathSidecarV1.Node(Enum.valueOf(k,"STEP"),java.util.List.of(1,2)),
+                new ExceptionalPathSidecarV1.Node(Enum.valueOf(k,"THROW"),java.util.List.of(3)),
+                new ExceptionalPathSidecarV1.Node(Enum.valueOf(k,"THROW"),java.util.List.of(3)),
+                new ExceptionalPathSidecarV1.Node(Enum.valueOf(k,"PROPAGATE"),java.util.List.of()));
+        String d="a".repeat(64);
+        assertThrows(IllegalArgumentException.class,()->ExceptionalObligationSidecarV1.encode(
+                "parent",0,0,CLOSED,d,nodes,java.util.Map.of(1,"Error",2,"Error")));
+        assertThrows(IllegalArgumentException.class,()->ExceptionalObligationSidecarV1.encode(
+                "parent",0,0,CLOSED,d,nodes,java.util.Map.of(1,"Error")));
+    }
+
 }

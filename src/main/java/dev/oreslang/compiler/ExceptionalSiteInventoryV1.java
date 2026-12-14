@@ -160,6 +160,27 @@ public final class ExceptionalSiteInventoryV1 {
                 module, declaration, boundary));
     }
 
+    /** Source-checked, partial issue-only evidence. Constructor spelling
+     * hints are not authenticated nominal identities; no disposition is asserted.
+     */
+    public record ObligationBundle(ExceptionalCallSidecarV1.Bundle parent, String path, String obligations) {}
+    public static ObligationBundle emitObligationBundle(String source, String unit, Profile profile,
+            int module, int declaration, ExceptionalPathSidecarV1.Boundary boundary) {
+        if (!ExceptionalSiteSidecarV1.validUnit(unit))
+            throw new IllegalArgumentException("E_ERROR_SITE_UNIT");
+        Ast.Program program = checkedProgram(source, profile);
+        Report report = analyzeProgram(source, profile, program);
+        if (report.functions().stream().noneMatch(f -> f.moduleOrdinal() == module
+                && f.declarationOrdinal() == declaration))
+            throw new IllegalArgumentException("E_ERROR_PATH_DECLARATION");
+        var fn = (Ast.FunctionDecl) program.modules().get(module).declarations().get(declaration);
+        var parent = callBundle(unit, report, profile);
+        var projection = CheckedPathProjectionV1.project(fn.body());
+        var bundle = ExceptionalObligationSidecarV1.encode(parent.calls(),module,declaration,boundary,
+                report.sourceSha256(),projection.nodes(),projection.hints());
+        return new ObligationBundle(parent,bundle.path(),bundle.obligations());
+    }
+
     private static final class Walker {
         final int limit;
         final List<Node> nodes = new ArrayList<>();

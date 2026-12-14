@@ -14,9 +14,15 @@ import static dev.oreslang.compiler.ExceptionalPathSidecarV1.Node;
 final class CheckedPathProjectionV1 {
     private final List<Node> reverse = new ArrayList<>();
     private int edges;
+    private final java.util.Map<Integer,String> constructorHints = new java.util.HashMap<>();
+    record Projection(List<Node> nodes, java.util.Map<Integer,String> hints) {}
 
     static String emit(List<Ast.Stmt> body, String parentCalls, int module,
             int declaration, ExceptionalPathSidecarV1.Boundary boundary) {
+        return ExceptionalPathSidecarV1.encode(parentCalls, module, declaration, boundary, project(body).nodes());
+    }
+
+    static Projection project(List<Ast.Stmt> body) {
         var p = new CheckedPathProjectionV1();
         int unknownExit = p.add(Kind.GAP);
         int outerThrow = p.add(Kind.PROPAGATE);
@@ -40,7 +46,11 @@ final class CheckedPathProjectionV1 {
             var n = p.reverse.get(old);
             return new Node(n.kind(), n.targets().stream().map(t -> ids[t]).sorted().toList());
         }).toList();
-        return ExceptionalPathSidecarV1.encode(parentCalls, module, declaration, boundary, nodes);
+        var hints = new java.util.HashMap<Integer,String>();
+        for (int old : order) {
+            if (p.constructorHints.containsKey(old)) hints.put(ids[old], p.constructorHints.get(old));
+        }
+        return new Projection(nodes, java.util.Map.copyOf(hints));
     }
 
     private int add(Kind kind, Integer... targets) {
@@ -104,6 +114,14 @@ final class CheckedPathProjectionV1 {
                     case "panic" -> add(Kind.PANIC);
                     default -> gap;
                 };
+                // Only an explicit non-generic Error constructor is admitted as
+                // a spelling hint. This is NOT resolved nominal identity.
+                if ((op.operation().equals("throw") || op.operation().equals("raise"))
+                        && op.arguments().getFirst() instanceof Ast.NewExpr n
+                        && n.type().name().equals("Error") && n.type().arguments().isEmpty()
+                        && !n.type().inferArguments()) {
+                    constructorHints.put(event, "Error");
+                }
                 next = add(Kind.STEP, event, gap);
             } else {
                 // Includes defers, calls, loops, tasks,
