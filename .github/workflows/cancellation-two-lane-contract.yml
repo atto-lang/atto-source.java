@@ -1,0 +1,41 @@
+name: Java two-lane cancellation contract (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/TaskCancellation*.java'
+      - 'verification/TaskCancellationLinkReceiptTest.java'
+      - 'verification/TaskCancellationTwoLaneContractTest.java'
+      - '.github/workflows/cancellation-two-lane-contract.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require same repository head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute two-lane JVM tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          root=src/main/java/dev/oreslang/runtime
+          test "$(git hash-object "$root/TaskCancellation.java")" = 2a068a4ae9aaccb7f33ba1434c29a194e39c49ff
+          test "$(git hash-object "$root/TaskCancellationBatch.java")" = 29df8e7d6427c8eaf82a00d08a16f2faf934cbde
+          test "$(git hash-object "$root/TaskCancellationDispatch.java")" = ddecf30939e23cfe6fae2e7025897bdb09c50fa0
+          test "$(git hash-object verification/TaskCancellationLinkReceiptTest.java)" = c9e297c4a7dde87f73ab42174ab9c7882aad79ce
+          test "$(git hash-object verification/TaskCancellationTwoLaneContractTest.java)" = 237978436272d7ffb582f8dac7a6b8fc3f5d7d03
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          javac -Xlint:all,-removal -Werror -d "$RUNNER_TEMP/classes" "$root/TaskCancellation.java" "$root/TaskCancellationBatch.java" "$root/TaskCancellationDispatch.java" verification/TaskCancellationLinkReceiptTest.java verification/TaskCancellationTwoLaneContractTest.java
+          timeout 90s java -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.TaskCancellationTwoLaneContractTest | tee "$RUNNER_TEMP/result"
+          grep -Fx 'JAVA_TWO_LANE_CANCELLATION_PASS histories=640 modes=5 lanes=2' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --
