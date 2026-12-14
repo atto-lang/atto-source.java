@@ -25,9 +25,9 @@ verify_blob src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBri
 verify_blob src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java 6eefa9324d3fd5ebdc2dd7dc28cb6bab06fdef78
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java 1e738e6ddc24be21dc45ec6098d31808f7088a4b
 verify_blob src/main/java/dev/oreslang/runtime/ActorRuntime.java f9080d3e8e89784c3927d03b49f6f34cbe648765
-verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java d379aa473d0fba10ee131205002cb116a4b26c03
+verify_blob src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java c3def6cf232eb3c9a46125bbd756c4f1b8502c8f
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeIntegrationTest.java e4cd763cf96e80470fb4731d04b96797b21f24ca
-verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java fe72dc3411e896588dbb189731a2e764f29abf6c
+verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java dbc90696d9bee4a3b4613756927c32c4318716cf
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowDataAdmissionRaceStandalone.java 0d8e5a4eba9eff407b4c610ce09f1e2a1cd827d0
 verify_blob src/test/java/dev/oreslang/runtime/SupervisorEscrowAdmissionLinearizationIntegrationTest.java 6a4255c3c21ae5427867273ae754a105a4004cdf
 
@@ -47,6 +47,8 @@ verify_blob src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapT
 verify_blob src/main/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1.java 8d62eff29a9a62d674a3f44f0707fb499ea083b7
 verify_blob src/test/java/dev/oreslang/runtime/ActorUnpublishedCleanupV1Standalone.java 746ae3f1cc6e668b6ce16d347f61388f6e3e7702
 
+verify_blob src/test/java/dev/oreslang/runtime/RestartInitializationModelV1Standalone.java e2e4258e8c0c236257c67956f20d009dd7e5027f
+
 # The existing dependency-free saturated-allocation host lane remains mandatory.
 bash scripts/verify-supervisor-failure-escrow-v1.sh
 work="$(mktemp -d)"
@@ -64,10 +66,14 @@ javac -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/runtime/ActorUnpu
 java -cp "$work" dev.oreslang.runtime.ActorUnpublishedCleanupV1Standalone | tee "$work/unpublished-cleanup.txt"
 grep -Fxq 'PASS UNPUBLISHED_CLEANUP cases=31 attempts=98 self_suppression=1' "$work/unpublished-cleanup.txt"
 
+javac -Xlint:all -Werror -d "$work" src/test/java/dev/oreslang/runtime/RestartInitializationModelV1Standalone.java
+java -cp "$work" dev.oreslang.runtime.RestartInitializationModelV1Standalone | tee "$work/restart-init-model.txt"
+grep -Fxq 'PASS RESTART_INIT_MODEL states=10 transitions=31 violations=0 mutants=5' "$work/restart-init-model.txt"
+
 # Compile the actual full ActorRuntime source tree and run real JUnit tests.
 mvn -B -q -Dtest=SupervisorFailureEscrowRuntimeIntegrationTest,SupervisorEscrowSubtreeRecoveryIntegrationTest,SupervisorEscrowAdmissionLinearizationIntegrationTest,SupervisorEscrowInheritedChildRaceIntegrationTest,ActorSupervisorRestartCircuitTest,ActorSupervisorRestartSignedWrapTest -DfailIfNoTests=true test
 
-for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:12' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:7' 'ActorSupervisorRestartCircuitTest:21' 'ActorSupervisorRestartSignedWrapTest:6'; do
+for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowSubtreeRecoveryIntegrationTest:14' 'SupervisorEscrowAdmissionLinearizationIntegrationTest:7' 'SupervisorEscrowInheritedChildRaceIntegrationTest:7' 'ActorSupervisorRestartCircuitTest:21' 'ActorSupervisorRestartSignedWrapTest:6'; do
   suite="${spec%%:*}"
   count="${spec##*:}"
   report="target/surefire-reports/TEST-dev.oreslang.runtime.${suite}.xml"
@@ -76,7 +82,7 @@ for spec in 'SupervisorFailureEscrowRuntimeIntegrationTest:5' 'SupervisorEscrowS
     grep -Fq "$metric" "$report" || { echo "BAD_SUREFIRE_METRIC: $suite $metric" >&2; exit 4; }
   done
 done
-echo 'PASS exact-source supervisor runtime bridge: 31 real ActorRuntime plus 27 restart-circuit JUnit tests, 0 failed/errored/skipped'
+echo 'PASS exact-source supervisor runtime bridge: 33 real ActorRuntime plus 27 restart-circuit JUnit tests, 0 failed/errored/skipped'
 test "$(git rev-parse HEAD)" = "$actual_head" || {
   echo 'GIT_HEAD_CHANGED_DURING_TEST' >&2; exit 6;
 }
