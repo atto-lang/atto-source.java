@@ -84,13 +84,16 @@ public final class TypeChecker {
     private final Set<String> ambiguousInterfaces = new HashSet<>();
     private final Set<String> ambiguousTypeAliases = new HashSet<>();
     private final Set<String> importedValues = new HashSet<>();
-    /**
-     * Exact allocator-backed JSON module gate. JsonValue is never ambient:
-     * only the canonical module import may enable JSON Map lowering.
-     */
-    private boolean allocJsonImported;
     /** Both type-only and value imports occupy names short inference may not redefine. */
     private final Set<String> importedNames = new HashSet<>();
+    /** Exact compiler-owned alloc/json JsonValue type import for this unit. */
+    private boolean compilerJsonValueImported;
+    /** Exact compiler-owned alloc/json Json construction namespace import. */
+    private boolean compilerJsonFactoryImported;
+    /** All local bindings selecting the opaque alloc/json JsonValue class, aliases included. */
+    private final Set<String> opaqueAllocJsonValueBindings = new HashSet<>();
+    /** All local bindings selecting the compiler-owned Json namespace, aliases included. */
+    private final Set<String> opaqueAllocJsonFactoryBindings = new HashSet<>();
     private final Set<Ast.TypeAliasDecl> resolvingAliases = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private Ast.ActorKind currentActorKind = Ast.ActorKind.NONE;
     private Ast.ClassDecl currentClassOwner;
@@ -182,23 +185,28 @@ public final class TypeChecker {
         checker.validateImports(program);
         checker.collect(program);
         for (Map.Entry<String, Ast.ClassDecl> entry : linkedClasses.entrySet()) {
-            String name = entry.getKey();
+            String localName = entry.getKey();
             Ast.ClassDecl declaration = entry.getValue();
-            if (name == null || declaration == null || !name.equals(declaration.name())
+            if (localName == null || declaration == null
                     || declaration.visibility() != Ast.Visibility.PUBLIC) {
-                throw new IllegalArgumentException("invalid linked public class: " + name);
+                throw new IllegalArgumentException(
+                        "invalid linked public class: " + localName);
             }
             boolean imported = program.imports().stream().anyMatch(use ->
-                    use.kind() == Ast.ImportKind.CLASS && !use.wildcard()
-                            && use.names().contains(name));
-            if (!imported || checker.classes.containsKey(name)
-                    || checker.ambiguousClasses.contains(name)) {
+                    use.kind() == Ast.ImportKind.CLASS
+                            && !use.wildcard()
+                            && use.names().contains(declaration.name())
+                            && ImportRules.localName(
+                                    use, declaration.name()).equals(localName));
+            if (!imported || checker.classes.containsKey(localName)
+                    || checker.ambiguousClasses.contains(localName)) {
                 throw new IllegalArgumentException(
-                        "linked public class was not uniquely imported: " + name);
+                        "linked public class was not uniquely imported as: "
+                                + localName);
             }
-            checker.classes.put(name, declaration);
+            checker.classes.put(localName, declaration);
             Map<String, Ast.TypeAliasDecl> aliases =
-                    linkedAliases.getOrDefault(name, Map.of());
+                    linkedAliases.getOrDefault(localName, Map.of());
             for (Map.Entry<String, Ast.TypeAliasDecl> alias : aliases.entrySet()) {
                 if (alias.getKey() == null || alias.getValue() == null
                         || !alias.getKey().equals(alias.getValue().name())) {
@@ -254,8 +262,19 @@ public final class TypeChecker {
 
         for (Ast.ImportDecl imported : program.imports()) {
             ImportRules.validate(imported);
-            if (isCanonicalAllocJsonImport(imported)) {
-                allocJsonImported = true;
+            if (ImportRules.isAllocJsonValueImport(imported)) {
+                compilerJsonValueImported = true;
+            }
+            if (ImportRules.isAllocJsonFactoryImport(imported)) {
+                compilerJsonFactoryImported = true;
+            }
+            if (ImportRules.isAllocJsonValueSelection(imported)) {
+                opaqueAllocJsonValueBindings.add(
+                        ImportRules.localName(imported, "JsonValue"));
+            }
+            if (ImportRules.isAllocJsonFactorySelection(imported)) {
+                opaqueAllocJsonFactoryBindings.add(
+                        ImportRules.localName(imported, "Json"));
             }
             for (String name : ImportRules.exposedBindings(imported)) {
                 if (!exposed.add(name)) throw new IllegalArgumentException("duplicate imported name '" + name + "'");
@@ -274,15 +293,6 @@ public final class TypeChecker {
                 }
             }
         }
-    }
-
-    private static boolean isCanonicalAllocJsonImport(Ast.ImportDecl imported) {
-        if (imported.kind() != Ast.ImportKind.MODULE || imported.wildcard()) return false;
-        String path = imported.path();
-        if (!(path.equals("alloc/json") || path.equals("alloc/json.ores"))) return false;
-        return imported.names().size() == 1
-                && imported.names().getFirst().equals("Json")
-                && ImportRules.localName(imported, "Json").equals("Json");
     }
 
     private void collect(Ast.Program program) {
@@ -2489,15 +2499,7 @@ public final class TypeChecker {
             } else throw new IllegalArgumentException("unsupported assignment target");
             Type value = typeOf(assignment.value(), env, generics, self);
             requireReadonlyCapabilityPreserved(value, targetType, "assignment to " + where);
-            if (isJsonValueType(targetType)) {
-                if (!isJsonScalarLiftable(value)) {
-                    throw new IllegalArgumentException(
-                            "JSON Map insertion currently accepts scalar values only; "
-                                    + "moving an existing JsonValue requires rollback-safe owned-put lowering");
-                }
-            } else {
-                requireAssignable(value, targetType, "assignment to " + where);
-            }
+            requireAssignable(value, targetType, "assignment to " + where);
             for (Type slot : dynamicFixedSlots) {
                 requireReadonlyCapabilityPreserved(value, slot, "dynamic indexed target assignment");
                 requireAssignable(value, slot, "dynamic indexed target assignment");
@@ -2709,24 +2711,6 @@ public final class TypeChecker {
             };
         }
         if (expr instanceof Ast.CallExpr call) {
-            if (isAllocJsonStringifyCall(call, env)) {
-                if (call.typeArgumentsPresent()) {
-                    throw new IllegalArgumentException(
-                            "Json.stringify does not accept call-site type arguments");
-                }
-                if (call.arguments().size() != 1
-                        || call.arguments().getFirst() instanceof Ast.SpreadExpr) {
-                    throw new IllegalArgumentException(
-                            "Json.stringify expects exactly one Map<String, JsonValue>");
-                }
-                Type input = typeOf(
-                        call.arguments().getFirst(), env, generics, self);
-                if (!isJsonObjectMapType(input)) {
-                    throw new IllegalArgumentException(
-                            "Json.stringify currently requires Map<String, JsonValue>");
-                }
-                return Primitive.STRING;
-            }
             if (isBuiltinStdoutCall(call, "log", env)) {
                 if (call.typeArgumentsPresent()) {
                     throw new IllegalArgumentException("stdio.stdout.log does not accept call-site type arguments");
@@ -3255,29 +3239,14 @@ public final class TypeChecker {
                     for (int i = 0; i < builtin.parameters().size(); i++) {
                         Type actualArgument =
                                 typeOf(call.arguments().get(i), env, generics, self);
-                        Type expectedArgument = builtin.parameters().get(i);
                         requireReadonlyCapabilityPreserved(
                                 actualArgument,
-                                expectedArgument,
+                                builtin.parameters().get(i),
                                 "collection member argument " + (i + 1));
-                        boolean jsonPutValue =
-                                isTypedMapType(receiver)
-                                        && member.member().equals("put")
-                                        && i == 1
-                                        && isJsonValueType(expectedArgument);
-                        if (jsonPutValue) {
-                            if (!isJsonScalarLiftable(actualArgument)) {
-                                throw new IllegalArgumentException(
-                                        "Map<String, JsonValue>.put currently accepts scalar "
-                                                + "values only; owned JsonValue transfer awaits "
-                                                + "rollback-safe lowering");
-                            }
-                        } else {
-                            requireAssignable(
-                                    actualArgument,
-                                    expectedArgument,
-                                    "collection member argument " + (i + 1));
-                        }
+                        requireAssignable(
+                                actualArgument,
+                                builtin.parameters().get(i),
+                                "collection member argument " + (i + 1));
                     }
                     return builtin.result();
                 }
@@ -3422,6 +3391,9 @@ public final class TypeChecker {
                 }
 
                 if (receiver instanceof ClassNamespace classNamespace) {
+                    Type jsonFactoryResult = compilerJsonFactoryCallType(
+                            call, member, classNamespace, env, generics, self);
+                    if (jsonFactoryResult != null) return jsonFactoryResult;
                     Ast.ClassDecl klass = findClass(classNamespace.className());
                     if (klass == null) throw new IllegalArgumentException("unknown class namespace '" + classNamespace.className() + "'");
                     int staticArity = fixedCallArity(
@@ -3877,6 +3849,22 @@ public final class TypeChecker {
                         || name.name().equals("net")
                         || name.name().equals("http")
                         || name.name().equals("env"))) return Unknown.INSTANCE;
+            if (receiver instanceof ClassNamespace classNamespace
+                    && isCompilerJsonFactoryNamespace(classNamespace)) {
+                if (member.member().equals("null")) {
+                    return compilerJsonValueType();
+                }
+                if (member.member().equals("of")
+                        || member.member().equals("array")
+                        || member.member().equals("object")
+                        || member.member().equals("stringify")) {
+                    throw new IllegalArgumentException(
+                            "Json." + member.member()
+                                    + " is direct-call-only; invoke it instead of extracting a callable value");
+                }
+                throw new IllegalArgumentException(
+                        "unknown compiler-owned Json member '" + member.member() + "'");
+            }
             if (member.receiver() instanceof Ast.NameExpr name && importedValues.contains(name.name())) return Unknown.INSTANCE;
 
             if (receiver instanceof ClassNamespace classNamespace) {
@@ -3961,14 +3949,7 @@ public final class TypeChecker {
                     ? env.lookup(ownerName.name()) : null;
             if (isTypedMapType(receiver)) {
                 requireAssignable(index, typedMapKeyType(receiver), "Map key");
-                Type value = typedMapValueType(receiver);
-                if (isJsonValueType(value)) {
-                    throw new IllegalArgumentException(
-                            "Map<String, JsonValue> indexed reads are disabled until "
-                                    + "borrow/snapshot semantics prevent move-only aliasing; "
-                                    + "use has/take/remove for the staged surface");
-                }
-                return value;
+                return typedMapValueType(receiver);
             }
             if (receiver instanceof Record record) {
                 requireAssignable(index, Primitive.STRING, "record/struct field key");
@@ -4067,6 +4048,16 @@ public final class TypeChecker {
                     "indexing requires a Map, array/list, tuple, record/struct, or class instance field");
         }
         if (expr instanceof Ast.NewExpr created) {
+            if (opaqueAllocJsonValueBindings.contains(
+                    created.type().name())) {
+                throw new IllegalArgumentException(
+                        "JsonValue is an opaque alloc/json value; construct it through Json.* APIs");
+            }
+            if (opaqueAllocJsonFactoryBindings.contains(
+                    created.type().name())) {
+                throw new IllegalArgumentException(
+                        "Json is a compiler-owned construction namespace and cannot be instantiated");
+            }
             if (created.type().name().equals("Map") && findClass("Map") == null) {
                 if (!created.arguments().isEmpty()) {
                     throw new IllegalArgumentException(
@@ -6778,16 +6769,9 @@ public final class TypeChecker {
             return switch (member) {
                 case "size" -> Primitive.INT;
                 case "has" -> new Function(List.of(key), Primitive.BOOL);
-                case "get" -> {
-                    if (isJsonValueType(value)) {
-                        throw new IllegalArgumentException(
-                                "Map<String, JsonValue>.get is disabled until "
-                                        + "move-only borrow/snapshot semantics are implemented");
-                    }
-                    yield new Function(
-                            List.of(key),
-                            new Named("Option", List.of(value)));
-                }
+                case "get" -> new Function(
+                        List.of(key),
+                        new Named("Option", List.of(value)));
                 case "put" -> new Function(
                         List.of(key, value),
                         new Named("Option", List.of(value)));
@@ -8806,16 +8790,6 @@ public final class TypeChecker {
             }
         }
 
-        if (ref.name().equals("JsonValue")) {
-            if (!allocJsonImported) {
-                throw new IllegalArgumentException(
-                        "JsonValue requires 'import module Json from \"alloc/json\"'");
-            }
-            throw new IllegalArgumentException(
-                    "standalone JsonValue declarations are not enabled in this staged surface; "
-                            + "use JsonValue only as Map<String, JsonValue> until owned value lowering lands");
-        }
-
         // Primitive and scalar built-in types do not accept higher-kinded
         // application. Previously e.g. int<string> silently resolved to int.
         if (Set.of("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
@@ -8855,26 +8829,24 @@ public final class TypeChecker {
                 Ast.TypeRef rawValue = ref.arguments().get(1);
                 if (!isDirectTypedMapKeyRef(rawKey) || !isDirectTypedMapValueRef(rawValue)) {
                     throw new IllegalArgumentException(
-                            "closed Map<K,V> v1 requires directly spelled reifiable key/value types; "
+                            "closed Map<K,V> requires directly spelled reifiable key/value types; "
                                     + "type aliases and generic wrappers are not accepted yet");
                 }
                 Type key = resolve(rawKey, generics, self);
-                boolean jsonValue = isDirectAllocJsonValueRef(rawValue);
-                Type value = jsonValue
-                        ? new Named("$alloc$json$JsonValue", List.of())
-                        : resolve(rawValue, generics, self);
+                Type value = resolve(rawValue, generics, self);
                 if (!isSupportedTypedMapKey(key)) {
                     throw new IllegalArgumentException(
                             "Map<K,V> key type must be String, Symbol, or String | Symbol");
                 }
+                boolean jsonValue = isCompilerJsonValueType(value);
                 if (jsonValue && key != Primitive.STRING) {
                     throw new IllegalArgumentException(
-                            "Map<String, JsonValue> requires String keys; JSON object keys are never Symbols");
+                            "Map<String, JsonValue> requires a String-only key domain");
                 }
                 if (!isSupportedTypedMapValue(value)) {
                     throw new IllegalArgumentException(
                             "closed Map<K,V> values must be int, string, bool, Symbol, "
-                                    + "or JsonValue from an explicit alloc/json import");
+                                    + "or compiler-owned alloc/json JsonValue");
                 }
                 yield new Named("Map", List.of(key, value));
             }
@@ -9047,6 +9019,223 @@ public final class TypeChecker {
         return new Named(qualifiedInterfaceName(iface), iface.genericParameters().stream().map(Generic::new).map(Type.class::cast).toList());
     }
 
+    private boolean isCompilerJsonFactoryNamespace(ClassNamespace namespace) {
+        return compilerJsonFactoryImported
+                && compilerJsonValueImported
+                && namespace.className().equals("Json");
+    }
+
+    private Type compilerJsonValueType() {
+        if (!compilerJsonValueImported) {
+            throw new IllegalArgumentException(
+                    "Json construction requires exact import class JsonValue from \"alloc/json\"");
+        }
+        return new Named("JsonValue", List.of());
+    }
+
+    private Type compilerJsonFactoryCallType(
+            Ast.CallExpr call,
+            Ast.MemberExpr member,
+            ClassNamespace namespace,
+            Env env,
+            Set<String> generics,
+            Type self) {
+        if (!isCompilerJsonFactoryNamespace(namespace)) return null;
+        if (call.typeArgumentsPresent() && !member.member().equals("decode")) {
+            throw new IllegalArgumentException(
+                    "only Json.decode<T> accepts compiler-owned Json type arguments");
+        }
+
+        Type jsonValue = compilerJsonValueType();
+        return switch (member.member()) {
+            case "of" -> {
+                if (call.arguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "Json.of expects exactly one scalar argument");
+                }
+                Type actual = deref(typeOf(
+                        call.arguments().getFirst(), env, generics, self));
+                boolean admitted = actual == Primitive.INT
+                        || actual == Primitive.BOOL
+                        || actual == Primitive.STRING
+                        || actual instanceof StringLiteral;
+                if (!admitted) {
+                    if (actual == Primitive.FLOAT || actual == Primitive.DECIMAL) {
+                        throw new IllegalArgumentException(
+                                "Json.of floating/decimal input is fail-closed until the source runtime carries exact decimal values");
+                    }
+                    throw new IllegalArgumentException(
+                            "Json.of accepts bool, int, String, or an exact numeric carrier");
+                }
+                yield jsonValue;
+            }
+            case "array" -> {
+                if (call.arguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "Json.array expects exactly one List<JsonValue> argument");
+                }
+                Type actual = deref(typeOf(
+                        call.arguments().getFirst(), env, generics, self));
+                if (!(actual instanceof ListType list)) {
+                    throw new IllegalArgumentException(
+                            "Json.array requires List<JsonValue>");
+                }
+                boolean emptyLiteral = call.arguments().getFirst() instanceof Ast.ListExpr literal
+                        && literal.elements().isEmpty();
+                if (!emptyLiteral) {
+                    requireAssignable(
+                            list.element(), jsonValue,
+                            "Json.array element");
+                }
+                yield jsonValue;
+            }
+            case "object" -> {
+                if (call.arguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "Json.object expects exactly one Map<String, JsonValue> argument");
+                }
+                Type actual = deref(typeOf(
+                        call.arguments().getFirst(), env, generics, self));
+                if (!isTypedMapType(actual)
+                        || typedMapKeyType(actual) != Primitive.STRING
+                        || !isCompilerJsonValueType(typedMapValueType(actual))) {
+                    throw new IllegalArgumentException(
+                            "Json.object requires Map<String, JsonValue>");
+                }
+                yield jsonValue;
+            }
+            case "parse" -> {
+                if (call.arguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "Json.parse expects exactly one String argument");
+                }
+                Type actual = deref(typeOf(
+                        call.arguments().getFirst(), env, generics, self));
+                if (actual != Primitive.STRING && !(actual instanceof StringLiteral)) {
+                    throw new IllegalArgumentException(
+                            "Json.parse requires a String argument");
+                }
+                yield jsonValue;
+            }
+            case "decode" -> {
+                if (!call.typeArgumentsPresent()
+                        || call.typeArguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "Json.decode<T> requires exactly one explicit target type");
+                }
+                if (call.arguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "Json.decode<T> expects exactly one String argument");
+                }
+                Type input = deref(typeOf(
+                        call.arguments().getFirst(), env, generics, self));
+                if (input != Primitive.STRING && !(input instanceof StringLiteral)) {
+                    throw new IllegalArgumentException(
+                            "Json.decode<T> requires a String argument");
+                }
+
+                Type target = resolve(
+                        call.typeArguments().getFirst(), generics, self);
+                requireJsonDecodeV1Type(target);
+                Ast.CheckedJsonDecodeTarget.record(
+                        call, jsonDecodeDescriptor(target));
+                yield target;
+            }
+            case "stringify" -> {
+                if (call.arguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "Json.stringify expects exactly one JsonValue or Map<String, JsonValue> argument");
+                }
+                Type actual = deref(typeOf(
+                        call.arguments().getFirst(), env, generics, self));
+                boolean jsonObjectMap = isTypedMapType(actual)
+                        && typedMapKeyType(actual) == Primitive.STRING
+                        && isCompilerJsonValueType(typedMapValueType(actual));
+                if (!isCompilerJsonValueType(actual) && !jsonObjectMap) {
+                    throw new IllegalArgumentException(
+                            "Json.stringify requires JsonValue or Map<String, JsonValue>");
+                }
+                yield Primitive.STRING;
+            }
+            case "null" -> throw new IllegalArgumentException(
+                    "Json.null is a value, not a function");
+            default -> throw new IllegalArgumentException(
+                    "unknown compiler-owned Json factory '" + member.member() + "'");
+        };
+    }
+
+    private void requireJsonDecodeV1Type(Type type) {
+        Type concrete = deref(type);
+        if (concrete == Primitive.INT
+                || concrete == Primitive.BOOL
+                || concrete == Primitive.STRING
+                || concrete instanceof StringLiteral) {
+            return;
+        }
+        if (isCompilerJsonValueType(concrete)) return;
+        if (concrete instanceof ListType list) {
+            requireJsonDecodeV1Type(list.element());
+            return;
+        }
+        if (concrete instanceof Tuple tuple) {
+            for (Type element : tuple.elements()) {
+                requireJsonDecodeV1Type(element);
+            }
+            return;
+        }
+        if (concrete instanceof Record record) {
+            if (record.kind() == AggregateKind.CONTRACT) {
+                throw new IllegalArgumentException(
+                        "Json.decode<T> cannot construct a structural contract view");
+            }
+            for (Type field : record.members().values()) {
+                requireJsonDecodeV1Type(field);
+            }
+            return;
+        }
+        if (concrete instanceof Named named && findClass(named.name()) != null) {
+            throw new IllegalArgumentException(
+                    "Json.decode<class> requires an explicit alloc/json constructor/factory codec; "
+                            + "direct class construction is intentionally unavailable");
+        }
+        throw new IllegalArgumentException(
+                "Json.decode<T> v1 supports JsonValue, int, bool, String, "
+                        + "List/tuple, and closed record/struct targets; got " + concrete);
+    }
+
+    private Ast.TypeRef jsonDecodeDescriptor(Type type) {
+        Type concrete = deref(type);
+        if (concrete == Primitive.INT) return Ast.TypeRef.simple("int");
+        if (concrete == Primitive.BOOL) return Ast.TypeRef.simple("bool");
+        if (concrete == Primitive.STRING || concrete instanceof StringLiteral) {
+            return Ast.TypeRef.simple("String");
+        }
+        if (isCompilerJsonValueType(concrete)) {
+            return Ast.TypeRef.simple("JsonValue");
+        }
+        if (concrete instanceof ListType list) {
+            return new Ast.TypeRef(
+                    "List", List.of(jsonDecodeDescriptor(list.element())), false);
+        }
+        if (concrete instanceof Tuple tuple) {
+            return Ast.TypeRef.tupleType(
+                    tuple.elements().stream()
+                            .map(this::jsonDecodeDescriptor)
+                            .toList());
+        }
+        if (concrete instanceof Record record) {
+            LinkedHashMap<String, Ast.TypeRef> members = new LinkedHashMap<>();
+            for (Map.Entry<String, Type> field : record.members().entrySet()) {
+                members.put(field.getKey(), jsonDecodeDescriptor(field.getValue()));
+            }
+            return record.kind() == AggregateKind.STRUCT
+                    ? Ast.TypeRef.structType(members)
+                    : Ast.TypeRef.readonlyRecordType(members);
+        }
+        throw new IllegalStateException(
+                "checked Json.decode target has no runtime descriptor: " + concrete);
+    }
+
     private String qualifiedClassName(Ast.ClassDecl klass) {
         String owner = classOwners.get(klass);
         return owner == null || owner.equals("__root__") ? klass.name() : owner + "." + klass.name();
@@ -9131,60 +9320,13 @@ public final class TypeChecker {
 
     private boolean isDirectTypedMapValueRef(Ast.TypeRef ref) {
         if (ref.inferArguments() || !ref.arguments().isEmpty()) return false;
-        if (isDirectAllocJsonValueRef(ref)) return true;
+        if (compilerJsonValueImported && ref.name().equals("JsonValue")) {
+            return true;
+        }
         return Set.of(
                 "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
                 "int", "uint", "bigint", "string", "String", "bool", "Bool",
                 "Symbol").contains(ref.name());
-    }
-
-    private boolean isDirectAllocJsonValueRef(Ast.TypeRef ref) {
-        return allocJsonImported
-                && !ref.inferArguments()
-                && ref.arguments().isEmpty()
-                && ref.name().equals("JsonValue")
-                && findClass("JsonValue") == null
-                && findInterface("JsonValue") == null
-                && findTypeAlias("JsonValue") == null
-                && !modules.containsKey("JsonValue")
-                && !importedNames.contains("JsonValue");
-    }
-
-    private static boolean isJsonValueType(Type type) {
-        Type concrete = type instanceof Borrow borrow ? borrow.target() : type;
-        return concrete instanceof Named named
-                && named.name().equals("$alloc$json$JsonValue")
-                && named.arguments().isEmpty();
-    }
-
-    private static boolean isJsonScalarLiftable(Type type) {
-        Type concrete = type instanceof Borrow borrow ? borrow.target() : type;
-        return concrete == Primitive.INT
-                || concrete == Primitive.FLOAT
-                || concrete == Primitive.DECIMAL
-                || concrete == Primitive.BOOL
-                || concrete == Primitive.STRING
-                || concrete instanceof StringLiteral;
-    }
-
-    private boolean isAllocJsonStringifyCall(Ast.CallExpr call, Env env) {
-        if (!allocJsonImported || call.callee() == null) return false;
-        if (!(call.callee() instanceof Ast.MemberExpr member)
-                || !member.member().equals("stringify")
-                || !(member.receiver() instanceof Ast.NameExpr namespace)
-                || !namespace.name().equals("Json")) {
-            return false;
-        }
-        // A lexical binding named Json shadows the imported module and must
-        // not inherit compiler-intrinsic authority.
-        return env.lookup("Json") == null;
-    }
-
-    private boolean isJsonObjectMapType(Type type) {
-        Type concrete = type instanceof Borrow borrow ? borrow.target() : type;
-        if (!isTypedMapType(concrete)) return false;
-        return typedMapKeyType(concrete) == Primitive.STRING
-                && isJsonValueType(typedMapValueType(concrete));
     }
 
     private boolean isSupportedTypedMapKey(Type key) {
@@ -9211,10 +9353,18 @@ public final class TypeChecker {
         if (concrete == Primitive.INT
                 || concrete == Primitive.STRING
                 || concrete == Primitive.BOOL) return true;
-        if (concrete instanceof Named named
+        if (isCompilerJsonValueType(concrete)) return true;
+        return concrete instanceof Named named
                 && named.name().equals("$builtin$Symbol")
-                && named.arguments().isEmpty()) return true;
-        return isJsonValueType(concrete);
+                && named.arguments().isEmpty();
+    }
+
+    private boolean isCompilerJsonValueType(Type value) {
+        Type concrete = deref(value);
+        return compilerJsonValueImported
+                && concrete instanceof Named named
+                && named.name().equals("JsonValue")
+                && named.arguments().isEmpty();
     }
 
     private boolean isFreshTypedMapConstruction(Ast.Expr expression) {

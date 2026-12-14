@@ -19,7 +19,6 @@ import dev.oreslang.runtime.HttpResponseDraft;
 import dev.oreslang.runtime.OresMutex;
 import dev.oreslang.runtime.OresKeyedMap;
 import dev.oreslang.runtime.OresJsonValue;
-import dev.oreslang.runtime.AllocJsonCodec;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
@@ -135,7 +134,8 @@ public final class OresEvalRootNode extends RootNode {
         private final Ast.Program program;
         private final OresContext context;
         private final String codeUnitId;
-        private final boolean allocJsonImported;
+        private final boolean compilerJsonValueImported;
+        private final boolean compilerJsonFactoryImported;
         // Actor carriers may enter the same evaluator concurrently. The
         // identity map only retains call nodes already owned by this program.
         private final Map<Ast.CallExpr, Integer> optionDepthCache =
@@ -220,57 +220,13 @@ public final class OresEvalRootNode extends RootNode {
             this.program = program;
             this.context = context;
             this.codeUnitId = normalizeUnitId(codeUnitId);
-            this.allocJsonImported = program.imports().stream()
-                    .anyMatch(Evaluator::isCanonicalAllocJsonImport);
+            this.compilerJsonValueImported = program.imports().stream()
+                    .anyMatch(ImportRules::isAllocJsonValueImport);
+            this.compilerJsonFactoryImported = program.imports().stream()
+                    .anyMatch(ImportRules::isAllocJsonFactoryImport);
             indexImports();
             indexDeclarations();
             indexCallableSlots();
-        }
-
-        private static boolean isCanonicalAllocJsonImport(Ast.ImportDecl imported) {
-            if (imported.kind() != Ast.ImportKind.MODULE || imported.wildcard()) return false;
-            String path = imported.path();
-            if (!(path.equals("alloc/json") || path.equals("alloc/json.ores"))) return false;
-            return imported.names().size() == 1
-                    && imported.names().getFirst().equals("Json")
-                    && ImportRules.localName(imported, "Json").equals("Json");
-        }
-
-        private boolean isAllocJsonStringifyCall(
-                Ast.CallExpr call,
-                Env env) {
-            if (!allocJsonImported
-                    || !(call.callee() instanceof Ast.MemberExpr member)
-                    || !member.member().equals("stringify")
-                    || !(member.receiver() instanceof Ast.NameExpr namespace)
-                    || !namespace.name().equals("Json")) {
-                return false;
-            }
-            return env == null || env.lookup("Json") == Env.MISSING;
-        }
-
-        private Object stringifyAllocJsonEvaluated(
-                Ast.CallExpr call,
-                List<Object> values) {
-            if (call.typeArgumentsPresent()) {
-                throw new IllegalArgumentException(
-                        "Json.stringify does not accept call-site type arguments");
-            }
-            if (values.size() != 1) {
-                throw new IllegalArgumentException(
-                        "Json.stringify expects exactly one Map<String, JsonValue>");
-            }
-            Object value = values.getFirst();
-            if (!(value instanceof OresKeyedMap<?, ?> raw)
-                    || raw.keyDomain() != OresKeyedMap.KeyDomain.STRING
-                    || raw.valueDomain() != OresKeyedMap.ValueDomain.JSON) {
-                throw new IllegalArgumentException(
-                        "Json.stringify currently requires Map<String, JsonValue>");
-            }
-            @SuppressWarnings("unchecked")
-            OresKeyedMap<String, OresJsonValue> object =
-                    (OresKeyedMap<String, OresJsonValue>) raw;
-            return AllocJsonCodec.stringifyObject(object);
         }
 
         private void indexImports() {
@@ -4507,40 +4463,6 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.CallExpr call,
                 Env env,
                 SourceValueCont continuation) {
-            if (isAllocJsonStringifyCall(call, env)) {
-                if (call.typeArgumentsPresent()
-                        || call.arguments().size() != 1
-                        || call.arguments().getFirst() instanceof Ast.SpreadExpr) {
-                    continuation.accept(
-                            task,
-                            null,
-                            new IllegalArgumentException(
-                                    "Json.stringify expects exactly one "
-                                            + "Map<String, JsonValue> and no type arguments"));
-                    return;
-                }
-                evalSuspendableArguments(
-                        task,
-                        call.arguments(),
-                        env,
-                        (t, values, failure) -> {
-                            if (failure != null) {
-                                continuation.accept(t, null, failure);
-                                return;
-                            }
-                            try {
-                                continuation.accept(
-                                        t,
-                                        stringifyAllocJsonEvaluated(call, values),
-                                        null);
-                            } catch (RuntimeException | Error stringifyFailure) {
-                                continuation.accept(
-                                        t, null, stringifyFailure);
-                            }
-                        });
-                return;
-            }
-
             if (call.callee() instanceof Ast.NameExpr name
                     && env.lookup(name.name()) == Env.MISSING) {
                 Ast.FunctionDecl direct = findFunction(name.name(), call.arguments().size());
@@ -4792,9 +4714,23 @@ public final class OresEvalRootNode extends RootNode {
                     (OresKeyedMap<Object, Object>) rawMap;
             return invokableInvocation(ignored -> {
                 if (member.equals("put")) {
-                    // Typed Maps reject null values, so null unambiguously
-                    // means this key was absent before the committed write.
-                    Object offered = normalizeTypedMapStoredValue(map, args.get(1));
+                    Object offered = args.get(1);
+                    if (map.valueDomain() == OresKeyedMap.ValueDomain.JSON) {
+                        OresKeyedMap.OwnedPutAttempt<Object> attempt =
+                                map.attemptOwnedPut(key, offered);
+                        if (!attempt.committed()) {
+                            Object recovered = attempt.takeRejectedValue();
+                            if (recovered != offered) {
+                                throw new IllegalStateException(
+                                        "owned Map rollback returned a different value identity");
+                            }
+                            throw attempt.rejection();
+                        }
+                        Object previous = attempt.takePrevious();
+                        return new OptionValue(previous != null, previous);
+                    }
+                    // Scalar typed Maps reject null values, so null
+                    // unambiguously means this key was absent.
                     Object previous = map.put(key, offered);
                     return new OptionValue(previous != null, previous);
                 }
@@ -4902,6 +4838,10 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             if (receiver instanceof ClassFacade klass) {
+                if (isCompilerJsonFactoryFacade(klass)) {
+                    return compilerJsonFactoryInvocation(
+                            call, member.member(), args);
+                }
                 Ast.MethodDecl method =
                         klass.owner().findStaticFunction(
                                 klass.klass(),
@@ -4939,6 +4879,268 @@ public final class OresEvalRootNode extends RootNode {
                         "member is not callable: " + member.member());
             }
             return invokableInvocation(invokable, args);
+        }
+
+        private boolean isCompilerJsonFactoryFacade(ClassFacade facade) {
+            return compilerJsonFactoryImported
+                    && compilerJsonValueImported
+                    && facade.klass().name().equals("Json");
+        }
+
+        private Invocation compilerJsonFactoryInvocation(
+                Ast.CallExpr call,
+                String member,
+                List<Object> args) {
+            return invokableInvocation(
+                    ignored -> switch (member) {
+                        case "of" -> {
+                            requireOne(args, "Json.of");
+                            Object value = args.getFirst();
+                            if (value instanceof Boolean b) yield OresJsonValue.of(b);
+                            if (value instanceof String s) yield OresJsonValue.of(s);
+                            if (value instanceof Byte || value instanceof Short
+                                    || value instanceof Integer || value instanceof Long) {
+                                yield OresJsonValue.of(((Number) value).longValue());
+                            }
+                            if (value instanceof java.math.BigInteger integer) {
+                                yield OresJsonValue.of(integer);
+                            }
+                            if (value instanceof java.math.BigDecimal decimal) {
+                                yield OresJsonValue.of(decimal);
+                            }
+                            if (value instanceof Float || value instanceof Double) {
+                                throw new IllegalArgumentException(
+                                        "Json.of floating input is fail-closed until Oreslang carries an exact decimal scalar");
+                            }
+                            throw new IllegalArgumentException(
+                                    "Json.of accepts bool, int, String, or an exact numeric carrier");
+                        }
+                        case "array" -> {
+                            requireOne(args, "Json.array");
+                            Object raw = args.getFirst();
+                            if (!(raw instanceof Iterable<?> values)) {
+                                throw new IllegalArgumentException(
+                                        "Json.array requires an iterable JsonValue container");
+                            }
+                            ArrayList<OresJsonValue> copy = new ArrayList<>();
+                            for (Object value : values) {
+                                if (!(value instanceof OresJsonValue json)) {
+                                    throw new IllegalArgumentException(
+                                            "Json.array elements must be JsonValue");
+                                }
+                                copy.add(json);
+                            }
+                            yield OresJsonValue.array(copy);
+                        }
+                        case "object" -> {
+                            requireOne(args, "Json.object");
+                            Object raw = args.getFirst();
+                            if (!(raw instanceof OresKeyedMap<?, ?> map)
+                                    || map.keyDomain() != OresKeyedMap.KeyDomain.STRING
+                                    || map.valueDomain() != OresKeyedMap.ValueDomain.JSON) {
+                                throw new IllegalArgumentException(
+                                        "Json.object requires Map<String, JsonValue>");
+                            }
+                            @SuppressWarnings("unchecked")
+                            OresKeyedMap<String, OresJsonValue> jsonMap =
+                                    (OresKeyedMap<String, OresJsonValue>) map;
+                            yield OresJsonValue.object(jsonMap);
+                        }
+                        case "parse" -> {
+                            requireOne(args, "Json.parse");
+                            yield dev.oreslang.runtime.AllocJsonText.parse(
+                                    requireString(args.getFirst(), "Json.parse input"));
+                        }
+                        case "decode" -> {
+                            requireOne(args, "Json.decode");
+                            OresJsonValue parsed =
+                                    dev.oreslang.runtime.AllocJsonText.parse(
+                                            requireString(
+                                                    args.getFirst(),
+                                                    "Json.decode input"));
+                            yield decodeJsonValue(
+                                    parsed,
+                                    Ast.CheckedJsonDecodeTarget.require(call),
+                                    "$");
+                        }
+                        case "stringify" -> {
+                            requireOne(args, "Json.stringify");
+                            Object raw = args.getFirst();
+                            if (raw instanceof OresJsonValue json) {
+                                yield OresJsonValue.stringify(json);
+                            }
+                            if (raw instanceof OresKeyedMap<?, ?> map
+                                    && map.keyDomain() == OresKeyedMap.KeyDomain.STRING
+                                    && map.valueDomain() == OresKeyedMap.ValueDomain.JSON) {
+                                @SuppressWarnings("unchecked")
+                                OresKeyedMap<String, OresJsonValue> jsonMap =
+                                        (OresKeyedMap<String, OresJsonValue>) map;
+                                yield OresJsonValue.stringifyObject(jsonMap);
+                            }
+                            throw new IllegalArgumentException(
+                                    "Json.stringify requires JsonValue or Map<String, JsonValue>");
+                        }
+                        case "null" -> throw new IllegalArgumentException(
+                                "Json.null is a value, not a function");
+                        default -> throw new IllegalArgumentException(
+                                "unknown compiler-owned Json factory " + member);
+                    },
+                    List.of());
+        }
+
+        private Object decodeJsonValue(
+                OresJsonValue raw,
+                Ast.TypeRef target,
+                String path) {
+            if (target.name().equals("JsonValue")
+                    && target.arguments().isEmpty()) {
+                return raw;
+            }
+
+            if (target.name().equals("String")
+                    || target.name().equals("string")) {
+                if (raw instanceof OresJsonValue.StringValue string) {
+                    return string.value();
+                }
+                throw jsonDecodeTypeError(path, "String", raw);
+            }
+
+            if (target.name().equals("bool")
+                    || target.name().equals("Bool")) {
+                if (raw instanceof OresJsonValue.BoolValue bool) {
+                    return bool.value();
+                }
+                throw jsonDecodeTypeError(path, "bool", raw);
+            }
+
+            if (target.name().equals("int")) {
+                if (!(raw instanceof OresJsonValue.NumberValue number)) {
+                    throw jsonDecodeTypeError(path, "int", raw);
+                }
+                try {
+                    return number.value().longValueExact();
+                } catch (ArithmeticException invalidInteger) {
+                    throw new IllegalArgumentException(
+                            "JSON value at " + path
+                                    + " must be an integral signed 64-bit int",
+                            invalidInteger);
+                }
+            }
+
+            if ((target.name().equals("List")
+                    || target.name().equals("Array"))
+                    && target.arguments().size() == 1) {
+                if (!(raw instanceof OresJsonValue.ArrayValue array)) {
+                    throw jsonDecodeTypeError(path, "array", raw);
+                }
+                ArrayList<Object> result =
+                        new ArrayList<>(array.values().size());
+                for (int i = 0; i < array.values().size(); i++) {
+                    result.add(
+                            decodeJsonValue(
+                                    array.values().get(i),
+                                    target.arguments().getFirst(),
+                                    path + "[" + i + "]"));
+                }
+                return result;
+            }
+
+            if (target.isTupleType()) {
+                if (!(raw instanceof OresJsonValue.ArrayValue array)) {
+                    throw jsonDecodeTypeError(path, "array", raw);
+                }
+                if (array.values().size() != target.arguments().size()) {
+                    throw new IllegalArgumentException(
+                            "JSON array at " + path + " has "
+                                    + array.values().size() + " element(s), expected "
+                                    + target.arguments().size());
+                }
+                ArrayList<Object> result =
+                        new ArrayList<>(array.values().size());
+                for (int i = 0; i < target.arguments().size(); i++) {
+                    result.add(
+                            decodeJsonValue(
+                                    array.values().get(i),
+                                    target.arguments().get(i),
+                                    path + "[" + i + "]"));
+                }
+                return List.copyOf(result);
+            }
+
+            if (target.isClosedAggregateType()) {
+                if (!(raw instanceof OresJsonValue.ObjectValue object)) {
+                    throw jsonDecodeTypeError(path, "object", raw);
+                }
+
+                Map<String, Ast.TypeRef> members = target.aggregateMembers();
+                Map<String, OresJsonValue> fields =
+                        jsonObjectSnapshot(object, path);
+                LinkedHashSet<String> expected =
+                        new LinkedHashSet<>(members.keySet());
+                LinkedHashSet<String> actual =
+                        new LinkedHashSet<>(fields.keySet());
+                if (!actual.equals(expected)) {
+                    LinkedHashSet<String> missing =
+                            new LinkedHashSet<>(expected);
+                    missing.removeAll(actual);
+                    LinkedHashSet<String> unknown =
+                            new LinkedHashSet<>(actual);
+                    unknown.removeAll(expected);
+                    throw new IllegalArgumentException(
+                            "JSON object at " + path
+                                    + " does not match the checked closed shape; missing="
+                                    + missing + ", unknown=" + unknown);
+                }
+
+                LinkedHashMap<String, Object> decoded =
+                        new LinkedHashMap<>();
+                for (Map.Entry<String, Ast.TypeRef> member
+                        : members.entrySet()) {
+                    decoded.put(
+                            member.getKey(),
+                            decodeJsonValue(
+                                    fields.get(member.getKey()),
+                                    member.getValue(),
+                                    path + "." + member.getKey()));
+                }
+                return target.isStructType()
+                        ? new MutableStructValue(decoded)
+                        : new ReadonlyRecordValue(decoded);
+            }
+
+            // The type checker currently rejects class/Map/other nominal
+            // targets. Keep a runtime backstop so stale metadata cannot acquire
+            // construction authority.
+            throw new IllegalArgumentException(
+                    "unsupported checked Json.decode target at runtime: " + target);
+        }
+
+        private static Map<String, OresJsonValue> jsonObjectSnapshot(
+                OresJsonValue.ObjectValue object,
+                String path) {
+            LinkedHashMap<String, OresJsonValue> result =
+                    new LinkedHashMap<>();
+            for (Map.Entry<String, OresJsonValue> field
+                    : object.fields().entrySnapshot()) {
+                if (result.putIfAbsent(field.getKey(), field.getValue()) != null) {
+                    throw new IllegalStateException(
+                            "canonical JSON object at " + path
+                                    + " contains a duplicate key");
+                }
+            }
+            return Map.copyOf(result);
+        }
+
+        private static IllegalArgumentException jsonDecodeTypeError(
+                String path,
+                String expected,
+                OresJsonValue raw) {
+            String actual = raw instanceof OresJsonValue.NullValue
+                    ? "null"
+                    : raw.getClass().getSimpleName();
+            return new IllegalArgumentException(
+                    "JSON value at " + path + " must be "
+                            + expected + ", got " + actual);
         }
 
         private static int sequenceIndex(Object value) {
@@ -5079,11 +5281,6 @@ public final class OresEvalRootNode extends RootNode {
                 return value;
             }
             if (receiver instanceof OresKeyedMap<?, ?> map) {
-                if (map.valueDomain() == OresKeyedMap.ValueDomain.JSON) {
-                    throw new IllegalArgumentException(
-                            "Map<String, JsonValue> indexed reads are disabled until "
-                                    + "move-only borrow/snapshot semantics are implemented");
-                }
                 return map.getRequired(index);
             }
             if (receiver instanceof Map<?, ?> map) {
@@ -5185,9 +5382,29 @@ public final class OresEvalRootNode extends RootNode {
                 @SuppressWarnings("unchecked")
                 OresKeyedMap<Object, Object> map =
                         (OresKeyedMap<Object, Object>) rawMap;
-                Object stored = normalizeTypedMapStoredValue(map, value);
-                map.put(key, stored);
-                return stored;
+                if (map.valueDomain() == OresKeyedMap.ValueDomain.JSON) {
+                    OresKeyedMap.OwnedPutAttempt<Object> attempt =
+                            map.attemptOwnedPut(key, value);
+                    if (!attempt.committed()) {
+                        // Recover the exact offered move-only value before the
+                        // admission failure is rethrown. The lexical runtime
+                        // slot still owns the same object; taking it here
+                        // discharges the one-shot rollback token so lowering
+                        // cannot duplicate the candidate.
+                        Object recovered = attempt.takeRejectedValue();
+                        if (recovered != value) {
+                            throw new IllegalStateException(
+                                    "owned Map rollback returned a different value identity");
+                        }
+                        throw attempt.rejection();
+                    }
+                    // Indexed assignment discards any displaced value. Consume
+                    // the linear token exactly once before returning the RHS.
+                    attempt.takePrevious();
+                    return value;
+                }
+                map.put(key, value);
+                return value;
             }
             if (receiver instanceof MutableStructValue rawStruct) {
                 if (!(key instanceof String fieldName)) {
@@ -5291,7 +5508,7 @@ public final class OresEvalRootNode extends RootNode {
             if (values == OresKeyedMap.ValueDomain.JSON
                     && !isStringMapKeyType(keyType)) {
                 throw new IllegalArgumentException(
-                        "Map<String, JsonValue> requires String keys");
+                        "Map<String, JsonValue> requires a String-only key domain");
             }
 
             if (!keyType.isUnion()) {
@@ -5338,13 +5555,9 @@ public final class OresEvalRootNode extends RootNode {
         private OresKeyedMap.ValueDomain mapValueDomain(Ast.TypeRef type) {
             if (type.inferArguments() || !type.arguments().isEmpty()) {
                 throw new IllegalArgumentException(
-                        "closed Map<K,V> values require directly spelled reifiable domains");
+                        "closed Map<K,V> values require a directly named value type");
             }
-            if (type.name().equals("JsonValue")) {
-                if (!allocJsonImported) {
-                    throw new SecurityException(
-                            "JsonValue Map allocation requires canonical alloc/json import");
-                }
+            if (compilerJsonValueImported && type.name().equals("JsonValue")) {
                 return OresKeyedMap.ValueDomain.JSON;
             }
             if (Set.of(
@@ -5363,32 +5576,40 @@ public final class OresEvalRootNode extends RootNode {
             }
             throw new IllegalArgumentException(
                     "closed Map<K,V> values must be int, string, bool, Symbol, "
-                            + "or JsonValue from alloc/json");
+                            + "or imported alloc/json JsonValue");
         }
 
-        private static Object normalizeTypedMapStoredValue(
-                OresKeyedMap<?, ?> map,
-                Object value) {
-            if (map.valueDomain() != OresKeyedMap.ValueDomain.JSON) return value;
-            if (value instanceof OresJsonValue json) return json;
-            if (value instanceof String string) return OresJsonValue.of(string);
-            if (value instanceof Boolean bool) return OresJsonValue.of(bool);
-            if (value instanceof Byte number) return OresJsonValue.of(number.longValue());
-            if (value instanceof Short number) return OresJsonValue.of(number.longValue());
-            if (value instanceof Integer number) return OresJsonValue.of(number.longValue());
-            if (value instanceof Long number) return OresJsonValue.of(number);
-            if (value instanceof java.math.BigInteger number) return OresJsonValue.of(number);
-            if (value instanceof java.math.BigDecimal number) return OresJsonValue.of(number);
-            if (value instanceof Float number) return OresJsonValue.of(number.doubleValue());
-            if (value instanceof Double number) return OresJsonValue.of(number);
-            throw new IllegalArgumentException(
-                    "Map<String, JsonValue> currently accepts scalar JSON values only");
+        private boolean isOpaqueAllocJsonBinding(
+                String localName,
+                boolean jsonValue) {
+            for (Ast.ImportDecl imported : program.imports()) {
+                boolean selected = jsonValue
+                        ? ImportRules.isAllocJsonValueSelection(imported)
+                        : ImportRules.isAllocJsonFactorySelection(imported);
+                if (!selected) continue;
+                String sourceName = jsonValue ? "JsonValue" : "Json";
+                if (ImportRules.localName(imported, sourceName)
+                        .equals(localName)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private Object instantiateEvaluated(
                 Ast.NewExpr created,
                 List<Object> args,
                 Env env) {
+            if (isOpaqueAllocJsonBinding(
+                    created.type().name(), true)) {
+                throw new IllegalArgumentException(
+                        "JsonValue is an opaque alloc/json value; construct it through Json.* APIs");
+            }
+            if (isOpaqueAllocJsonBinding(
+                    created.type().name(), false)) {
+                throw new IllegalArgumentException(
+                        "Json is a compiler-owned construction namespace and cannot be instantiated");
+            }
             if (created.type().name().equals("Map") && findClass("Map") == null) {
                 if (!args.isEmpty()) {
                     throw new IllegalArgumentException(
@@ -6770,6 +6991,10 @@ public final class OresEvalRootNode extends RootNode {
                 }
 
                 if (receiver instanceof ClassFacade klass) {
+                    if (isCompilerJsonFactoryFacade(klass)) {
+                        return compilerJsonFactoryInvocation(
+                                call, methodCall.member(), args);
+                    }
                     Ast.MethodDecl fn = klass.owner().findStaticFunction(
                             klass.klass(), CallableSelector.staticFunction(methodCall.member(), args.size()));
                     if (fn == null) {
@@ -7263,18 +7488,6 @@ public final class OresEvalRootNode extends RootNode {
                 return applyRuntimeOwnership(runtime.operation(), value);
             }
             if (expr instanceof Ast.CallExpr call) {
-                if (isAllocJsonStringifyCall(call, env)) {
-                    if (call.typeArgumentsPresent()
-                            || call.arguments().size() != 1
-                            || call.arguments().getFirst() instanceof Ast.SpreadExpr) {
-                        throw new IllegalArgumentException(
-                                "Json.stringify expects exactly one "
-                                        + "Map<String, JsonValue> and no type arguments");
-                    }
-                    return stringifyAllocJsonEvaluated(
-                            call,
-                            List.of(eval(call.arguments().getFirst(), env)));
-                }
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));
             }
@@ -7287,6 +7500,16 @@ public final class OresEvalRootNode extends RootNode {
                         indexed.receiver());
             }
             if (expr instanceof Ast.NewExpr created) {
+                if (isOpaqueAllocJsonBinding(
+                        created.type().name(), true)) {
+                    throw new IllegalArgumentException(
+                            "JsonValue is an opaque alloc/json value; construct it through Json.* APIs");
+                }
+                if (isOpaqueAllocJsonBinding(
+                        created.type().name(), false)) {
+                    throw new IllegalArgumentException(
+                            "Json is a compiler-owned construction namespace and cannot be instantiated");
+                }
                 if (created.type().name().equals("Map") && findClass("Map") == null) {
                     if (!created.arguments().isEmpty()) {
                         throw new IllegalArgumentException(
@@ -8032,6 +8255,17 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof ImportedNamespace namespace) return namespace.owner().exportValue(namespace.kind(), name);
             if (receiver instanceof ModuleFacade namespace) return namespace.owner().moduleMember(namespace.module(), name);
             if (receiver instanceof ClassFacade klass) {
+                if (isCompilerJsonFactoryFacade(klass)) {
+                    if (name.equals("null")) return OresJsonValue.nullValue();
+                    if (name.equals("of") || name.equals("array")
+                            || name.equals("object") || name.equals("stringify")) {
+                        throw new IllegalArgumentException(
+                                "Json." + name
+                                        + " is direct-call-only; invoke it instead of extracting a callable value");
+                    }
+                    throw new IllegalArgumentException(
+                            "unknown compiler-owned Json member " + name);
+                }
                 List<Ast.MethodDecl> functions = klass.owner().findStaticFunctionsByName(klass.klass(), name, new LinkedHashSet<>());
                 if (functions.size() == 1) {
                     Ast.MethodDecl fn = functions.getFirst();
@@ -8085,18 +8319,11 @@ public final class OresEvalRootNode extends RootNode {
                         requireOne(args, "Map.has");
                         return map.containsKey(args.getFirst());
                     };
-                    case "get" -> {
-                        if (map.valueDomain() == OresKeyedMap.ValueDomain.JSON) {
-                            throw new IllegalArgumentException(
-                                    "Map<String, JsonValue>.get is disabled until "
-                                            + "move-only borrow/snapshot semantics are implemented");
-                        }
-                        yield (Invokable) args -> {
-                            requireOne(args, "Map.get");
-                            OresKeyedMap.Lookup<?> found = map.lookup(args.getFirst());
-                            return new OptionValue(found.present(), found.value());
-                        };
-                    }
+                    case "get" -> (Invokable) args -> {
+                        requireOne(args, "Map.get");
+                        OresKeyedMap.Lookup<?> found = map.lookup(args.getFirst());
+                        return new OptionValue(found.present(), found.value());
+                    };
                     case "put", "take", "remove" -> throw new SecurityException(
                             "Map." + name
                                     + " is direct-call-only because mutation authority belongs to the owning binding");

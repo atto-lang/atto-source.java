@@ -25,6 +25,9 @@ final class OresJsonValueTest {
                 ((OresJsonValue.NumberValue) value).value());
 
         assertThrows(IllegalArgumentException.class,
+                () -> OresJsonValue.of(1.25d),
+                "finite binary floating input must not bypass the exact-decimal source gate");
+        assertThrows(IllegalArgumentException.class,
                 () -> OresJsonValue.of(Double.NaN));
         assertThrows(IllegalArgumentException.class,
                 () -> OresJsonValue.of(Double.POSITIVE_INFINITY));
@@ -93,7 +96,7 @@ final class OresJsonValueTest {
     }
 
     @Test
-    void ownedPutAttemptReturnsExactOfferedValueOnRejection() {
+    void ownedPutAttemptTransfersPayloadsExactlyOnce() {
         OresKeyedMap<String, OresJsonValue> fields =
                 OresJsonValue.objectMap();
         OresJsonValue kept = OresJsonValue.of("kept");
@@ -104,9 +107,13 @@ final class OresJsonValueTest {
                 fields.attemptOwnedPut("self", self);
 
         assertFalse(rejected.committed());
-        assertNull(rejected.previous());
-        assertSame(self, rejected.rejectedValue(),
+        assertThrows(IllegalStateException.class, rejected::takePrevious);
+        assertSame(self, rejected.takeRejectedValue(),
                 "rollback must return the exact offered move-only value");
+        assertThrows(
+                IllegalStateException.class,
+                rejected::takeRejectedValue,
+                "rejected candidate is a linear one-shot transfer");
         assertNotNull(rejected.rejection());
         assertTrue(rejected.rejection().getMessage().contains("cyclic"),
                 rejected.rejection().getMessage());
@@ -119,10 +126,31 @@ final class OresJsonValueTest {
                 fields.attemptOwnedPut("x", replacement);
 
         assertTrue(committed.committed());
-        assertSame(kept, committed.previous());
-        assertNull(committed.rejectedValue());
+        assertSame(kept, committed.takePrevious());
+        assertThrows(
+                IllegalStateException.class,
+                committed::takePrevious,
+                "displaced value is a linear one-shot transfer");
+        assertThrows(IllegalStateException.class, committed::takeRejectedValue);
         assertNull(committed.rejection());
         assertSame(replacement, fields.getRequired("x"));
+    }
+
+    @Test
+    void ownedPutAttemptReturnsCandidateOnNonGraphAdmissionFailure() {
+        OresKeyedMap<String, OresJsonValue> fields =
+                OresJsonValue.objectMap();
+        OresJsonValue offered = OresJsonValue.of("still-owned");
+
+        String malformedKey = "\uD800";
+        OresKeyedMap.OwnedPutAttempt<OresJsonValue> rejected =
+                fields.attemptOwnedPut(malformedKey, offered);
+
+        assertFalse(rejected.committed());
+        assertSame(offered, rejected.takeRejectedValue());
+        assertInstanceOf(IllegalArgumentException.class, rejected.rejection());
+        assertTrue(fields.isEmpty(),
+                "pre-commit key admission failure must leave storage unchanged");
     }
 
     @Test
@@ -343,6 +371,79 @@ final class OresJsonValueTest {
                 () -> OresJsonValue.validateCompleteTree(root));
         assertTrue(rejected.getMessage().contains("nesting depth"),
                 rejected.getMessage());
+    }
+
+    @Test
+    void stringifyPreservesExactValuesEscapesAndInsertionOrder() {
+        OresKeyedMap<String, OresJsonValue> fields =
+                OresJsonValue.objectMap();
+        fields.put("text", OresJsonValue.of("line\n\"quoted\"\\slash\t🚀"));
+        fields.put("exact", OresJsonValue.of(
+                new BigInteger("9007199254740993")));
+        fields.put("flag", OresJsonValue.of(true));
+        fields.put("none", OresJsonValue.nullValue());
+        fields.put("items", OresJsonValue.array(List.of(
+                OresJsonValue.of("a"),
+                OresJsonValue.of(2L))));
+
+        assertEquals(
+                "{\"text\":\"line\\n\\\"quoted\\\"\\\\slash\\t🚀\","
+                        + "\"exact\":9007199254740993,"
+                        + "\"flag\":true,"
+                        + "\"none\":null,"
+                        + "\"items\":[\"a\",2]}",
+                OresJsonValue.stringifyObject(fields));
+    }
+
+    @Test
+    void stringifyCountsUtf8BytesAndFailsBeforeReturningOversizeOutput() {
+        OresJsonValue rocket = OresJsonValue.of("🚀");
+        assertEquals("\"🚀\"", OresJsonValue.stringify(rocket, 6));
+
+        IllegalArgumentException rejected = assertThrows(
+                IllegalArgumentException.class,
+                () -> OresJsonValue.stringify(rocket, 5));
+        assertTrue(rejected.getMessage().contains("UTF-8 output quota"),
+                rejected.getMessage());
+    }
+
+    @Test
+    void concurrentJsonMutationCannotProduceTornStringifyOutput() throws Exception {
+        OresKeyedMap<String, OresJsonValue> fields =
+                OresJsonValue.objectMap();
+
+        CountDownLatch start = new CountDownLatch(1);
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var mutator = workers.submit(() -> {
+                start.await();
+                for (int index = 0; index < 1_000; index++) {
+                    fields.put("x", OresJsonValue.of(1L));
+                    fields.remove("x");
+                    fields.put("x", OresJsonValue.of(2L));
+                    fields.clear();
+                }
+                return null;
+            });
+            var encoder = workers.submit(() -> {
+                start.await();
+                for (int index = 0; index < 1_000; index++) {
+                    String encoded = OresJsonValue.stringifyObject(fields);
+                    assertTrue(
+                            encoded.equals("{}")
+                                    || encoded.equals("{\"x\":1}")
+                                    || encoded.equals("{\"x\":2}"),
+                            "encoder observed torn JSON state: " + encoded);
+                }
+                return null;
+            });
+
+            start.countDown();
+            mutator.get(10, TimeUnit.SECONDS);
+            encoder.get(10, TimeUnit.SECONDS);
+        } finally {
+            workers.shutdownNow();
+        }
     }
 
     @Test

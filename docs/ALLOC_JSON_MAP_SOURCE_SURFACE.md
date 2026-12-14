@@ -1,59 +1,46 @@
-# alloc/json Map source surface
+# alloc/json integration and source surface
 
-Status: **staged, fail-closed foundation**
+This branch reconciles the older allocator module / scalar-map / stringify stack
+with the newer compiler-owned JSON foundation in PR #1118. It retains the base
+branch's class-based admission and single guarded runtime encoder rather than
+introducing a competing module namespace or duplicate encoder.
 
-This slice exposes the first guest-source use of the allocator-backed JSON
-runtime without making JSON ambient in allocator-free core.
-
-## Admission gate
-
-The JSON Map domain is available only after the exact canonical module import:
+Canonical imports (existing base contract):
 
 ```ores
-import module Json from "alloc/json";
+import class JsonValue from "alloc/json";
+import class Json from "alloc/json";
 ```
 
-The import must bind the local module name `Json`. Merely spelling
-`JsonValue`, importing a differently named module, or aliasing the canonical
-module does not grant the JSON runtime type capability.
+The checked base includes explicit Json.of, Json.array, Json.object, Json.parse,
+Json.stringify and Json.decode<T> admission. JsonValue is opaque, not an ambient
+host wrapper. Scalar construction is explicit; exact numeric carriers must be
+admitted by the compiler. Do not resurrect implicit float lifting or unreviewed
+move-only reads. Class decoding still requires a reviewed constructor/factory
+contract. The current typed decode path builds a JSON tree before conversion;
+direct schema-specialized decoding is separate pending work.
 
-## Enabled surface
+## Semantic overlap disposition
 
-```ores
-val Map<String, JsonValue> object = new Map<String, JsonValue>();
-object["name"] = "Ada";
-object["age"] = 37;
-object["active"] = true;
-object["score"] = 1.25;
-object.put("age", 38);
-```
+- The earlier unified CoreLibrarySources resolver is replaced by the base's
+  distinct AllocLibrarySources and @alloc identities, with its packaged-resource,
+  source-budget and no-shadow checks.
+- Preserve the base's stricter alloc-to-alloc dependency policy. The older
+  proposed alloc-to-std import relaxation is not admitted by this reconciliation;
+  it requires independent library-profile agreement.
+- Keep the base evaluator, ownership and type checking, including explicit
+  factory admission, owned insertion rollback and exact checked target metadata.
+  Do not reintroduce the obsolete module Json path or implicit scalar writes.
+- Retire the earlier duplicate AllocJsonCodec implementation in favor of the
+  base's OresJsonValue.stringify / stringifyObject guarded encoder. Its stricter
+  default output quota remains in force. The original commits remain ancestors.
+- Existing canonical guest tests cover resolver shadowing, typed map admission,
+  factory construction, non-consuming stringify and move-only rollback.
+  Port old distinct path rejection, exact integer, escaping and nested JSON
+  wire expectations to the canonical test classes.
+- Harden both bundled-library path splitters to reject empty final segments,
+  including a suffix-removal alias ending in a slash.
 
-Only String keys are legal. Source String/Signed-integer/finite-float/decimal
-and bool values are lifted into the closed `OresJsonValue` runtime carrier at
-the Map mutation boundary. Both indexed assignment and named `put` commit
-through the canonical checked Map runtime.
-
-## Deliberately not enabled yet
-
-- standalone declared `JsonValue` bindings;
-- `JsonValue<T>` or any generic JsonValue spelling;
-- implicit Symbol-to-String JSON keys;
-- arrays/records/classes/Maps implicitly lifted into JsonValue;
-- moving an already-owned JsonValue into another JSON Map;
-- `Json.parse`, `Json.stringify`, or typed `Json.decode<T>`.
-
-Existing owned JsonValue transfer remains blocked until compiler lowering uses
-`OresKeyedMap.attemptOwnedPut` and can restore the exact offered value on a
-failed commit. This avoids marking a move committed when graph/quota/domain
-admission rejects the insertion.
-
-## Runtime defense
-
-The evaluator independently checks the canonical alloc/json import before it
-will allocate a JSON-domain Map. This is a defense against malformed or
-prechecked ASTs; static type admission alone is not treated as runtime
-authority.
-
-The recursive JSON Map runtime continues to reject cycles, malformed value
-domains, quota violations, and hostile bulk mutation behavior under the
-existing #1787 hardening.
+This is a semantic branch integration, not a merge to main or a claim of executed
+guest coverage. Exact-head full Java/GraalVM tests, overlap review and required
+checks remain mandatory.
