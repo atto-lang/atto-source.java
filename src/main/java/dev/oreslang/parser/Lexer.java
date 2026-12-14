@@ -281,9 +281,9 @@ public final class Lexer {
             return;
         }
         int tokenLine = line;
-        PipeTemplateText.Span span;
+        PipeTemplateText.TemplateSpan span;
         try {
-            span = PipeTemplateText.scan(source, start);
+            span = PipeTemplateText.scanTemplate(source, start, 0, new TemplateBoundaries.Budget());
         } catch (IllegalArgumentException e) {
             throw error(e.getMessage());
         }
@@ -292,9 +292,10 @@ public final class Lexer {
             if (c == '\r') { match('\n'); newline(); }
             else if (c == '\n') newline();
         }
-        // Static templates share the existing string value representation.
-        // Quote provenance remains zero, as for existing raw fences.
-        tokens.add(new Token(STRING, span.value(), tokenLine, startColumn));
+        // Dynamic pipe templates use the existing checked template AST path.
+        // The canonical payload is lexical data, never reinterpreted as a raw String token.
+        tokens.add(new Token(span.dynamic() ? TEMPLATE_LITERAL : STRING,
+                span.value(), tokenLine, startColumn));
     }
 
     private void template() {

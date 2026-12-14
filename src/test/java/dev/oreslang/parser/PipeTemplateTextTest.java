@@ -1,5 +1,6 @@
 package dev.oreslang.parser;
 
+import dev.oreslang.ast.Ast;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -44,9 +45,30 @@ final class PipeTemplateTextTest {
             var error = assertThrows(IllegalArgumentException.class, () -> new Lexer(input).scan());
             assertTrue(error.getMessage().contains("E_PIPE_TEMPLATE_"));
         }
-        var error = assertThrows(IllegalArgumentException.class, () -> new Lexer("@|${x}|").scan());
-        assertTrue(error.getMessage().contains("E_PIPE_TEMPLATE_INTERPOLATION_UNSUPPORTED"));
+        var error = assertThrows(IllegalArgumentException.class, () -> new Lexer("@|${}|").scan());
+        assertTrue(error.getMessage().contains("empty template interpolation"));
+        assertThrows(IllegalArgumentException.class, () -> new Lexer("@|${f(|\"raw\"|)}|").scan());
         assertThrows(IllegalArgumentException.class, () -> new Lexer("@|a\0b|").scan());
         assertThrows(IllegalArgumentException.class, () -> new Lexer("@|a\u202eb|").scan());
+    }
+
+    @Test void interpolatedTemplateUsesExistingAstLowering() {
+        var tokens = new Lexer("@@EOF|left ${name} rightEOF|;").scan();
+        assertEquals(Token.Type.TEMPLATE_LITERAL, tokens.get(0).type());
+        assertEquals("left ${name} right", tokens.get(0).lexeme());
+        assertEquals(Token.Type.SEMICOLON, tokens.get(1).type());
+        Ast.Expr expected = new Ast.BinaryExpr("+",
+                new Ast.BinaryExpr("+", new Ast.LiteralExpr("left "), new Ast.NameExpr("name")),
+                new Ast.LiteralExpr(" right"));
+        assertEquals(expected, Parser.parseInterpolatedExpression("@@EOF|left ${name} rightEOF|"));
+        assertEquals(expected, Parser.parseInterpolatedExpression("`left ${name} right`"));
+    }
+
+    @Test void nestedModesAndBudget() {
+        var outer = new Lexer("@@EOF|${@@X|} EOF| X|}EOF|;").scan();
+        assertEquals(Token.Type.TEMPLATE_LITERAL, outer.get(0).type());
+        assertEquals(Token.Type.SEMICOLON, outer.get(1).type());
+        assertEquals(Token.Type.TEMPLATE_LITERAL, new Lexer("`${@@EOF|} EOF|}`").scan().get(0).type());
+        assertThrows(IllegalArgumentException.class, () -> new Lexer("@|" + "${x}".repeat(1025) + "|").scan());
     }
 }
