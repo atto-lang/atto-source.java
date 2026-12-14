@@ -735,7 +735,8 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertEquals(0, bridge.dataInFlightInSubtree(nodes.get(2)));
             if (strategy == ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL) {
                 assertFalse(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
-                assertTrue(earlier.awaitTermination(5, TimeUnit.SECONDS));
+                control.submit(() -> { }).get(5, TimeUnit.SECONDS);
+                assertTrue(earlier.isAlive(), "fenced but no retirement request before preceding receipt");
             } else {
                 assertTrue(earlier.isAlive());
                 assertTrue(bridge.mayAdmitFromRuntime(nodes.get(0), earlier.generation()));
@@ -761,11 +762,14 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertFalse(recovery.acknowledgeRetiredCohortMember(
                     nodes.get(1), nodes.get(1), anchor.generation()), "failure not acknowledged");
             assertEquals(callsBeforePending, verifierCalls.get());
+            control.submit(() -> { }).get(5, TimeUnit.SECONDS);
+            assertTrue(earlier.isAlive(), "pending anchor ACK must prevent advancing cancellation");
             assertEquals(1, bridge.pendingCount(), "clean retirement must not forge failures");
             assertTrue(bridge.commitAndAcknowledge(bridge.deliver(nodes.get(1)), () -> { }));
             assertTrue(recovery.acknowledgeRetiredCohortMember(
                     nodes.get(1), nodes.get(1), anchor.generation()));
             if (selectedCount == 3) {
+                assertTrue(earlier.awaitTermination(5, TimeUnit.SECONDS));
                 assertTrue(recovery.acknowledgeRetiredCohortMember(
                         nodes.get(1), nodes.get(0), earlier.generation()));
             } else {
@@ -874,6 +878,57 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
             assertNull(recovery.controlFault());
         } finally {
             allowReturn.countDown();
+        }
+    }
+
+    @Test
+    void sequentialCohortCancellationWaitsForPhysicalReleaseAndPreservesFenceOnQueueFault()
+            throws Exception {
+        var release = new java.util.concurrent.atomic.AtomicBoolean(false);
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(
+                    runtime, bridge, control, ref -> release.get());
+            ActorRuntime.ActorRef<String> anchor = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> {
+                        throw new IllegalStateException("anchor");
+                    });
+            ActorRuntime.ActorRef<String> middle = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> last = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var nodes = recovery.attachRestartManagedRoots(java.util.List.of(anchor, middle, last),
+                    new ActorSupervisorRestartCircuit.Config(3, 8, 1000, 0, 0, 0));
+            middle.getReady().get(5, TimeUnit.SECONDS);
+            last.getReady().get(5, TimeUnit.SECONDS);
+            anchor.send("fail");
+            assertThrows(ExecutionException.class, () -> anchor.done().get(5, TimeUnit.SECONDS));
+            recovery.retireRestartManagedCohort(nodes.get(0),
+                    ActorSupervisorRestartCircuit.Strategy.ONE_FOR_ALL);
+            assertTrue(last.awaitTermination(5, TimeUnit.SECONDS));
+            control.submit(() -> { }).get(5, TimeUnit.SECONDS);
+            assertTrue(middle.isAlive(), "no cancellation before later subtree release");
+            assertFalse(bridge.mayAdmitFromRuntime(nodes.get(1), middle.generation()));
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(0), nodes.get(2), last.generation()));
+            assertEquals(3, recovery.cohortQuiescenceRemaining(nodes.get(0)));
+            control.submit(() -> { }).get(5, TimeUnit.SECONDS);
+            assertTrue(middle.isAlive(), "physical denial cannot advance CONTROL");
+            release.set(true);
+            // Fully drain then reject the next coordinator-owned submission.
+            // The last generation's receipt cannot be replayed to reopen admission.
+            control.shutdown();
+            assertTrue(control.awaitTermination(5, TimeUnit.SECONDS));
+            assertThrows(IllegalStateException.class, () -> recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(0), nodes.get(2), last.generation()));
+            assertNotNull(recovery.controlFault());
+            assertFalse(recovery.acknowledgeRetiredCohortMember(
+                    nodes.get(0), nodes.get(2), last.generation()));
+            assertFalse(bridge.mayAdmitFromRuntime(nodes.get(1), middle.generation()));
+            assertEquals(SupervisorEscrowSubtreeRecoveryV1.RestartBlocker.CONTROL_FAILED,
+                    recovery.restartBlocker(nodes.get(1)));
+            assertThrows(IllegalStateException.class, () -> recovery.reserveRestart(nodes.get(1)));
         }
     }
 }
