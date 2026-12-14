@@ -13661,8 +13661,7 @@ public final class TypeChecker {
                         stmt instanceof Ast.BindingStmt local
                         && local.name().equals(name.name())
                         && (local.kind() == Ast.BindingKind.VAL
-                            || local.kind() == Ast.BindingKind.CONST)
-                        && !local.mutableReferent()
+                            || (local.kind() == Ast.BindingKind.CONST && !local.mutableReferent()))
                         && "int".equals(strictNumericName(local.declaredType())));
         if (value instanceof Ast.BinaryExpr arithmetic
                 && Set.of("+", "-", "*").contains(arithmetic.operator()))
