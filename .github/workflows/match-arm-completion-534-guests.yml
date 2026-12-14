@@ -42,9 +42,10 @@ jobs:
             grep -F 'errors="0"' "$report"
           done
           report=target/surefire-reports/TEST-dev.oreslang.MatchArmCompletion534GuestTest.xml
-          grep -F 'tests="2"' "$report"
+          grep -F 'tests="3"' "$report"
           grep -F 'name="nestedArmReturnJoinsInnermostScopeAndRunsCleanup"' "$report"
           grep -F 'name="missingArmOrIncompatibleNestedWidthRejects"' "$report"
+          grep -F 'name="nestedCooperationPreservesArmPayloadAndCleanupOrder"' "$report"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git write-tree)" = "$tree"
           git diff --exit-code HEAD --
