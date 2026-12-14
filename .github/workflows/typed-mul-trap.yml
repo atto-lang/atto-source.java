@@ -1,0 +1,62 @@
+name: Java typed multiplication trap recovery (exact-head guest JVM)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/TypedMulTrapPlan.java'
+      - 'src/test/java/dev/oreslang/TypedMulTrapMatrixTest.java'
+      - 'src/test/java/dev/oreslang/tool/ToolManifestV1Test.java'
+      - 'pom.xml'
+      - '.github/workflows/typed-mul-trap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Admit exact source and verify candidate inventory
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/test/java/dev/oreslang/TypedMulTrapPlan.java)" = 108fa45c3e82583b36cbe35f45fff83337ca7fe6
+          test "$(git hash-object src/test/java/dev/oreslang/TypedMulTrapMatrixTest.java)" = b8f50fe151d67b6bae84f42cb04157de95240d31
+          test "$(git hash-object src/test/java/dev/oreslang/tool/ToolManifestV1Test.java)" = fbb4a8cca7c66b5d70df29000463412542632ebf
+          mkdir "$RUNNER_TEMP/typed-plan"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/typed-plan" src/test/java/dev/oreslang/TypedMulTrapPlan.java
+          java -cp "$RUNNER_TEMP/typed-plan" dev.oreslang.TypedMulTrapPlan
+          java -Xint -cp "$RUNNER_TEMP/typed-plan" dev.oreslang.TypedMulTrapPlan
+      - name: Execute actual typed multiplication and terminal panic guests
+        run: |
+          set -euo pipefail
+          rm -f target/surefire-reports/TEST-dev.oreslang.TypedMulTrapMatrixTest.xml target/surefire-reports/TEST-dev.oreslang.tool.ToolManifestV1Test.xml
+          mvn -B -ntp -Dtest=TypedMulTrapMatrixTest,ToolManifestV1Test -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test | tee "$RUNNER_TEMP/typed-mul.log"
+          grep -Fx 'JAVA_TYPED_MUL_TRAP_PASS spelling=trap values=99 overflows=70' "$RUNNER_TEMP/typed-mul.log"
+          grep -Fx 'JAVA_TYPED_MUL_TRAP_PASS spelling=trap! values=99 overflows=70' "$RUNNER_TEMP/typed-mul.log"
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          r = ET.parse('target/surefire-reports/TEST-dev.oreslang.TypedMulTrapMatrixTest.xml').getroot()
+          assert (r.get('tests'), r.get('failures'), r.get('errors'), r.get('skipped')) == ('3','0','0','0')
+          assert {x.get('name') for x in r.findall('testcase')} == {'ordinaryTrap','bangTrap','panicRemainsTerminal'}
+          m = ET.parse('target/surefire-reports/TEST-dev.oreslang.tool.ToolManifestV1Test.xml').getroot()
+          assert (m.get('tests'),m.get('failures'),m.get('errors'),m.get('skipped')) == ('6','0','0','0')
+          assert 'rejectsMalformedUnicodeAndInvalidParameterIdentifiers' in {x.get('name') for x in m.findall('testcase')}
+          PY
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'JAVA_TYPED_MUL_TRAP_GUEST_PASS cases=338 terminal_control=1 NativeAOT=NOT_EXECUTED'
