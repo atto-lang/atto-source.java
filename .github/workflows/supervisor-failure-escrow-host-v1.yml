@@ -39,6 +39,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/ActorReclamationBarrierV1.java'
       - 'src/test/java/dev/oreslang/runtime/ActorReclamationBarrierSmoke.java'
       - 'formal/director/memory_release_model.mjs'
+      - 'src/test/java/dev/oreslang/runtime/ActorTerminalDrainSmoke.java'
   workflow_dispatch:
 
 permissions:

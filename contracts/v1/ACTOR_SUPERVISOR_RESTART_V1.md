@@ -270,3 +270,25 @@ The Java barrier harness exhausts all 65536 eight-event histories with an
 independent scalar oracle. The independent JavaScript memory-accounting
 reference also matches the existing Java/C trace over all 8450 inputs;
 this is reference parity, not production backend execution.
+
+## Terminal drain before reclamation
+
+Terminal admission has a single drain claim under the actor lifecycle monitor.
+The existing reclamation path may begin only after the claimed drain finishes.
+Carrier exit, a recursive termination request, or child finalization cannot
+bypass this gate. The drain includes mailbox sealing, reservation drainage,
+drain-waiter failure settlement, pending Future cancellation attempts and
+child cancellation requests. The pending snapshot is retained until those
+attempts return. An exception escaping the drain quarantines the charged
+actor rather than publishing successful termination. Cancellation attempts
+are not external physical reclamation receipts: OresFuture cancellation
+hooks may suppress their own exceptions, and noncancellable or asynchronously
+owned operations may require separately verified release. Descendants of a
+faulted drain are not claimed to have fully cancelled. Later CONTROL/group
+unregistration and authorized quarantine recovery remain separate work.
+
+The exact barrier test enumerates all 6^7 seven-event histories and compares
+each transition with a six-state oracle. Two runtime regression definitions
+inject a delayed cancellation admission and an escaping cancellation admission
+fault into actual actor pending operations. These tests require full JDK25
+runtime qualification.

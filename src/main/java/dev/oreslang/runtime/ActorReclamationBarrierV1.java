@@ -5,6 +5,32 @@ final class ActorReclamationBarrierV1 {
     enum Phase { WAITING, RECLAIMING, CONFIRMED, QUARANTINED }
     private Phase phase = Phase.WAITING;
     private Throwable failure;
+    private boolean drainClaimed;
+    private boolean drainComplete;
+
+    boolean claimDrain() {
+        if (phase != Phase.WAITING || drainClaimed) return false;
+        drainClaimed = true;
+        return true;
+    }
+
+    void finishDrain() {
+        if (phase != Phase.WAITING || !drainClaimed || drainComplete)
+            throw new IllegalStateException("invalid terminal drain completion");
+        drainComplete = true;
+    }
+
+    boolean beginAfterDrain() {
+        return drainComplete && begin();
+    }
+
+    void quarantineDrain(Throwable cause) {
+        if (phase != Phase.WAITING || !drainClaimed || drainComplete || cause == null)
+            throw new IllegalStateException("invalid terminal drain failure");
+        failure = cause;
+        phase = Phase.QUARANTINED;
+    }
+
 
     boolean begin() {
         if (phase != Phase.WAITING) return false;
