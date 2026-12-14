@@ -21,6 +21,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 LEGACY_PATH = SCRIPT_DIR / "publish-private-ci-source.py"
@@ -32,6 +33,14 @@ SPEC.loader.exec_module(legacy)
 
 Denied = legacy.Denied
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+MAVEN_ARTIFACT = re.compile(
+    r"^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+"
+    r"(?::[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?)?$"
+)
+MAX_MAVEN_PREFETCH_ARTIFACTS = 16
+SAFE_EXECUTABLE = re.compile(
+    r"^(?:python3|mvn|cmake|ctest|g\+\+|clang\+\+|/tmp/ores-[A-Za-z0-9_.-]+)$"
+)
 HANDOFF_REF = re.compile(
     r"^ci/(?:oreslang-[0-9a-f]{40}-[0-9a-f]{32}|authorized-[0-9a-f]{40}-[0-9a-f]{32})$"
 )
@@ -41,16 +50,6 @@ REVIEW_AUTHORITY_LOGIN = "ORESoftware"
 REVIEW_AUTHORITY_USER_ID = 11139560
 MAX_SOURCE_PR_REVIEWS = 100
 MAX_GOVERNANCE_FILE = 1024 * 1024
-REVIEWED_GOVERNANCE_PATHS = (
-    ".github/CODEOWNERS",
-    ".github/private-ci-approved-repositories.txt",
-    ".github/private-ci-carrier-contracts.json",
-    ".github/workflows/private-ci-mirror-preflight.yml",
-    "scripts/check-private-ci-destination.sh",
-    "scripts/run-in-private-ci-destination.sh",
-    "scripts/publish-private-ci-source.py",
-    "scripts/publish-private-ci-source-v3.py",
-)
 RECEIPT_PATH = "ci/oreslang-receipt.json"
 RECEIPT_SCHEMA = "ores-private-ci-receipt-v3"
 CONTRACT_SCHEMA = 1
@@ -65,6 +64,7 @@ CONTROL_PLANE_PATHS = (
     "scripts/publish-private-ci-source-v3.py",
 )
 MAX_CONTROL_PLANE_FILE = 512 * 1024
+MAX_GH_API_RESPONSE_BYTES = 24 * 1024 * 1024
 
 
 def valid_sha(value, label="invalid SHA"):
@@ -221,208 +221,17 @@ def github_timestamp(value, label):
     return parsed.astimezone(dt.timezone.utc)
 
 
-def latest_authority_review():
-    reviews = gh_api_list(
-        f"repos/{legacy.SOURCE_REPO}/pulls/{REVIEW_AUTHORITY_PR}/reviews?per_page=100"
-    )
-    if len(reviews) >= 100:
-        raise Denied("private-CI authority review history exceeds bounded page")
-    matching = []
-    seen_ids = set()
-    for review in reviews:
-        if not isinstance(review, dict):
-            raise Denied("private-CI authority review history is malformed")
-        review_id = review.get("id")
-        if (not isinstance(review_id, int) or isinstance(review_id, bool)
-                or review_id <= 0 or review_id in seen_ids):
-            raise Denied("private-CI authority review history has invalid IDs")
-        seen_ids.add(review_id)
-        user = review.get("user")
-        if (isinstance(user, dict)
-                and user.get("id") == REVIEW_AUTHORITY_USER_ID
-                and isinstance(user.get("login"), str)
-                and user["login"].casefold() == REVIEW_AUTHORITY_LOGIN.casefold()):
-            valid_sha(
-                review.get("commit_id"),
-                "private-CI authority review commit SHA invalid",
-            )
-            submitted = github_timestamp(
-                review.get("submitted_at"),
-                "private-CI authority review timestamp invalid",
-            )
-            if not isinstance(review.get("state"), str):
-                raise Denied("private-CI authority review state invalid")
-            matching.append((submitted, review_id, review))
-    if not matching:
-        raise Denied("independent private-CI authority review is missing")
-    matching.sort(key=lambda item: (item[0], item[1]))
-    return matching[-1][2]
-
-
-def governance_tree_entries(commit_sha):
-    commit_sha = valid_sha(commit_sha, "source governance commit SHA invalid")
-    commit = legacy.gh_api(
-        f"repos/{legacy.SOURCE_REPO}/git/commits/{commit_sha}"
-    )
-    if commit.get("sha") != commit_sha:
-        raise Denied("source governance commit identity mismatch")
-    tree_sha = valid_sha(
-        commit.get("tree", {}).get("sha"),
-        "source governance root tree SHA invalid",
-    )
-    listing = legacy.gh_api(
-        f"repos/{legacy.SOURCE_REPO}/git/trees/{tree_sha}?recursive=1"
-    )
-    if (listing.get("sha") != tree_sha
-            or listing.get("truncated") is not False
-            or not isinstance(listing.get("tree"), list)):
-        raise Denied("source governance tree listing is incomplete")
-
-    wanted = set(REVIEWED_GOVERNANCE_PATHS)
-    found = {}
-    for entry in listing["tree"]:
-        if not isinstance(entry, dict):
-            raise Denied("source governance tree entry is malformed")
-        governance_path = entry.get("path")
-        if governance_path not in wanted:
-            continue
-        if governance_path in found:
-            raise Denied("source governance tree contains duplicate reviewed path")
-        mode = entry.get("mode")
-        kind = entry.get("type")
-        if kind != "blob" or mode not in ("100644", "100755"):
-            raise Denied(
-                "source governance path has unsafe Git type/mode: " + governance_path
-            )
-        found[governance_path] = (
-            mode,
-            kind,
-            valid_sha(entry.get("sha"), "source governance blob SHA invalid"),
-        )
-    if set(found) != wanted:
-        raise Denied("source governance tree is missing reviewed paths")
-    return found
-
-
-def review_attested_main_sha(
-        repository, expected_policy_digest, expected_repository_id):
-    """Authorize only governance blobs exactly reviewed on merged authority PR."""
-    origin = legacy.gh_api(f"repos/{legacy.SOURCE_REPO}")
-    if (origin.get("id") != SOURCE_REPOSITORY_ID
-            or origin.get("full_name") != legacy.SOURCE_REPO
-            or origin.get("private") is not True
-            or origin.get("visibility") != "private"):
-        raise Denied("source origin identity/privacy invalid")
-
-    branch = legacy.gh_api(
-        f"repos/{legacy.SOURCE_REPO}/branches/{legacy.SOURCE_PROTECTED_BRANCH}"
-    )
-    if branch.get("name") != legacy.SOURCE_PROTECTED_BRANCH:
-        raise Denied("source main branch identity changed")
-    main_sha = valid_sha(
-        branch.get("commit", {}).get("sha"), "source main SHA invalid"
-    )
-
-    authority = legacy.gh_api(
-        f"repos/{legacy.SOURCE_REPO}/pulls/{REVIEW_AUTHORITY_PR}"
-    )
-    head = authority.get("head")
-    base = authority.get("base")
-    author = authority.get("user")
-    if (authority.get("number") != REVIEW_AUTHORITY_PR
-            or authority.get("state") != "closed"
-            or authority.get("merged_at") is None
-            or not isinstance(author, dict)
-            or author.get("id") == REVIEW_AUTHORITY_USER_ID
-            or not isinstance(head, dict)
-            or not isinstance(head.get("repo"), dict)
-            or head["repo"].get("full_name") != legacy.SOURCE_REPO
-            or head["repo"].get("id") != SOURCE_REPOSITORY_ID
-            or not isinstance(base, dict)
-            or not isinstance(base.get("repo"), dict)
-            or base["repo"].get("full_name") != legacy.SOURCE_REPO
-            or base["repo"].get("id") != SOURCE_REPOSITORY_ID
-            or base.get("ref") != legacy.SOURCE_PROTECTED_BRANCH):
-        raise Denied(
-            "private-CI authority PR is not an independent merged source-main review"
-        )
-    reviewed_head = valid_sha(
-        head.get("sha"), "private-CI authority PR head SHA invalid"
-    )
-
-    review = latest_authority_review()
-    submitted_at = github_timestamp(
-        review.get("submitted_at"),
-        "private-CI authority review timestamp invalid",
-    )
-    merged_at = github_timestamp(
-        authority.get("merged_at"),
-        "private-CI authority merge timestamp invalid",
-    )
-    if (review.get("state") != "APPROVED"
-            or review.get("commit_id") != reviewed_head
-            or submitted_at > merged_at):
-        raise Denied(
-            "independent private-CI review is stale, late, or not approved"
-        )
-
-    reviewed_tree = governance_tree_entries(reviewed_head)
-    main_tree = governance_tree_entries(main_sha)
-    policy_raw = None
-    codeowners_raw = None
-    for governance_path in REVIEWED_GOVERNANCE_PATHS:
-        if main_tree[governance_path] != reviewed_tree[governance_path]:
-            raise Denied(
-                "source governance Git entry drifted after independent review: "
-                + governance_path
-            )
-        reviewed_raw, reviewed_blob = remote_file_at_source_main(
-            governance_path, reviewed_head, MAX_GOVERNANCE_FILE
-        )
-        main_raw, main_blob = remote_file_at_source_main(
-            governance_path, main_sha, MAX_GOVERNANCE_FILE
-        )
-        if (main_blob != reviewed_blob
-                or reviewed_blob != reviewed_tree[governance_path][2]
-                or main_blob != main_tree[governance_path][2]
-                or main_raw != reviewed_raw):
-            raise Denied(
-                "source governance bytes drifted after independent review: "
-                + governance_path
-            )
-        if governance_path == legacy.POLICY_PATH:
-            policy_raw = main_raw
-        elif governance_path == legacy.CODEOWNERS_PATH:
-            codeowners_raw = main_raw
-
-    if policy_raw is None or codeowners_raw is None:
-        raise Denied("review-attested governance is incomplete")
-    if hashlib.sha256(policy_raw).digest() != expected_policy_digest:
-        raise Denied("source approval policy diverges from reviewed authority")
-    reviewed_repository_id = legacy._parse_policy_approval(
-        policy_raw, repository, "review-attested source approval policy"
-    )
-    if reviewed_repository_id != expected_repository_id:
-        raise Denied(
-            "review-attested destination repository ID differs from local approval"
-        )
-    legacy.require_security_codeowners(codeowners_raw)
-    return main_sha
-
-
 def authorized_main_sha(
         repository, expected_policy_digest, expected_repository_id):
-    """Prefer enforced protected-main governance; otherwise exact review attestation."""
+    """Require enforced protected-main governance for every source export."""
     branch = legacy.gh_api(
         f"repos/{legacy.SOURCE_REPO}/branches/{legacy.SOURCE_PROTECTED_BRANCH}"
     )
     if branch.get("name") != legacy.SOURCE_PROTECTED_BRANCH:
         raise Denied("source main branch identity changed")
-    if branch.get("protected") is True:
-        return legacy.verify_protected_origin(
-            repository, expected_policy_digest, expected_repository_id
-        )
-    return review_attested_main_sha(
+    if branch.get("protected") is not True:
+        raise Denied("source main is not protected; private export denied")
+    return legacy.verify_protected_origin(
         repository, expected_policy_digest, expected_repository_id
     )
 
@@ -462,15 +271,23 @@ def parse_contract(raw, repository, source_pr, test_plan):
     carrier = carriers.get(repository)
     if not isinstance(carrier, dict):
         raise Denied("destination absent from protected carrier contract")
-    if set(carrier) != {
+    required_carrier_fields = {
         "repository_id", "base_sha", "workflow_path",
         "workflow_blob_sha", "test_plans"
-    }:
+    }
+    allowed_carrier_fields = required_carrier_fields | {"review_pr"}
+    if (not required_carrier_fields.issubset(carrier)
+            or not set(carrier).issubset(allowed_carrier_fields)):
         raise Denied("carrier contract fields are not exact")
     repo_id = carrier.get("repository_id")
     if (not isinstance(repo_id, int) or isinstance(repo_id, bool) or repo_id <= 0):
         raise Denied("carrier repository id invalid")
     base_sha = valid_sha(carrier.get("base_sha"), "carrier base SHA invalid")
+    review_pr = carrier.get("review_pr")
+    if (review_pr is not None
+            and (not isinstance(review_pr, int) or isinstance(review_pr, bool)
+                 or review_pr <= 0)):
+        raise Denied("carrier review PR invalid")
     workflow_path = safe_policy_path(
         carrier.get("workflow_path"), ".github/workflows/", ".yml"
     )
@@ -499,6 +316,7 @@ def parse_contract(raw, repository, source_pr, test_plan):
         "workflow_blob_sha": workflow_blob,
         "test_plan_path": plan_path,
         "test_plan_blob_sha": plan_blob,
+        "review_pr": review_pr,
     }
 
 
@@ -620,11 +438,7 @@ def checked_destination(repository, contract):
             or repo.get("fork") is not False
             or repo.get("default_branch") != "main"):
         raise Denied("carrier identity/state differs from protected contract")
-    ref = legacy.gh_api(f"repos/{repository}/git/ref/heads/main")
-    base_sha = valid_sha(ref.get("object", {}).get("sha"),
-                         "carrier main ref invalid")
-    if base_sha != contract["base_sha"]:
-        raise Denied("carrier main advanced beyond reviewed protected base")
+    base_sha = checked_carrier_main(repository, contract)
     commit = legacy.gh_api(f"repos/{repository}/git/commits/{base_sha}")
     if commit.get("sha") != base_sha:
         raise Denied("carrier base commit mismatch")
@@ -735,6 +549,7 @@ def verify_source_pr(source_pr, source_commit):
             or origin.get("disabled") is not False
             or origin.get("fork") is not False):
         raise Denied("source repository identity/state invalid")
+
     pr = legacy.gh_api(f"repos/{legacy.SOURCE_REPO}/pulls/{source_pr}")
     head = pr.get("head")
     base = pr.get("base")
@@ -747,6 +562,7 @@ def verify_source_pr(source_pr, source_commit):
             or head.get("sha") != source_commit
             or not isinstance(head.get("repo"), dict)
             or head["repo"].get("full_name") != legacy.SOURCE_REPO
+            or head["repo"].get("id") != SOURCE_REPOSITORY_ID
             or not isinstance(base, dict)
             or not isinstance(base.get("repo"), dict)
             or base["repo"].get("full_name") != legacy.SOURCE_REPO
@@ -754,6 +570,43 @@ def verify_source_pr(source_pr, source_commit):
         raise Denied("source commit is not the exact open PR head against main")
     require_source_pr_independent_review(source_pr, source_commit, author)
     return repo_id
+
+
+def _validate_maven_prefetch_artifacts(plan, uses_maven):
+    extras = plan.get("maven_prefetch_artifacts", [])
+    if extras is None:
+        extras = []
+    if (not isinstance(extras, list)
+            or len(extras) > MAX_MAVEN_PREFETCH_ARTIFACTS
+            or any(not isinstance(value, str)
+                   or len(value) > 256
+                   or not MAVEN_ARTIFACT.fullmatch(value)
+                   for value in extras)
+            or len(set(extras)) != len(extras)):
+        raise Denied("reviewed test plan Maven prefetch artifacts invalid")
+    if not uses_maven and extras:
+        raise Denied("non-Maven test plan cannot prefetch Maven artifacts")
+    return list(extras)
+
+
+def _validate_maven_argv(argv):
+    if "-o" not in argv and "--offline" not in argv:
+        raise Denied("Maven carrier commands must run offline")
+    if "-C" not in argv and "--strict-checksums" not in argv:
+        raise Denied("Maven carrier commands must require strict checksums")
+    short_with_values = ("-s", "-gs", "-f")
+    long_with_values = ("--settings", "--global-settings", "--file")
+    dangerous_props = (
+        "-Dmaven.repo.local", "-DskipTests", "-Dmaven.test.skip", "-DskipITs",
+    )
+    for arg in argv[1:]:
+        if (any(arg == flag or (arg.startswith(flag) and arg != flag)
+                for flag in short_with_values)
+                or any(arg == flag or arg.startswith(flag + "=")
+                       for flag in long_with_values)
+                or any(arg == prop or arg.startswith(prop + "=")
+                       for prop in dangerous_props)):
+            raise Denied("Maven carrier command overrides trusted build controls")
 
 
 def validate_test_plan(plan_bytes, source_pr):
@@ -767,7 +620,8 @@ def validate_test_plan(plan_bytes, source_pr):
         raise Denied("reviewed test plan source/schema mismatch")
     allowed_fields = {
         "schema", "source_repo", "allowed_prs", "commands",
-        "required_source_blobs",
+        "required_source_blobs", "maven_pom_blob_sha",
+        "maven_prefetch_artifacts",
     }
     if not set(plan).issubset(allowed_fields):
         raise Denied("reviewed test plan has unexpected fields")
@@ -798,33 +652,55 @@ def validate_test_plan(plan_bytes, source_pr):
         raise Denied("reviewed test plan commands missing or excessive")
     uses_maven = False
     for command in commands:
-        if (not isinstance(command, dict)
-                or set(command) != {"argv", "cwd", "timeout_seconds"}):
+        if not isinstance(command, dict):
+            raise Denied("reviewed test plan command shape invalid")
+        if (not {"argv", "cwd", "timeout_seconds"}.issubset(command)
+                or not set(command).issubset({
+                    "argv", "cwd", "timeout_seconds", "stdout_contains",
+                })):
             raise Denied("reviewed test plan command shape invalid")
         argv = command.get("argv")
         cwd = command.get("cwd")
         timeout = command.get("timeout_seconds")
-        if (not isinstance(argv, list) or not argv or len(argv) > 32
-                or any(not isinstance(arg, str) or not arg or len(arg) > 512
-                       for arg in argv)
+        expected = command.get("stdout_contains")
+        if (not isinstance(argv, list) or not argv or len(argv) > 64
+                or any(not isinstance(arg, str) or not arg or len(arg) > 4096
+                       or "\x00" in arg for arg in argv)
+                or not SAFE_EXECUTABLE.fullmatch(argv[0])
                 or not isinstance(cwd, str) or not cwd
                 or cwd.startswith("/") or "\\" in cwd
                 or ".." in PurePosixPath(cwd).parts
+                or ".git" in PurePosixPath(cwd).parts
                 or not isinstance(timeout, int) or isinstance(timeout, bool)
-                or not 1 <= timeout <= 3600):
+                or not 1 <= timeout <= 1800
+                or (expected is not None
+                    and (not isinstance(expected, str)
+                         or not expected or len(expected) > 4096))):
             raise Denied("reviewed test plan command invalid")
         if argv[0] == "mvn":
             uses_maven = True
-            if "-o" not in argv and "--offline" not in argv:
-                raise Denied("Maven carrier commands must run offline")
+            _validate_maven_argv(argv)
 
+    pom_pin = plan.get("maven_pom_blob_sha")
+    if pom_pin is not None:
+        pom_pin = valid_sha(pom_pin, "reviewed Maven pom blob invalid")
+        old_pin = checked_required.get("pom.xml")
+        if old_pin is not None and old_pin != pom_pin:
+            raise Denied("reviewed Maven pom pins disagree")
+        checked_required["pom.xml"] = pom_pin
+
+    extras = _validate_maven_prefetch_artifacts(plan, uses_maven)
     if uses_maven and "pom.xml" not in checked_required:
         raise Denied("Maven test plan must bind exact pom.xml blob")
+    if not uses_maven and pom_pin is not None:
+        raise Denied("non-Maven test plan cannot bind Maven pom")
 
     return {
         "sha256": hashlib.sha256(plan_bytes).hexdigest(),
         "required_source_blobs": checked_required,
         "uses_maven": uses_maven,
+        "maven_pom_blob_sha": checked_required.get("pom.xml"),
+        "maven_prefetch_artifacts": extras,
     }
 
 
@@ -863,14 +739,23 @@ def require_source_authority_epoch(expected_sha):
 def authorize_write(root, repository, approved_policy, contract, authority_sha):
     """Cheap per-write guard: local approval bytes plus live carrier identity.
 
-    Protected-source main and the full immutable carrier contract are checked
-    before reading source bytes and again before refs are attached. Repeating
-    those multi-endpoint reads for every blob would multiply API traffic by
-    the file count without adding integrity: the reviewed source commit and
-    pinned destination base SHA are immutable. Privacy and repository identity
-    are the state that can change between individual writes, so those are
-    rechecked immediately before every write.
+
+def authorize_write(
+        root, repository, approved_policy, contract,
+        source_pr, source_commit, source_repo_id, authority_sha):
+    """Per-write fail-closed guard for source and destination authorization.
+
+    Every source-bearing write revalidates the original protected-main
+    authority, reviewed control-plane bytes, immutable carrier contract,
+    exact open PR head, and latest independent security-owner review.
+    Protection weakening, main movement, control-plane/contract drift, PR
+    closure, head movement, or review dismissal therefore revokes authorization
+    for the very next persistent Git-object write. Destination privacy/identity,
+    carrier main, policy, and P0 incident status are likewise rechecked.
     """
+    # The incidents may be reopened after initial preflight. Never upload
+    # another Git blob/tree/ref while either P0 remains unresolved.
+    legacy.require_resolved_blocking_incidents()
     current_policy, current_repository_id = legacy.checked_policy_approval(
         root, repository
     )
@@ -933,7 +818,10 @@ def is_github_ref_absent_response(result):
 
 def live_ref_sha(repository, ref_name, expected_repository_id):
     repo = legacy.checked_repo(repository, expected_repository_id)
-    if repo.get("id") != expected_repository_id:
+    if (repo.get("id") != expected_repository_id
+            or repo.get("full_name") != repository
+            or repo.get("private") is not True
+            or repo.get("visibility") != "private"):
         raise Denied("carrier repository identity changed during ref verification")
     result = _gh_ref_request(repository, ref_name, "GET")
     if result.returncode != 0:
@@ -1202,7 +1090,7 @@ def publish(repository, source, source_commit, source_pr, test_plan, trusted_roo
         raise Denied(
             "carrier contract repository ID differs from independently reviewed approval"
         )
-    source_repo_id = verify_source_pr(source_pr, source_commit)
+    source_repo_id = verify_source_pr(source_pr, source_commit, authority_sha)
     destination, base_tree, plan_bytes = checked_destination(repository, contract)
     plan_meta = validate_test_plan(plan_bytes, source_pr)
 
@@ -1370,7 +1258,7 @@ def publish(repository, source, source_commit, source_pr, test_plan, trusted_roo
         contract["test_plan_path"], authority_sha
     )
     checked_destination(repository, contract)
-    if verify_source_pr(source_pr, source_commit) != source_repo_id:
+    if verify_source_pr(source_pr, source_commit, authority_sha) != source_repo_id:
         raise Denied("source repository identity changed before publication")
 
     # Create the source-bearing branch first. The carrier workflow fails closed

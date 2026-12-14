@@ -1,0 +1,31 @@
+name: Java global issuer u64 induction
+on:
+  pull_request:
+    paths: ['formal/issuer-u64-induction.smt2','formal/replay_issuer_u64.py','.github/workflows/issuer-u64-induction.yml','src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head issuer proof
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java)" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object --no-filters formal/issuer-u64-induction.smt2)" = 9fc9faaf4c404d730bcafa5faf41d3a7280dc086
+          test "$(git hash-object --no-filters formal/replay_issuer_u64.py)" = 61c08f592bb17ef95d609d1f7f555c00735152f4
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          python3 formal/replay_issuer_u64.py formal/issuer-u64-induction.smt2 | tee "$RUNNER_TEMP/issuer.log"
+          grep -Fx 'JAVA_ISSUER_U64_PASS unsat=7 sat=3 mutants=4' "$RUNNER_TEMP/issuer.log"
+          git diff --exit-code HEAD --

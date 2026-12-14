@@ -35,19 +35,67 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void ordinaryParametersAreImmutableForFieldMutation() {
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
-                TypeChecker.check(Parser.parse("""
-                        define class Bar as
-                          pub let String foo = "start";
-                        end
+    void mutatingParameterNeedsAWritableCallerOwner() {
+        // implicit-argument-borrow-v1: change(Bar b) holds an exclusive loan,
+        // so it may write b.foo, and a readonly `let` caller cannot lend it.
+        String change = """
+                define class Bar as
+                  pub let String foo = "start";
+                end
 
-                        fnc change(Bar b): void {
-                          b.foo = "foobar";
+                fnc change(Bar b): void {
+                  b.foo = "foobar";
+                  return;
+                }
+                """;
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(change)));
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
+                TypeChecker.check(Parser.parse(change + """
+                        fnc caller(): void {
+                          let Bar b = new Bar();
+                          change(b);
                           return;
                         }
                         """)));
-        assertTrue(error.getMessage().contains("read-only binding"));
+        assertTrue(error.getMessage().contains("immutable owner"), error::getMessage);
+    }
+
+    @Test
+    void inferredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
+        String declarations = """
+                define class ParityCell as
+                  pub let int value = 0;
+                end
+                fnc change(ParityCell cell): void {
+                  cell.value = 42;
+                  return;
+                }
+                fnc inspect(ParityCell observed): int {
+                  return observed.value;
+                }
+                """;
+        String bare = declarations + """
+                pub routine main(): void {
+                  let mut ParityCell cell = new ParityCell();
+                  change(cell);
+                  stdio.stdout.write(cell.value);
+                  return;
+                }
+                """;
+        IllegalArgumentException denied = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(bare)));
+        assertTrue(denied.getMessage().contains("requires an explicit mutable borrow"),
+                denied::getMessage);
+        assertEquals("42", run(bare.replace("change(cell);", "change(rt mut borrow cell);")));
+        String readOnly = declarations + """
+                pub routine main(): void {
+                  let ParityCell cell = new ParityCell();
+                  val int value = inspect(rt borrow cell);
+                  stdio.stdout.write(value + cell.value);
+                  return;
+                }
+                """;
+        assertEquals("0", run(readOnly));
     }
 
     @Test
@@ -78,7 +126,7 @@ final class OwnershipAndClosureTest {
                 define class Counter as
                   pub let int value = 0;
 
-                  pub bump(self &mut Counter)(): void {
+                  pub bump(mut self Counter)(): void {
                     self.value = self.value + 1;
                     return;
                   }
@@ -103,7 +151,7 @@ final class OwnershipAndClosureTest {
                         define class Counter as
                           pub let int value = 0;
 
-                          pub bump(self &mut Counter)(): void {
+                          pub bump(mut self Counter)(): void {
                             self.value = self.value + 1;
                             return;
                           }
@@ -125,14 +173,14 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc change(&mut Bar b): void {
+                fnc change(borrow mut Bar b): void {
                   b.foo = "borrowed";
                   return;
                 }
 
                 pub routine main(): void {
                   let mut Bar b = new Bar();
-                  change(&mut b);
+                  change(rt mut borrow b);
                   stdio.stdout.write(b.foo);
                   return;
                 }
@@ -148,15 +196,15 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc mutate(&mut Bar b): void {
+                        fnc mutate(borrow mut Bar b): void {
                           b.foo = "changed";
                           return;
                         }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
-                          val &Bar read = &b;
-                          mutate(&mut b);
+                          val borrow Bar read = rt borrow b;
+                          mutate(rt mut borrow b);
                           stdio.println(read.foo);
                           return;
                         }
@@ -172,7 +220,7 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(Bar b): void {
+                        fnc consume(take! Bar b): void {
                           return;
                         }
 
@@ -194,12 +242,12 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc bad(): &Bar {
+                        fnc bad(): borrow Bar {
                           let Bar b = new Bar();
-                          return &b;
+                          return rt borrow b;
                         }
                         """)));
-        assertTrue(error.getMessage().contains("outlive its owner"));
+        assertTrue(error.getMessage().contains("outlive"), error::getMessage);
     }
 
     @Test
@@ -209,7 +257,7 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc identity(&Bar b): &Bar {
+                fnc identity(borrow Bar b): borrow Bar {
                   return b;
                 }
                 """)));
@@ -225,8 +273,8 @@ final class OwnershipAndClosureTest {
 
                 fnc ok(): void {
                   let Bar b = new Bar();
-                  val &Bar first = &b;
-                  val &Bar second = &b;
+                  val borrow Bar first = rt borrow b;
+                  val borrow Bar second = rt borrow b;
                   stdio.println(first.foo);
                   stdio.println(second.foo);
                   return;
@@ -244,8 +292,8 @@ final class OwnershipAndClosureTest {
 
                         fnc bad(): void {
                           let Bar b = new Bar();
-                          val &mut Bar first = &mut b;
-                          val &mut Bar second = &mut b;
+                          val borrow mut Bar first = rt mut borrow b;
+                          val borrow mut Bar second = rt mut borrow b;
                           stdio.println(first.foo);
                           stdio.println(second.foo);
                           return;
@@ -262,11 +310,11 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(Bar b): void { return; }
+                        fnc consume(take! Bar b): void { return; }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
-                          val &Bar read = &b;
+                          val borrow Bar read = rt borrow b;
                           consume(b);
                           stdio.println(read.foo);
                           return;
@@ -282,7 +330,7 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc mutate(&mut Bar b): void {
+                fnc mutate(borrow mut Bar b): void {
                   b.foo = "changed";
                   return;
                 }
@@ -290,10 +338,10 @@ final class OwnershipAndClosureTest {
                 fnc ok(): void {
                   let mut Bar b = new Bar();
                   if true; do
-                    val &Bar read = &b;
+                    val borrow Bar read = rt borrow b;
                     stdio.println(read.foo);
                   fi
-                  mutate(&mut b);
+                  mutate(rt mut borrow b);
                   return;
                 }
                 """)));
@@ -307,7 +355,7 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc consume(Bar b): void { return; }
+                fnc consume(take! Bar b): void { return; }
 
                 fnc ok(bool flag): void {
                   let Bar b = new Bar();
@@ -326,7 +374,7 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(Bar b): void { return; }
+                        fnc consume(take! Bar b): void { return; }
 
                         fnc bad(bool flag): void {
                           let Bar b = new Bar();
@@ -443,9 +491,9 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc bad(): &Bar {
+                        fnc bad(): borrow Bar {
                           let Bar b = new Bar();
-                          val &Bar view = rt borrow b;
+                          val borrow Bar view = rt borrow b;
                           return view;
                         }
                         """)));
@@ -461,8 +509,8 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc bad(Bar b): &Bar {
-                          return &b;
+                        fnc bad(Bar b): borrow Bar {
+                          return rt borrow b;
                         }
                         """)));
         assertTrue(error.getMessage().contains("returned borrows")
@@ -496,7 +544,7 @@ final class OwnershipAndClosureTest {
                         end
 
                         define class Holder as
-                          pub val &Bar value;
+                          pub val borrow Bar value;
                         end
                         """)));
         assertTrue(error.getMessage().contains("cannot store a borrowed reference"), error::getMessage);
@@ -516,7 +564,7 @@ final class OwnershipAndClosureTest {
 
                         async fnc bad(): int {
                           let Bar b = new Bar();
-                          val &Bar view = rt borrow b;
+                          val borrow Bar view = rt borrow b;
                           val result = await answer();
                           stdio.println(view.foo);
                           return result;
@@ -533,7 +581,7 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc mutate(&mut Bar b): void {
+                        fnc mutate(borrow mut Bar b): void {
                           b.foo = "changed";
                           return;
                         }
@@ -541,12 +589,12 @@ final class OwnershipAndClosureTest {
                         fnc bad(): void {
                           let Bar b = new Bar();
                           if true; do
-                            val &Bar first = rt borrow b;
-                            val &Bar second = first;
+                            val borrow Bar first = rt borrow b;
+                            val borrow Bar second = first;
                             stdio.println(second.foo);
                           fi
-                          val &Bar third = rt borrow b;
-                          mutate(&mut b);
+                          val borrow Bar third = rt borrow b;
+                          mutate(rt mut borrow b);
                           stdio.println(third.foo);
                           return;
                         }
@@ -574,8 +622,10 @@ final class OwnershipAndClosureTest {
 
 
     @Test
-    void ordinaryClassFieldProjectionIsAReadNotAnImplicitPartialMove() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void consumingMoveOnlyClassFieldCannotCreateSecondOwner() {
+        // A consuming projection does not invalidate the original slot.
+        // Preserve the historical fixture as a negative ownership control.
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 define class Child as
                   pub let String value = "a";
                 end
@@ -591,7 +641,9 @@ final class OwnershipAndClosureTest {
                   holder.child.value = "owner";
                   return;
                 }
-                """)));
+                """));
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure::getMessage);
     }
 
     @Test
@@ -611,8 +663,10 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void ordinaryIndexedProjectionIsAReadNotAnImplicitPartialMove() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void consumingMoveOnlyIndexedElementCannotCreateSecondOwner() {
+        // A consuming projection does not invalidate the original slot.
+        // Preserve the historical fixture as a negative ownership control.
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 fnc seed(): string { return "a"; }
 
                 fnc ok(): void {
@@ -621,6 +675,38 @@ final class OwnershipAndClosureTest {
                   alias.value = "alias";
                   items[0].value = "owner";
                   return;
+                }
+                """));
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure::getMessage);
+    }
+
+    @Test
+    void nonconsumingNestedClassFieldReadKeepsOwnerUsable() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Child as
+                  pub let int value = 41;
+                end
+                define class Holder as
+                  pub val Child child = new Child();
+                end
+                fnc ok(): int {
+                  val Holder holder = new Holder();
+                  val int first = holder.child.value;
+                  holder.child.value = 1;
+                  return first + holder.child.value;
+                }
+                """)));
+    }
+
+    @Test
+    void nonconsumingNestedIndexedReadKeepsOwnerUsable() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                fnc ok(): int {
+                  val items = arr[struct{value: int}{value: 41}];
+                  val int first = items[0].value;
+                  items[0].value = 1;
+                  return first + items[0].value;
                 }
                 """)));
     }

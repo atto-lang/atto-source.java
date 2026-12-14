@@ -296,7 +296,20 @@ final class TreeShakerTest {
                 .map(Ast.BindingStmt.class::cast)
                 .filter(binding -> binding.name().equals("local"))
                 .findFirst().orElseThrow();
-        assertEquals(Ast.BindingKind.CONST, local.kind());
+        // Local const mut is deliberately normalized to val by Parser.
+        // Compare the admitted AST against the optimized AST, rather than
+        // expecting TreeShaker to reconstruct a discarded source spelling.
+        Ast.FunctionDecl parsed = (Ast.FunctionDecl) dev.oreslang.parser.Parser.parse("""
+                pub routine main(): void {
+                  const mut local = struct{foo: string}{foo: "a"};
+                  local.foo = "b";
+                  return;
+                }
+                """).modules().getFirst().declarations().getFirst();
+        Ast.BindingStmt admitted = assertInstanceOf(Ast.BindingStmt.class, parsed.body().getFirst());
+        assertEquals(Ast.BindingKind.VAL, admitted.kind());
+        assertTrue(admitted.mutableReferent());
+        assertEquals(admitted.kind(), local.kind());
         assertTrue(local.mutableReferent());
 
         Ast.ForOfStmt loop = main.body().stream()
@@ -452,7 +465,24 @@ final class TreeShakerTest {
     }
 
     @Test
-    void treeShakingPreservesStructuralFieldDomainForRewrittenReceiver() {
+    void borrowedStructuralReceiverCannotEscapeConditionalJoin() {
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
+                define class Product as
+                    pub val float x = 3.0;
+                    pub val float y = 4.0;
+                    private val string hidden = "secret";
+                end
+                pub fnc read(structural Product value, bool chooseLeft, string key): float {
+                    return (chooseLeft ? value : value)[key];
+                }
+                """));
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_LIFETIME"), failure::getMessage);
+    }
+
+    @Test
+    void treeShakingPreservesStructuralFieldDomainAcrossScalarConditional() {
         TreeShaker.Result result = OresCompiler.compileForBuild("""
                 define class Product as
                     pub val float x = 3.0;
@@ -461,7 +491,7 @@ final class TreeShakerTest {
                 end
 
                 pub fnc read(structural Product value, bool chooseLeft, string key): float {
-                    return (chooseLeft ? value : value)[key];
+                    return chooseLeft ? value[key] : value[key];
                 }
                 """, BuildOptions.library(Map.of()));
 
@@ -478,12 +508,56 @@ final class TreeShakerTest {
                 .map(Ast.ReturnStmt.class::cast)
                 .findFirst()
                 .orElseThrow();
-        Ast.IndexExpr indexed = assertInstanceOf(Ast.IndexExpr.class, returned.value());
-        assertInstanceOf(Ast.ConditionalExpr.class, indexed.receiver());
-
-        assertEquals(
-                Set.of("x", "y"),
-                Ast.CheckedStructuralFieldDomain.lookup(indexed.receiver()),
-                "optimizer must transfer the checked structural field domain");
+        var conditional = assertInstanceOf(Ast.ConditionalExpr.class, returned.value());
+        for (var branch : List.of(conditional.whenTrue(), conditional.whenFalse())) {
+            var indexed = assertInstanceOf(Ast.IndexExpr.class, branch);
+            assertEquals(Set.of("x", "y"),
+                    Ast.CheckedStructuralFieldDomain.lookup(indexed.receiver()),
+                    "optimizer must preserve each checked structural field domain");
+        }
     }
+
+    @Test
+    void treeShakingPreservesTypedValueMatchArmResultAndPrefix() {
+        TreeShaker.Result result = OresCompiler.compileForBuild("""
+                fnc helper(): int {
+                  return match<int> true over
+                    on true -> ::
+                      val int base = 41;
+                      return base + 1;
+                    end
+                    on false -> 0;
+                  end;
+                }
+
+                pub fnc entry(): int {
+                  return helper();
+                }
+                """, BuildOptions.library(Map.of()));
+
+        assertTrue(result.retained(Parser.ROOT_MODULE + ".helper"),
+                "block value-match helpers must not be constant-inlined until statement-aware substitution is proven");
+
+        Ast.FunctionDecl helper = result.program().modules().stream()
+                .flatMap(module -> module.declarations().stream())
+                .filter(Ast.FunctionDecl.class::isInstance)
+                .map(Ast.FunctionDecl.class::cast)
+                .filter(function -> function.name().equals("helper"))
+                .findFirst()
+                .orElseThrow();
+
+        Ast.ReturnStmt returned = assertInstanceOf(
+                Ast.ReturnStmt.class, helper.body().getFirst());
+        Ast.MatchExpr matched = assertInstanceOf(
+                Ast.MatchExpr.class, returned.value());
+        Ast.MatchValueArm selected = matched.arms().getFirst();
+
+        assertEquals(1, selected.prefixStatements().size());
+        assertInstanceOf(Ast.BindingStmt.class, selected.prefixStatements().getFirst());
+        assertInstanceOf(Ast.BinaryExpr.class, selected.value());
+        assertTrue(selected.prefixStatements().stream()
+                        .noneMatch(Ast.ReturnStmt.class::isInstance),
+                "ARM_RESULT must remain a typed MatchValueArm value, not an ordinary ReturnStmt");
+    }
+
 }

@@ -3,6 +3,7 @@
 import importlib.util
 import base64
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +15,8 @@ pub = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pub)
 ORIGINAL_VERIFY_PROTECTED_ORIGIN = pub.verify_protected_origin
 ORIGINAL_VERIFY_EXACT_SOURCE_TREE = pub.verified_exact_source_tree
+ORIGINAL_REQUIRE_PREFLIGHT = pub.require_preflight
+ORIGINAL_REQUIRE_RESOLVED = pub.require_resolved_blocking_incidents
 A, B, C, D, E = ("a"*40, "b"*40, "c"*40, "d"*40, "e"*40)
 
 
@@ -33,6 +36,16 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.preflight = patch.object(pub, "require_preflight")
         self.preflight.start()
         self.addCleanup(self.preflight.stop)
+        # Other publisher tests exercise the downstream write path. The real
+        # incident API predicate is tested separately with identity fixtures.
+        self.incident_guard = patch.object(pub, "require_resolved_blocking_incidents")
+        self.incident_mock = self.incident_guard.start()
+        self.addCleanup(self.incident_guard.stop)
+        self.incident_comments_guard = patch.object(
+            pub, "gh_api_list", side_effect=self.incident_comments_api()
+        )
+        self.incident_comments_guard.start()
+        self.addCleanup(self.incident_comments_guard.stop)
         # Existing isolated transfer/FS tests model the downstream publisher;
         # protected-source provenance gets independent real-guard tests below.
         self.origin_guard = patch.object(pub, "verify_protected_origin")
@@ -233,7 +246,8 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.route_calls.append((method, route, payload))
         if route == "repos/trusted/ci":
             return dict(id=246810, full_name="trusted/ci", visibility=self.visibility.pop(0),
-                        private=True, default_branch="main")
+                        private=True, archived=False, disabled=False, fork=False,
+                        default_branch="main")
         if route == "repos/trusted/ci/git/blobs":
             raw = base64.b64decode(payload["content"])
             return {"sha": hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
@@ -243,9 +257,17 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return {"sha": E if "base_tree" in payload else D}
         mapping = {
             "repos/trusted/ci/git/ref/heads/main": {"object": {"sha": A}},
+            "repos/trusted/ci/git/ref/heads/ci/oreslang-test": {
+                "ref": "refs/heads/ci/oreslang-test",
+                "object": {"sha": A, "type": "commit"}},
             "repos/trusted/ci/git/commits/"+A: {"tree": {"sha": B}},
             "repos/trusted/ci/git/commits": {"sha": A},
-            "repos/trusted/ci/git/refs": {"ref": "refs/heads/ci/oreslang-test"},
+            "repos/trusted/ci/git/trees/"+E: {
+                "sha": E, "truncated": False, "tree": [
+                    {"path": pub.PREFIX, "type": "tree", "mode": "040000", "sha": D}]},
+            "repos/trusted/ci/git/refs": {
+                "ref": "refs/heads/ci/oreslang-test",
+                "object": {"sha": A}},
         }
         if route not in mapping:
             raise AssertionError("unexpected or cross-repository GitHub API route " + route)
@@ -254,6 +276,17 @@ class DestinationBoundPublisherTests(unittest.TestCase):
     def publish(self, repo="trusted/ci", branch="ci/oreslang-test"):
         with patch.object(pub, "gh_api", side_effect=self.fake_api):
             return pub.publish(repo, self.source, branch, self.root, A)
+
+    def test_reopened_p0_blocks_legacy_write_before_git_object_creation(self):
+        self.incident_mock.side_effect = pub.Denied(
+            "blocking P0 incident #77 remains unresolved"
+        )
+        with self.assertRaisesRegex(pub.Denied, "#77 remains unresolved"):
+            self.publish()
+        self.incident_mock.assert_called_once_with()
+        self.assertFalse(
+            any(method == "POST" for method, _, _ in self.route_calls)
+        )
 
     def verified_origin_api(self, protected=True, policy=b"trusted/ci 246810\n",
                             codeowners=True, stale=True, admins=True,
@@ -320,6 +353,42 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                 A,
             )
 
+    def test_origin_rejects_main_move_during_attestation(self):
+        api, _ = self.verified_origin_api(protected=True)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        calls = [0]
+        def moved(route, method="GET", payload=None):
+            if route == "repos/"+pub.SOURCE_REPO+"/branches/main":
+                calls[0] += 1
+                if calls[0] == 2:
+                    return {"name": "main", "protected": True,
+                            "commit": {"sha": B}}
+            return api(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=moved):
+            with self.assertRaisesRegex(pub.Denied, "changed during"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+        self.assertEqual(calls[0], 2)
+
+    def test_origin_rejects_protection_change_during_attestation(self):
+        api, _ = self.verified_origin_api(protected=True, approvals=2)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        calls = [0]
+        def changed(route, method="GET", payload=None):
+            if route.endswith("/branches/main/protection"):
+                calls[0] += 1
+                result = api(route, method, payload)
+                if calls[0] == 2:
+                    result = dict(result)
+                    reviews = dict(result["required_pull_request_reviews"])
+                    reviews["required_approving_review_count"] = 1
+                    result["required_pull_request_reviews"] = reviews
+                return result
+            return api(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=changed):
+            with self.assertRaisesRegex(pub.Denied, "protection changed during"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+        self.assertEqual(calls[0], 2)
+
     def test_origin_rejects_source_repository_id_replacement(self):
         api, _ = self.verified_origin_api(
             source_id=pub.SOURCE_REPOSITORY_ID + 1
@@ -354,6 +423,33 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         with patch.object(pub, "gh_api", side_effect=api):
             with self.assertRaisesRegex(pub.Denied, "independent security owner"):
                 ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+
+    def test_origin_rejects_mixed_independent_and_author_codeowners(self):
+        mixed = (
+            "\n".join(path + " @ORESoftware @the1mills"
+                      for path in pub.SECURITY_CODEOWNER_PATHS)
+            + "\n"
+        ).encode("utf-8")
+        api, _ = self.verified_origin_api(codeowners_file=mixed)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            with self.assertRaisesRegex(pub.Denied, "solely owned"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+
+    def test_origin_protection_fingerprint_handles_duplicate_context_app_ids(self):
+        api, _ = self.verified_origin_api(
+            contexts=[],
+            named_checks=[
+                {"context": "private-ci-gate", "app_id": None},
+                {"context": "private-ci-gate", "app_id": 15368},
+            ],
+        )
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            self.assertEqual(
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest),
+                A,
+            )
 
     def test_origin_rejects_nonterminal_security_codeowners(self):
         valid = (
@@ -470,7 +566,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     collect.assert_not_called()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 
-    def test_protected_origin_verification_before_and_after_upload(self):
+    def test_protected_origin_verification_before_every_write(self):
         api, routes = self.verified_origin_api(protected=True)
         with patch.object(pub, "verify_protected_origin",
                           side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
@@ -480,7 +576,13 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.assertEqual((sha, count), (A, 1))
         branch_reads = [r for r in routes
                         if r == "repos/"+pub.SOURCE_REPO+"/branches/main"]
-        self.assertEqual(len(branch_reads), 2)
+        # Every attestation reads main twice (start/end), and publish performs
+        # one initial attestation plus one before each of five writes.
+        self.assertEqual(len(branch_reads), 12)
+        protection_reads = [r for r in routes
+                            if r == "repos/"+pub.SOURCE_REPO
+                            +"/branches/main/protection"]
+        self.assertEqual(len(protection_reads), 12)
 
     def test_protected_origin_recheck_rejects_last_minute_revocation(self):
         api, routes = self.verified_origin_api(protected=True)
@@ -488,7 +590,9 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         def revoke(route, method="GET", payload=None):
             if route == "repos/"+pub.SOURCE_REPO+"/branches/main":
                 calls[0] += 1
-                if calls[0] == 2:
+                # Reads 1-2 are the initial stable attestation. Revoke at the
+                # start of the per-write attestation before the first blob.
+                if calls[0] == 3:
                     return {"name": "main", "protected": False,
                             "commit": {"sha": A}}
             return api(route, method, payload)
@@ -498,9 +602,44 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                 with self.assertRaisesRegex(pub.Denied, "not protected"):
                     pub.publish("trusted/ci", self.source,
                                 "ci/oreslang-test", self.root, A)
-        self.assertEqual(calls[0], 2)
+        self.assertEqual(calls[0], 3)
         self.assertFalse(any(r == "repos/trusted/ci/git/refs"
                              for m, r, _ in self.route_calls if m == "POST"))
+
+    def test_protected_origin_revocation_before_first_write_blocks_all_posts(self):
+        calls = [0]
+        def authority(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] > 1:
+                raise pub.Denied("source main is not protected; CODEOWNER approval is unenforced")
+            return A
+        with patch.object(pub, "verify_protected_origin", side_effect=authority):
+            with self.assertRaisesRegex(pub.Denied, "not protected"):
+                self.publish()
+        self.assertGreaterEqual(calls[0], 2)
+        self.assertFalse(any(method == "POST"
+                             for method, _, _ in self.route_calls))
+
+    def test_protected_origin_revocation_after_blob_blocks_next_write(self):
+        original = self.fake_api
+        revoked = [False]
+        def api(route, method="GET", payload=None):
+            result = original(route, method, payload)
+            if method == "POST" and route == "repos/trusted/ci/git/blobs":
+                revoked[0] = True
+            return result
+        def authority(*args, **kwargs):
+            if revoked[0]:
+                raise pub.Denied("source main is not protected; CODEOWNER approval is unenforced")
+            return A
+        with patch.object(pub, "verify_protected_origin", side_effect=authority):
+            with patch.object(pub, "gh_api", side_effect=api):
+                with self.assertRaisesRegex(pub.Denied, "not protected"):
+                    pub.publish("trusted/ci", self.source,
+                                "ci/oreslang-test", self.root, A)
+        writes = [route for method, route, _ in self.route_calls
+                  if method == "POST"]
+        self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
 
     def test_git_tree_proof_exactly_matches_all_local_files(self):
         data = (self.source / "hello.ores").read_bytes()
@@ -594,6 +733,126 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.assertEqual(writes[3][2]["tree"], E)
         self.assertTrue(all(r.startswith("repos/trusted/ci") for _, r, _ in writes))
 
+    def test_commit_records_exact_origin_provenance_and_ref_identity(self):
+        self.publish()
+        commit = [payload for method, route, payload in self.route_calls
+                  if method == "POST" and route == "repos/trusted/ci/git/commits"]
+        self.assertEqual(len(commit), 1)
+        trailer = commit[0]["message"]
+        self.assertIn("Oreslang-Source-Repo: "+pub.SOURCE_REPO+"\n", trailer)
+        self.assertIn("Oreslang-Source-Commit: "+A+"\n", trailer)
+        self.assertIn("Oreslang-Source-Tree: "+D+"\n", trailer)
+        self.assertIn("Oreslang-Destination-Prefix: "+pub.PREFIX+"\n", trailer)
+        self.assertEqual(commit[0]["tree"], E)
+
+    def test_ref_attestation_rejects_response_pointing_to_wrong_commit(self):
+        original = self.fake_api
+        def wrong_ref(route, method="GET", payload=None):
+            if route == "repos/trusted/ci/git/refs":
+                return {"ref": "refs/heads/ci/oreslang-test",
+                        "object": {"sha": B}}
+            return original(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=wrong_ref):
+            with self.assertRaisesRegex(pub.Denied, "new CI branch target"):
+                pub.publish("trusted/ci", self.source,
+                            "ci/oreslang-test", self.root, A)
+
+    def test_ref_attestation_rejects_missing_object_identity(self):
+        original = self.fake_api
+        def missing_ref(route, method="GET", payload=None):
+            if route == "repos/trusted/ci/git/refs":
+                return {"ref": "refs/heads/ci/oreslang-test"}
+            return original(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=missing_ref):
+            with self.assertRaises(pub.Denied):
+                pub.publish("trusted/ci", self.source,
+                            "ci/oreslang-test", self.root, A)
+
+    def test_fresh_ref_must_be_read_back_from_github(self):
+        sha, count = self.publish()
+        self.assertEqual((sha, count), (A, 1))
+        observed = [route for method, route, payload in self.route_calls
+                    if method == "GET" and route ==
+                    "repos/trusted/ci/git/ref/heads/ci/oreslang-test"]
+        self.assertEqual(len(observed), 1)
+
+    def test_readback_rejects_ref_updated_by_another_writer(self):
+        original = self.fake_api
+        def swapped(route, method="GET", payload=None):
+            if route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test":
+                return {"ref": "refs/heads/ci/oreslang-test",
+                        "object": {"sha": B, "type": "commit"}}
+            return original(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=swapped):
+            with self.assertRaisesRegex(pub.Denied, "readback differs"):
+                pub.publish("trusted/ci", self.source,
+                            "ci/oreslang-test", self.root, A)
+
+    def test_readback_rejects_wrong_ref_type(self):
+        original = self.fake_api
+        def wrong_type(route, method="GET", payload=None):
+            if route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test":
+                return {"ref": "refs/heads/ci/oreslang-test",
+                        "object": {"sha": A, "type": "tag"}}
+            return original(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=wrong_type):
+            with self.assertRaisesRegex(pub.Denied, "readback differs"):
+                pub.publish("trusted/ci", self.source,
+                            "ci/oreslang-test", self.root, A)
+
+    def test_destination_root_tree_is_read_back_before_publishing(self):
+        sha, count = self.publish()
+        self.assertEqual((sha, count), (A, 1))
+        tree_reads = [i for i, (method, route, _) in enumerate(self.route_calls)
+                      if method == "GET" and route ==
+                      "repos/trusted/ci/git/trees/"+E]
+        commits = [i for i, (method, route, _) in enumerate(self.route_calls)
+                   if method == "POST" and route ==
+                   "repos/trusted/ci/git/commits"]
+        self.assertEqual(len(tree_reads), 1)
+        self.assertEqual(len(commits), 1)
+        self.assertLess(tree_reads[0], commits[0])
+
+    def test_root_tree_rejects_replaced_subtree_before_commit(self):
+        original = self.fake_api
+        def swapped(route, method="GET", payload=None):
+            if route == "repos/trusted/ci/git/trees/"+E:
+                return {"sha": E, "truncated": False, "tree": [
+                    {"path": pub.PREFIX, "type": "tree",
+                     "mode": "040000", "sha": B}]}
+            return original(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=swapped):
+            with self.assertRaisesRegex(pub.Denied, "exact source subtree"):
+                pub.publish("trusted/ci", self.source,
+                            "ci/oreslang-test", self.root, A)
+        self.assertNotIn("repos/trusted/ci/git/commits",
+                         [route for method, route, _ in self.route_calls
+                          if method == "POST"])
+
+    def test_root_tree_rejects_truncation_and_duplicate_prefix(self):
+        original = self.fake_api
+        for fake_tree in (
+                {"sha": E, "truncated": True, "tree": []},
+                {"sha": E, "truncated": False, "tree": [
+                    {"path": pub.PREFIX, "type": "tree",
+                     "mode": "040000", "sha": D},
+                    {"path": pub.PREFIX, "type": "tree",
+                     "mode": "040000", "sha": D}]}):
+            with self.subTest(fake_tree=fake_tree):
+                self.route_calls.clear()
+                self.visibility = ["private"] * 100
+                def override(route, method="GET", payload=None):
+                    if route == "repos/trusted/ci/git/trees/"+E:
+                        return fake_tree
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=override):
+                    with self.assertRaises(pub.Denied):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A)
+                self.assertNotIn("repos/trusted/ci/git/commits",
+                                 [route for method, route, _ in self.route_calls
+                                  if method == "POST"])
+
     def test_existing_stale_files_cannot_survive_clean_source_snapshot(self):
         # Assume base_tree contains a stale private-oreslang-source/secret.ores.
         # A new isolated source tree MUST NOT be based on that default tree.
@@ -670,6 +929,18 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         with self.assertRaises(pub.Denied):
             self.publish()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_source_file_bound_matches_current_tree_scale_and_fails_closed(self):
+        self.assertEqual(pub.MAX_FILES, 4096)
+        extra = self.source / "second.ores"
+        extra.write_text("safe")
+        old_limit = pub.MAX_FILES
+        pub.MAX_FILES = 1
+        try:
+            with self.assertRaisesRegex(pub.Denied, "bounded capacity"):
+                pub.collect_source(self.source, self.root)
+        finally:
+            pub.MAX_FILES = old_limit
 
     def test_nested_regular_source_files_keep_expected_paths(self):
         directory = self.source / "nested"
@@ -951,6 +1222,69 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         with self.assertRaises(pub.Denied):
             self.publish()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+
+    def test_complete_blocking_incident_registry_includes_all_known_carrier_incidents(self):
+        expected = {
+            22: 5832921751,
+            77: 5904679716,
+            127: 5935338521,
+            171: 6042555082,
+            172: 6042602777,
+            198: 6070465058,
+            200: 6071264936,
+            252: 6129229261,
+        }
+        self.assertEqual(pub.BLOCKING_INCIDENT_IDS, expected)
+        self.assertEqual(pub.BLOCKING_INCIDENTS, tuple(expected))
+
+    def test_all_quarantined_repository_ids_reject_slug_rename(self):
+        expected_ids = {
+            1323575966,
+            1323598260,
+            1412142815,
+            1370782550,
+            1324139596,
+            1350751074,
+            1346492776,
+            1441272675,
+        }
+        self.assertEqual(set(pub.QUARANTINED_DESTINATION_IDS), expected_ids)
+        for repository_id in sorted(expected_ids):
+            metadata = {
+                "id": repository_id,
+                "full_name": "renamed-owner/renamed-carrier",
+                "visibility": "private",
+                "private": True,
+                "archived": False,
+                "disabled": False,
+                "fork": False,
+                "default_branch": "main",
+            }
+            with self.subTest(repository_id=repository_id):
+                with patch.object(pub, "gh_api", return_value=metadata):
+                    with self.assertRaisesRegex(
+                        pub.Denied, "repository ID is quarantined"
+                    ):
+                        pub.checked_repo(
+                            "renamed-owner/renamed-carrier", repository_id
+                        )
+
+    def test_quarantined_destination_slugs_are_case_insensitive(self):
+        expected = {
+            "zed-pkg-test/java-app",
+            "scintilla-run-test/gleam-runner-conformance",
+            "ores-dummy-org-oreslang-stack/ores-dummy-org-oreslang-stack-infra",
+            "agent-pontifex-test/agent-pontifex-e2e-tests",
+            "led-dynamo/leddy-e2e",
+            "claimgraph-test/claimgraph-e2e",
+            "honeypot-r-us-test/hnpt-e2e",
+            "ores-llm/ores-llm-ml-conformance-tests",
+        }
+        self.assertEqual(
+            {item.casefold() for item in pub.QUARANTINED_DESTINATIONS},
+            expected,
+        )
 
 
 if __name__ == "__main__":

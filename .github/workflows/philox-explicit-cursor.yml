@@ -1,0 +1,46 @@
+name: Explicit Philox JVM cursor guest
+on:
+  pull_request:
+    paths:
+      - 'tests/fixtures/philox-local-cursor-unrolled.atto'
+      - 'src/**'
+      - 'pom.xml'
+      - 'tests/fixtures/random-u32-map-guest-v1.atto'
+      - 'tests/fixtures/philox-word-at-v1.atto'
+      - '.github/workflows/philox-explicit-cursor.yml'
+  push:
+    branches: [test/philox-explicit-cursor-v1]
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ github.token }}
+          cache: maven
+      - name: Compile and execute actual guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/fixtures/philox-local-cursor-unrolled.atto)" = a9cfdce39ba64b558943fe2656183845ca96815f
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PhiloxExplicitCursorGuestTest -DfailIfNoTests=true test
+          report=target/surefire-reports/TEST-dev.oreslang.PhiloxExplicitCursorGuestTest.xml
+          test -s "$report"
+          grep -F 'PHILOX_EXPLICIT_CURSOR_GUEST_PASS words=23 sequences=3' "$report"
+          grep -F 'tests="1"' "$report"
+          grep -F 'skipped="0"' "$report"
+          grep -F 'failures="0"' "$report"
+          grep -F 'errors="0"' "$report"
+          git diff --exit-code HEAD --

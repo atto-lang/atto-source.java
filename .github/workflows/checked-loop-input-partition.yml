@@ -1,0 +1,29 @@
+name: Checked loop input partition reference
+on:
+  pull_request:
+    paths:
+      - 'formal/CheckedLoopInputPartition.mjs'
+      - '.github/workflows/checked-loop-input-partition.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact closed form and stepwise differential reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/CheckedLoopInputPartition.mjs)" = 8d42ab9fa777204ece3552228e1695715bf2993a
+          actual="$(node formal/CheckedLoopInputPartition.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'checked-loop input partition: 128 classes; 65544 vectors; range=1024..5056; checksum=1073741824..5301600256; mutant mismatches=63,31,32'
+          test -z "$(git status --porcelain --untracked-files=all)"

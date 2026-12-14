@@ -1,0 +1,37 @@
+name: Theatre shard remainder reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/TheatreShardRemainder.smt2'
+      - 'src/main/java/dev/oreslang/runtime/TheatreShardIndexV1.java'
+      - '.github/workflows/theatre-shard-remainder-smt.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and inductive arithmetic checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/TheatreShardIndexV1.java)" = cf0e2299f3b1d8d4c25cefc372c1a0c4c95ac5ff
+          test "$(git hash-object formal/TheatreShardRemainder.smt2)" = dd811460d446ce99cd88544bc0871592f1ad8de7
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/TheatreShardRemainder.smt2 | tee "$RUNNER_TEMP/actual"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -1,0 +1,39 @@
+name: Par Java checked identity (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/CheckedProtocolIdentity.java'
+      - 'src/test/java/dev/oreslang/runtime/CheckedProtocolIdentityCheck.java'
+      - 'src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java'
+      - 'src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java'
+      - '.github/workflows/par-java-checked-identity-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/CheckedProtocolIdentity.java'
+      - 'src/test/java/dev/oreslang/runtime/CheckedProtocolIdentityCheck.java'
+      - 'src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java'
+      - '.github/workflows/par-java-checked-identity-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile exact Java source and execute host checks
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          javac -version
+          mkdir -p /tmp/par-java
+          javac --release 21 -Xlint:all -Werror -d /tmp/par-java src/main/java/dev/oreslang/runtime/CheckedProtocolIdentity.java src/test/java/dev/oreslang/runtime/CheckedProtocolIdentityCheck.java src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java
+          java -cp /tmp/par-java dev.oreslang.runtime.CheckedProtocolIdentityCheck
+          java -cp /tmp/par-java dev.oreslang.runtime.GenerationalReplyRegistryCheck
+          echo 'HOST_ONLY; GUEST_NOT_EXECUTED'

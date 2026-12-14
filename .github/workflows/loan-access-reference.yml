@@ -1,0 +1,34 @@
+name: Restricted whole-owner loan access SMT reference
+on:
+  pull_request:
+    paths:
+      - 'formal/loan_access_reference.smt2'
+      - 'formal/loan_access_reference.expected.txt'
+      - '.github/workflows/loan-access-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and replay access obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git rev-parse HEAD:formal/loan_access_reference.smt2)" = "$(git hash-object --no-filters formal/loan_access_reference.smt2)"
+          test "$(git rev-parse HEAD:formal/loan_access_reference.expected.txt)" = "$(git hash-object --no-filters formal/loan_access_reference.expected.txt)"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 formal/loan_access_reference.smt2 > "$RUNNER_TEMP/loan.actual" 2> "$RUNNER_TEMP/loan.stderr"
+          test ! -s "$RUNNER_TEMP/loan.stderr"
+          diff -u formal/loan_access_reference.expected.txt "$RUNNER_TEMP/loan.actual"
+          echo 'LOAN_ACCESS_REFERENCE_PASS queries=13 unsat=7 sat=6 MODEL_ONLY'
