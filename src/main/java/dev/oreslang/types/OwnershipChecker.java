@@ -518,10 +518,10 @@ public final class OwnershipChecker {
     }
 
     private Ast.ClassDecl initializingClass;
-    // A deliberately conservative one-write constructor ledger. A later CFG
-    // refinement may permit mutually exclusive writes, but this checker must
-    // never permit a fixed slot to be assigned twice along a path.
+    // Possible writes to initially absent fixed slots. Mutually exclusive if
+    // arms join by union; all other flow remains conservative.
     private Set<String> constructorFixedFieldWrites;
+    private int repeatedConstructorExpressionDepth;
 
     private void checkClass(Ast.ClassDecl klass) {
         validateCopyPolicyAnnotations(klass.annotations(), "class " + klass.name());
@@ -593,6 +593,7 @@ public final class OwnershipChecker {
             constructorFixedFieldWrites = new HashSet<>();
             try {
                 checkBlock(constructor.body(), scope, Ast.TypeRef.simple("void"));
+                ConstructorValInitialization.check(klass);
             } finally {
                 initializingClass = previousInitializingClass;
                 constructorFixedFieldWrites = previousFixedWrites;
@@ -1474,12 +1475,16 @@ public final class OwnershipChecker {
             return;
         }
         if (stmt instanceof Ast.IfStmt conditional) {
+            boolean trackFixed = initializingClass != null && constructorFixedFieldWrites != null;
+            Set<String> entryFixed = trackFixed ? new HashSet<>(constructorFixedFieldWrites) : null;
+            Set<String> joinedFixed = trackFixed ? new HashSet<>(entryFixed) : null;
             Map<VarState, StateSnapshot> base = stateSnapshot(scope);
             List<Map<VarState, StateSnapshot>> exits = new ArrayList<>();
             Map<VarState, StateSnapshot> falsePath = base;
 
             for (Ast.IfBranch branch : conditional.branches()) {
                 restoreState(falsePath);
+                if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
                 Scope conditionScope = new Scope(scope);
                 checkExpr(branch.condition(), conditionScope, false);
                 Map<VarState, StateSnapshot> afterCondition = stateSnapshot(scope);
@@ -1493,7 +1498,11 @@ public final class OwnershipChecker {
                 }
                 Scope branchScope = new Scope(conditionScope);
                 defineConditionAliases(branch.condition(), branchScope, conditionScope);
+                if (trackFixed && !constructorFixedFieldWrites.equals(entryFixed)) {
+                    throw error(E_MUTABILITY, "fixed constructor field initialization in an if condition is not supported");
+                }
                 checkBlock(branch.body(), branchScope, returnType);
+                if (trackFixed) joinedFixed.addAll(constructorFixedFieldWrites);
                 branchScope.close();
                 conditionScope.close();
                 // Current main excludes definitely-returning arms from the join.
@@ -1502,6 +1511,7 @@ public final class OwnershipChecker {
             }
 
             restoreState(falsePath);
+            if (trackFixed) constructorFixedFieldWrites = new HashSet<>(entryFixed);
             if (!conditional.elseBody().isEmpty()) {
                 checkBlock(conditional.elseBody(), scope, returnType);
                 if (!definitelyReturns(conditional.elseBody())) exits.add(stateSnapshot(scope));
@@ -1509,6 +1519,10 @@ public final class OwnershipChecker {
                 exits.add(falsePath); // condition may be false with no else
             }
 
+            if (trackFixed) {
+                joinedFixed.addAll(constructorFixedFieldWrites);
+                constructorFixedFieldWrites = joinedFixed;
+            }
             mergeBranchState(base, exits);
             return;
         }
@@ -1815,9 +1829,14 @@ public final class OwnershipChecker {
             // and permitted again on the next iteration.
             if (loop.initializer() != null) checkStatement(loop.initializer(), loopScope, returnType);
             Map<VarState,Boolean> before = movedSnapshot(scope);
-            if (loop.condition() != null) checkExpr(loop.condition(), loopScope, false);
-            checkLoopBlock(loop.body(), loopScope, returnType);
-            if (loop.update() != null) checkExpr(loop.update(), loopScope, false);
+            repeatedConstructorExpressionDepth++;
+            try {
+                if (loop.condition() != null) checkExpr(loop.condition(), loopScope, false);
+                checkLoopBlock(loop.body(), loopScope, returnType);
+                if (loop.update() != null) checkExpr(loop.update(), loopScope, false);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             rejectLoopMoves(before, scope);
             loopScope.close();
             return;
@@ -1825,7 +1844,12 @@ public final class OwnershipChecker {
         if (stmt instanceof Ast.DoWhileStmt loop) {
             Map<VarState,Boolean> before = movedSnapshot(scope);
             checkLoopBlock(loop.body(), scope, returnType);
-            checkExpr(loop.condition(), scope, false);
+            repeatedConstructorExpressionDepth++;
+            try {
+                checkExpr(loop.condition(), scope, false);
+            } finally {
+                repeatedConstructorExpressionDepth--;
+            }
             rejectLoopMoves(before, scope);
             return;
         }
@@ -1870,6 +1894,40 @@ public final class OwnershipChecker {
         if (typedParkingSites == null || typedParkingSites.isEmpty()) return;
         runtimeParking.markParking(unresolvedParkingTarget);
         recordRuntimeParkingCall(unresolvedParkingTarget, scope, label);
+    }
+
+    // Deliberately restricted effect proof: exactly one direct scalar field
+    // assignment and a void return. The full lambda checker has already run.
+    // No calls, computed RHS, nested projection, capture, loop, or suspension
+    // are admitted by this first local-call slice.
+    private boolean directScalarWriteCallback(Ast.LambdaExpr lambda, Ast.TypeRef signature) {
+        if (signature.arguments().size() != 2 || lambda.parameters().size() != 1
+                || lambda.expressionBody() != null || lambda.blockBody().size() != 2
+                || !Ast.TypeRef.simple("void").equals(lambda.declaredReturnType())) return false;
+        Ast.TypeRef formal = signature.arguments().getFirst();
+        Ast.Param parameter = lambda.parameters().getFirst();
+        if (!formal.isBorrow() || !formal.mutableBorrow() || !parameter.type().isBorrow()
+                || !parameter.type().mutableBorrow() || parameter.structural() || parameter.mutable()) return false;
+        Ast.TypeRef target = formal.borrowedTarget();
+        if (target.isBorrow() || !target.arguments().isEmpty() || hasLocalTypeAliasNamed(target.name())) return false;
+        Ast.ClassDecl klass = findClass(target.name());
+        if (klass == null || klass.actorKind() != Ast.ActorKind.NONE || !klass.parents().isEmpty()
+                || !klass.genericParameters().isEmpty() || !klass.interfaces().isEmpty()
+                || !klass.sealedStateFields().isEmpty() || !klass.annotations().isEmpty()) return false;
+        if (!(lambda.blockBody().getFirst() instanceof Ast.ExprStmt statement)
+                || !(statement.expression() instanceof Ast.AssignExpr assignment)
+                || !(assignment.target() instanceof Ast.MemberExpr member)
+                || !(member.receiver() instanceof Ast.NameExpr receiver)
+                || !receiver.name().equals(parameter.name())
+                || !(assignment.value() instanceof Ast.LiteralExpr literal)
+                || !(lambda.blockBody().getLast() instanceof Ast.ReturnStmt returned)
+                || returned.value() != null) return false;
+        Ast.FieldDecl field = klass.fields().stream().filter(f -> f.name().equals(member.member())).findFirst().orElse(null);
+        return field != null && field.bindingKind() == Ast.BindingKind.LET && field.annotations().isEmpty()
+                && !hasLocalTypeAliasNamed(field.type().name()) && findClass(field.type().name()) == null
+                && ((field.type().equals(Ast.TypeRef.simple("int"))
+                       && (literal.value() instanceof Long || literal.value() instanceof Integer))
+                    || (field.type().equals(Ast.TypeRef.simple("bool")) && literal.value() instanceof Boolean));
     }
 
     private void checkBinding(Ast.BindingStmt binding, Scope scope) {
@@ -1948,6 +2006,8 @@ public final class OwnershipChecker {
                     && signature.arguments().getLast().equals(Ast.TypeRef.simple("void"))
                     && !lambda.nonLexical() && !scope.descendantsNonLexical()
                     && collectCaptures(lambda, scope, binding.name()).values.isEmpty();
+            placeholder.directScalarWriteCallback = placeholder.captureFreeCallbackSignature
+                    && directScalarWriteCallback(lambda, signature);
             return;
         }
 
@@ -2453,7 +2513,7 @@ public final class OwnershipChecker {
                     }
                     yield source;
                 }
-                case "throw", "raise", "panic" -> {
+                case "throw", "raise", "panic", "$caught_rethrow" -> {
                     // The Error payload moves into the failure; it is not borrowed.
                     checkExpr(argument, scope, true);
                     yield new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
@@ -4298,6 +4358,41 @@ public final class OwnershipChecker {
                 && !callableType.arguments().isEmpty()) {
             int parameterCount = callableType.arguments().size() - 1;
             if (parameterCount == call.arguments().size()) {
+                // Only the original checked local binding is trusted. Aliases,
+                // stored callbacks, recursive/dynamic dispatch and other body
+                // shapes continue down the ordinary readonly Fnc boundary.
+                if (parameterCount == 1 && call.callee() instanceof Ast.NameExpr callbackName) {
+                    VarState callback = scope.lookup(callbackName.name());
+                    if (callback != null && callback.directScalarWriteCallback && !callback.moved
+                            && callback.origin == Origin.LOCAL && callback.aliasSource == null
+                            && callback.borrowSource == null && !callback.rebindable) {
+                        Ast.TypeRef formal = callableType.arguments().getFirst();
+                        Ast.Expr expression = call.arguments().getFirst();
+                        if (!(expression instanceof Ast.UnaryExpr unary) || !unary.operator().equals("&mut")
+                                || !(unary.operand() instanceof Ast.NameExpr named)) {
+                            throw error(E_BORROW, "direct scalar callback requires explicit exclusive owner loan");
+                        }
+                        VarState owner = requireState(scope, named.name());
+                        if (owner.kind != ValueKind.MOVE_ONLY || owner.aliasSource != null
+                                || owner.borrowSource != null || owner.origin != Origin.LOCAL
+                                || !owner.type.equals(formal.borrowedTarget())) {
+                            throw error(E_BORROW, "direct scalar callback requires an exact local owned argument");
+                        }
+                        checkArgument(expression, new Ast.Param(formal, named.name(), false, false),
+                                scope, "direct scalar callback", 1);
+                        beginPersistentBorrow(owner, true);
+                        try {
+                            // No runtime parking edge: the authenticated body
+                            // consists only of a checked primitive field store
+                            // and void return. This is not a general Fnc effect.
+                            return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+                        } finally {
+                            VarState root = ownershipRoot(owner);
+                            if (!root.mutableBorrowed) throw new IllegalStateException("missing direct callback loan");
+                            root.mutableBorrowed = false;
+                        }
+                    }
+                }
                 List<VarState> callLoans = new ArrayList<>();
                 try {
                     for (int i = 0; i < call.arguments().size(); i++) {
@@ -4960,7 +5055,17 @@ public final class OwnershipChecker {
                             && runtime.arguments().size() == 1;
                     boolean forwarded = argument instanceof Ast.NameExpr name
                             && isIncomingBorrow(scope.lookup(name.name()));
-                    if (structuralRead || explicit || forwarded) {
+                    // A plain owner accepted at a borrowed formal must also
+                    // reserve its call-scoped loan until later arguments have
+                    // been evaluated. A retained lexical loan already owns
+                    // that reservation, and must not be leased twice.
+                    VarState named = argument instanceof Ast.NameExpr name
+                            ? scope.lookup(name.name()) : null;
+                    boolean implicitOwner = param.type().isBorrow() && named != null
+                            && named.kind != ValueKind.IMM_BORROW
+                            && named.kind != ValueKind.MUT_BORROW
+                            && named.type != null && !named.type.isBorrow();
+                    if (structuralRead || explicit || forwarded || implicitOwner) {
                         beginPersistentBorrow(loanOwner, mutable);
                         activeLoans.add(new CallArgumentLoan(ownershipRoot(loanOwner), mutable));
                     }
@@ -5200,6 +5305,11 @@ public final class OwnershipChecker {
                     if (!initializingFixedSlot) {
                         throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
                                 + "' is immutable; declare the field with let to permit mutation");
+                    }
+                    // The syntactic ledger cannot establish single execution at a backedge.
+                    if (loopDepth > 0 || repeatedConstructorExpressionDepth > 0) {
+                        throw error(E_MUTABILITY, "field '" + klass.name() + "." + member.member()
+                                + "' is immutable; constructor initialization in a loop body requires a single-execution proof");
                     }
                     if (constructorFixedFieldWrites == null
                             || !constructorFixedFieldWrites.add(member.member())) {
@@ -8532,6 +8642,7 @@ public final class OwnershipChecker {
         private boolean borrowLease;
         /** Only set for a checked direct non-rebindable capture-free void callback binding. */
         private boolean captureFreeCallbackSignature;
+        private boolean directScalarWriteCallback;
         /** Narrowing/pattern alias: ownership operations are forwarded to this root place. */
         private VarState aliasSource;
         /** Synthetic aggregate aliases, currently used by the implicit arguments tuple. */
