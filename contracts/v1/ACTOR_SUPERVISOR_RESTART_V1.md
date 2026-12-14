@@ -115,11 +115,23 @@ trace. Scheduler implementation details are not part of this contract.
 `ActorRestartActivation` is a single-episode host ledger for a fixed selected
 span. The caller must authenticate all receipts, reserve restart capacity and
 prove old-generation quiescence before construction. Replacement generations
-stage in ascending relative roster order. No staged generation is visible
-until one synchronized full-span commit. Aborting before commit requires exact
-episode, index and generation retirement acknowledgments in reverse order;
-escalation follows only after the retained prefix is empty. Commit and abort
-are mutually exclusive. This ledger is not yet the runtime registry, does not
-perform physical cleanup or DATA admission, and does not replace existing
-restart-circuit callers. A failed initializer that allocates resources before
-staging must be cleaned up by the caller before acknowledging abort.
+stage in ascending relative roster order. Each staged member must separately
+report successful initialization for its exact episode, index and generation.
+Duplicate, stale and unstaged readiness receipts are rejected. Readiness
+receipts may arrive in any order. No member is visible through the ledger
+until one synchronized commit of the fully staged and initialized span.
+
+Aborting before commit requires authenticated physical retirement receipts
+in reverse order. Failed retirement quarantines the retained top generation
+without reducing ownership or readiness accounting. A later authenticated
+physical retirement receipt for that exact generation permits rollback to
+continue. Neither quarantine nor rollback permits publication. Escalation
+follows only after the retained prefix is empty. Commit and abort are mutually
+exclusive. The ledger does not authenticate the producer of a receipt by itself.
+
+This ledger is not yet the runtime registry, does not perform physical
+cleanup or DATA admission, and does not replace existing restart-circuit
+callers. The runtime must retain actual resource ownership when cleanup
+fails; the ledger's retained count alone cannot prove that quota is conserved.
+A failed initializer that allocates resources before staging must be cleaned
+up by the caller before acknowledging abort.
