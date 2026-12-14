@@ -12,7 +12,7 @@ public final class ActorAdtScopedReplayMailboxV1 implements AutoCloseable {
     private static final class Entry {
         final Head head;
         long serial;
-        boolean dispatched;
+        Receipt issued;
         Entry(Head head) { this.head=head; }
     }
     private final LogicalActorProxyMailboxV1 inner;
@@ -49,7 +49,7 @@ public final class ActorAdtScopedReplayMailboxV1 implements AutoCloseable {
         var poll=inner.peekDispatchOutcome();
         if(poll.status()!=LogicalActorProxyMailboxV1.DispatchStatus.MESSAGE)return null;
         var e=entry(poll.envelope().messageSequence());
-        if(e.dispatched||!e.head.value().equals(ActorAdtDataWireV1.decode(poll.envelope().payload())))
+        if(e.issued!=null||!e.head.value().equals(ActorAdtDataWireV1.decode(poll.envelope().payload())))
             throw new IllegalStateException("mapping mismatch");
         return e.head;
     }
@@ -58,18 +58,18 @@ public final class ActorAdtScopedReplayMailboxV1 implements AutoCloseable {
         var poll=inner.peekDispatchOutcome();
         if(poll.status()!=LogicalActorProxyMailboxV1.DispatchStatus.MESSAGE)return null;
         var e=entry(poll.envelope().messageSequence());
-        if(e.dispatched||!e.head.equals(expected))return null;
+        if(e.issued!=null||!e.head.equals(expected))return null;
         byte[] frame=ActorAdtDataWireV1.encode(e.head.value());
         var receipt=new Receipt(e.serial,e.head);
         if(inner.replayPollDispatch(e.serial,frame)==null)return null;
-        e.dispatched=true;
+        e.issued=receipt;
         return receipt;
     }
     public synchronized void complete(Receipt receipt) {
         Objects.requireNonNull(receipt);
         for(int i=0;i<active.length;i++){
             Entry e=active[i];
-            if(e!=null&&e.serial==receipt.physicalSequence()&&e.dispatched&&e.head.equals(receipt.head())){
+            if(e!=null&&e.issued==receipt){
                 inner.complete(e.serial);active[i]=null;return;
             }
         }

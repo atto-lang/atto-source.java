@@ -17,6 +17,20 @@ public final class ActorAdtScopedReplayMailboxV1Smoke {
             var first=m.replayPoll(head(2,1));
             check(first!=null&&m.snapshot().retainedMessages()==2);
             deny(()->m.admit(id(3,1),new None()));
+            // Structural equality is not a completion capability.
+            var forged=new ActorAdtScopedReplayMailboxV1.Receipt(first.physicalSequence(),first.head());
+            check(first.equals(forged)&&first!=forged);
+            deny(()->m.complete(forged));
+            try(var peer=new ActorAdtScopedReplayMailboxV1(2,1,2,14,3)){
+                peer.admit(id(2,1),new None());
+                var peerReceipt=peer.replayPoll(head(2,1));
+                check(first.equals(peerReceipt));
+                deny(()->m.complete(peerReceipt));
+                deny(()->peer.complete(first));
+                check(peer.snapshot().retainedMessages()==1);
+                peer.complete(peerReceipt);
+            }
+            check(m.snapshot().retainedMessages()==2);
             m.complete(first);deny(()->m.complete(first));deny(()->m.admit(id(2,1),new None()));
             m.admit(id(3,1),new None());
             var second=m.replayPoll(head(1,1));check(second!=null);m.complete(second);

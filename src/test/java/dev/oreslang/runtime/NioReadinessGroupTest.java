@@ -293,4 +293,46 @@ final class NioReadinessGroupTest {
         }
         System.out.println("JAVA_NIO_STALLED_PEER_REARM_PASS peers=128 profiles=2");
     }
+
+    @Test
+    void concurrentCommandBurstsWakeIdleSelectorAndRetireAllWatches() throws Exception {
+        try (NioReadinessGroup group = new NioReadinessGroup(32, 64)) {
+            var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+            try {
+                for (int round = 0; round < 16; round++) {
+                    CountDownLatch start = new CountDownLatch(1);
+                    var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                    for (int lane = 0; lane < 4; lane++) {
+                        final boolean cancel = (lane % 2 == 0);
+                        tasks.add(pool.submit(() -> {
+                            Pipe pipe = Pipe.open();
+                            try (var source = pipe.source(); var sink = pipe.sink()) {
+                                assertTrue(start.await(5, TimeUnit.SECONDS));
+                                var watch = group.watch(source, SelectionKey.OP_READ);
+                                if (cancel) {
+                                    assertTrue(watch.cancel(false));
+                                    assertTrue(watch.isCancelled());
+                                } else {
+                                    sink.write(ByteBuffer.wrap(new byte[] { 1 }));
+                                    assertNotEquals(0, watch.get(5, TimeUnit.SECONDS)
+                                            & SelectionKey.OP_READ);
+                                }
+                            }
+                            return null;
+                        }));
+                    }
+                    start.countDown();
+                    for (var task : tasks) task.get(5, TimeUnit.SECONDS);
+                    assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
+                    assertEquals(0, group.pendingCount());
+                }
+            } finally {
+                pool.shutdownNow();
+                assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+            }
+            group.close();
+            assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+            assertEquals(0, group.reactorCount());
+        }
+    }
 }

@@ -7,6 +7,7 @@ public final class VersionedLeftRightProbe {
     record Snapshot(long revision, long value) {}
     enum Publish { PUBLISHED, STALE, EXHAUSTED, REPAIR_PENDING, BUSY }
     enum Step { IDLE, WAITING, REPAIRED, BUSY }
+    enum BudgetStep { IDLE, WAITING, PENDING, REPAIRED, BUSY }
     static final class Store {
         private final AtomicLongArray tickets;
         private final AtomicInteger active = new AtomicInteger();
@@ -44,16 +45,31 @@ public final class VersionedLeftRightProbe {
             } finally { gate.set(false); }
         }
         Step tryStep() {
-            if(!gate.compareAndSet(false,true)) return Step.BUSY;
+            return switch(tryStepBudgeted(tickets.length())) {
+                case IDLE -> Step.IDLE;
+                case WAITING -> Step.WAITING;
+                case REPAIRED -> Step.REPAIRED;
+                case BUSY -> Step.BUSY;
+                case PENDING -> throw new AssertionError("full scan");
+            };
+        }
+        // Charge slot examinations, not elapsed time. No work for zero.
+        BudgetStep tryStepBudgeted(int maxSlots) {
+            if(maxSlots<0) throw new IllegalArgumentException("negative budget");
+            if(!gate.compareAndSet(false,true)) return BudgetStep.BUSY;
             try {
-                if(!pending) return Step.IDLE;
-                while(cursor<tickets.length()) {
+                if(!pending) return BudgetStep.IDLE;
+                if(maxSlots==0) return BudgetStep.PENDING;
+                int scanned=0;
+                while(cursor<tickets.length() && scanned<maxSlots) {
+                    scanned++;
                     if(!watching) {observed=tickets.get(cursor); watching=true;}
-                    if((observed&1)!=0 && tickets.get(cursor)==observed) return Step.WAITING;
+                    if((observed&1)!=0 && tickets.get(cursor)==observed) return BudgetStep.WAITING;
                     cursor++; watching=false;
                 }
+                if(cursor<tickets.length()) return BudgetStep.PENDING;
                 replicas[old]=replicas[1-old]; pending=false;
-                return Step.REPAIRED;
+                return BudgetStep.REPAIRED;
             } finally {gate.set(false);}
         }
     }
@@ -72,6 +88,24 @@ public final class VersionedLeftRightProbe {
         Store e=new Store(1,-2L,7);
         check(e.tryPublishIf(-2L,8)==Publish.PUBLISHED && e.tryStep()==Step.REPAIRED);
         check(e.tryPublishIf(-1L,9)==Publish.EXHAUSTED && e.tryRead(0).equals(new Snapshot(-1L,8)));
+        Store bounded=new Store(4,0,41);
+        bounded.tickets.set(1,1); // deterministic physical-reader fixture only
+        check(bounded.tryPublishIf(0,42)==Publish.PUBLISHED);
+        check(bounded.tryStepBudgeted(0)==BudgetStep.PENDING && bounded.cursor==0);
+        check(bounded.tryStepBudgeted(1)==BudgetStep.PENDING && bounded.cursor==1);
+        check(bounded.tryStepBudgeted(1)==BudgetStep.WAITING && bounded.cursor==1);
+        check(bounded.replicas[bounded.old].value()==41);
+        bounded.tickets.set(1,2);
+        bounded.tickets.set(1,3); // new reader on new side, not old ticket
+        check(bounded.tryStepBudgeted(2)==BudgetStep.PENDING && bounded.cursor==3);
+        check(bounded.replicas[bounded.old].value()==41);
+        check(bounded.tryStepBudgeted(1)==BudgetStep.REPAIRED);
+        bounded.tickets.set(1,4);
+        check(bounded.tryRead(0).equals(new Snapshot(1,42)));
+        check(bounded.tryStepBudgeted(0)==BudgetStep.IDLE);
+        boolean negative=false;
+        try {bounded.tryStepBudgeted(-1);}catch(IllegalArgumentException e2){negative=true;}
+        check(negative);
         Store counter=new Store(2,0,0);
         ExecutorService pool=Executors.newFixedThreadPool(2);
         try {
@@ -82,14 +116,14 @@ public final class VersionedLeftRightProbe {
                         Snapshot snap=counter.tryRead(slot); check(snap!=null && snap.value()==snap.revision());
                         Publish result=counter.tryPublishIf(snap.revision(),snap.value()+1);
                         if(result==Publish.PUBLISHED) break;
-                        check(result!=Publish.EXHAUSTED); counter.tryStep(); Thread.yield();
+                        check(result!=Publish.EXHAUSTED); counter.tryStepBudgeted(1); Thread.yield();
                     }
-                    counter.tryStep();
+                    counter.tryStepBudgeted(1);
                 }
             })); }
             for(var f:futures) f.get(20,TimeUnit.SECONDS);
             counter.tryStep(); check(counter.tryRead(0).equals(new Snapshot(20000,20000)));
         } finally {pool.shutdownNow();}
-        System.out.println("PASS: stale/ABA rejection, repair barrier, u64 exhaustion, 20000 competing increments");
+        System.out.println("JAVA_BUDGET_REPAIR_PASS publications=20000");
     }
 }
