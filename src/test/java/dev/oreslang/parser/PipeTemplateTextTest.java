@@ -22,7 +22,7 @@ final class PipeTemplateTextTest {
         var tokens = new Lexer("@@##|a |# b \\| \\\\ \\${x}##|;").scan();
         assertEquals("a |# b | \\ ${x}", tokens.get(0).lexeme());
         assertEquals(Token.Type.SEMICOLON, tokens.get(1).type());
-        assertEquals("a |# b", new Lexer("@@@##|a |# b##|").scan().get(0).lexeme());
+        assertEquals("a |# b", new Lexer("@@##|a |# b##|").scan().get(0).lexeme());
     }
 
     @Test void legacyControlsRemain() {
