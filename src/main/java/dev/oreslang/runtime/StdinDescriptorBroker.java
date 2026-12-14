@@ -24,6 +24,7 @@ public final class StdinDescriptorBroker {
     }
     public StdinLeaseHost.Claim claim(StdinLeaseHost.Kind kind) { return host.claim(kind); }
     public StdinLeaseHost.Read request(StdinLeaseHost.Lease lease) { return host.request(lease); }
+    public StdinLeaseHost.Read reserve(StdinLeaseHost.Lease lease){return host.reserve(lease);}
     public StdinLeaseHost.Read poll(StdinLeaseHost.Lease lease) { return host.poll(lease); }
     public boolean cancel(StdinLeaseHost.Lease lease) { return host.cancel(lease); }
     public boolean cancelPending(StdinLeaseHost.Lease lease){return host.cancelPending(lease);}
@@ -139,11 +140,13 @@ public static final class StdinStreamContinuation {
         if(c.status()==StdinLeaseHost.Status.OK)stream=c.token();
         return c;
     }
-    public Next next(StdinLeaseHost.Lease lease){
+    public Next next(StdinLeaseHost.Lease lease){return admit(lease,false);}
+    public Next reserveNext(StdinLeaseHost.Lease lease){return admit(lease,true);}
+    private Next admit(StdinLeaseHost.Lease lease,boolean held){
         if(stream==null||stream!=lease)return new Next(status(StdinLeaseHost.Status.STALE_LEASE),null);
         if(wait!=null)return new Next(status(StdinLeaseHost.Status.READ_BUSY),null);
         var op=new Op();
-        var result=broker.request(lease);
+        var result=held?broker.reserve(lease):broker.request(lease);
         if(result.status()==StdinLeaseHost.Status.PENDING){wait=op;return new Next(result,op);}
         if(result.status()!=StdinLeaseHost.Status.RECORD)stream=null;
         return new Next(result,null);
