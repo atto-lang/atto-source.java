@@ -53,11 +53,15 @@ final class OwnerCompletionPump {
         final AtomicBoolean held=new AtomicBoolean();
         final Thread owner;
         boolean waiting; // accessed exclusively under held
-        PreallocatedGate(Thread owner){this.owner=owner;}
+        final boolean bounded;
+        PreallocatedGate(Thread owner,boolean bounded){this.owner=owner;this.bounded=bounded;}
+        private void backoff(int spins){
+            if(bounded ? spins>=64 : (spins&63)==0)Thread.yield();else Thread.onSpinWait();
+        }
         public void lock(){
             int spins=0;
             while(!held.compareAndSet(false,true)){
-                if((++spins&63)==0)Thread.yield();else Thread.onSpinWait();
+                if(spins<64||!bounded)++spins;backoff(spins);
             }
         }
         public void lockInterruptibly()throws InterruptedException{
@@ -68,7 +72,7 @@ final class OwnerCompletionPump {
                     if(Thread.interrupted()){unlock();throw new InterruptedException();}
                     return;
                 }
-                if((++spins&63)==0)Thread.yield();else Thread.onSpinWait();
+                if(spins<64||!bounded)++spins;backoff(spins);
             }
         }
         public void unlock(){held.set(false);}
@@ -78,7 +82,9 @@ final class OwnerCompletionPump {
             long start=System.nanoTime();
             waiting=true;
             unlock();
-            try {LockSupport.parkNanos(this,nanos);}
+            // Periodically recheck the protected predicate even if a permit is lost.
+            // A park slice is not a hard scheduling latency bound.
+            try {LockSupport.parkNanos(this,bounded?Math.min(nanos,1_000_000L):nanos);}
             finally {lock();waiting=false;}
             if(Thread.interrupted())throw new InterruptedException();
             return nanos-(System.nanoTime()-start);
@@ -96,7 +102,8 @@ final class OwnerCompletionPump {
     // Package-local seeded constructor for deterministic exhaustion qualification.
     OwnerCompletionPump(int capacity,long initialGeneration) {
         if(capacity<1 || capacity>65536)throw new IllegalArgumentException("capacity");
-        lock="preallocated".equals(System.getenv("ATTO_OWNER_GATE"))?new PreallocatedGate(owner):new StandardGate();
+        String mode=System.getenv("ATTO_OWNER_GATE");
+        lock="bounded".equals(mode)?new PreallocatedGate(owner,true):"preallocated".equals(mode)?new PreallocatedGate(owner,false):new StandardGate();
         phases=new byte[capacity]; generations=new long[capacity];
         values=new long[capacity]; ready=new int[capacity]; free=new int[capacity];
         for(int i=0;i<capacity;i++){
