@@ -830,4 +830,70 @@ final class SupervisorEscrowSubtreeRecoveryIntegrationTest {
         }
     }
 
+
+    @Test
+    void readyMemberTerminationBeforeCommitKeepsEntireCohortClosed() throws Exception {
+        for (int mode = 0; mode < 3; mode++) {
+            try (ActorRuntime runtime = new ActorRuntime();
+                 var control = Executors.newSingleThreadExecutor()) {
+                var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+                var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                        ref -> true);
+                ActorRuntime.ActorRef<String> old = runtime.spawnPrivate(
+                        ignored -> (message, turn) -> { });
+                ActorRuntime.ActorRef<String> a = runtime.spawnPrivate(
+                        ignored -> (message, turn) -> { });
+                ActorRuntime.ActorRef<String> b = runtime.spawnPrivate(
+                        ignored -> (message, turn) -> { });
+                var ledger = new ActorRestartActivation(44,
+                        new long[]{old.generation(), old.generation()});
+                var readyA = runtime.stageRestartMember(a, ledger, 44, 0);
+                var readyB = runtime.stageRestartMember(b, ledger, 44, 1);
+                recovery.attach(a, null);
+                recovery.attach(b, null);
+                a.getReady();
+                b.getReady();
+                readyA.get(5, TimeUnit.SECONDS);
+                readyB.get(5, TimeUnit.SECONDS);
+                if (mode == 0) runtime.stop(b);
+                else if (mode == 1) runtime.cancel(b);
+                else runtime.gracefulStop(b);
+                assertEquals(ActorRestartActivation.Phase.ROLLING_BACK, ledger.phase());
+                assertFalse(ledger.commit(44));
+                assertEquals(2, ledger.retained());
+                assertThrows(ActorRuntime.ActorSealedException.class, () -> a.send("aborted"));
+            }
+        }
+    }
+
+    @Test
+    void terminationAfterCommitDoesNotRetroactivelyAbortPublication() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             var control = Executors.newSingleThreadExecutor()) {
+            var bridge = new SupervisorFailureEscrowRuntimeBridgeV1(runtime);
+            var recovery = new SupervisorEscrowSubtreeRecoveryV1(runtime, bridge, control,
+                    ref -> true);
+            ActorRuntime.ActorRef<String> old = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> a = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            ActorRuntime.ActorRef<String> b = runtime.spawnPrivate(
+                    ignored -> (message, turn) -> { });
+            var ledger = new ActorRestartActivation(45,
+                    new long[]{old.generation(), old.generation()});
+            var readyA = runtime.stageRestartMember(a, ledger, 45, 0);
+            var readyB = runtime.stageRestartMember(b, ledger, 45, 1);
+            recovery.attach(a, null);
+            recovery.attach(b, null);
+            a.getReady();
+            b.getReady();
+            readyA.get(5, TimeUnit.SECONDS);
+            readyB.get(5, TimeUnit.SECONDS);
+            assertTrue(ledger.commit(45));
+            runtime.stop(b);
+            assertEquals(ActorRestartActivation.Phase.ACTIVE, ledger.phase());
+            assertDoesNotThrow(() -> a.send("committed"));
+        }
+    }
+
 }

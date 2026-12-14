@@ -174,3 +174,25 @@ Static audit of ActorRuntime: ordinary DATA uses one mailbox tryWrite path,
 guarded at preflight and publication; authenticated IPC delegates to that send
 path. Continuation mailbox, actor output channel and group outbox are separate
 paths, not covered by the new member predicate as independent side effects.
+
+## Precommit termination fencing
+
+Immediate termination and graceful sealing abort a still-staging member's
+ledger before publishing the actor-local terminal fence. Commit and abort
+share the ledger monitor: whichever wins determines whether the cohort
+was published. A later terminal event does not retroactively undo a commit.
+Force-revocation attempts place per-member publication holds before setting
+the runtime force fence; a failed revocation clears those holds, while a
+successful revocation aborts any still-staging affected ledgers before
+logical cancellation. Staging a member during an existing force fence is
+denied. This adds no physical retirement receipts or quota refunds.
+
+A force hold denies commit rather than blocking an actor carrier. The
+existing automatic single-slot coordinator fails closed if its one-shot
+commit races with a pending force hold; deferred retry/cleanup orchestration
+remains required. Explicit host cohort callers may retry a commit after
+a failed revocation clears its holds. This is a terminal/sealing ordering
+contract, not a guarantee against all external failures or proof that all
+physical registries are published atomically. Full runtime close ordering,
+postcommit strategy-specific sibling recovery, external initialization
+effects and physical resource quarantine remain separate work.

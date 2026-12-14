@@ -31,6 +31,7 @@ on:
       - 'src/test/java/dev/oreslang/runtime/RestartInitializationModelV1Standalone.java'
       - 'src/test/java/dev/oreslang/runtime/SingleSlotPublicationSmoke.java'
       - 'src/test/java/dev/oreslang/runtime/RestartBoundMemberSmoke.java'
+      - 'src/test/java/dev/oreslang/runtime/RestartTerminationFenceSmoke.java'
   workflow_dispatch:
 
 permissions:

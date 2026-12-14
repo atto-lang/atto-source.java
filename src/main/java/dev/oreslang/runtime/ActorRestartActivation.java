@@ -10,8 +10,10 @@ final class ActorRestartActivation {
     private final long[] old;
     private final long[] staged;
     private final boolean[] ready;
+    private final boolean[] forceHeld;
     private int size;
     private int readyCount;
+    private int forceHolds;
     private Object boundOwner;
     private Phase phase = Phase.STAGING;
 
@@ -30,6 +32,9 @@ final class ActorRestartActivation {
         boolean visible() { return ledger.visible(child, generation); }
         boolean initialized() { return ledger.initialized(ledger.episode, child, generation); }
         void abort() { ledger.abort(ledger.episode); }
+        boolean fenceTermination() { return ledger.abort(ledger.episode); }
+        boolean beginForceFence() { return ledger.beginForceFence(child, generation); }
+        void endForceFence() { ledger.endForceFence(child, generation); }
     }
 
     ActorRestartActivation(long episode, long[] generations) {
@@ -39,6 +44,7 @@ final class ActorRestartActivation {
         old = generations.clone();
         staged = new long[old.length];
         ready = new boolean[old.length];
+        forceHeld = new boolean[old.length];
         for (long g : old) if (g <= 0 || g == Long.MAX_VALUE)
             throw new IllegalArgumentException("invalid predecessor");
     }
@@ -73,9 +79,24 @@ final class ActorRestartActivation {
         return true;
     }
 
+    private synchronized boolean beginForceFence(int child, long generation) {
+        if (phase != Phase.STAGING || child < 0 || child >= size
+                || staged[child] != generation || forceHeld[child]) return false;
+        forceHeld[child] = true;
+        forceHolds++;
+        return true;
+    }
+
+    private synchronized void endForceFence(int child, long generation) {
+        if (child < 0 || child >= size || staged[child] != generation
+                || !forceHeld[child]) return;
+        forceHeld[child] = false;
+        forceHolds--;
+    }
+
     synchronized boolean commit(long e) {
         if (phase != Phase.STAGING || e != episode || size != old.length
-                || readyCount != size) return false;
+                || readyCount != size || forceHolds != 0) return false;
         phase = Phase.ACTIVE;
         return true;
     }
@@ -103,6 +124,10 @@ final class ActorRestartActivation {
         if (ready[child]) {
             ready[child] = false;
             readyCount--;
+        }
+        if (forceHeld[child]) {
+            forceHeld[child] = false;
+            forceHolds--;
         }
         staged[--size] = 0;
         phase = size == 0 ? Phase.ESCALATED : Phase.ROLLING_BACK;
