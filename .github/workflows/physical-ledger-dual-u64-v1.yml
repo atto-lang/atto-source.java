@@ -1,0 +1,28 @@
+name: Dual ledger full-width runtime oracle
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java', 'verification/PhysicalLedgerDualU64V1.java', '.github/workflows/physical-ledger-dual-u64-v1.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java', 'verification/PhysicalLedgerDualU64V1.java', '.github/workflows/physical-ledger-dual-u64-v1.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(git hash-object src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java)" = aca9115128ad7278ef9190a286b5e72835380148
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java verification/PhysicalLedgerDualU64V1.java
+          java -ea -cp "$RUNNER_TEMP/classes" PhysicalLedgerDualU64V1 | tee "$RUNNER_TEMP/dual.log"
+          grep -Fx 'DUAL_U64_PASS cases=10368 admits=5442 denies=15294 physical_only=6910 charge_only=2710' "$RUNNER_TEMP/dual.log"
+          grep -Fx 'BACKING_CONTENTION_PASS rounds=64' "$RUNNER_TEMP/dual.log"
+          git diff --exit-code HEAD --

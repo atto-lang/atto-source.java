@@ -1266,6 +1266,15 @@ public final class OwnershipChecker {
             }
             boolean scalarSnapshot = scalarArraySnapshotDestructure(destructure, scope);
             ValueInfo source = checkExpr(destructure.initializer(), scope, !scalarSnapshot);
+            if (dev.oreslang.parser.Parser.isTuplePipePatternRoot(destructure.initializer())) {
+                List<Ast.TypeRef> slots = staticPipelineTupleSlots(source.type);
+                if (slots == null || slots.size() != destructure.bindings().size()
+                        || slots.stream().anyMatch(t -> !t.equals(Ast.TypeRef.simple("int")) || !isPrimitiveCopyType(t))
+                        || destructure.kind() != Ast.DestructureKind.SEQUENCE
+                        || destructure.bindings().stream().anyMatch(b -> b.rest() || b.mutableReferent()
+                                || (!b.isDiscard() && b.kind() != Ast.BindingKind.VAL)))
+                    throw error(E_UNSUPPORTED, "E_TUPLE_PATTERN: exact flat int Copy tuple required");
+            }
             if (scalarSnapshot && (source.type == null || source.type.isBorrow()
                     || !source.type.name().equals("Array") || source.type.arguments().size() != 1
                     || !isPrimitiveCopyType(source.type.arguments().getFirst())
@@ -5787,7 +5796,10 @@ public final class OwnershipChecker {
                 }
                 if (immediatePipelineStage) {
                     Ast.TypeRef resultType = lambda.declaredReturnType();
-                    if (resultType == null && lambda.blockBody().size() == 1
+                    if (resultType == null && dev.oreslang.parser.Parser.hasTuplePipePatternReturn(lambda.blockBody())) {
+                        Ast.ReturnStmt returned = (Ast.ReturnStmt) lambda.blockBody().getLast();
+                        resultType = syntacticType(returned.value(), closure);
+                    } else if (resultType == null && lambda.blockBody().size() == 1
                             && lambda.blockBody().getFirst() instanceof Ast.ReturnStmt returned
                             && returned.value() != null) {
                         resultType = syntacticType(returned.value(), closure);
@@ -6735,6 +6747,12 @@ public final class OwnershipChecker {
                 "u8", "u16", "u32", "u64", "float", "f32", "f64").contains(left.name());
         if (numeric && Set.of("+", "-", "*", "/").contains(binary.operator())) return left;
         if (numeric && Set.of("<", "<=", ">", ">=").contains(binary.operator())) {
+            return Ast.TypeRef.simple("bool");
+        }
+        // Equality of authenticated intrinsic scalars also yields an
+        // independent bool. The type checker still validates the operation.
+        if (Set.of("int", "bool").contains(left.name())
+                && Set.of("eq", "neq").contains(binary.operator())) {
             return Ast.TypeRef.simple("bool");
         }
         return null;

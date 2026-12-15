@@ -39,6 +39,7 @@ public final class OresContext implements AutoCloseable {
     private final PrintWriter output;
     private final AsyncStdioLogs asyncStdio;
     private final AsyncStdioLogs asyncStderr;
+    private final BufferedStdioOutputs bufferedOutputs;
     private final OresVM vm;
     private final ArrayBlockingQueue<Runnable> isolatedRootTurns;
     private final ActorRuntime actors;
@@ -158,6 +159,7 @@ public final class OresContext implements AutoCloseable {
         this.asyncStdio = new AsyncStdioLogs(this.output);
         this.asyncStderr = new AsyncStdioLogs(new PrintWriter(
                 new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true));
+        this.bufferedOutputs = new BufferedStdioOutputs(asyncStdio, asyncStderr, null);
         this.isolatePolicy = IsolatePolicy.fromApplicationArguments(env.getApplicationArguments());
         if (isolatePolicy.adversarial()
                 && (sourceQuantumBackedges != SourceCooperationQuantum.MAX_BACKEDGES_PER_DISPATCH
@@ -291,7 +293,13 @@ public final class OresContext implements AutoCloseable {
      */
     public <T> OresScheduler.Step<T> prepareBufferedStdio(boolean stderr, String text) {
         requireCapability(IsolatePolicy.Capability.STDOUT, "buffered process stdio");
-        return OresScheduler.stdioAdmissionOrImmediate(stderr ? asyncStderr : asyncStdio, text);
+        return OresScheduler.stdioAdmissionOrImmediate(bufferedOutputs.queue(stderr ? BufferedStdioOutputs.Endpoint.ERR : BufferedStdioOutputs.Endpoint.OUT), text);
+    }
+
+    /** Internal lowering target only; shares existing stderr authority and physical queue. */
+    public <T> OresScheduler.Step<T> prepareBufferedMetadata(String text) {
+        requireCapability(IsolatePolicy.Capability.STDOUT, "buffered process metadata");
+        return OresScheduler.stdioAdmissionOrImmediate(bufferedOutputs.queue(BufferedStdioOutputs.Endpoint.META), text);
     }
 
     // Seal both endpoints before joining either; independent cleanup must

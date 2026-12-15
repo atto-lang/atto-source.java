@@ -1394,13 +1394,20 @@ public final class NativeHttp implements AutoCloseable {
         }
     }
 
-    private static byte[] byteBuffer(List<?> values, int maximum) {
+    // NativeHttp.readChunk uses Long; OutboundHttpRequest.Body.readChunk uses
+    // Integer. Both carry exact unsigned octets. Do not coerce arbitrary Number
+    // implementations or truncate floating-point values at the transport boundary.
+    static byte[] byteBuffer(List<?> values, int maximum) {
         if (values.size() > maximum) throw new IllegalArgumentException("byte buffer too large");
         byte[] bytes = new byte[values.size()];
         for (int i = 0; i < values.size(); i++) {
             Object value = values.get(i);
-            if (!(value instanceof Long number) || number < 0 || number > 255) throw new IllegalArgumentException("HTTP bytes must be integers in 0..255");
-            bytes[i] = (byte) number.longValue();
+            long number;
+            if (value instanceof Long wide) number = wide;
+            else if (value instanceof Integer narrow) number = narrow;
+            else throw new IllegalArgumentException("HTTP bytes must be integers in 0..255");
+            if (number < 0 || number > 255) throw new IllegalArgumentException("HTTP bytes must be integers in 0..255");
+            bytes[i] = (byte) number;
         }
         return bytes;
     }

@@ -203,4 +203,43 @@ final class ClosedBufferedStdioSourceTest {
                     () -> OresLanguage.openClosedBufferedStdio("rejected-local.atto", invalid), binding);
         }
     }
+
+    @Test void actualMetadataAliasesShareStderrInSourceOrder() throws Exception {
+        String text = """
+                fnc leaf(string value): void {
+                  stdio.meta.write_line(value);
+                  process.stderr.write("err");
+                  process.stdmeta.write_line("😀");
+                  return;
+                }
+                pub fnc main(): int {
+                  stdio.out.write_line("out");
+                  leaf("é");
+                  stdio.err.write_line("end");
+                  return 7;
+                }
+                """;
+        String id = "closed-metadata-fallback.atto";
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .out(out).err(err).build();
+             var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
+            assertEquals(7, context.eval(source).asInt());
+        }
+        assertEquals("out\n", out.toString(StandardCharsets.UTF_8));
+        assertEquals("é\nerr😀\nend\n", err.toString(StandardCharsets.UTF_8));
+        assertThrows(IllegalArgumentException.class, () ->
+                dev.oreslang.compiler.OresCompiler.parseAndTypeCheck(text));
+        for (String bad : new String[]{
+                "stdio.meta.read_line();", "process.stdmeta.write_line(4);",
+                "stdio.meta.write_line(\"a\",\"b\");", "stdio.stdmeta.write_line(\"x\");",
+                "process.meta.write_line(\"x\");"}) {
+            String invalid = "pub fnc main(): int { " + bad + " return 0; }";
+            assertThrows(IllegalArgumentException.class, () ->
+                    OresLanguage.openClosedBufferedStdio("bad-meta.atto", invalid), bad);
+        }
+    }
 }
