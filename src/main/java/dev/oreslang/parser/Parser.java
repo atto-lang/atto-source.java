@@ -2058,9 +2058,17 @@ public final class Parser {
                     true, true, m.structural(), m.nonLexical(), m.trapped(), m.isStatic(),
                     m.isAbstract(), m.shared(), m.untrusted());
         }
-        List<Ast.Stmt> body = prefixReturnType != null
-                ? parseReturnFirstCallableBody(!effects.isEmpty())
-                : parseFreeCallableBody(arrowReturn && actorKind == Ast.ActorKind.NONE);
+        List<Ast.Stmt> body;
+        if (prefixReturnType == null && !arrowReturn && match(ARROW)) {
+            if (actorKind != Ast.ActorKind.NONE || modifiers.generator) {
+                throw error(previous(), "inline expression body requires an ordinary non-generator callable");
+            }
+            body = parseInlineCallableExpressionBody();
+        } else {
+            body = prefixReturnType != null
+                    ? parseReturnFirstCallableBody(!effects.isEmpty())
+                    : parseFreeCallableBody(arrowReturn && actorKind == Ast.ActorKind.NONE);
+        }
         return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, params,
                 returnType, annotations, body, specs, effects), modifiers);
     }
@@ -2273,6 +2281,15 @@ public final class Parser {
         return new Ast.ExternalActorMethodDecl(
                 receiverType.name(), receiverName, name,
                 modifiers.visibility, parameters, returns, body);
+    }
+
+    // The explicit body arrow after a colon result uses the ordinary checked
+    // return AST. A literal semicolon belongs to this declaration, not the
+    // next member. Braced and return-first forms retain their own parsers.
+    private List<Ast.Stmt> parseInlineCallableExpressionBody() {
+        Ast.Expr value = parseExpression();
+        consume(SEMICOLON, "expected ';' after inline callable expression body");
+        return List.of(new Ast.ReturnStmt(value));
     }
 
     /** Free/module functions may use '-> Type' then newline/end or '::' body/end. */
@@ -3968,6 +3985,8 @@ public final class Parser {
             body = List.of();
         } else if (prefixReturnType != null) {
             body = parseReturnFirstCallableBody(!effects.isEmpty());
+        } else if (mods.isStatic && !arrowMethodBody && match(ARROW)) {
+            body = parseInlineCallableExpressionBody();
         } else if (match(DOUBLE_COLON)) {
             if (!arrowMethodBody) {
                 throw error(previous(), "end-delimited methods require '-> ReturnType ::'");
@@ -11967,14 +11986,14 @@ public final class Parser {
             if (check(PIPE)) return parsePipeLambda(true);
             if (check(FNC) && checkNext(LPAREN)) {
                 advance(); // anonymous fnc expression shares the lambda AST
-                return parseLambda(true);
+                return parseLambda(true, true);
             }
             if (check(LPAREN) && looksLikeLambda()) return parseLambda(true);
             throw error(previous(), "'nlex' in expression position must prefix a lambda");
         }
         if (check(FNC) && checkNext(LPAREN)) {
             advance(); // explicit anonymous fnc expression, not a declaration
-            return parseLambda(false);
+            return parseLambda(false, true);
         }
         if (check(SUSPENDS) && checkNext(PIPE)) {
             // `susp |x| -> e`: the marker is admitted, but lambda bodies are still
@@ -12344,16 +12363,34 @@ public final class Parser {
     }
 
     private Ast.LambdaExpr parseLambda(boolean nonLexical) {
-        // The shipping legacy parser still accepts anonymous fnc(...) and
-        // parenthesized (...) -> lambdas. The explicit Atto v1/v2 grammar
-        // requires explicit parameter delimiters on parameterized lambdas; do not silently
-        // reinterpret legacy heads when a language version is selected.
-        if (attoCallableVersion != null) {
+        return parseLambda(nonLexical, false);
+    }
+
+    private Ast.LambdaExpr parseLambda(boolean nonLexical, boolean explicitFnc) {
+        // A colon-result parenthesized head requires an explicit fnc token.
+        // Preserve historical unversioned arrow-only lambda compatibility;
+        // versioned unmarked heads still require pipes.
+        if (attoCallableVersion != null && !explicitFnc) {
             throw error(peek(), "E_LAMBDA_PIPES: Atto lambda expressions require |...| parameter delimiters");
         }
         consume(LPAREN, "expected '('");
         List<Ast.Param> params = parseParametersUntil(RPAREN);
         consume(RPAREN, "expected ')' after lambda parameters");
+        if (explicitFnc && match(COLON)) {
+            Ast.TypeRef result = parseTypeRef();
+            consume(ARROW, "expected '->' after explicit fnc result type");
+            if (check(LBRACE) || check(RETURN) || startsImperativeLambdaBody()) {
+                throw error(peek(), "explicit colon-result fnc requires an expression body");
+            }
+            // Match the existing typed pipe lambda expression's checked return
+            // representation, including ownership/effect checks downstream.
+            Ast.Expr value = parseExpression();
+            return new Ast.LambdaExpr(params, null, List.of(new Ast.ReturnStmt(value)),
+                    nonLexical, parseTrailingValueArmResultType(result));
+        }
+        if (attoCallableVersion != null) {
+            throw error(peek(), "E_RETURN_ANNOTATION: explicit fnc requires ': ReturnType -> expression'");
+        }
         consume(ARROW, "expected '->' after lambda parameters");
         return parseLambdaBody(params, nonLexical);
     }
