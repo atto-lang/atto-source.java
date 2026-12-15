@@ -1,0 +1,26 @@
+name: Java stdin framing ownership
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/StdinByteFramer.java'
+      - 'verification/stdin-lease/StdinByteFramerOwnershipProbe.java'
+      - '.github/workflows/stdin-byte-framing.yml'
+permissions:
+  contents: read
+jobs:
+  framing:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head ownership and split pipe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -Xlint:all -Werror -d /tmp/framing src/main/java/dev/oreslang/runtime/StdinByteFramer.java verification/stdin-lease/StdinByteFramerOwnershipProbe.java
+          java -cp /tmp/framing dev.oreslang.runtime.StdinByteFramerOwnershipProbe
+          printf '\360\237\230\200\r\n\nx\r' | java -cp /tmp/framing dev.oreslang.runtime.StdinByteFramerOwnershipProbe --pipe

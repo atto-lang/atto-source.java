@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 
-REQUIRED_CASES = frozenset(["core_num.atto","core_cmp.atto","core_option_result.atto","core_mem.atto","alloc_arena.atto","std_io.atto","std_path_posix.atto","std_path_windows.atto","aliases.atto","neg_unknown_core.atto","neg_unknown_std.atto","neg_traversal.atto","neg_nested.atto","neg_private.atto","neg_dotted_selector.atto","neg_ores_selector.atto"])
+REQUIRED_CASES = frozenset(["core_num.atto","core_cmp.atto","core_option_result.atto","core_mem.atto","core_mem_align_edges.atto","alloc_arena.atto","std_io.atto","std_path_posix.atto","std_path_windows.atto","aliases.atto","neg_unknown_core.atto","neg_unknown_std.atto","neg_traversal.atto","neg_nested.atto","neg_private.atto","neg_dotted_selector.atto","neg_ores_selector.atto"])
 
 
 def validate_corpus(cases):

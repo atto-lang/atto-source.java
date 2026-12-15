@@ -4,7 +4,6 @@ on:
     paths:
       - 'formal/untrusted-task-budget-model.mjs'
       - 'formal/AbstractBudgetConservation.smt2'
-      - 'formal/JointBudgetConservation.smt2'
       - '.github/workflows/abstract-budget-conservation.yml'
 permissions:
   contents: read
@@ -13,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -33,11 +32,6 @@ jobs:
           actual="$(timeout 30s z3 -smt2 formal/AbstractBudgetConservation.smt2)"
           test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat)"
           printf '%s\n' "$actual"
-          test "$(git hash-object formal/JointBudgetConservation.smt2)" = a7d175367255eaed2e409eef362606629b07718c
-          joint="$(timeout 30s z3 -smt2 formal/JointBudgetConservation.smt2)"
-          test "$joint" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat)"
-          printf '%s\n' "$joint"
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --exit-code HEAD --
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -84,4 +84,31 @@ final class LocalNameFirstAsBindingTest {
         assertThrows(IllegalArgumentException.class, () -> binding("const x as int : int = 42;"));
         assertThrows(IllegalArgumentException.class, () -> binding("const x as int;"));
     }
+
+    @Test void localSigilUsesExistingBindingAstAndWarnings() {
+        for (String form : new String[]{"@x = 42;", "@ x = 42;"}) {
+            assertEquals(binding("const x = 42;"), binding(form), form);
+        }
+        for (String form : new String[]{"@ x: int = 42;", "@ x as int = 42;",
+                "@ int x = 42;", "int @x = 42;"}) {
+            assertEquals(binding("const int x = 42;"), binding(form), form);
+        }
+        for (String form : new String[]{"@mut x = 42;", "@ mut x = 42;",
+                "val mut x = 42;"}) {
+            assertEquals(binding("val x = 42;"), binding(form), form);
+        }
+        assertEquals(binding("const mut int x = 42;"), binding("int @ mut x = 42;"));
+        assertEquals(binding("val List<int> x = [1, 2];"),
+                binding("@ mut List<int> x = [1, 2];"));
+        assertEquals(binding("const x = 42 as int;"), binding("@ x = 42 as int;"));
+        String src = "define fnc int • main() { val mut x = 42; return x; }";
+        var parsed = Parser.parseWithWarnings(src);
+        assertEquals(1, parsed.warnings().size());
+        assertTrue(parsed.warnings().getFirst().message().contains("redundant 'mut' after 'val'"));
+        assertEquals(src.indexOf("mut")+1, parsed.warnings().getFirst().column());
+        for (String bad : new String[]{"const @x=42;", "let @x=42;", "mut @x=42;",
+                "@ mut x;", "@x=42; return @x;"}) {
+            assertThrows(IllegalArgumentException.class, () -> binding(bad), bad);
+        }
+    }
 }

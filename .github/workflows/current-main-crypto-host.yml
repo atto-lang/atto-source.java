@@ -1,0 +1,45 @@
+name: Current-main cryptographic provider host tests
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/AeadPrimitives.java'
+      - 'src/main/java/dev/oreslang/runtime/CryptoPrimitives.java'
+      - 'src/main/java/dev/oreslang/runtime/HkdfSha256.java'
+      - 'src/test/standalone/dev/oreslang/runtime/AeadLifecycleHarness.java'
+      - 'src/test/standalone/dev/oreslang/runtime/HkdfLengthHarness.java'
+      - 'tests/crypto-host-v1.sh'
+      - '.github/workflows/current-main-crypto-host.yml'
+  push:
+    branches: [integration/crypto-host-current-main-v1]
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Exact head and host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse 'HEAD^{tree}'
+          sh tests/crypto-host-v1.sh
+          mkdir -p "$RUNNER_TEMP/atto-aead"
+          javac --release 21 -d "$RUNNER_TEMP/atto-aead" src/main/java/dev/oreslang/runtime/AeadPrimitives.java src/test/standalone/dev/oreslang/runtime/AeadLifecycleHarness.java
+          java -cp "$RUNNER_TEMP/atto-aead" dev.oreslang.runtime.AeadLifecycleHarness
+          javac --release 21 -d "$RUNNER_TEMP/atto-aead" src/main/java/dev/oreslang/runtime/HkdfSha256.java src/test/standalone/dev/oreslang/runtime/HkdfLengthHarness.java
+          java -Xmx256m -cp "$RUNNER_TEMP/atto-aead" dev.oreslang.runtime.HkdfLengthHarness
+          echo EVIDENCE_SCOPE=HOST_ONLY
+          echo GUEST_CONFORMANCE=NOT_EXECUTED
