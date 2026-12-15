@@ -76,6 +76,33 @@ public final class ScopedAllocationCheck {
         }
         balance(l,0,0);
         System.out.println("JAVA_SCOPED_BOUNDS_OWNER_PASS foreign_denials=192 dimension_controls=4");
+        // One receipt slot and full byte capacity: immediate reuse, with no GC.
+        var reuse = new MultiPoolReservationLedgerV1(new long[]{8,8},1);
+        for(int i=0;i<256;i++) {
+            req(MultiPoolScopedAllocationV1.open(reuse,new boolean[]{true,true},new long[]{8,8},2)==null);
+            balance(reuse,0,0);
+            var first=try_open(reuse,new boolean[]{true,true},new long[]{8,8});
+            req(first!=null);
+            try(first) {
+                first.write(0,0,(byte)42);first.write(1,0,(byte)43);
+                req(try_open(reuse,new boolean[]{true,true},new long[]{0,0})==null);
+            }
+            balance(reuse,0,0);expect_closed(first);
+            var second=try_open(reuse,new boolean[]{true,true},new long[]{8,8});
+            req(second!=null);
+            try(second) {
+                req(second.read(0,0)==0&&second.read(1,0)==0);
+                first.close();expect_closed(first);balance(reuse,8,8);
+                second.write(0,0,(byte)44);req(second.read(0,0)==44);
+                throw new IllegalArgumentException("body");
+            } catch(IllegalArgumentException expected) {req("body".equals(expected.getMessage()));}
+            balance(reuse,0,0);expect_closed(second);
+            try(var third=try_open(reuse,new boolean[]{true,true},new long[]{8,8})) {
+                req(third!=null&&third.read(0,0)==0);
+            }
+            balance(reuse,0,0);
+        }
+        System.out.println("JAVA_SCOPED_IMMEDIATE_REUSE_PASS rounds=256");
         req(cases==756&&accepted==432&&rollback==324);
         System.out.printf("JAVA_SCOPED_ALLOC_PASS cases=%d success=%d rollback=%d%n",cases,accepted,rollback);
     }

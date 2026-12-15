@@ -31,6 +31,75 @@ final class NamedCallSyntaxGateTest {
     }
 
     @Test
+    void shorthandRetainsUnresolvedPunRoleUntilTypeChecking() {
+        String prefix = "fnc f(int a, int b): int { return a + b; } ";
+        for (boolean pun : new boolean[] {true, false}) {
+            String source = pun
+                    ? "fnc caller(int a, int b): int { return f(:b, :a); }"
+                    : "fnc caller(int a, int b): int { return f(b: b, a: a); }";
+            Ast.Program program = Parser.parse(prefix + source);
+            Ast.FunctionDecl caller = (Ast.FunctionDecl)
+                    program.modules().getFirst().declarations().get(1);
+            Ast.ReturnStmt returned = (Ast.ReturnStmt) caller.body().getFirst();
+            Ast.CallExpr call = assertInstanceOf(Ast.CallExpr.class, returned.value());
+            Ast.NamedArgExpr first = assertInstanceOf(Ast.NamedArgExpr.class, call.arguments().get(0));
+            Ast.NamedArgExpr second = assertInstanceOf(Ast.NamedArgExpr.class, call.arguments().get(1));
+            assertTrue(first.equals(new Ast.NamedArgExpr("b", new Ast.NameExpr("b"), pun)));
+            assertTrue(second.equals(new Ast.NamedArgExpr("a", new Ast.NameExpr("a"), pun)));
+            if (pun) {
+                Ast.FunctionDecl target = (Ast.FunctionDecl)
+                        program.modules().getFirst().declarations().getFirst();
+                assertThrows(IllegalArgumentException.class, () ->
+                        dev.oreslang.types.DirectNamedCallV1.bind(call, target));
+            }
+        }
+    }
+
+    @Test
+    void strictCheckedPunsExecuteAndRejectUnprovedOrDuplicateOperands() throws Exception {
+        String prefix = "fnc f(int a, int b): int { return a * 10 + b; } ";
+        String guest = prefix
+                + "pub fnc main(): int { const int a = 4; const int b = 2; return f(:b, :a); }";
+        var checked = dev.oreslang.compiler.OresCompiler.parseAndTypeCheckStrictAtto(guest);
+        var plans = dev.oreslang.ast.CheckedDispatchPlansV1.forProgram(checked);
+        var main = (Ast.FunctionDecl) checked.modules().getFirst().declarations().getLast();
+        var returned = (Ast.ReturnStmt) main.body().getLast();
+        var call = assertInstanceOf(Ast.CallExpr.class, returned.value());
+        var plan = plans.get(call);
+        org.junit.jupiter.api.Assertions.assertNotNull(plan);
+        org.junit.jupiter.api.Assertions.assertEquals(2, plan.checkedPuns().size());
+        var cloned = call.rewrite(call.callee(), call.typeArguments(), call.typeArgumentsPresent(),
+                call.arguments().stream().map(arg -> {
+                    if (arg instanceof Ast.NamedArgExpr named)
+                        return (Ast.Expr) new Ast.NamedArgExpr(named.name(), named.value(), named.pun());
+                    return arg;
+                }).toList());
+        assertThrows(IllegalArgumentException.class, () -> plan.requireCallShape(cloned));
+        String filename = "named-pun-strict.atto";
+        try (var lease = OresLanguage.openPrecheckedProgram(filename, guest, checked);
+             var context = org.graalvm.polyglot.Context.newBuilder(OresLanguage.ID)
+                     .allowAllAccess(false).build()) {
+            org.junit.jupiter.api.Assertions.assertEquals(42L, context.eval(
+                    org.graalvm.polyglot.Source.newBuilder(OresLanguage.ID, guest, filename).build()).asLong());
+        }
+        for (String args : new String[] {":a, a: 2", "a: 1, :a", ":a, :a", ":missing, :b"}) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    dev.oreslang.compiler.OresCompiler.parseAndTypeCheckStrictAtto(prefix
+                    + "pub fnc main(): int { const int a = 4; const int b = 2; return f(" + args + "); }"));
+        }
+    }
+
+    @Test
+    void malformedShorthandFailsClosed() {
+        for (String args : new String[] {":a, 2",
+                ":a + 1, :b", ":a.b, :b", ":42, :b", ":, :b"}) {
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                    "fnc f(int a, int b): int { return a + b; } "
+                    + "fnc caller(int a, int b): int { return f(" + args + "); }"), args);
+        }
+    }
+
+    @Test
     void parserRejectsDuplicateLabelsAndPositionalAfterNamed() {
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 fnc f(int a, int b): int { return a + b; }

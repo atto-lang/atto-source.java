@@ -69,7 +69,7 @@ final class MatchArmCompletion534GuestTest {
     @Test
     void nestedCooperationPreservesArmPayloadAndCleanupOrder() throws Exception {
         String source = """
-                fnc choose(bool flag): int {
+                suspends fnc choose(bool flag): int {
                     defer stdio.stdout.write("F");
                     val int chosen = match flag over
                         on true -> {
@@ -93,7 +93,7 @@ final class MatchArmCompletion534GuestTest {
                     stdio.stdout.write("K");
                     return chosen;
                 }
-                pub async fnc main(): void {
+                pub suspends fnc main(): void {
                     stdio.stdout.write(choose(true));
                     stdio.stdout.write("|");
                     stdio.stdout.write(choose(false));

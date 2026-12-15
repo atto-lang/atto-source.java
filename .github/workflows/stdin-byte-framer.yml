@@ -1,0 +1,19 @@
+name: stdin byte framing
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/StdinByteFramer.java', 'verification/stdin-lease/StdinByteFramerProbe.java', '.github/workflows/stdin-byte-framer.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  framing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: |
+          javac -d /tmp/atto-stdin src/main/java/dev/oreslang/runtime/StdinByteFramer.java verification/stdin-lease/StdinByteFramerProbe.java
+          java -cp /tmp/atto-stdin StdinByteFramerProbe

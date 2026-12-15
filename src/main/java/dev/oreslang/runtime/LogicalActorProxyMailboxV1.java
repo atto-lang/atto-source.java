@@ -246,26 +246,42 @@ public final class LogicalActorProxyMailboxV1 implements AutoCloseable {
      */
     public List<Envelope> admitTurnAtomic(List<byte[]> payloads) {
         Objects.requireNonNull(payloads, "payloads");
+        // Stage caller-owned list structure once, outside the mailbox monitor.
+        // Array lengths are immutable; the actual byte copies are made only
+        // after the live quotas have been checked under the monitor.
         synchronized (lock) {
             requireOpenLocked();
-            int count = payloads.size();
+        }
+        int count = payloads.size();
+        if (count < 0)
+            throw new IllegalArgumentException("invalid batch size");
+        if (count > maxMessages)
+            throw new IllegalStateException("logical proxy mailbox message capacity exhausted");
+        ArrayList<byte[]> staged = new ArrayList<>(Math.min(count, 1024));
+        long total = 0;
+        for (byte[] payload : payloads) {
+            if (staged.size() >= count)
+                throw new IllegalArgumentException("batch size changed during admission");
+            Objects.requireNonNull(payload, "batch DATA");
+            if (payload.length > maxMessageBytes)
+                throw new IllegalArgumentException("message exceeds logical proxy per-message byte bound");
+            if (payload.length > maxRetainedBytes - total)
+                throw new IllegalStateException("logical proxy mailbox byte capacity exhausted");
+            staged.add(payload);
+            total += payload.length;
+        }
+        if (staged.size() != count)
+            throw new IllegalArgumentException("batch size changed during admission");
+
+        synchronized (lock) {
+            requireOpenLocked();
             if (count == 0) return List.of();
             if (count > maxMessages - retainedMessages)
                 throw new IllegalStateException("logical proxy mailbox message capacity exhausted");
             if (count > Long.MAX_VALUE - nextMessageSequence)
                 throw new IllegalStateException("logical proxy message sequence exhausted");
-
-            long total = 0;
-            // Validate the complete batch before allocating a copy or
-            // changing any sequence or message/byte accounting.
-            for (byte[] payload : payloads) {
-                Objects.requireNonNull(payload, "batch DATA");
-                if (payload.length > maxMessageBytes)
-                    throw new IllegalArgumentException("message exceeds logical proxy per-message byte bound");
-                if (payload.length > maxRetainedBytes - retainedBytes - total)
-                    throw new IllegalStateException("logical proxy mailbox byte capacity exhausted");
-                total += payload.length;
-            }
+            if (total > maxRetainedBytes - retainedBytes)
+                throw new IllegalStateException("logical proxy mailbox byte capacity exhausted");
 
             ArrayList<Envelope> fresh = new ArrayList<>(count);
             ArrayDeque<Envelope> prepared;
@@ -275,7 +291,7 @@ public final class LogicalActorProxyMailboxV1 implements AutoCloseable {
                 // No publication counter or live queue changes until every
                 // allocation and borrowed-buffer snapshot has succeeded.
                 prepared = new ArrayDeque<>(queued);
-                for (byte[] payload : payloads) {
+                for (byte[] payload : staged) {
                     Envelope envelope = new Envelope(nextMessageSequence + fresh.size(), payload);
                     fresh.add(envelope);
                     prepared.addLast(envelope);
@@ -340,6 +356,28 @@ public final class LogicalActorProxyMailboxV1 implements AutoCloseable {
             // Allocate the result before committing the dispatch reservation.
             DispatchPoll result = new DispatchPoll(DispatchStatus.MESSAGE, envelope);
             dispatchLocked(envelope);
+            return result;
+        }
+    }
+
+    /** Trusted observation only; never reserves dispatch or refunds credit. */
+    DispatchPoll peekDispatchOutcome() {
+        synchronized (lock) {
+            if (closed) return CLOSED_POLL;
+            DispatchPoll blocked = blockedDispatchLocked();
+            if (blocked != null) return blocked;
+            return new DispatchPoll(DispatchStatus.MESSAGE, queued.peekFirst());
+        }
+    }
+
+    /** Compare exact physical head under the dispatch lock before mutation. */
+    DispatchPoll replayPollDispatch(long sequence, byte[] payload) {
+        synchronized (lock) {
+            if (closed || blockedDispatchLocked() != null) return null;
+            Envelope head = queued.peekFirst();
+            if (head.messageSequence() != sequence || !java.util.Arrays.equals(head.payload, payload)) return null;
+            DispatchPoll result = new DispatchPoll(DispatchStatus.MESSAGE, head);
+            dispatchLocked(head);
             return result;
         }
     }

@@ -172,6 +172,11 @@ public final class OwnershipChecker {
     /** Check-only lane: no Task capability admission is published. */
     static void checkCanonicalStdoutOnly(Ast.Program program, Map<Ast.BindingStmt, String> aliases,
                                         Set<Ast.CallExpr> typedSites) {
+        checkCanonicalStdoutOnly(program, aliases, typedSites, false);
+    }
+
+    static void checkCanonicalStdoutOnly(Ast.Program program, Map<Ast.BindingStmt, String> aliases,
+                                        Set<Ast.CallExpr> typedSites, boolean publishClosedProfile) {
         OwnershipChecker checker = new OwnershipChecker(program, aliases);
         checker.typedParkingSites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         checker.typedParkingSites.addAll(java.util.Objects.requireNonNull(typedSites));
@@ -179,6 +184,7 @@ public final class OwnershipChecker {
         if (checker.visitedTypedParkingSites.size() != checker.typedParkingSites.size()) {
             throw error(E_LOAN_SUSPEND, "unvisited typed stdout runtime-parking site; ownership proof incomplete");
         }
+        if (publishClosedProfile) checker.publishTaskAdmissions();
     }
 
     /** Called only after TypeChecker has proved which short forms create aliases. */
@@ -5295,11 +5301,11 @@ public final class OwnershipChecker {
             }
             if (isMutexGuardType(state.type)) return;
             boolean mutableBorrow = state.kind == ValueKind.MUT_BORROW || (state.type.isBorrow() && state.type.mutableBorrow());
-            if (!state.mutable && !mutableBorrow) {
-                throw error(E_MUTABILITY, "cannot mutate " + what + " through read-only binding '" + name.name() + "'; use val, const mut, or let mut with valid ownership");
-            }
             if (state.kind == ValueKind.IMM_BORROW || (state.type.isBorrow() && !state.type.mutableBorrow())) {
                 throw error(E_MUTABILITY, "cannot mutate " + what + " through immutable borrow '" + name.name() + "'");
+            }
+            if (!state.mutable && !mutableBorrow) {
+                throw error(E_MUTABILITY, "cannot mutate " + what + " through read-only binding '" + name.name() + "'; use val, const mut, or let mut with valid ownership");
             }
             if (state.kind != ValueKind.MUT_BORROW && (state.immutableBorrows > 0 || state.mutableBorrowed)) {
                 throw error(E_BORROW, "cannot mutate '" + name.name() + "' while borrowed");
@@ -6731,6 +6737,12 @@ public final class OwnershipChecker {
         if (numeric && Set.of("<", "<=", ">", ">=").contains(binary.operator())) {
             return Ast.TypeRef.simple("bool");
         }
+        // Equality of authenticated intrinsic scalars also yields an
+        // independent bool. The type checker still validates the operation.
+        if (Set.of("int", "bool").contains(left.name())
+                && Set.of("eq", "neq").contains(binary.operator())) {
+            return Ast.TypeRef.simple("bool");
+        }
         return null;
     }
 
@@ -7808,7 +7820,20 @@ public final class OwnershipChecker {
 
         if ((concrete.name().equals("Array") || concrete.name().equals("List"))
                 && concrete.arguments().size() == 1) {
-            return concrete.arguments().getFirst();
+            Ast.TypeRef element = concrete.arguments().getFirst();
+            // Canonical rank-one Array[T]/List[T] uses a sequence-shape
+            // wrapper in the AST. Recover only a proven primitive Copy
+            // element; the wrapper is not itself the value being indexed.
+            // Do not flatten repeated, heterogeneous, named-metadata,
+            // multidimensional, shadowed or move-only collection shapes.
+            if (element.isSequenceShape() && element.arguments().size() == 1
+                    && !concrete.inferArguments()
+                    && findClass(concrete.name()) == null
+                    && !hasLocalTypeAliasNamed(concrete.name())) {
+                Ast.TypeRef scalar = element.arguments().getFirst();
+                if (isPrimitiveCopyType(scalar) && isCopyType(scalar)) return scalar;
+            }
+            return element;
         }
 
         Ast.ClassDecl klass = findClass(concrete.name());

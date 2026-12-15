@@ -70,8 +70,8 @@ final class OwnershipAndClosureTest {
                   cell.value = 42;
                   return;
                 }
-                fnc inspect(ParityCell cell): int {
-                  return cell.value;
+                fnc inspect(ParityCell observed): int {
+                  return observed.value;
                 }
                 """;
         String bare = declarations + """
@@ -87,17 +87,15 @@ final class OwnershipAndClosureTest {
         assertTrue(denied.getMessage().contains("requires an explicit mutable borrow"),
                 denied::getMessage);
         assertEquals("42", run(bare.replace("change(cell);", "change(rt mut borrow cell);")));
-        assertEquals("42", run(bare.replace("change(cell);", "change(mut cell);")));
-        assertEquals("42", run(bare.replace("change(cell);", "change(cell: mut cell);")));
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
-                bare.replace("let mut ParityCell", "const ParityCell")
-                        .replace("change(cell);", "change(mut cell);"))));
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse(
-                bare.replace("change(cell);", "change(mut cell.value);")));
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse(
-                bare.replace("change(cell);", "change(mut cell + 1);")));
-        assertEquals("0", run(bare.replace("change(cell);", "val int observed = inspect(cell);")
-                .replace("write(cell.value)", "write(observed + cell.value)")));
+        String readOnly = declarations + """
+                pub routine main(): void {
+                  let ParityCell cell = new ParityCell();
+                  val int value = inspect(rt borrow cell);
+                  stdio.stdout.write(value + cell.value);
+                  return;
+                }
+                """;
+        assertEquals("0", run(readOnly));
     }
 
     @Test

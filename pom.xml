@@ -10,8 +10,7 @@
   <description>Oreslang reference implementation on GraalVM Truffle</description>
 
   <properties>
-    <!-- Stable Foreign Function & Memory API requires release 22 or later.
-         Build and run with the project's GraalVM JDK 25 toolchain. -->
+    <!-- Stable Foreign Function & Memory API is available from Java 22. -->
     <maven.compiler.release>22</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <graalvm.version>25.3.4.1</graalvm.version>
@@ -137,7 +136,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
-        <version>3.13.0</version>
+        <version>3.15.0</version>
         <configuration>
           <annotationProcessorPaths>
             <path>

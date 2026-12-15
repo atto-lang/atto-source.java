@@ -152,6 +152,9 @@ public final class SqliteCommandPersistence implements AutoCloseable {
     private void execute(String sql) throws SQLException {
         try (Statement stmt = db.createStatement()) { stmt.execute(sql); }
     }
+    private static void writeOne(PreparedStatement q) throws SQLException {
+        if (q.executeUpdate()!=1) fail("DURABLE_WRITE_SUPPRESSED");
+    }
     private void begin() throws SQLException { execute("BEGIN IMMEDIATE"); }
     private void commit() throws SQLException { execute("COMMIT"); }
     private void rollback() { try { execute("ROLLBACK"); } catch (SQLException ignored) {} }
@@ -246,8 +249,9 @@ public final class SqliteCommandPersistence implements AutoCloseable {
         try {
             if (epoch<this.epoch(id)) fail("STALE_EPOCH");
             try (PreparedStatement q=db.prepareStatement("INSERT INTO fences VALUES(?,?,?) ON CONFLICT(tenant,actor) DO UPDATE SET epoch=excluded.epoch")) {
-                q.setString(1,tenant);q.setString(2,actor);q.setLong(3,epoch);q.executeUpdate();
+                q.setString(1,tenant);q.setString(2,actor);q.setLong(3,epoch);writeOne(q);
             }
+            if (this.epoch(id)!=epoch) fail("DURABLE_WRITE_MISMATCH");
             commit();
         } catch (SQLException | RuntimeException error) { rollback();throw error; }
     }
@@ -271,29 +275,36 @@ public final class SqliteCommandPersistence implements AutoCloseable {
             for (byte[] payload : input.events) {
                 try (PreparedStatement q=db.prepareStatement("INSERT INTO command_v2_events VALUES(?,?,?,?,?,?,?)")) {
                     bind(q,id);q.setLong(4,version+ ++i);q.setString(5,input.operationId());
-                    q.setInt(6,input.schemaVersion());q.setBytes(7,payload);q.executeUpdate();
+                    q.setInt(6,input.schemaVersion());q.setBytes(7,payload);writeOne(q);
                 }
                 try (PreparedStatement q=db.prepareStatement(
                         "INSERT INTO command_v2_event_digests VALUES(?,?,?,?,?)")) {
                     bind(q,id);q.setLong(4,version+i);
                     q.setString(5,eventDigest(id,version+i,input.operationId(),
                         input.schemaVersion(),payload));
-                    q.executeUpdate();
+                    writeOne(q);
                 }
             }
             long newVersion=version+i;
             try (PreparedStatement q=db.prepareStatement("INSERT INTO command_v2_heads VALUES(?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version")) {
-                bind(q,id);q.setLong(4,newVersion);q.executeUpdate();
+                bind(q,id);q.setLong(4,newVersion);writeOne(q);
             }
             try (PreparedStatement q=db.prepareStatement("INSERT INTO command_v2_receipts VALUES(?,?,?,?,?,?,?,?,?)")) {
                 bind(q,id);q.setString(4,input.operationId());q.setString(5,digest(input.commandBytes));
                 q.setLong(6,version+1);q.setLong(7,newVersion);q.setInt(8,i);
-                q.setBytes(9,input.resultBytes);q.executeUpdate();
+                q.setBytes(9,input.resultBytes);writeOne(q);
             }
             try(PreparedStatement q=db.prepareStatement("INSERT INTO command_v2_receipt_proofs VALUES(?,?,?,?,?,?)")){
                 bind(q,id);q.setString(4,input.operationId());
-                q.setString(5,CommandReplayProof.eventsDigest(input.schemaVersion(),input.events));q.setString(6,digest(input.resultBytes));q.executeUpdate();
+                q.setString(5,CommandReplayProof.eventsDigest(input.schemaVersion(),input.events));q.setString(6,digest(input.resultBytes));writeOne(q);
             }
+            // Validate the exact stored receipt and fence before acknowledging COMMIT.
+            if (epoch(id)!=input.epoch() || head(id)!=newVersion) fail("DURABLE_WRITE_MISMATCH");
+            VerifiedReceipt written=lookup(id,input.operationId(),input.commandBytes);
+            if (written==null || written.receipt().firstVersion()!=version+1 ||
+                    written.receipt().lastVersion()!=newVersion || written.receipt().eventCount()!=i ||
+                    !written.eventsDigest().equals(CommandReplayProof.eventsDigest(input.schemaVersion(),input.events)) ||
+                    !Arrays.equals(written.receipt().resultBytes(),input.resultBytes)) fail("DURABLE_WRITE_MISMATCH");
             commit();
             return new Receipt(input.operationId(),version+1,newVersion,i,input.resultBytes,false);
         } catch (SQLException | RuntimeException error) { rollback();throw error; }
