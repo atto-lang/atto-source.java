@@ -96,6 +96,20 @@ final class GuestOrdinaryThrowTest {
             implements UntrappableTaskFailure { }
 
     @Test
+    void unclassifiedDirectTypedCleanupFailsClosedUntilUnwindAdmission() {
+        GuestErrorValue original = GuestErrorValue.resultUnwrap("primary");
+        GuestOrdinaryThrow primary = GuestOrdinaryThrow.signal(original);
+        GuestOrdinaryThrow cleanup = GuestOrdinaryThrow.signal(GuestErrorValue.optionUnwrap());
+        primary.addSuppressed(cleanup);
+        // A raw JVM suppression edge does not authenticate guest defer semantics.
+        // Escaping guest callbacks require separately verified panic conversion.
+        assertFalse(TrapFailurePolicy.isTrappable(primary, GuestPanic.class));
+        assertFalse(TrapFailurePolicy.isGuestCatchable(primary, GuestPanic.class));
+        assertSame(original, primary.error());
+        assertSame(cleanup, primary.getSuppressed()[0]);
+    }
+
+    @Test
     void typedCleanupBehindHostWrapperCannotAuthenticateOrdinaryFailure() {
         GuestOrdinaryThrow primary = GuestOrdinaryThrow.signal(GuestErrorValue.optionUnwrap());
         primary.addSuppressed(new CompletionException(
