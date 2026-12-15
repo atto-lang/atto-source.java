@@ -57,3 +57,9 @@ jobs:
           echo "5162fc70476c4ff239c2a78f7b3e4b80de074d7de3e5ed4f17c997eaaaee7a5e  $RUNNER_TEMP/work.tsv" | sha256sum -c -
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/work-classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyInference.java verification/ontology/FiniteOntologyWorkTest.java
           java -cp "$RUNNER_TEMP/work-classes" FiniteOntologyWorkTest < "$RUNNER_TEMP/work.tsv"
+      - name: Replay exhaustive typed join matrix on JVM
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/ontology/FiniteOntologyJoinMatrixTest.java)" = 0adb432201f68a31cc37347777d6bb7a7e2c3276
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/join-matrix-classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyCertificate.java verification/ontology/FiniteOntologyJoinMatrixTest.java
+          java -Xmx256m -cp "$RUNNER_TEMP/join-matrix-classes" FiniteOntologyJoinMatrixTest
