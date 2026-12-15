@@ -24,14 +24,14 @@ public final class FiniteOntologyCertificate {
     for (String t : atom) row.add(t.startsWith("?") ? env.get(t) : t);
     return List.copyOf(row);
   }
-  private static boolean enabled(Rule rule, Map<String,String> env, Set<List<String>> known, Budget b) {
-    for (var atom : rule.body()) { b.charge(); if (!known.contains(ground(atom,env))) return false; }
+  private static boolean enabled(Rule rule, Map<String,String> env, Set<List<String>> known) {
+    for (var atom : rule.body()) if (!known.contains(ground(atom,env))) return false;
     return true;
   }
   private static boolean saturated(Rule rule, List<String> vars, int depth, Map<String,String> env,
       Map<String,List<String>> domains, Set<List<String>> known, Budget b) {
     b.charge();
-    if (depth == vars.size()) return !enabled(rule,env,known,b) || known.contains(ground(rule.head(),env));
+    if (depth == vars.size()) return !enabled(rule,env,known) || known.contains(ground(rule.head(),env));
     String v = vars.get(depth);
     for (String c : domains.getOrDefault(rule.types().get(v), List.of())) {
       env.put(v,c);
@@ -42,7 +42,8 @@ public final class FiniteOntologyCertificate {
   }
   /** Caller bounds acquisition and owns both byte arrays exclusively during copying.
    * COMPLETE proves the least positive closure relative to these snapshots only.
-   * Work is implementation-local; physical allocation failures must deny admission. */
+   * Work counts the candidate portable verifier units for valid complete traces;
+   * physical allocation failures must deny admission. */
   public static Result verify(byte[] input, byte[] trace, int maxFacts, long maxWork) {
     if (input == null || trace == null || maxFacts < 0 || maxFacts > 4096 || maxWork < 0 || maxWork > 1000000)
       return failure(Status.INVALID);
@@ -62,13 +63,13 @@ public final class FiniteOntologyCertificate {
     try {
       String[] lines = new String(program, StandardCharsets.US_ASCII).split("\n", -1);
       for (int i=1; i<lines.length-1; i++) {
-        b.charge();
         String[] f = lines[i].split("\\|", -1);
         switch (f[0]) {
-          case "C" -> { constants.put(f[1],f[2]); domains.computeIfAbsent(f[2],k->new ArrayList<>()).add(f[1]); }
+          case "C" -> { b.charge(); constants.put(f[1],f[2]); domains.computeIfAbsent(f[2],k->new ArrayList<>()).add(f[1]); }
           case "R" -> relations.put(f[1],List.of(Arrays.copyOfRange(f,2,f.length)));
-          case "F" -> { if (known.size() >= maxFacts) throw new Limit(); known.add(List.of(Arrays.copyOfRange(f,1,f.length))); }
+          case "F" -> { b.charge(); if (known.size() >= maxFacts) throw new Limit(); known.add(List.of(Arrays.copyOfRange(f,1,f.length))); }
           case "Q" -> {
+            b.charge();
             var body = new ArrayList<List<String>>();
             var types = new TreeMap<String,String>();
             for (int j=3; j<f.length; j++) {
@@ -94,7 +95,7 @@ public final class FiniteOntologyCertificate {
           if (!v.getValue().equals(constants.get(value))) return failure(Status.INVALID);
           env.put(v.getKey(),value);
         }
-        if (!enabled(rule,env,known,b)) return failure(Status.INVALID);
+        if (!enabled(rule,env,known)) return failure(Status.INVALID);
         var fact=ground(rule.head(),env);
         if (known.contains(fact)) return failure(Status.INVALID);
         if (known.size()>=maxFacts) throw new Limit();
