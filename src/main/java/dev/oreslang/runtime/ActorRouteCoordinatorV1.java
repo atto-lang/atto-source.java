@@ -140,6 +140,13 @@ final class ActorRouteCoordinatorV1<R> implements AutoCloseable {
                     poisoned = true;
                     throw new IllegalStateException("physical completion after route change");
                 }
+                // Runtime-managed routes require the exact carrier admission
+                // claim before an acknowledgement can refund mailbox credit.
+                // Plain host simulations deliberately retain their old contract.
+                if (origin.physicalRoute() instanceof PhysicalRouteWitness
+                        && !physicalAdmissionClaimed) {
+                    throw new SecurityException("physical completion without admission claim");
+                }
                 // Account for logical completion BEFORE freeing this physical
                 // submission. Failed accounting retains the physical pin.
                 mailbox.complete(sequence);

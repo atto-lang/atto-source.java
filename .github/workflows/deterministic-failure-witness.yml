@@ -1,0 +1,37 @@
+name: Deterministic guest failure witness
+on:
+  pull_request:
+    paths:
+      - 'scripts/run-deterministic-failure-witness.sh'
+      - 'scripts/deterministic-failure-witness.py'
+      - 'scripts/guest-failure-receipt.py'
+      - '.github/workflows/deterministic-failure-witness.yml'
+      - 'examples/native-replay-stream-contract.atto'
+      - 'stdlib/replay_stream.atto'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute positive and repeated negative guest witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          bash scripts/run-deterministic-failure-witness.sh
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

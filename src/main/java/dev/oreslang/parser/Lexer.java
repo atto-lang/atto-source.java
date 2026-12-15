@@ -49,7 +49,18 @@ public final class Lexer {
 
     public Lexer(String source) { this.source = source == null ? "" : source; }
 
-    public List<Token> scan() {
+    public List<Token> scan() { return scan(false); }
+
+    // Only the dedicated SQL inspection unit uses this contextual boundary.
+    // The full source admission preflight still runs before any tokens.
+    record SqlInspectionPrefix(List<Token> tokens, int suffixStart) { }
+
+    SqlInspectionPrefix scanSqlInspectionPrefix() {
+        var prefix = scan(true);
+        return new SqlInspectionPrefix(prefix, current);
+    }
+
+    private List<Token> scan(boolean stopAtSqlInspectionSuffix) {
         // A scan must not reuse tokens or cursors from an earlier pass.
         // This also resets partially emitted tokens after a parser-facing error.
         tokens.clear();
@@ -58,58 +69,18 @@ public final class Lexer {
         line = 1;
         column = 1;
         startColumn = 1;
-        // Validate ignored comments and string contents as well as tokens.
-        // Embedders can pass malformed UTF-16 without a UTF-8 file decoder.
-        // Track UTF-16 code-unit positions using the same CRLF semantics as
-        // scanToken(). This preflight must report a location even for bytes
-        // concealed in comments, strings or raw template contents.
-        int sourceLine = 1;
-        int sourceColumn = 1;
-        for (int i = 0; i < source.length(); i++) {
-            char c = source.charAt(i);
-            if (c == '\0') {
-                throw sourceAdmissionError(sourceLine, sourceColumn, "source contains NUL byte");
-            }
-            // Reject controls in raw source (including comments, templates and
-            // string literals) before any tokenization or trivia elision. Do
-            // not include attacker-controlled text in diagnostics.
-            if (c == 0x061c || c == 0x200e || c == 0x200f ||
-                    (c >= 0x202a && c <= 0x202e) ||
-                    (c >= 0x2066 && c <= 0x2069)) {
-                throw sourceAdmissionError(sourceLine, sourceColumn,
-                        "source contains bidirectional Unicode control");
-            }
-            if (c == 0x0085 || c == 0x2028 || c == 0x2029) {
-                throw sourceAdmissionError(sourceLine, sourceColumn,
-                        "source contains Unicode line separator");
-            }
-            if (c == 0x001b || c == 0x007f) {
-                throw sourceAdmissionError(sourceLine, sourceColumn,
-                        "source contains terminal control");
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 >= source.length() || !Character.isLowSurrogate(source.charAt(i + 1))) {
-                    throw sourceAdmissionError(sourceLine, sourceColumn, "source contains invalid UTF-16");
-                }
-                i++; // A valid supplementary character occupies two UTF-16 columns.
-                sourceColumn += 2;
-            } else if (Character.isLowSurrogate(c)) {
-                throw sourceAdmissionError(sourceLine, sourceColumn, "source contains invalid UTF-16");
-            } else if (c == '\r') {
-                if (i + 1 < source.length() && source.charAt(i + 1) == '\n') i++;
-                sourceLine++;
-                sourceColumn = 1;
-            } else if (c == '\n') {
-                sourceLine++;
-                sourceColumn = 1;
-            } else {
-                sourceColumn++;
-            }
-        }
+        SourceAdmissionV1.validate(source);
         while (!isAtEnd()) {
             start = current;
             startColumn = column;
+            int priorSize = tokens.size();
             scanToken();
+            if (stopAtSqlInspectionSuffix && tokens.size() == priorSize + 1
+                    && tokens.getLast().type() == IDENT
+                    && tokens.getLast().lexeme().equals("sql")
+                    && (priorSize == 0 || tokens.get(priorSize - 1).type() == END)) {
+                break;
+            }
         }
         tokens.add(new Token(EOF, "", line, column));
         return List.copyOf(tokens);
@@ -125,7 +96,7 @@ public final class Lexer {
                     add(match('.') ? ELLIPSIS : RANGE_DOTS);
                 } else add(DOT);
             }
-            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
+            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> annotationOrPipeTemplate(); case '`' -> template(); case '+' -> add(PLUS);
             case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> pipeOrRawString(); case '&' -> add(AMP);
             case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
             case '⧖', '∂' -> add(SUSPENDS);
@@ -275,6 +246,29 @@ public final class Lexer {
                 tokenLine, startColumn));
     }
 
+    private void annotationOrPipeTemplate() {
+        if (!PipeTemplateText.hasOpener(source, start)) {
+            add(AT);
+            return;
+        }
+        int tokenLine = line;
+        PipeTemplateText.TemplateSpan span;
+        try {
+            span = PipeTemplateText.scanTemplate(source, start, 0, new TemplateBoundaries.Budget());
+        } catch (IllegalArgumentException e) {
+            throw error(e.getMessage());
+        }
+        while (current < span.end()) {
+            char c = advance();
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
+        }
+        // Dynamic pipe templates use the existing checked template AST path.
+        // The canonical payload is lexical data, never reinterpreted as a raw String token.
+        tokens.add(new Token(span.dynamic() ? TEMPLATE_LITERAL : STRING,
+                span.value(), tokenLine, startColumn));
+    }
+
     private void template() {
         int tokenLine = line;
         int end = TemplateLiterals.closingBacktick(source, current);
@@ -395,7 +389,7 @@ public final class Lexer {
     private static boolean isBangKeyword(String text) {
         return switch (text) {
             case "trap", "throw", "raise", "panic", "copy", "take", "move",
-                 "borrow", "share", "pin", "drop", "pipe", "rpipe", "stop", "expand" -> true;
+                 "borrow", "share", "mut", "pin", "drop", "pipe", "rpipe", "stop", "expand" -> true;
             default -> false;
         };
     }
@@ -406,6 +400,9 @@ public final class Lexer {
             for (int i = 0; i < count; i++) advance();
         }
         String text = source.substring(start, current);
+        if (text.equals("fail") && !tokens.isEmpty() && tokens.getLast().type() == RT) {
+            throw error("E_REMOVED_RT_FAIL: use typed throw! or raise!");
+        }
         // Keep contextual bare identifiers and inequality tokens unchanged.
         if (isBangKeyword(text)
                 && peek() == '!' && peekNext() != '='
@@ -433,9 +430,9 @@ public final class Lexer {
             return;
         }
         Token.Type type = KEYWORDS.getOrDefault(text, IDENT);
-        // Bang-suffixed exceptional control is a single contiguous keyword.
+        // Bang-suffixed exceptional control and the mut alias use existing token kinds.
         // Preserve != and !eq, and do not consume an unrelated logical-not.
-        if ((type == TRAP || type == THROW || type == RAISE || type == PANIC)
+        if ((type == TRAP || type == THROW || type == RAISE || type == PANIC || type == MUT)
                 && peek() == '!' && peekNext() != '='
                 && !(source.startsWith("!eq", current)
                     && (current + 3 == source.length()
@@ -458,12 +455,6 @@ public final class Lexer {
     private boolean isDigit(char c) { return c >= '0' && c <= '9'; }
     private boolean isIdentStart(int c) { return Character.isLetter(c) || c == '_' || c == 0x3007; }
     private boolean isIdentPart(int c) { return isIdentStart(c) || (c >= '0' && c <= '9'); }
-    private static IllegalArgumentException sourceAdmissionError(
-            int line, int column, String message) {
-        return new IllegalArgumentException(
-                "Oreslang lexer error at " + line + ":" + column + ": " + message);
-    }
-
     private IllegalArgumentException error(String message) {
         return new IllegalArgumentException("Oreslang lexer error at " + line + ":" + startColumn + ": " + message);
     }

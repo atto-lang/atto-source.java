@@ -18,7 +18,7 @@ final class AttoChannelReplyStoreGuestTest {
 
     private static final String STORE = """
             pub async fnc store_loop(Channel<Tuple[int, Bytes, Bytes, Channel<Bytes>]> requests): void {
-              let Map<Bytes, Bytes> data = ~map<Bytes, Bytes>();
+              val Map<Bytes, Bytes> data = Map.of<Bytes, Bytes>();
               loop {
                 val req = await (nb readch requests);
                 val int kind = req[0];
