@@ -63,3 +63,9 @@ jobs:
           test "$(git hash-object verification/ontology/FiniteOntologyJoinMatrixTest.java)" = 0adb432201f68a31cc37347777d6bb7a7e2c3276
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/join-matrix-classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyCertificate.java verification/ontology/FiniteOntologyJoinMatrixTest.java
           java -Xmx256m -cp "$RUNNER_TEMP/join-matrix-classes" FiniteOntologyJoinMatrixTest
+      - name: Replay concrete trace-dependent work witness
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/ontology/TraceWorkWitness.java)" = 164d68a25453ce6533226126ad9d1675937c6c85
+          javac -Xlint:all -Werror -cp "$RUNNER_TEMP/join-matrix-classes" -d "$RUNNER_TEMP/join-matrix-classes" verification/ontology/TraceWorkWitness.java
+          java -cp "$RUNNER_TEMP/join-matrix-classes" TraceWorkWitness
