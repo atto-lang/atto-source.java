@@ -86,6 +86,21 @@ public final class SqlQueryCheckerV1 {
         return new Checker(tokenize(source)).statement();
     }
 
+    /** Check compiler-supplied decoded fragments; dynamic expressions never enter SQL text.
+     * Every generated marker must be a parameter token at its exact origin, and
+     * the checked parameter positions must retain lexical order. Explicit named
+     * parameters mixed into this restricted interpolation profile fail closed.
+     */
+    public CheckedQuery checkPipeParts(List<String> text) {
+        var plan = SqlPipeParameterPlanV1.build(text);
+        var checked = check(plan.sql());
+        var origins = tokenize(plan.sql()).stream().filter(t -> t.type() == T.PARAM)
+                .map(t -> new SqlPipeParameterPlanV1.Marker(t.text(), t.pos())).toList();
+        plan.verifyTokens(origins);
+        plan.verifyBindingOrder(checked.params().stream().map(Param::name).toList());
+        return checked;
+    }
+
     private static SqlCheckException err(String code, String message) {
         return new SqlCheckException(code, message);
     }
