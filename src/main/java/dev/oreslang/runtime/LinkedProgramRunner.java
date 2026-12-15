@@ -325,6 +325,47 @@ public final class LinkedProgramRunner {
                 environment, out, err, null, java.util.Objects.requireNonNull(input), false);
     }
 
+    /**
+     * Explicit compiler-host qualification only. The normal linked and strict
+     * standalone compiler admission paths remain unchanged. No implicit
+     * fallback, host imports, source cache or ambient guest environment.
+     */
+    public static int qualifyClosedBufferedStdio(
+            Path entryFile, String sourceText, IsolatePolicy policy,
+            RuntimePermissions permissions, PermissionCheckMode permissionCheckMode,
+            ExecutionProfile profile, OutputStream out, OutputStream err) throws IOException {
+        Path entry = entryFile.toAbsolutePath().normalize();
+        if (!entry.toString().endsWith(".atto") || !Files.isRegularFile(entry)
+                || sourceText == null) {
+            throw new IllegalArgumentException("closed buffered stdio requires explicit .atto source");
+        }
+        PinnedNamespaceFilePlan.rejectForStrictStandalone(entryFile);
+        policy.require(IsolatePolicy.Capability.STDOUT, "closed buffered stdio qualification");
+        // This host-only lane uses a thread-confined proof. Do not presume
+        // the lease crosses an adversarial isolate/process boundary.
+        if (policy.adversarial()) {
+            throw new IllegalArgumentException("closed buffered stdio qualification does not support adversarial isolates");
+        }
+        String id = unitId(entry);
+        Source source = Source.newBuilder(OresLanguage.ID, sourceText, id)
+                .mimeType(OresLanguage.MIME_TYPE).cached(false).buildLiteral();
+        Context.Builder builder = policy.restrictedContextBuilder(
+                profile, Set.of(), permissions, permissionCheckMode)
+                .out(forwardingStream(java.util.Objects.requireNonNull(out)))
+                .err(forwardingStream(java.util.Objects.requireNonNull(err)));
+        // This explicit host qualification can intentionally use the no-JIT
+        // native interpreter. Build-info still reports that distinction.
+        // Do not suppress other engine diagnostics or guest failures.
+        if (!profile.guestJitAllowed()) builder.option("engine.WarnInterpreterOnly", "false");
+        int result;
+        try (Context context = builder.build();
+             OresLanguage.PrecheckedProgramScope ignored = OresLanguage.openClosedBufferedStdio(id, sourceText)) {
+            result = requireExitStatus(context.eval(source));
+        }
+        // Context.close drains accepted records before status reaches OresMain.
+        return result;
+    }
+
     /** Explicit strict standalone source profile; the existing policy and execution path are unchanged. */
     public static RunResult runStrictStandaloneAtto(
             Path entryFile, IsolatePolicy policy, RuntimePermissions permissions,
