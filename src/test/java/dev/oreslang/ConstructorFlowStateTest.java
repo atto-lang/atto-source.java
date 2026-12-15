@@ -248,4 +248,7 @@ final class ConstructorFlowStateTest {
             assertTrue(o.getMessage().contains(row[1]), o.getMessage());
         }
     }
+    @Test void compositionOracleAgreesWithConcreteEffects() {
+        ConstructorFlowCompositionOracle.verify();
+    }
 }

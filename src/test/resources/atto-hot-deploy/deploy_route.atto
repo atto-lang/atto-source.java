@@ -7,7 +7,7 @@
 // [0, 2^32). All intermediate products use 16-bit limbs, so checked signed
 // i64 arithmetic never overflows and no wrapping operator is needed. Only
 // the subset every backend compiles is used: no `|`, no variable shift
-// counts, `if ... then ... fi` guards, and no statements after a guarded
+// counts or divisors, `if ... then ... fi` guards, and no statements after a guarded
 // return (verified on LLVM, Cranelift and Java/Truffle).
 //
 // bucket(salt, key) = splitmix64(key XOR salt) mod 10000
@@ -57,24 +57,42 @@ fnc u64_add_lo(int al, int bl) -> int {
   return (al + bl) & 4294967295;
 }
 
-// z ^ (z >> s) for 0 < s < 32, high and low halves. Shift counts are
-// passed as exact powers of two (div = 2^s, mul = 2^(32 - s)); on values in
-// [0, 2^32) division and multiplication by them equal logical shifts.
-fnc u64_xorshr_hi(int h, int div) -> int {
-  return h ^^ (h / div);
+// z ^ (z >> s) for s in {30, 27, 31}, high and low halves. Each shift is
+// written as a division / multiplication by a LITERAL power of two: on
+// values in [0, 2^32) these equal logical shifts, and a literal nonzero,
+// non -1 divisor is the only form every backend's checked-division proof
+// admits (atto-source.rs / Wasm reject a variable divisor outright).
+// (l >> s) and (h << (32 - s)) occupy disjoint bits, so + equals OR.
+fnc u64_xorshr30_hi(int h) -> int {
+  return h ^^ (h / 1073741824);
 }
 
-fnc u64_xorshr_lo(int h, int l, int div, int mul) -> int {
-  // (l >> s) and (h << (32 - s)) occupy disjoint bits, so + equals OR.
-  return l ^^ (((l / div) + (h * mul)) & 4294967295);
+fnc u64_xorshr30_lo(int h, int l) -> int {
+  return l ^^ (((l / 1073741824) + (h * 4)) & 4294967295);
 }
 
-// (h:l) mod m for 0 < m <= 10000, using 2^32 mod m.
-fnc u64_mod_small(int h, int l, int m) -> int {
-  val two32 = 4294967296 - (4294967296 / m) * m;
-  val hm = h - (h / m) * m;
+fnc u64_xorshr27_hi(int h) -> int {
+  return h ^^ (h / 134217728);
+}
+
+fnc u64_xorshr27_lo(int h, int l) -> int {
+  return l ^^ (((l / 134217728) + (h * 32)) & 4294967295);
+}
+
+fnc u64_xorshr31_hi(int h) -> int {
+  return h ^^ (h / 2147483648);
+}
+
+fnc u64_xorshr31_lo(int h, int l) -> int {
+  return l ^^ (((l / 2147483648) + (h * 2)) & 4294967295);
+}
+
+// (h:l) mod 10000, using 2^32 mod 10000. Literal divisors only.
+fnc u64_mod_10000(int h, int l) -> int {
+  val two32 = 4294967296 - (4294967296 / 10000) * 10000;
+  val hm = h - (h / 10000) * 10000;
   val sum = hm * two32 + l;
-  return sum - (sum / m) * m;
+  return sum - (sum / 10000) * 10000;
 }
 
 fnc splitmix_bucket(int salt_hi, int salt_lo, int key_hi, int key_lo) -> int {
@@ -84,19 +102,19 @@ fnc splitmix_bucket(int salt_hi, int salt_lo, int key_hi, int key_lo) -> int {
   val ah = u64_add_hi(xh, xl, 2654435769, 2135587861);
   val al = u64_add_lo(xl, 2135587861);
   // z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9
-  val bh = u64_xorshr_hi(ah, 1073741824);
-  val bl = u64_xorshr_lo(ah, al, 1073741824, 4);
+  val bh = u64_xorshr30_hi(ah);
+  val bl = u64_xorshr30_lo(ah, al);
   val ch = u64_mul_hi(bh, bl, 3210233709, 484763065);
   val cl = u64_mul_lo(bl, 484763065);
   // z = (z ^ z >> 27) * 0x94d049bb133111eb
-  val dh = u64_xorshr_hi(ch, 134217728);
-  val dl = u64_xorshr_lo(ch, cl, 134217728, 32);
+  val dh = u64_xorshr27_hi(ch);
+  val dl = u64_xorshr27_lo(ch, cl);
   val eh = u64_mul_hi(dh, dl, 2496678331, 321982955);
   val el = u64_mul_lo(dl, 321982955);
   // z ^= z >> 31
-  val fh = u64_xorshr_hi(eh, 2147483648);
-  val fl = u64_xorshr_lo(eh, el, 2147483648, 2);
-  return u64_mod_small(fh, fl, 10000);
+  val fh = u64_xorshr31_hi(eh);
+  val fl = u64_xorshr31_lo(eh, el);
+  return u64_mod_10000(fh, fl);
 }
 
 // Returns the bucket in [0, 10000), or -1 when a half is out of range.

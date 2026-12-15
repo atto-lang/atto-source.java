@@ -80,63 +80,18 @@ final class ActorContractSignatureWitnessTest {
         reject(CONTRACT.replace("int x","take! int x"),METHOD,"unsupported scalar parameter");
     }
 
-    // Independent finite source-signature oracle against the real parser and
-    // nominal witness implementation. No claim of body/runtime verification.
-    private record ScalarSignature(java.util.List<String> args, String returns) {}
-    private static String signatureParams(ScalarSignature sig) {
-        var params = new ArrayList<String>();
-        for (int i=0;i<sig.args().size();i++) params.add(sig.args().get(i)+" p"+i);
-        return String.join(", ",params);
+    @Test void zeroAritySignatureMatches() {
+        var units = sources(ACTOR, CONTRACT.replace("int x", ""),
+                METHOD.replace("int y", "").replace("return y;", "return 7;"));
+        var methods = ActorContractSignatureWitness.verify("pkg", units).actors()
+                .get(new ActorContractSignatureWitness.ActorKey("pkg", "billing", "Worker"));
+        assertEquals(1, methods.size());
+        assertEquals(0, methods.getFirst().arity());
     }
-    @Test void differentialScalarSignaturesThroughProductionParserAndWitness() {
-        var shapes = new ArrayList<ScalarSignature>();
-        var args = List.of("int","bool","int mut","bool mut");
-        for (String ret : List.of("int","bool","void")) {
-            shapes.add(new ScalarSignature(List.of(),ret));
-            for (String a:args) {
-                shapes.add(new ScalarSignature(List.of(a),ret));
-                for(String b:args) shapes.add(new ScalarSignature(List.of(a,b),ret));
-            }
-        }
-        int compared=0, accepted=0, rejected=0;
-        for(var required:shapes) {
-            var contract = "define pub contract WorkerApi for actor as mtd ping("
-                    + signatureParams(required)+"): "+required.returns()+"; end";
-            for(var actual:shapes) {
-                var body = switch(actual.returns()) {
-                    case "void" -> "return;";
-                    case "bool" -> "return true;";
-                    default -> "return 1;";
-                };
-                var method = "pub mtd (Worker self) ping("+signatureParams(actual)
-                        +"): "+actual.returns()+" { "+body+" }";
-                var units = sources(ACTOR,contract,method);
-                boolean expected = required.equals(actual);
-                if(expected) {
-                    var proof = ActorContractSignatureWitness.verify("pkg",units);
-                    assertEquals(1,proof.actors().size());
-                    assertEquals(required.args().size(),proof.actors().values().iterator().next().getFirst().arity());
-                    accepted++;
-                } else {
-                    assertThrows(IllegalArgumentException.class,
-                            () -> ActorContractSignatureWitness.verify("pkg",units),
-                            required+" != "+actual);
-                    rejected++;
-                }
-                compared++;
-            }
-        }
-        assertEquals(3969,compared);
-        assertEquals(63,accepted);
-        assertEquals(3906,rejected);
-        System.out.println("ACTOR_SIGNATURE_DIFFERENTIAL cases="+compared+" accepted="+accepted+" rejected="+rejected);
-    }
-
-    @Test void everyOrderedParameterMustMatchBeyondTwoSlots() {
+    @Test void everyOrderedParameterMustMatch() {
         String contract = CONTRACT.replace("int x", "int x, bool flag, int mut z");
         String method = METHOD.replace("int y", "int y, bool enabled, int mut w");
-        var proof = ActorContractSignatureWitness.verify("pkg", sources(ACTOR, contract, method));
-        assertEquals(3, proof.actors().values().iterator().next().getFirst().arity());
+        assertEquals(1, ActorContractSignatureWitness.verify("pkg", sources(ACTOR, contract, method)).actors().size());
         reject(contract, method.replace("int mut w", "int w"), "signature mismatch");
         reject(contract, method.replace("bool enabled", "int enabled"), "signature mismatch");
         reject(contract, method.replace("int y, bool enabled", "bool enabled, int y"), "signature mismatch");

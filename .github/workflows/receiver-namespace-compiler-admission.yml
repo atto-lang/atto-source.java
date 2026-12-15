@@ -34,7 +34,7 @@ jobs:
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
           javac --release 21 -Xlint:all -Werror -d "$scratch" src/main/java/dev/oreslang/types/ReceiverNamespaceGate.java tests/namespace-receiver-smoke/ReceiverNamespaceGateSmoke.java
-          test "$(java -cp "$scratch" dev.oreslang.types.ReceiverNamespaceGateSmoke)" = RECEIVER_NAMESPACE_DIAGNOSTIC_CHECKS=385
+          test "$(java -cp "$scratch" dev.oreslang.types.ReceiverNamespaceGateSmoke)" = RECEIVER_NAMESPACE_DIAGNOSTIC_CHECKS=394
       - name: Execute real parser and binder tests
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}

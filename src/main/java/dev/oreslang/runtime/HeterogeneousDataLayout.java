@@ -16,7 +16,7 @@ import java.util.Objects;
  * <p>SoAoS stores one compact AoS sub-record per field group, each group in its
  * own segment; unlike AoSoA it never uses lane tiles. All segments live in ONE
  * owner allocation, so {@link Plan#physicalBytes()} charges the alignment holes
- * between segment bases and is what quotas are checked against.</p>
+ * between segment bases and is the default quota charge.</p>
  *
  * <p>This is a host-side descriptor, not an allocator, guest type or lowering of
  * {@code define inverted class}. All arithmetic is checked signed 64-bit
@@ -30,6 +30,7 @@ public final class HeterogeneousDataLayout {
     public static final int MAX_ALIGNMENT = 4096;
 
     public enum Kind { AOS, SOA, AOSOA, SOAOS }
+    public enum QuotaProfile { OCCUPIED, ALIGNED_RESERVATION }
 
     public record Field(int bytes, int alignment) {
         public Field {
@@ -58,6 +59,8 @@ public final class HeterogeneousDataLayout {
         private final long totalBytes;
         private final long physicalBytes;
         private final int allocationAlignment;
+        private final QuotaProfile quotaProfile;
+        private final long chargedBytes;
 
         public Plan(Kind kind, long rows, List<Field> fields) {
             this(kind, rows, fields, 1, List.of(), Long.MAX_VALUE, Long.MAX_VALUE);
@@ -65,6 +68,12 @@ public final class HeterogeneousDataLayout {
 
         public Plan(Kind kind, long rows, List<Field> fields, int lanes,
                     List<List<Integer>> groups, long maxSegmentBytes, long maxTotalBytes) {
+            this(kind, rows, fields, lanes, groups, maxSegmentBytes, maxTotalBytes, QuotaProfile.OCCUPIED);
+        }
+
+        public Plan(Kind kind, long rows, List<Field> fields, int lanes,
+                    List<List<Integer>> groups, long maxSegmentBytes, long maxTotalBytes, QuotaProfile quotaProfile) {
+            this.quotaProfile = Objects.requireNonNull(quotaProfile, "quota profile");
             this.kind = Objects.requireNonNull(kind, "layout kind");
             Objects.requireNonNull(fields, "fields");
             Objects.requireNonNull(groups, "groups");
@@ -174,6 +183,12 @@ public final class HeterogeneousDataLayout {
             this.totalBytes = payload;
             this.physicalBytes = physical;
             this.allocationAlignment = maxAlignment;
+            // Round the budget down before rounding the extent up.
+            if (quotaProfile == QuotaProfile.ALIGNED_RESERVATION &&
+                    physical > maxTotalBytes - maxTotalBytes % maxAlignment) {
+                throw new IllegalStateException("heterogeneous aligned reservation exceeds owner quota");
+            }
+            this.chargedBytes = quotaProfile == QuotaProfile.OCCUPIED ? physical : alignedReservationBytes();
         }
 
         public Kind kind() { return kind; }
@@ -187,7 +202,9 @@ public final class HeterogeneousDataLayout {
         public long physicalBytes() { return physicalBytes; }
         /** Maximum alignment of all physical segments. */
         public int allocationAlignment() { return allocationAlignment; }
-        /** Hypothetical aligned reservation, not the current occupied quota.
+        public QuotaProfile quotaProfile() { return quotaProfile; }
+        public long chargedBytes() { return chargedBytes; }
+        /** Aligned reservation geometry, not necessarily the actual allocation.
          * Throws if the rounded reservation cannot be represented in signed long. */
         public long alignedReservationBytes() { return align(physicalBytes, allocationAlignment); }
 

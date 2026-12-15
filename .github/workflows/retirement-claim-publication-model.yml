@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/terminal-drain/claim-publication-model.mjs'
+      - 'verification/terminal-drain/two-worker-wait-publication.mjs'
       - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
       - 'src/test/java/dev/oreslang/runtime/ActorCleanRetirementClaimTest.java'
       - '.github/workflows/retirement-claim-publication-model.yml'
@@ -29,3 +30,4 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           node verification/terminal-drain/claim-publication-model.mjs
+          node verification/terminal-drain/two-worker-wait-publication.mjs

@@ -9,6 +9,9 @@ on:
       - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Capacity.java'
       - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1CapacityRace.java'
       - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1History.java'
+      - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1LifecycleHistory.java'
+      - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1MachineWidth.java'
+      - 'src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1TwoSessionHistory.java'
       - '.github/workflows/par-session-ledger-host-v1.yml'
   workflow_dispatch:
 permissions:
@@ -43,12 +46,18 @@ jobs:
             src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Race.java \
             src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Capacity.java \
             src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1CapacityRace.java \
-            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1History.java
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1History.java \
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1LifecycleHistory.java \
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1MachineWidth.java \
+            src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1TwoSessionHistory.java
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Smoke
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Refinement
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Race
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Capacity
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1CapacityRace
           java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1History
+          java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1LifecycleHistory
+          java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1MachineWidth
+          java -cp build/par-ledger dev.oreslang.runtime.ProtocolSessionLedgerV1TwoSessionHistory
           echo 'ATTO_PROTOCOL_LEDGER_HOST_ONLY=PASS'
           echo 'ATTO_PROTOCOL_GUEST_EXECUTION=NOT_EXECUTED'

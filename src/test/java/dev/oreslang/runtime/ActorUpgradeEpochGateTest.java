@@ -160,4 +160,8 @@ final class ActorUpgradeEpochGateTest {
             assertEquals(2, gate.epoch());
         }
     }
+    @Test
+    void exactTicketAndCandidateIdentityHostRegression() throws Exception {
+        ActorUpgradeTicketHostProbe.run();
+    }
 }
