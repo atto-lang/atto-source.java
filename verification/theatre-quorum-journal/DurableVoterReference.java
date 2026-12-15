@@ -136,8 +136,41 @@ public final class DurableVoterReference {
         p.set(1,all.get(1));check(effectVerify(1,1,-7,p));
         System.out.println("JAVA_COMMITTED_EFFECT_PROOF_PASS subsets=32 bitflips=512 golden=1 guest_atto=0");
     }
+
+    // Historical fixed descriptors, pinned by trusted enrollment.
+    private static final String[] EXTRA_KEYS={"8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17","ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c","1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca"};
+    private static byte[] historyKey(int i){return HEX.parseHex(i<=5?PUBS[i-1]:EXTRA_KEYS[i-6]);}
+    private static byte[] historyDigest(int first)throws Exception{
+        MessageDigest h=MessageDigest.getInstance("SHA-256");h.update(ascii("atto-reference-roster-v1"));h.update(DOMAIN);h.update((byte)5);
+        for(int i=first;i<first+5;i++){h.update(fill(16,i));h.update(historyKey(i));}return h.digest();
+    }
+    private static byte[] historyMessage(byte[] digest,Vote v){return join(ascii("atto-reference-vote-v1"),new byte[]{2},DOMAIN,digest,fill(16,v.id),u64(v.ballot),v.value);}
+    private static boolean historyVerify(int version,byte[] digest,List<Vote> votes)throws Exception{
+        if(version<1||version>2||votes.size()<3||votes.size()>5)return false;
+        int first=version==1?1:4;byte[] pinned=historyDigest(first);if(!Arrays.equals(pinned,digest))return false;
+        Set<Integer> seen=new HashSet<>();
+        for(Vote v:votes){
+            if(v.id<first||v.id>=first+5||v.ballot!=-1L||!Arrays.equals(v.value,fill(32,9))||!seen.add(v.id)||v.sig.length!=64)return false;
+            PublicKey k=KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(join(HEX.parseHex("302a300506032b6570032100"),historyKey(v.id))));
+            Signature s=Signature.getInstance("Ed25519");s.initVerify(k);s.update(historyMessage(pinned,v));if(!s.verify(v.sig))return false;
+        }return true;
+    }
+    private static void historyTest()throws Exception{
+        byte[][] d={historyDigest(1),historyDigest(4)};
+        check(Arrays.equals(d[0],ROSTER));check(HEX.formatHex(d[1]).equals("99d342acd117036806ce0c85ed98ca0e28a7cda7fba29c8fac8facce5542535c"));
+        List<List<Vote>> all=new ArrayList<>();
+        for(int v=0;v<2;v++){List<Vote> a=new ArrayList<>();int first=v==0?1:4;
+            for(int i=first;i<first+5;i++){Vote x=new Vote(i,-1L,0,fill(32,9),new byte[0]);a.add(new Vote(i,-1L,0,x.value,sign(i,historyMessage(d[v],x))));}
+            all.add(a);for(int m=0;m<32;m++){List<Vote> p=new ArrayList<>();for(int j=0;j<5;j++)if((m&(1<<j))!=0)p.add(a.get(j));check(historyVerify(v+1,d[v],p)==(p.size()>=3));}}
+        List<Vote> a=all.get(0),b=all.get(1);
+        check(!historyVerify(0,d[0],a)&&!historyVerify(3,d[1],b)&&!historyVerify(2,d[0],a));
+        check(!historyVerify(1,d[0],List.of(a.get(0),b.get(0),b.get(1))));
+        check(!historyVerify(1,d[0],List.of(a.get(0),a.get(0),a.get(2))));
+        check(historyVerify(1,d[0],a)&&historyVerify(2,d[1],b));
+        System.out.println("JAVA_HISTORY_PASS subsets=64 negative=5 guest_atto=0");
+    }
     public static void main(String[] args)throws Exception{
-        effectProofTest();
+        historyTest();effectProofTest();
         Path root=Files.createTempDirectory("atto-voters-");
         try{
             for(int i=1;i<=5;i++){new Voter(root.resolve("v"+i),i,true);byte[] m=fill(32,8);check(verify(i,m,sign(i,m)));}
