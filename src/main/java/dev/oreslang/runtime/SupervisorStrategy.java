@@ -76,6 +76,28 @@ public final class SupervisorStrategy {
                 throw new IllegalArgumentException("child name must be 1..128 characters");
             }
         }
+
+        /** Trusted host wiring for an independently linked source actor. */
+        public static ChildSpec<Object> source(
+                String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
+                Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType) {
+            return new ChildSpec<>(name, kind, policy, restart, new SourceChild(executor, actorType));
+        }
+    }
+
+    private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType)
+            implements ActorRuntime.BehaviorFactory<Object> {
+        private SourceChild {
+            Objects.requireNonNull(executor, "executor");
+            if (actorType == null || actorType.isBlank()) {
+                throw new IllegalArgumentException("source actor type cannot be blank");
+            }
+        }
+
+        @Override
+        public ActorRuntime.Behavior<Object> create(ActorRuntime.ActorContext<Object> context) {
+            throw new IllegalStateException("source child must be started by Director");
+        }
     }
 
     /** Supervisor failure when the restart budget is exhausted. Cause-free by design. */
@@ -207,7 +229,7 @@ public final class SupervisorStrategy {
             for (ChildSpec<?> spec : specs) {
                 if (spec.factory() instanceof SupervisorFactory<?> nested) {
                     nested.requireStatelessChildren();
-                } else {
+                } else if (!(spec.factory() instanceof SourceChild)) {
                     ActorRuntime.requireStatelessActorFactory(spec.factory());
                 }
             }
@@ -222,7 +244,11 @@ public final class SupervisorStrategy {
         }
     }
 
-    private static final class Supervisor<M> implements ActorRuntime.Behavior<M> {
+    record ObservedChild(ActorRuntime.ActorRef<?> ref, boolean supervisor) { }
+
+    record Inventory(Mode mode, long epoch, List<ObservedChild> children) { }
+
+    static final class Supervisor<M> implements ActorRuntime.Behavior<M> {
         private final Mode mode;
         private final List<ChildSpec<?>> specs;
         private final SupervisorRestartWindow intensity;
@@ -231,6 +257,8 @@ public final class SupervisorStrategy {
         private final Children children;
         /** Live handle per declaration index; null when not running. */
         private final ActorRuntime.ActorHandle<?>[] live;
+        private long inventoryEpoch;
+        private volatile Inventory inventory;
 
         Supervisor(Mode mode, List<ChildSpec<?>> specs,
                    SupervisorRestartWindow intensity, Duration window, LongSupplier clock,
@@ -246,12 +274,31 @@ public final class SupervisorStrategy {
 
         void startAll(ActorRuntime.ActorContext<M> context) {
             for (int i = 0; i < specs.size(); i++) start(i, context);
+            publishInventory();
+        }
+
+        Inventory inventory() { return inventory; }
+
+        private void publishInventory() {
+            if (live.length > DirectorInventory.MAX_CHILDREN || inventoryEpoch >= Long.MAX_VALUE - 1) {
+                return;
+            }
+            ArrayList<ObservedChild> ordered = new ArrayList<>(live.length);
+            for (int i = 0; i < live.length; i++) {
+                if (live[i] != null) {
+                    ordered.add(new ObservedChild(live[i].ref(),
+                            specs.get(i).factory() instanceof SupervisorFactory<?>));
+                }
+            }
+            inventory = new Inventory(mode, ++inventoryEpoch, List.copyOf(ordered));
         }
 
         private void start(int index, ActorRuntime.ActorContext<M> context) {
             ChildSpec<?> spec = specs.get(index);
-            ActorRuntime.ActorHandle<?> handle =
-                    context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
+            ActorRuntime.ActorHandle<?> handle = spec.factory() instanceof SourceChild source
+                    ? context.runtime().spawnDirectorSourceChild(
+                            spec.kind(), spec.policy(), source.executor(), source.actorType())
+                    : context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
             live[index] = handle;
             children.current.put(spec.name(), handle.ref());
             children.starts.computeIfAbsent(spec.name(), ignored -> new AtomicLong()).incrementAndGet();
@@ -293,6 +340,7 @@ public final class SupervisorStrategy {
                 return;
             }
             ChildSpec<?> spec = specs.get(failed);
+            inventory = null; // no snapshot while Director replaces part of its tree
             // The failed incarnation is gone; drop it before deciding anything.
             live[failed] = null;
             children.current.remove(spec.name());
@@ -305,7 +353,10 @@ public final class SupervisorStrategy {
                 case TRANSIENT -> !cancelled;
                 case TEMPORARY -> false;
             };
-            if (!replace) return;
+            if (!replace) {
+                publishInventory();
+                return;
+            }
             if (!intensity.tryAcquireFast(clock.getAsLong())) {
                 throw new RestartIntensityExceededException(spec.name(), intensity.maxRestarts(), window);
             }
@@ -323,6 +374,7 @@ public final class SupervisorStrategy {
                     start(index, context);
                 }
             }
+            publishInventory();
         }
 
         private List<Integer> affected(int failed) {

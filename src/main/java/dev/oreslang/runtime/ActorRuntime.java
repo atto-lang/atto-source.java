@@ -2226,6 +2226,82 @@ public final class ActorRuntime implements AutoCloseable {
         return cell == null ? Optional.empty() : Optional.ofNullable(cell.codeImage);
     }
 
+    UUID directorInventoryBoot() {
+        requireSupervisorContext("read Director inventory identity");
+        return runtimeInstanceId;
+    }
+
+    DirectorInventory.Snapshot directorInventory(ActorRef<?> supervisor, ActorId target,
+                                                 long generation) {
+        requireSupervisorContext("read Director inventory");
+        ActorCell<?> parent = supervisor.ownedBy(this) ? actors.get(supervisor.id()) : null;
+        ActorCell<?> child = actors.get(target);
+        if (parent == null) throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        if (child == null || child.parent != parent) {
+            throw DirectorInventory.Rejected.UNKNOWN_CHILD.failure();
+        }
+        if (child.ref.generation() != generation) {
+            throw DirectorInventory.Rejected.STALE_ACTOR.failure();
+        }
+
+        SupervisorStrategy.Inventory inventory = directorChildren(parent, supervisor);
+        if (inventory.children().stream().noneMatch(entry -> entry.ref() == child.ref)) {
+            throw DirectorInventory.Rejected.UNKNOWN_CHILD.failure();
+        }
+        ActorCodeExecutor executor;
+        SharedCodeImageStore.CodeImage image;
+        long revision;
+        synchronized (child.lifecycleLock) {
+            requireDirectorActorReady(child);
+            executor = child.codeExecutor;
+            image = child.codeImage;
+            revision = child.codeGeneration;
+            if (executor == null || image == null || !image.identity().isActive()
+                    || revision <= 0 || revision == Long.MAX_VALUE) {
+                throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+            }
+        }
+        // Artifact description can call into the compiler. Keep it outside
+        // lifecycle monitors and verify the observed generation again.
+        SourceUpgradeIdentity identity;
+        try {
+            identity = executor.upgradeIdentity(child.codeActorType);
+        } catch (RuntimeException unsupported) {
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+        DirectorInventory.Image description = DirectorInventory.Image.describe(identity, child.policy);
+        synchronized (child.lifecycleLock) {
+            requireDirectorActorReady(child);
+            if (child.codeGeneration != revision || child.codeExecutor != executor
+                    || child.codeImage != image || !image.identity().isActive()) {
+                throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+            }
+        }
+        if (directorChildren(parent, supervisor) != inventory) {
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+        return new DirectorInventory.Snapshot(revision, description, inventory);
+    }
+
+    private SupervisorStrategy.Inventory directorChildren(ActorCell<?> cell, ActorRef<?> supervisor) {
+        synchronized (cell.lifecycleLock) {
+            requireDirectorActorReady(cell);
+            if (cell.ref == supervisor && cell.behavior instanceof SupervisorStrategy.Supervisor<?> director) {
+                SupervisorStrategy.Inventory inventory = director.inventory();
+                if (inventory != null) return inventory;
+            }
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+    }
+
+    private void requireDirectorActorReady(ActorCell<?> cell) {
+        if (closed.get() || cell.stopped.get() || cell.finalized || cell.sealing
+                || cell.forceKillFenced || actors.get(cell.ref.id()) != cell
+                || !cell.ref.readyFuture.isDone() || cell.ref.readyFuture.isCompletedExceptionally()) {
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+    }
+
     /** Package-private proof hook: mailbox transport is the runtime Channel<T>. */
     boolean mailboxUsesChannelTransport(ActorRef<?> ref) {
         requireSupervisorContext("inspect mailbox transport");
@@ -7442,6 +7518,13 @@ public final class ActorRuntime implements AutoCloseable {
                 behaviorFactory,
                 false);
         return new ActorHandle<>(ref, parent.ref.id());
+    }
+
+    ActorHandle<Object> spawnDirectorSourceChild(ActorKind kind, IsolatePolicy policy,
+                                                ActorCodeExecutor executor, String actorType) {
+        ActorCell<?> parent = currentActor.get();
+        if (parent == null) throw new IllegalStateException("Director source child requires a parent turn");
+        return new ActorHandle<>(spawnCodeActor(kind, policy, executor, actorType), parent.ref.id());
     }
 
     public <M> ActorHandle<M> spawnChildPrivate(
