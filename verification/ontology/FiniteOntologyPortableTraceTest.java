@@ -14,11 +14,11 @@ public final class FiniteOntologyPortableTraceTest {
     if(r.status()!=Status.COMPLETE) require(r.facts().isEmpty() && r.work()==0);
     return r;
   }
-  private static void replay(String p,String t,List<List<String>> expected) {
+  private static void replay(String p,String t,List<List<String>> expected,long work) {
     var r=verify(p,t,4096,1000000);
-    require(r.status()==Status.COMPLETE && r.facts().equals(expected)); valid++;
-    require(verify(p,t,4096,r.work()).equals(r)); cuts++;
-    if(r.work()>0){require(verify(p,t,4096,r.work()-1).status()==Status.INDETERMINATE);cuts++;}
+    require(r.status()==Status.COMPLETE && r.facts().equals(expected) && r.work()==work); valid++;
+    require(verify(p,t,4096,work).equals(r)); cuts++;
+    if(work>0){require(verify(p,t,4096,work-1).status()==Status.INDETERMINATE);cuts++;}
     if(!expected.isEmpty()){require(verify(p,t,expected.size()-1,1000000).status()==Status.INDETERMINATE);cuts++;}
     require(verify(p,t+"P|unknown\n",4096,1000000).status()==Status.INVALID);mutants++;
     if(!t.equals(T)){
@@ -47,7 +47,7 @@ public final class FiniteOntologyPortableTraceTest {
       for(int k=0;k<3;k++)for(int i=0;i<3;i++)for(int j=0;j<3;j++)if((closure&(1<<(3*i+k)))!=0 && (closure&(1<<(3*k+j)))!=0)closure|=1<<(3*i+j);
       var expected=new ArrayList<List<String>>();
       for(int i=0;i<9;i++)if((closure&(1<<i))!=0)expected.add(List.of("p",A.substring(i/3,i/3+1),A.substring(i%3,i%3+1)));
-      replay(p.toString(),t.toString(),expected);
+      replay(p.toString(),t.toString(),expected,45+Integer.bitCount(m)+4*(g[m].equals("-")?0:g[m].length())+Integer.bitCount(closure));
     }
     for(int r=0;r<256;r++)for(int s=0;s<4;s++){
       StringBuilder p=new StringBuilder(H+"R|a\nR|b\n"),t=new StringBuilder(T);
@@ -58,7 +58,7 @@ public final class FiniteOntologyPortableTraceTest {
       if(!packed.equals("-"))for(char c:packed.toCharArray())t.append("P|r").append(c).append('\n');
       int least=3;for(int model=0;model<4;model++)if((model&s)==s && round(r,model)==model)least&=model;
       var expected=new ArrayList<List<String>>();for(int i=0;i<2;i++)if((least&(1<<i))!=0)expected.add(List.of(A.substring(i,i+1)));
-      replay(p.toString(),t.toString(),expected);
+      replay(p.toString(),t.toString(),expected,3*Integer.bitCount(r)+2*Integer.bitCount(least));
     }
     require(valid==1536);
     System.out.printf("JS portable traces accepted=%d mutations rejected=%d budget boundaries=%d%n",valid,mutants,cuts);
