@@ -31,6 +31,10 @@ public final class DirectorInventory {
 
     private DirectorInventory() { }
 
+    public static UUID processGeneration(ActorRuntime runtime) {
+        return runtime.directorInventoryBoot();
+    }
+
     /**
      * Mount at PATH_PREFIX in a trusted host HTTP server. Each group is bound
      * to one exact Director parent for this runtime lifetime. The mount does
@@ -38,7 +42,7 @@ public final class DirectorInventory {
      */
     public static HttpHandler handler(ActorRuntime runtime, UUID processId, String bearerToken,
                                       Map<String, ActorRuntime.ActorRef<?>> groups) {
-        UUID boot = runtime.directorInventoryBoot();
+        UUID boot = processGeneration(runtime);
         if (Objects.requireNonNull(processId).equals(new UUID(0, 0))
                 || bearerToken == null || bearerToken.length() < 32 || bearerToken.length() > 4096
                 || !bearerToken.chars().allMatch(c -> c >= 33 && c <= 126)
@@ -144,7 +148,7 @@ public final class DirectorInventory {
         }
     }
 
-    /** Fingerprint of the effective permissions and limits enforced by this runtime profile. */
+    /** Fingerprint of the actor's effective isolate capabilities and resource limits. */
     public static String capabilitySha256(IsolatePolicy policy) {
         String capabilities = policy.capabilities().stream().map(Enum::name).sorted()
                 .collect(Collectors.joining(","));

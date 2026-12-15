@@ -4632,6 +4632,7 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorId id;
         private final ActorKind kind;
         private final long generation;
+        private final SupervisorStrategy.SourceSlot directorSourceSlot;
         private final AtomicReference<Throwable> terminationCause = new AtomicReference<>();
         /** Cause-free immutable cross-actor failure metadata retained after finalization. */
         private final AtomicReference<ActorFailureNotice> terminalFailureNotice =
@@ -4654,10 +4655,12 @@ public final class ActorRuntime implements AutoCloseable {
         private final AtomicBoolean cleanRetirementAvailable = new AtomicBoolean();
         private volatile ActorOutputStream<Object> outputStream;
 
-        private ActorRef(ActorId id, ActorKind kind, long generation) {
+        private ActorRef(ActorId id, ActorKind kind, long generation,
+                         SupervisorStrategy.SourceSlot directorSourceSlot) {
             this.id = id;
             this.kind = kind;
             this.generation = generation;
+            this.directorSourceSlot = directorSourceSlot;
             readyFuture.whenCompleteRuntime((ignored, failure) -> {
                 if (failure != null) {
                     readyRefFuture.failFromRuntime(OresFuture.unwrap(failure));
@@ -7521,10 +7524,12 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     ActorHandle<Object> spawnDirectorSourceChild(ActorKind kind, IsolatePolicy policy,
-                                                ActorCodeExecutor executor, String actorType) {
+                                                SupervisorStrategy.SourceSlot slot, String actorType) {
         ActorCell<?> parent = currentActor.get();
         if (parent == null) throw new IllegalStateException("Director source child requires a parent turn");
-        return new ActorHandle<>(spawnCodeActor(kind, policy, executor, actorType), parent.ref.id());
+        ActorRef<Object> ref = spawnCodeActor(kind, policy, slot.installed(), actorType, slot);
+        slot.bind(ref.generation());
+        return new ActorHandle<>(ref, parent.ref.id());
     }
 
     public <M> ActorHandle<M> spawnChildPrivate(
@@ -7940,6 +7945,15 @@ public final class ActorRuntime implements AutoCloseable {
             IsolatePolicy policy,
             ActorCodeExecutor executor,
             String actorTypeName) {
+        return spawnCodeActor(kind, policy, executor, actorTypeName, null);
+    }
+
+    private ActorRef<Object> spawnCodeActor(
+            ActorKind kind,
+            IsolatePolicy policy,
+            ActorCodeExecutor executor,
+            String actorTypeName,
+            SupervisorStrategy.SourceSlot directorSourceSlot) {
         Objects.requireNonNull(executor, "executor");
         if (actorTypeName == null || actorTypeName.isBlank()) {
             throw new IllegalArgumentException(
@@ -7954,7 +7968,8 @@ public final class ActorRuntime implements AutoCloseable {
                 false,
                 image,
                 executor,
-                actorTypeName);
+                actorTypeName,
+                directorSourceSlot);
     }
 
     private <M> ActorRef<M> spawnInternal(
@@ -7986,6 +8001,19 @@ public final class ActorRuntime implements AutoCloseable {
             SharedCodeImageStore.CodeImage codeImage,
             ActorCodeExecutor codeExecutor,
             String codeActorType) {
+        return spawnInternal(kind, policy, behaviorFactory, trustedFactory, codeImage, codeExecutor,
+                codeActorType, null);
+    }
+
+    private <M> ActorRef<M> spawnInternal(
+            ActorKind kind,
+            IsolatePolicy policy,
+            BehaviorFactory<M> behaviorFactory,
+            boolean trustedFactory,
+            SharedCodeImageStore.CodeImage codeImage,
+            ActorCodeExecutor codeExecutor,
+            String codeActorType,
+            SupervisorStrategy.SourceSlot directorSourceSlot) {
         requireCallerRuntimeAffinity("spawn actors");
         requireNotActorGroupMailman("spawn actors");
         Objects.requireNonNull(kind);
@@ -8077,7 +8105,7 @@ public final class ActorRuntime implements AutoCloseable {
                 if (generation <= 0) {
                     throw new IllegalStateException("actor generation sequence exhausted");
                 }
-                ActorRef<M> ref = new ActorRef<>(id, kind, generation);
+                ActorRef<M> ref = new ActorRef<>(id, kind, generation, directorSourceSlot);
                 rootSupervisionControl.reserve(id, generation);
                 rootControlReserved = true;
                 cell = new ActorCell<>(
@@ -11716,6 +11744,9 @@ public final class ActorRuntime implements AutoCloseable {
                     codeImage = candidate.codeImage();
                     codeActorState = restored;
                     codeGeneration++;
+                    if (ref.directorSourceSlot != null) {
+                        ref.directorSourceSlot.commit(ref.generation(), candidate);
+                    }
                     long queued;
                     synchronized (mailboxAccountingLock) {
                         queued = queuedUserMessages;

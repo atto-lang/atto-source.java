@@ -100,6 +100,22 @@ public final class SupervisorStrategy {
         }
     }
 
+    /** One source child declaration in one live Director incarnation. */
+    static final class SourceSlot {
+        private ActorRuntime.ActorCodeExecutor installed;
+        private long incarnation;
+
+        SourceSlot(ActorRuntime.ActorCodeExecutor initial) { installed = initial; }
+
+        synchronized ActorRuntime.ActorCodeExecutor installed() { return installed; }
+
+        synchronized void bind(long generation) { incarnation = generation; }
+
+        synchronized void commit(long generation, ActorRuntime.ActorCodeExecutor candidate) {
+            if (generation == incarnation) installed = candidate;
+        }
+    }
+
     /** Supervisor failure when the restart budget is exhausted. Cause-free by design. */
     public static final class RestartIntensityExceededException extends RuntimeException {
         private final String child;
@@ -257,6 +273,7 @@ public final class SupervisorStrategy {
         private final Children children;
         /** Live handle per declaration index; null when not running. */
         private final ActorRuntime.ActorHandle<?>[] live;
+        private final SourceSlot[] sourceSlots;
         private long inventoryEpoch;
         private volatile Inventory inventory;
 
@@ -270,6 +287,7 @@ public final class SupervisorStrategy {
             this.clock = clock;
             this.children = children;
             this.live = new ActorRuntime.ActorHandle<?>[specs.size()];
+            this.sourceSlots = new SourceSlot[specs.size()];
         }
 
         void startAll(ActorRuntime.ActorContext<M> context) {
@@ -295,10 +313,18 @@ public final class SupervisorStrategy {
 
         private void start(int index, ActorRuntime.ActorContext<M> context) {
             ChildSpec<?> spec = specs.get(index);
-            ActorRuntime.ActorHandle<?> handle = spec.factory() instanceof SourceChild source
-                    ? context.runtime().spawnDirectorSourceChild(
-                            spec.kind(), spec.policy(), source.executor(), source.actorType())
-                    : context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
+            ActorRuntime.ActorHandle<?> handle;
+            if (spec.factory() instanceof SourceChild source) {
+                SourceSlot slot = sourceSlots[index];
+                if (slot == null) {
+                    slot = new SourceSlot(source.executor());
+                    sourceSlots[index] = slot;
+                }
+                handle = context.runtime().spawnDirectorSourceChild(
+                        spec.kind(), spec.policy(), slot, source.actorType());
+            } else {
+                handle = context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
+            }
             live[index] = handle;
             children.current.put(spec.name(), handle.ref());
             children.starts.computeIfAbsent(spec.name(), ignored -> new AtomicLong()).incrementAndGet();
