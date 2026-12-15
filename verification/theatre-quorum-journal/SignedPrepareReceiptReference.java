@@ -10,6 +10,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -34,11 +35,18 @@ public final class SignedPrepareReceiptReference {
     private static byte[] sign(PrivateKey key,byte[] message)throws GeneralSecurityException{
         Signature s=Signature.getInstance("Ed25519");s.initSign(key);s.update(message);return s.sign();
     }
-    private static boolean admit(byte[] h,List<TransactionBindingReference.Participant> p,List<Receipt> receipts,Map<String,PublicKey> enrollment){
+    private record Identity(String id,long epoch) {}
+    private static Identity identity(TransactionBindingReference.Participant p){
+        return new Identity(HEX.formatHex(p.id()),p.epoch());
+    }
+    private static boolean admit(byte[] h,List<TransactionBindingReference.Participant> p,List<Receipt> receipts,Map<Identity,PublicKey> enrollment){
+        if(enrollment.size()!=p.size()||!enrollment.keySet().equals(new HashSet<>(p.stream().map(SignedPrepareReceiptReference::identity).toList())))return false;
+        var distinctKeys=new HashSet<String>();
+        for(var key:enrollment.values())if(key==null||!distinctKeys.add(HEX.formatHex(key.getEncoded())))return false;
         if(!TransactionBindingReference.complete(h,p,receipts.stream().map(Receipt::evidence).toList()))return false;
         try{
             for(Receipt r:receipts){
-                var part=r.evidence().participant();var key=enrollment.get(HEX.formatHex(part.id()));
+                var part=r.evidence().participant();var key=enrollment.get(identity(part));
                 if(key==null||r.signature().length!=64)return false;
                 Signature s=Signature.getInstance("Ed25519");s.initVerify(key);s.update(msg(h,part));
                 if(!s.verify(r.signature()))return false;
@@ -52,14 +60,14 @@ public final class SignedPrepareReceiptReference {
           new TransactionBindingReference.Participant(fill(16,2),(1L<<53)+1,fill(32,12)),
           new TransactionBindingReference.Participant(fill(16,3),-1,fill(32,13)));
         byte[] h=TransactionBindingReference.plan(fill(16,1),fill(16,2),fill(16,3),p);
-        var enrollment=new HashMap<String,PublicKey>();
+        var enrollment=new HashMap<Identity,PublicKey>();
         var privateKeys=new ArrayList<PrivateKey>();
         var rs=new ArrayList<Receipt>();
         KeyFactory factory=KeyFactory.getInstance("Ed25519");
         for(int i=0;i<3;i++){
             var key=factory.generatePrivate(new PKCS8EncodedKeySpec(concat(HEX.parseHex("302e020100300506032b657004220420"),fill(32,i+1))));
             var pub=factory.generatePublic(new X509EncodedKeySpec(concat(HEX.parseHex("302a300506032b6570032100"),HEX.parseHex(VECTORS[i][0]))));
-            privateKeys.add(key);enrollment.put(HEX.formatHex(p.get(i).id()),pub);
+            privateKeys.add(key);enrollment.put(identity(p.get(i)),pub);
             byte[] sig=sign(key,msg(h,p.get(i)));require(HEX.formatHex(sig).equals(VECTORS[i][1]));
             rs.add(new Receipt(new TransactionBindingReference.Prepared(h,p.get(i)),sig));
         }
@@ -84,7 +92,25 @@ public final class SignedPrepareReceiptReference {
         require(!admit(h,p,bad,enrollment));
         bad.set(1,new Receipt(rs.get(1).evidence(),new byte[63]));require(!admit(h,p,bad,enrollment));
         require(!admit(h,p,List.of(rs.get(0),rs.get(0),rs.get(2)),enrollment));
-        enrollment.remove(HEX.formatHex(p.get(1).id()));require(!admit(h,p,rs,enrollment));
+        // Valid old-epoch signatures must fail under a newer-only enrollment,
+        // even when the key bytes are unchanged.
+        var newerOnly=new HashMap<>(enrollment);
+        var historical=newerOnly.remove(identity(p.get(1)));
+        newerOnly.put(identity(newer.get(1)),historical);
+        require(!admit(h,p,rs,newerOnly));
+        // Even correctly signed new-plan receipts cannot use the old enrollment.
+        replay.clear();
+        for(int i=0;i<3;i++)replay.add(new Receipt(new TransactionBindingReference.Prepared(newerPlan,newer.get(i)),sign(privateKeys.get(i),msg(newerPlan,newer.get(i)))));
+        require(!admit(newerPlan,newer,replay,enrollment));
+        require(admit(newerPlan,newer,replay,newerOnly));
+        var aliases=new HashMap<>(enrollment);aliases.put(identity(p.get(1)),aliases.get(identity(p.get(0))));
+        var aliasReceipts=new ArrayList<>(rs);
+        aliasReceipts.set(1,new Receipt(rs.get(1).evidence(),sign(privateKeys.get(0),msg(h,p.get(1)))));
+        require(!admit(h,p,aliasReceipts,aliases));
+        var extra=new HashMap<>(enrollment);extra.put(identity(newer.get(1)),historical);
+        require(!admit(h,p,rs,extra));
+        enrollment.remove(identity(p.get(1)));require(!admit(h,p,rs,enrollment));
+        System.out.println("JAVA_EXACT_ENROLLMENT_PASS historical_epoch=1 new_epoch=1 aliased_key=1 extra_key=1 guest_atto=0");
         System.out.println("JAVA_SIGNED_PREPARE_PASS goldens=3 subsets=8 bitflips=512 guest_atto=0");
     }
 }
