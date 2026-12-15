@@ -38,3 +38,8 @@ jobs:
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/inference-classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyInference.java verification/ontology/FiniteOntologyInferenceTest.java verification/ontology/FiniteOntologyLeastnessTest.java
           java -cp "$RUNNER_TEMP/inference-classes" FiniteOntologyInferenceTest
           java -cp "$RUNNER_TEMP/inference-classes" FiniteOntologyLeastnessTest
+      - name: Verify independent typed certificates
+        run: |
+          set -euo pipefail
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/certificate-classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyCertificate.java verification/ontology/FiniteOntologyCertificateTest.java
+          java -cp "$RUNNER_TEMP/certificate-classes" FiniteOntologyCertificateTest
