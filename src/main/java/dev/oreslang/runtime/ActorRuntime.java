@@ -2010,6 +2010,13 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /** Preflight before a synchronous driver mutates the physical resource. */
+    void requirePhysicalResourceSettlementContext() {
+        requireSupervisorContext("settle host physical resource");
+        requireCallerRuntimeAffinity("settle host physical resource");
+        requireBlockingHostContext("settle host physical resource");
+    }
+
     /**
      * Called by the trusted host observer AFTER the physical close/worker
      * exit, never as a logical cancellation or from the still-live callback.
@@ -2019,9 +2026,7 @@ public final class ActorRuntime implements AutoCloseable {
      */
     boolean settleHostPhysicalResource(ActorRef<?> owner,
             ActorPhysicalRetirementRegistry.Receipt receipt, Throwable releaseFailure) {
-        requireSupervisorContext("settle host physical resource");
-        requireCallerRuntimeAffinity("settle host physical resource");
-        requireBlockingHostContext("settle host physical resource");
+        requirePhysicalResourceSettlementContext();
         Objects.requireNonNull(owner);
         Objects.requireNonNull(receipt);
         if (!owner.ownedBy(this)) throw new IllegalArgumentException("foreign resource owner");

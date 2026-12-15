@@ -126,7 +126,7 @@ public final class Lexer {
                 } else add(DOT);
             }
             case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
-            case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> add(match('>') ? PIPE_FORWARD : PIPE); case '&' -> add(AMP);
+            case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> pipeOrRawString(); case '&' -> add(AMP);
             case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
             case '⧖', '∂' -> add(SUSPENDS);
             case '-' -> add(match('>') ? ARROW : MINUS);
@@ -238,6 +238,41 @@ public final class Lexer {
             }
             else if (c == '*' && match('/')) depth--;
         }
+    }
+
+    // A narrow first slice: only unambiguous value-start contexts. In particular,
+    // GT, LBRACE and PIPE are not admission contexts: checked providers, records
+    // and lambda delimiters need parser-aware disambiguation in a later slice.
+    private boolean rawFenceValueStart() {
+        if (tokens.isEmpty()) return true;
+        return switch (tokens.get(tokens.size() - 1).type()) {
+            case EQUAL, COLON_ASSIGN, RETURN, LPAREN, COMMA -> true;
+            default -> false;
+        };
+    }
+
+    private void pipeOrRawString() {
+        int quoteOffset = rawFenceValueStart() ? RawStringFence.quoteOffset(source, start) : -1;
+        if (quoteOffset < 0) {
+            add(match('>') ? PIPE_FORWARD : PIPE);
+            return;
+        }
+        int tokenLine = line;
+        RawStringFence.Span span;
+        try {
+            span = RawStringFence.scan(source, start, quoteOffset);
+        } catch (IllegalArgumentException e) {
+            throw error(e.getMessage());
+        }
+        while (current < span.end()) {
+            char c = advance();
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
+        }
+        // Raw payload is already source-admitted and must not be escape-decoded.
+        // Do not mark it as an ordinary quote-spelled label.
+        tokens.add(new Token(STRING, source.substring(span.payloadStart(), span.payloadEnd()),
+                tokenLine, startColumn));
     }
 
     private void template() {
