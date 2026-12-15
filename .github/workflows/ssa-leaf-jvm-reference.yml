@@ -1,0 +1,33 @@
+name: SSA leaf JVM reference (not production guest parity)
+on:
+  pull_request:
+    paths:
+      - 'tests/ssa_leaf_jvm_reference.py'
+      - '.github/workflows/ssa-leaf-jvm-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-source JVM corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain=v1)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters tests/ssa_leaf_jvm_reference.py)" = db9962acb80a1bda2f8f831ac3acc99b30cbc319
+          javac -version
+          java -version
+          python3 tests/ssa_leaf_jvm_reference.py | tee /tmp/ssa-leaf-jvm-reference.log
+          grep -Fx -- '-Xint JVM_LEAF_PASS cases=142 calls=2272 branchDetected=116 phiDetected=120' /tmp/ssa-leaf-jvm-reference.log
+          grep -Fx -- '-Xcomp JVM_LEAF_PASS cases=142 calls=2272 branchDetected=116 phiDetected=120' /tmp/ssa-leaf-jvm-reference.log
+          echo 'SSA_LEAF_JVM_REFERENCE_PASS standalone generated Java only'

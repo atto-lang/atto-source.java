@@ -68,6 +68,9 @@ final class NioReadinessGroup implements AutoCloseable {
     private volatile int pending;
     private boolean started;
     private boolean closed;
+    // Guarded by lifecycle. A blocking select has been committed, not
+    // necessarily entered; Selector.wakeup is sticky across that gap.
+    private boolean selectArmed;
 
     NioReadinessGroup() {
         this(DEFAULT_MAX_PENDING, DEFAULT_COMMAND_CAPACITY);
@@ -194,7 +197,7 @@ final class NioReadinessGroup implements AutoCloseable {
             watches.computeIfAbsent(channel, ignored -> new ArrayList<>(2)).add(watch);
             if (deadlineNanos != 0) deadlines.add(watch);
             pending++;
-            wake = selector;
+            wake = claimCommandWakeLocked();
         }
         if (wakeCarrier == null) wakeup(wake);
         else signalSharedWork();
@@ -235,6 +238,13 @@ final class NioReadinessGroup implements AutoCloseable {
         if (commands.size() >= commandCapacity) return false;
         commands.addLast(command);
         return true;
+    }
+
+    /** Called only after command publication under lifecycle. */
+    private Selector claimCommandWakeLocked() {
+        if (!selectArmed) return null;
+        selectArmed = false;
+        return selector;
     }
 
     private void registerOnReactor(Watch watch) {
@@ -279,10 +289,19 @@ final class NioReadinessGroup implements AutoCloseable {
                 synchronized (lifecycle) {
                     if (closed) break;
                     queued = !commands.isEmpty();
+                    // Same monitor as command publication: a command is either
+                    // observed here or its producer claims the sticky wake.
+                    selectArmed = !queued;
                 }
 
-                if (selector.selectedKeys().isEmpty()) {
-                    select(queued ? 0 : nanosUntilWatchDeadline());
+                try {
+                    if (selector.selectedKeys().isEmpty()) {
+                        select(queued ? 0 : nanosUntilWatchDeadline());
+                    }
+                } finally {
+                    synchronized (lifecycle) {
+                        selectArmed = false;
+                    }
                 }
                 processSelected(SHARED_READY_BATCH);
                 expireWatches();
@@ -536,6 +555,7 @@ final class NioReadinessGroup implements AutoCloseable {
     private List<Watch> snapshotAndFence() {
         synchronized (lifecycle) {
             closed = true;
+            selectArmed = false;
             List<Watch> snapshot = allWatchesLocked();
             watches.clear();
             pending = 0;
@@ -569,6 +589,7 @@ final class NioReadinessGroup implements AutoCloseable {
         synchronized (lifecycle) {
             if (closed) return;
             closed = true;
+            selectArmed = false;
             snapshot = allWatchesLocked();
             watches.clear();
             pending = 0;

@@ -40,6 +40,7 @@ public final class ChannelRuntime {
 
     private static final ReentrantLock COORDINATOR = new ReentrantLock(true);
     private static final Set<SelectRegistration> ACTIVE = new LinkedHashSet<>();
+    private static final Set<QuorumReadiness> QUORUM_READINESS = new LinkedHashSet<>();
     /** Global cap on pending selections, independent of per-channel arm limits. */
     private static final int MAX_PENDING_SELECTS = 4_096;
     static final int MAX_PENDING_SELECT_ARM_REGISTRATIONS = 4_096;
@@ -68,6 +69,301 @@ public final class ChannelRuntime {
             published = true;
             try { runCompletions(completions); }
             finally { completions.clear(); }
+        }
+    }
+
+    /**
+     * Trusted, thread-owned immediate read policy activation. No retained
+     * registration, timer, guest lowering or actor/task migration support.
+     * Policy and the actual channel commit share COORDINATOR; notification
+     * publication is deferred until after both effects are committed.
+     */
+    static final class PolicyReadProbe {
+        record Arm(ReadChannel<Long> channel, ReadyPolicyState.Config config, int capacity) { }
+        enum Kind { VALUE, EOF, MISS, EXHAUSTED }
+        // nextTick == -1 means no policy timer is needed; MISS may still need I/O.
+        record Outcome(Kind kind, int index, Long value, long nextTick) { }
+        private final Thread owner = Thread.currentThread();
+        private final List<Arm> arms;
+        private final ReadyPolicyState[] policies;
+        private final boolean[] retired;
+        private boolean busy;
+        private long last = -1;
+        private int cursor;
+
+        PolicyReadProbe(List<Arm> input) {
+            arms = List.copyOf(input);
+            if (arms.isEmpty() || arms.size() > MAX_SELECT_CASES)
+                throw new IllegalArgumentException("policy arm count");
+            var identities = new java.util.IdentityHashMap<Channel<?>, Boolean>();
+            policies = new ReadyPolicyState[arms.size()];
+            retired = new boolean[arms.size()];
+            for (int i = 0; i < arms.size(); i++) {
+                Arm arm = arms.get(i);
+                var channel = Objects.requireNonNull(arm.channel()).backingChannel();
+                if (identities.put(channel, Boolean.TRUE) != null || channel.runtimePrivateMailbox)
+                    throw new IllegalArgumentException("distinct select read channels required");
+                policies[i] = new ReadyPolicyState(arm.config(), arm.capacity());
+                if (policies[i].probe(0) == ReadyPolicyState.Decision.INVALID)
+                    throw new IllegalArgumentException("invalid policy descriptor");
+            }
+        }
+
+        Outcome tryRead(long now) {
+            if (Thread.currentThread() != owner || busy)
+                throw new IllegalStateException("policy probe requires serialized owner");
+            if (now < 0 || now < last)
+                throw new IllegalArgumentException("invalid or backward policy clock");
+            busy = true;
+            last = now;
+            // Must stay busy while publishing notifications, too: callbacks
+            // cannot reenter this activation, even on the same owner thread.
+            try (var publication = new DeferredCommit()) {
+                COORDINATOR.lock();
+                try {
+                    var eligible = new ArrayList<SelectCase>(arms.size());
+                    var indices = new ArrayList<Integer>(arms.size());
+                    long earliest = -1;
+                    int live = 0;
+                    for (int k = 0; k < arms.size(); k++) {
+                        int i = (cursor + k) % arms.size();
+                        if (retired[i]) continue;
+                        var d = policies[i].nextEligible(now);
+                        switch (d.kind()) {
+                            case INVALID, OUT_OF_RANGE ->
+                                throw new IllegalArgumentException("policy deadline " + d.kind());
+                            case EXHAUSTED -> { }
+                            case FUTURE -> {
+                                live++;
+                                if (earliest < 0 || d.tick() < earliest) earliest = d.tick();
+                            }
+                            case READY -> {
+                                live++;
+                                eligible.add(read(arms.get(i).channel()));
+                                indices.add(i);
+                            }
+                        }
+                    }
+                    if (live == 0) return new Outcome(Kind.EXHAUSTED, -1, null, -1);
+                    if (eligible.isEmpty()) return new Outcome(Kind.MISS, -1, null, earliest);
+                    // Only time-eligible arms register, and only transiently.
+                    // The ordinary coordinator still arbitrates against all
+                    // other channel registrations, including rendezvous.
+                    publication.begin();
+                    var registration = new SelectRegistration(
+                            SelectSet.countedReads(eligible, 0), SelectPolicy.PRIORITY);
+                    registration.deferredCommit = publication;
+                    registration.commitStart(true, publication.completions);
+                    if (publication.failure != null)
+                        throw new java.util.concurrent.CompletionException(publication.failure);
+                    var result = publication.committedResult;
+                    if (result == null) return new Outcome(Kind.MISS, -1, null, earliest);
+                    int winner = indices.get(result.index());
+                    // No external callback ran and the activation is private.
+                    // A charge at the identical tick is now infallible.
+                    if (!policies[winner].tryCommit(now, true))
+                        throw new IllegalStateException("policy commit invariant");
+                    cursor = (winner + 1) % arms.size();
+                    if (result.value() == CountedReadEnd.EOF) {
+                        retired[winner] = true;
+                        return new Outcome(Kind.EOF, winner, null, -1);
+                    }
+                    return new Outcome(Kind.VALUE, winner, (Long) result.value(), -1);
+                } finally {
+                    COORDINATOR.unlock();
+                }
+            } finally {
+                busy = false;
+            }
+        }
+    }
+
+    /**
+     * Trusted immediate buffered combination. No retained registration,
+     * rendezvous or suspension. Trusted opt-in supports serialized carrier
+     * migration, not actor authority. All channels share the
+     * existing coordinator, not a second lock domain.
+     */
+    static final class PolicyCombinationProbe {
+        enum Kind { VALUE, MISS, EXHAUSTED }
+        record Item(int index, long value) { }
+        record Outcome(Kind kind, List<Item> values, long nextTick) { }
+        private final Thread owner;
+        private final List<ReadChannel<Long>> channels;
+        private final int quorum;
+        private final ReadyPolicyState policy;
+        private final java.util.concurrent.atomic.AtomicBoolean busy = new java.util.concurrent.atomic.AtomicBoolean();
+        private long last = -1;
+
+        PolicyCombinationProbe(List<ReadChannel<Long>> input, int quorum,
+                ReadyPolicyState.Config config, int capacity) {
+            this(input, quorum, config, capacity, false);
+        }
+
+        // Trusted scheduler-only opt-in; caller still owns logical actor authority.
+        PolicyCombinationProbe(List<ReadChannel<Long>> input, int quorum,
+                ReadyPolicyState.Config config, int capacity, boolean serializedCarrierMigration) {
+            owner = serializedCarrierMigration ? null : Thread.currentThread();
+            channels = List.copyOf(input);
+            if (channels.size() < 2 || channels.size() > 64 || quorum < 1 || quorum > channels.size())
+                throw new IllegalArgumentException("invalid combination arity or quorum");
+            var identities = new java.util.IdentityHashMap<Channel<?>, Boolean>();
+            for (var view : channels) {
+                var channel = view.backingChannel();
+                if (channel.runtimePrivateMailbox || channel.capacity == 0 ||
+                        identities.put(channel, Boolean.TRUE) != null)
+                    throw new IllegalArgumentException("distinct buffered select channels required");
+            }
+            this.quorum = quorum;
+            policy = new ReadyPolicyState(config, capacity);
+            if (policy.probe(0) == ReadyPolicyState.Decision.INVALID)
+                throw new IllegalArgumentException("invalid policy descriptor");
+        }
+
+        // Nonconsuming, one-shot advisory readiness. No reservation of a
+        // payload; callers must revalidate on a fresh serialized owner turn.
+        OresFuture<Void> awaitReadiness() {
+            return new QuorumReadiness(channels, quorum).start();
+        }
+
+        Outcome tryRead(long now) {
+            return tryRead(now, null);
+        }
+
+        Outcome tryRead(long now, ActorRuntime.CombinationTurnAuthority authority) {
+            if ((owner != null && Thread.currentThread() != owner) || !busy.compareAndSet(false, true))
+                throw new IllegalStateException("combination requires serialized owner");
+            try (var publication = new DeferredCommit()) {
+                return authority == null ? commit(now, publication)
+                    : authority.commit(() -> commit(now, publication));
+            } finally {
+                busy.set(false);
+            }
+        }
+
+        private Outcome commit(long now, DeferredCommit publication) {
+            if (now < 0 || now < last)
+                throw new IllegalArgumentException("invalid or backward policy clock");
+            last = now;
+            COORDINATOR.lock();
+                try {
+                    var deadline = policy.nextEligible(now);
+                    switch (deadline.kind()) {
+                        case INVALID, OUT_OF_RANGE ->
+                            throw new IllegalArgumentException("policy deadline " + deadline.kind());
+                        case EXHAUSTED -> { return new Outcome(Kind.EXHAUSTED, List.of(), -1); }
+                        case FUTURE -> { return new Outcome(Kind.MISS, List.of(), deadline.tick()); }
+                        case READY -> { }
+                    }
+                    var values = new ArrayList<Item>(quorum);
+                    int possible = 0;
+                    for (int i = 0; i < channels.size(); i++) {
+                        var channel = channels.get(i).backingChannel();
+                        // Exceptional terminal endpoints fail closed before any
+                        // mutation; normal closed-empty endpoints supply no value.
+                        if (channel.buffer.isEmpty() && channel.closed && channel.closeCause != null)
+                            throw channel.closedFailure();
+                        if (!channel.buffer.isEmpty() || !channel.closed) possible++;
+                        if (!channel.buffer.isEmpty() && values.size() < quorum)
+                            values.add(new Item(i, channel.buffer.getFirst()));
+                    }
+                    if (values.size() != quorum)
+                        return new Outcome(possible < quorum ? Kind.EXHAUSTED : Kind.MISS, List.of(), -1);
+                    // Construct the result before any endpoint is consumed.
+                    var outcome = new Outcome(Kind.VALUE, List.copyOf(values), -1);
+                    for (var item : outcome.values())
+                        channels.get(item.index()).backingChannel().buffer.removeFirst();
+                    // Same private policy and clock, under the coordinator.
+                    if (!policy.tryCommit(now, true))
+                        throw new IllegalStateException("combination policy invariant");
+                    // Newly freed buffer slots may admit already-pending writers.
+                    // Existing pump performs admission; publication is outside lock.
+                    pumpLocked(publication.completions);
+                    return outcome;
+            } finally {
+                COORDINATOR.unlock();
+            }
+        }
+    }
+
+    /**
+     * A bounded nonconsuming watch on the same coordinator as real select.
+     * Registration and the initial readiness scan are indivisible. A wake
+     * is advisory, not an execution lease or a reserved group of values.
+     */
+    private static final class QuorumReadiness {
+        private final List<ReadChannel<Long>> channels;
+        private final int quorum;
+        private final OresFuture<Void> future;
+        private boolean attached;
+        private boolean decided;
+
+        QuorumReadiness(List<ReadChannel<Long>> channels, int quorum) {
+            this.channels = channels;
+            this.quorum = quorum;
+            this.future = new OresFuture<>(this::cancelAdmission, () -> {});
+        }
+
+        boolean readyLocked() {
+            int ready = 0, possible = 0;
+            for (var view : channels) {
+                var channel = view.backingChannel();
+                if (channel.buffer.isEmpty() && channel.closed && channel.closeCause != null)
+                    return true;
+                if (!channel.buffer.isEmpty()) ready++;
+                if (!channel.buffer.isEmpty() || !channel.closed) possible++;
+            }
+            return ready >= quorum || possible < quorum;
+        }
+
+        OresFuture<Void> start() {
+            boolean ready;
+            RuntimeException failure = null;
+            COORDINATOR.lock();
+            try {
+                ready = readyLocked();
+                if (ready) decided = true;
+                else {
+                    if (ACTIVE.size() + QUORUM_READINESS.size() >= MAX_PENDING_SELECTS ||
+                            channels.size() > MAX_PENDING_SELECT_ARM_REGISTRATIONS - activeArmRegistrations)
+                        failure = new SelectAdmissionException("pending quorum readiness quota exceeded");
+                    else for (var view : channels) {
+                        var channel = view.backingChannel();
+                        if (channel.registrations.size() + channel.quorumReadinessArms >= channel.maxPendingRegistrations) {
+                            failure = new ChannelBackpressureException("channel pending registration budget exhausted");
+                            break;
+                        }
+                    }
+                    if (failure != null) decided = true;
+                    else {
+                        QUORUM_READINESS.add(this);
+                        attached = true;
+                        activeArmRegistrations += channels.size();
+                        for (var view : channels) view.backingChannel().quorumReadinessArms++;
+                    }
+                }
+            } finally { COORDINATOR.unlock(); }
+            if (failure != null) future.failFromRuntime(failure);
+            else if (ready) future.completeFromRuntime(null);
+            return future;
+        }
+
+        void detachLocked() {
+            if (!attached || decided) throw new IllegalStateException("stale quorum readiness");
+            decided = true;
+            attached = false;
+            if (!QUORUM_READINESS.remove(this)) throw new IllegalStateException("missing quorum readiness");
+            activeArmRegistrations -= channels.size();
+            for (var view : channels) view.backingChannel().quorumReadinessArms--;
+        }
+
+        private boolean cancelAdmission() {
+            COORDINATOR.lock();
+            try {
+                if (decided || !attached) return false;
+                detachLocked();
+                return true;
+            } finally { COORDINATOR.unlock(); }
         }
     }
 
@@ -296,6 +592,7 @@ public final class ChannelRuntime {
         private final WriteChannel<T> input;
         private final java.util.ArrayDeque<T> buffer = new java.util.ArrayDeque<>();
         private final ArrayList<CaseRegistration> registrations = new ArrayList<>();
+        private int quorumReadinessArms;
         /**
          * Actor inbox/continuation channels never participate in guest select.
          * They use one independent monitor per bounded FIFO, avoiding the
@@ -360,7 +657,7 @@ public final class ChannelRuntime {
             if (runtimePrivateMailbox) return 0;
             COORDINATOR.lock();
             try {
-                return registrations.size();
+                return registrations.size() + quorumReadinessArms;
             } finally {
                 COORDINATOR.unlock();
             }
@@ -826,6 +1123,21 @@ public final class ChannelRuntime {
      * Reusable select descriptor. Static and dynamic source select lower to
      * this same primitive.
      */
+    /** Opaque host-side site identity; never a guest value or an exposed AtomicLong.
+     * A source site has a fixed arm layout and one cursor per actor incarnation
+     * (or root evaluator). Fresh descriptors may reference it concurrently.
+     */
+    public static final class StaticSiteCursor {
+        private final AtomicLong position;
+        public StaticSiteCursor() { this(0L); }
+        StaticSiteCursor(long initial) { position = new AtomicLong(initial); }
+        long positionForTesting() { return position.get(); }
+        // Compatibility only for older host callers; the compiler never uses this.
+        long advanceLegacyTicket() {
+            return position.getAndUpdate(value -> Math.addExact(value, 1L));
+        }
+    }
+
     public static final class SelectSet {
         private final List<SelectCase> cases;
         private final AtomicLong fairCursor;
@@ -844,6 +1156,14 @@ public final class ChannelRuntime {
                 Collection<? extends SelectCase> cases,
                 long initialFairCursor) {
             this(cases, new AtomicLong(initialFairCursor));
+        }
+
+        /** Host/compiler-only source-site factory. Fresh registrations and evaluated
+         * cases share only the incarnation/site FAIR cursor. Rotation occurs at
+         * the existing coordinator commit, never at descriptor construction. */
+        public static SelectSet forStaticSite(Collection<? extends SelectCase> cases,
+                                              StaticSiteCursor cursor) {
+            return new SelectSet(cases, Objects.requireNonNull(cursor, "cursor").position);
         }
 
         // Dynamic plan generations share a cursor only with their immutable snapshot.
@@ -1452,7 +1772,7 @@ public final class ChannelRuntime {
                                     "pending select arm registration quota exceeded")));
                 }
 
-                if (!decided && !immediateOnly && ACTIVE.size() > MAX_PENDING_SELECTS) {
+                if (!decided && !immediateOnly && ACTIVE.size() + QUORUM_READINESS.size() > MAX_PENDING_SELECTS) {
                     decided = true;
                     unregisterLocked(this, completions);
                     completions.add(() -> future.failFromRuntime(
@@ -1605,7 +1925,7 @@ public final class ChannelRuntime {
             if (registration.selectCase instanceof ReadCase<?>
                     || registration.selectCase instanceof WriteCase<?>) {
                 Channel<?> channel = registration.channel();
-                if (channel.registrations.size() > channel.maxPendingRegistrations) {
+                if (channel.registrations.size() + channel.quorumReadinessArms > channel.maxPendingRegistrations) {
                     return true;
                 }
             }
@@ -1779,6 +2099,16 @@ public final class ChannelRuntime {
                 }
             }
         } while (progressed);
+        // Observe only the final buffered state, after ordinary commitments.
+        // No callback or guest continuation runs under COORDINATOR.
+        if (!QUORUM_READINESS.isEmpty()) {
+            for (var watch : List.copyOf(QUORUM_READINESS)) {
+                if (watch.readyLocked()) {
+                    watch.detachLocked();
+                    completions.add(() -> watch.future.completeFromRuntime(null));
+                }
+            }
+        }
     }
 
     // COORDINATOR guards commits and each preference scan. FAIR must read

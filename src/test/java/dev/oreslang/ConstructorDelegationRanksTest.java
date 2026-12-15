@@ -51,6 +51,48 @@ final class ConstructorDelegationRanksTest {
         assertEquals(161766, vectors);
         assertEquals(145, accepted);
     }
+    @Test void everyFiveConstructorGraphAndSingleRankMutationMatchesOracle() {
+        int accepted = 0, rejected = 0, mutations = 0;
+        Set<Integer> vertices = Set.of(0, 10, 20, 30, 40);
+        for (int g = 0; g < pow(6, 5); g++) {
+            int encoded = g;
+            Map<Integer, Integer> edges = new HashMap<>();
+            for (int i = 0; i < 5; i++) {
+                int e = encoded % 6 - 1;
+                encoded /= 6;
+                if (e >= 0) edges.put(10 * i, 10 * e);
+            }
+            // Independent fixed-point removal, not the production path walk.
+            Map<Integer, Integer> oracle = new HashMap<>();
+            for (int pass = 0; pass < 5; pass++) {
+                for (int v : vertices) {
+                    Integer target = edges.get(v);
+                    if (target == null) oracle.put(v, 0);
+                    else if (oracle.containsKey(target)) oracle.put(v, oracle.get(target) + 1);
+                }
+            }
+            if (oracle.size() != 5) {
+                assertThrows(IllegalArgumentException.class, () -> ConstructorDelegationRanks.certify(vertices, edges));
+                rejected++;
+                continue;
+            }
+            var actual = ConstructorDelegationRanks.certify(vertices, edges);
+            assertEquals(oracle, actual);
+            ConstructorDelegationRanks.validate(vertices, edges, actual);
+            accepted++;
+            for (int v : vertices) for (int rank = 0; rank <= 5; rank++) {
+                if (rank == actual.get(v)) continue;
+                Map<Integer, Integer> bad = new HashMap<>(actual);
+                bad.put(v, rank);
+                assertThrows(IllegalArgumentException.class, () -> ConstructorDelegationRanks.validate(vertices, edges, bad));
+                mutations++;
+            }
+        }
+        assertEquals(1296, accepted);
+        assertEquals(6480, rejected);
+        assertEquals(32400, mutations);
+        System.out.println("JAVA_RANK_FIVE_PASS graphs=7776 valid=1296 rejected=6480 mutations=32400");
+    }
     @Test void longSparseChainAndMalformedCertificates() {
         Set<Integer> vertices = new HashSet<>();
         Map<Integer, Integer> edges = new HashMap<>();

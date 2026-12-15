@@ -196,4 +196,14 @@ final class BindingMutabilityContractTest {
                 """));
     }
 
+
+    @Test void localSigilAliasesPreserveOwnedInteriorAndLoanChecks() {
+        for (String qualifier : new String[]{"val", "val mut", "const mut", "@mut", "@ mut"}) {
+            accepts(qualifier + " Box x = new Box(); x.foo = \"updated\";");
+            rejects(qualifier + " Box x = new Box(); x = new Box();");
+            rejects(qualifier + " Box x = new Box(); val view = rt borrow x; x.foo = \"blocked\"; stdio.println(view.foo);");
+        }
+        accepts("@ Box x = new Box();");
+        rejects("@ Box x = new Box(); x.foo = \"updated\";");
+    }
 }

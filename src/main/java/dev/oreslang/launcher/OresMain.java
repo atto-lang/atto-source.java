@@ -210,6 +210,7 @@ public final class OresMain {
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
         boolean strict = false;
         boolean strictStandaloneAtto = false;
+        boolean qualifyClosedBufferedStdio = false;
         boolean checkOnly = false;
         boolean analyzeOnly = false;
         boolean buildAnalysis = false;
@@ -232,6 +233,7 @@ public final class OresMain {
             try {
                 if (arg.equals("--strict-isolate")) strict = true;
                 else if (arg.equals("--strict-atto-standalone")) strictStandaloneAtto = true;
+                else if (arg.equals("--qualify-closed-buffered-stdio-v1")) qualifyClosedBufferedStdio = true;
                 else if (arg.equals("--check")) checkOnly = true;
                 else if (arg.equals("--analyze")) analyzeOnly = true;
                 else if (arg.equals("--core-perf")) corePerf = true;
@@ -331,6 +333,11 @@ public final class OresMain {
             }
         }
 
+        if (qualifyClosedBufferedStdio && (strictStandaloneAtto || checkOnly || analyzeOnly
+                || buildAnalysis || filename == null || !filename.endsWith(".atto")
+                || !allowedHostClasses.isEmpty())) {
+            throw new UsageException("--qualify-closed-buffered-stdio-v1 requires an explicit standalone .atto execution without other analysis profiles or host imports");
+        }
         if (strictStandaloneAtto && (analyzeOnly || buildAnalysis)) {
             throw new UsageException("--strict-atto-standalone supports execution and --check only");
         }
@@ -508,6 +515,10 @@ public final class OresMain {
         }
 
         ExecutionProfile profile = ExecutionProfile.parse(mode, platform);
+        if (qualifyClosedBufferedStdio) {
+            return LinkedProgramRunner.qualifyClosedBufferedStdio(path, directOresSource, policy,
+                    permissions, permissionCheckMode, profile, System.out, System.err);
+        }
         if (strictStandaloneAtto) {
             return LinkedProgramRunner.runStrictStandaloneAtto(
                     path, policy, permissions, permissionCheckMode, profile, allowedHostClasses,
@@ -654,6 +665,7 @@ public final class OresMain {
                         + "[--allow-import[=PATH,...]] [--deny-import[=PATH,...]] "
                         + "[--no-prompt] [--define=name=value ...] [--entry=symbol ...] [--reachability-report=FILE] "
                         + "[--strict-isolate] [--strict-atto-standalone] [--core-perf|--no-core-perf] [--core-debug|--no-core-debug] "
+                        + "[--qualify-closed-buffered-stdio-v1] "
                         + "[--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] [--mode=aot|jit|hybrid] "
                         + "[--platform=server|windows|macos|linux|android|ios] "
                         + "[--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "

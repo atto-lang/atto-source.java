@@ -1,0 +1,46 @@
+name: Shared checked i32 boundary matrix Java static qualification
+on:
+  pull_request:
+    paths:
+      - 'src/test/resources/conformance/checked-i32-guard-boundary-matrix-v1.json'
+      - 'src/test/java/dev/oreslang/CheckedI32SharedBoundaryMatrixTest.java'
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'formal/CheckedI32SharedGuardProfile.smt2'
+      - '.github/workflows/shared-checked-i32-boundary-matrix.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Verify exact source and replay abstract guard obligations
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/test/resources/conformance/checked-i32-guard-boundary-matrix-v1.json)" = 55976da3e81412321747a07e8318585d3fa3c340
+          test "$(git hash-object formal/CheckedI32SharedGuardProfile.smt2)" = 5ecf7dd96863a282861f4ec10595b60fd33553f7
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 formal/CheckedI32SharedGuardProfile.smt2 > "$RUNNER_TEMP/proof.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.log"
+      - name: Compile actual shared Atto source and compare JVM outcomes
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32SharedBoundaryMatrixTest' test | tee "$RUNNER_TEMP/shared.log"
+          grep -F 'Tests run: 1, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/shared.log"
+          grep -F 'JAVA_SHARED_I32_STATIC_PASS sources=10 values=150 denials=2 blob=55976da3e81412321747a07e8318585d3fa3c340' "$RUNNER_TEMP/shared.log"
+          git diff --exit-code HEAD --

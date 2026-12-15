@@ -4,6 +4,11 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/compiler/**'
       - 'src/test/java/dev/oreslang/IncrementalCleanBuildHistoryTest.java'
+      - 'src/test/java/dev/oreslang/IncrementalGuestDifferentialTest.java'
+      - 'src/test/java/dev/oreslang/IncrementalCacheResetTest.java'
+      - 'src/test/java/dev/oreslang/IncrementalCacheClearRaceTest.java'
+      - 'src/test/java/dev/oreslang/IncrementalPackageLayoutIsolationTest.java'
+      - 'src/test/java/dev/oreslang/StrictAttoLinkedGraphTest.java'
       - '.github/workflows/incremental-clean-build-history.yml'
 permissions:
   contents: read
@@ -29,14 +34,31 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
           mvn -B -ntp -Dores.runtime.carriers=native -DfailIfNoTests=true -Dtest=IncrementalCleanBuildHistoryTest,IncrementalGuestDifferentialTest,IncrementalCacheResetTest,IncrementalCacheClearRaceTest,IncrementalPackageLayoutIsolationTest,StrictAttoLinkedGraphTest test
-          for item in IncrementalCleanBuildHistoryTest:2 IncrementalGuestDifferentialTest:1 IncrementalCacheResetTest:2 IncrementalCacheClearRaceTest:1 IncrementalPackageLayoutIsolationTest:10 StrictAttoLinkedGraphTest:8; do
-            report="target/surefire-reports/TEST-dev.oreslang.${item%:*}.xml"
-            test -s "$report"
-            grep -F "tests=\"${item#*:}\"" "$report"
-            grep -F 'failures="0"' "$report"
-            grep -F 'errors="0"' "$report"
-            grep -F 'skipped="0"' "$report"
-          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          expected = {
+              "IncrementalCleanBuildHistoryTest": 2,
+              "IncrementalGuestDifferentialTest": 1,
+              "IncrementalCacheResetTest": 2,
+              "IncrementalCacheClearRaceTest": 1,
+              "IncrementalPackageLayoutIsolationTest": 10,
+              "StrictAttoLinkedGraphTest": 9,
+          }
+          for suite, count in expected.items():
+              name = "dev.oreslang." + suite
+              path = Path("target/surefire-reports") / ("TEST-" + name + ".xml")
+              root = ET.parse(path).getroot()
+              rows = root.findall("testcase")
+              if (root.tag != "testsuite" or root.get("name") != name
+                  or root.get("tests") != str(count) or len(rows) != count
+                  or any(root.get(key) != "0" for key in ("failures", "errors", "skipped"))
+                  or any(row.get("classname") != name or any(row.find(key) is not None for key in ("failure", "error", "skipped")) for row in rows)
+                  or len({row.get("name") for row in rows}) != count):
+                  raise SystemExit("invalid exact suite receipt: " + name)
+              print("JAVA_INCREMENTAL_SUITE_PASS", name, count)
+          print("JAVA_INCREMENTAL_TOTAL_PASS", sum(expected.values()))
+          PY
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

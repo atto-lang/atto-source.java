@@ -3,6 +3,11 @@ on:
   pull_request:
     paths:
       - 'stdlib/alloc/budget_growth_v2.atto'
+      - 'stdlib/alloc/string.atto'
+      - 'tests/fixtures/alloc-collections-source/utf8-*.atto'
+      - 'src/test/java/dev/oreslang/AllocStringLinkedGuestTest.java'
+      - 'src/test/java/dev/oreslang/AuditCallReceiverLoanTest.java'
+      - 'formal/Utf8CursorProgress.smt2'
       - 'stdlib/core/utf8_width_v1.atto'
       - 'stdlib/std/html_text_width_v1.atto'
       - 'tests/fixtures/alloc-budget-growth*.atto'
@@ -42,11 +47,23 @@ jobs:
       - name: Compile Java and execute actual registered Atto guest imports
         run: |
           set -euo pipefail
-          mvn -B -ntp -Dtest=SpinScalarPolicyGuestTest -DfailIfNoTests=true clean test
+          mvn -B -ntp -Dtest=SpinScalarPolicyGuestTest,AllocStringLinkedGuestTest,AuditCallReceiverLoanTest -DfailIfNoTests=true clean test
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse('target/surefire-reports/TEST-dev.oreslang.SpinScalarPolicyGuestTest.xml').getroot()
           assert all(root.attrib[k] == '0' for k in ('errors','failures','skipped'))
           assert {x.attrib['name'] for x in root.findall('testcase')} == {'explicitRegistryPackagesOriginalSourceBytes','allSharedPolicyFixturesExecuteWithActualImports'}
+          for name, minimum in [('AllocStringLinkedGuestTest',1),('AuditCallReceiverLoanTest',12)]:
+              suite = ET.parse('target/surefire-reports/TEST-dev.oreslang.'+name+'.xml').getroot()
+              assert all(suite.attrib[k]=='0' for k in ('errors','failures','skipped'))
+              assert int(suite.attrib['tests']) >= minimum
           print('SPIN_SCALAR_REGISTERED_JVM_GUEST_PASS')
           PY
+      - name: Prove UTF-8 cursor range and progress
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/Utf8CursorProgress.smt2)" = 3940bec6490c0e4b4404e9d9fca3e91b67d5780f
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf '%s\n' unsat unsat unsat sat sat > "$RUNNER_TEMP/utf8.expected"
+          z3 -T:60 formal/Utf8CursorProgress.smt2 | diff -u "$RUNNER_TEMP/utf8.expected" -
