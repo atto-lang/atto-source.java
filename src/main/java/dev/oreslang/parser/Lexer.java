@@ -400,6 +400,9 @@ public final class Lexer {
             for (int i = 0; i < count; i++) advance();
         }
         String text = source.substring(start, current);
+        if (text.equals("fail") && !tokens.isEmpty() && tokens.getLast().type() == RT) {
+            throw error("E_REMOVED_RT_FAIL: use typed throw! or raise!");
+        }
         // Keep contextual bare identifiers and inequality tokens unchanged.
         if (isBangKeyword(text)
                 && peek() == '!' && peekNext() != '='
