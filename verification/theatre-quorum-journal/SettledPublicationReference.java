@@ -46,12 +46,17 @@ public final class SettledPublicationReference {
         require(admit(s,proof,sig));
         for(int bit=0;bit<512;bit++){
             byte[] bad=sig.clone();bad[bit/8]^=(byte)(1<<(bit%8));require(!admit(s,proof,bad));
-            bad=proof.clone();bad[64+bit/8]^=(byte)(1<<(bit%8));require(!admit(s,bad,sign(9,publication(s,bad))));
+            for(int part=0;part<3;part++){
+                bad=proof.clone();bad[part*64+bit/8]^=(byte)(1<<(bit%8));require(!admit(s,bad,sign(9,publication(s,bad))));
+            }
         }
         require(!admit(s,proof,sign(1,publication(s,proof))));
         require(!admit(s,Arrays.copyOf(proof,128),sig));
         byte[] duplicate=proof.clone();System.arraycopy(proof,0,duplicate,64,64);require(!admit(s,duplicate,sign(9,publication(s,duplicate))));
-        var foreign=new Scope(s.plan,s.event,hash(bytes("wrong payload")));require(!admit(foreign,proof,sig));
-        System.out.println("JAVA_SETTLED_PUBLICATION_PASS golden=1 bitflips=1024 duplicate=1 wrong_scope=1 wrong_key=1 guest_atto=0");
+        for(var foreign: new Scope[]{new Scope(hash(bytes("wrong plan")),s.event,s.digest),new Scope(s.plan,hash(bytes("wrong event")),s.digest),new Scope(s.plan,s.event,hash(bytes("wrong payload")))}){
+            require(!admit(foreign,proof,sign(9,publication(foreign,proof))));
+        }
+        require(admit(s,proof,sig));
+        System.out.println("JAVA_SETTLED_PUBLICATION_PASS golden=1 bitflips=2048 duplicate=1 wrong_scope=3 wrong_key=1 guest_atto=0");
     }
 }
