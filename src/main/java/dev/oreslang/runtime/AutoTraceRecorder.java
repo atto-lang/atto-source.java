@@ -23,7 +23,7 @@ public final class AutoTraceRecorder {
 
     private final TraceProbeEpoch policy;
     private final AtomicInteger cursor = new AtomicInteger();
-    private final AtomicInteger dropped = new AtomicInteger();
+    private final TelemetryLossCounter dropped = new TelemetryLossCounter();
     private final AtomicIntegerArray published;
     private final int[] siteIds;
     private final int[] outcomes;
@@ -74,7 +74,7 @@ public final class AutoTraceRecorder {
         while (true) {
             index = cursor.get();
             if (index >= siteIds.length) {
-                dropped.getAndUpdate(v -> v == Integer.MAX_VALUE ? v : v + 1);
+                dropped.record();
                 return;
             }
             if (cursor.compareAndSet(index, index + 1)) break;
@@ -91,8 +91,11 @@ public final class AutoTraceRecorder {
     }
 
     int droppedCount() {
-        return dropped.get();
+        return dropped.count();
     }
+
+    /** Coherent loss report; legacy count alone may be a lower bound. */
+    TelemetryLossCounter.Report lossReport() { return dropped.report(); }
 
     /**
      * Explicit cold-path diagnostic receipt only. Never called on a guest
@@ -120,7 +123,7 @@ public final class AutoTraceRecorder {
         out.print("{\"schema\":\"atto-internal-calls.v0\",\"kind\":\"end\",\"recorded\":");
         out.print(complete);
         out.print(",\"dropped\":");
-        out.print(dropped.get());
+        out.print(dropped.count());
         out.println("}");
         out.flush();
     }

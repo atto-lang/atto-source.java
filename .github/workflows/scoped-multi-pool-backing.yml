@@ -25,7 +25,7 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java')" = 316cf61e29f7dc42355d9d99633d376d560cac5c
           test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java')" = 5dc8f513ec1bfff83cafecd74d692140fc8ac628
-          test "$(git hash-object 'verification/scoped-multi-pool/ScopedAllocationCheck.java')" = 60fefa2d48097518ce0f9667cc327e68bcd3bcea
+          test "$(git hash-object 'verification/scoped-multi-pool/ScopedAllocationCheck.java')" = 237a114db80d7eca18d14ff5c93bbcea769019a9
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless z3
           test "$(git hash-object formal/ScopedAllocationMask.smt2)" = e246096795604735752e1839ce60faf4c4bf5f65
@@ -39,5 +39,6 @@ jobs:
             if [ "$mode" = interpreted ]; then flags=(-Xint); fi
             "$j/java" --enable-preview "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.atto.runtime.memory.ScopedAllocationCheck | tee "$RUNNER_TEMP/$mode.out"
             grep -Fx 'JAVA_SCOPED_BOUNDS_OWNER_PASS foreign_denials=192 dimension_controls=4' "$RUNNER_TEMP/$mode.out"
+            grep -Fx 'JAVA_SCOPED_IMMEDIATE_REUSE_PASS rounds=256' "$RUNNER_TEMP/$mode.out"
             grep -Fx 'JAVA_SCOPED_ALLOC_PASS cases=756 success=432 rollback=324' "$RUNNER_TEMP/$mode.out"
           done

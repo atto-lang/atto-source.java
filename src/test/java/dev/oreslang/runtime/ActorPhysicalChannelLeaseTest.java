@@ -42,6 +42,32 @@ final class ActorPhysicalChannelLeaseTest {
     }
 
     @Test
+    void actorCallerDeniedBeforePhysicalCloseAndHostCanRetry() throws Exception {
+        try (var runtime = new ActorRuntime(); var pipe = new PipePair()) {
+            var leaseRef = new java.util.concurrent.atomic.AtomicReference<ActorPhysicalChannelLease>();
+            var result = new java.util.concurrent.CompletableFuture<Throwable>();
+            var actor = runtime.<Integer>spawnShared(() -> (message, context) -> {
+                try { leaseRef.get().close(); result.complete(null); }
+                catch (Throwable ex) { result.complete(ex); }
+            });
+            actor.getReady().get(5, TimeUnit.SECONDS);
+            var source = pipe.pipe.source();
+            try (var lease = ActorPhysicalChannelLease.enroll(runtime, actor, source)) {
+                leaseRef.set(lease);
+                actor.send(1);
+                assertInstanceOf(SecurityException.class, result.get(5, TimeUnit.SECONDS));
+                assertTrue(source.isOpen());
+                assertThrows(IllegalStateException.class, actor::stop);
+                assertFalse(actor.awaitTermination(0, TimeUnit.NANOSECONDS));
+                lease.close();
+                assertFalse(source.isOpen());
+                assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
+                assertTrue(actor.tryClaimCleanRetirement(actor.address()));
+            }
+        }
+    }
+
+    @Test
     void blockedPhysicalCloseCannotPublishRetirement() throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);

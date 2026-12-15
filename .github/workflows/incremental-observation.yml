@@ -1,0 +1,39 @@
+name: Incremental immutable cache observation
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - 'src/test/java/dev/oreslang/IncrementalCompilerObservationTest.java'
+      - '.github/workflows/incremental-observation.yml'
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Actual compiler observation and history regressions
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          mvn -B -ntp -Dores.runtime.carriers=native -DfailIfNoTests=true -Dtest=IncrementalCompilerObservationTest,IncrementalCompilerHistoryTest,IncrementalCacheResetTest,IncrementalCacheClearRaceTest test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          for cls,minimum in [('IncrementalCompilerObservationTest',3),('IncrementalCompilerHistoryTest',2),('IncrementalCacheResetTest',2),('IncrementalCacheClearRaceTest',1)]:
+              p=Path('target/surefire-reports/TEST-dev.oreslang.'+cls+'.xml')
+              r=ET.parse(p).getroot()
+              assert int(r.attrib['tests'])>=minimum
+              assert all(r.attrib.get(k)=='0' for k in ('failures','errors','skipped'))
+              print(cls,r.attrib['tests'],'passed')
+          PY
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
