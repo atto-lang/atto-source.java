@@ -38,6 +38,8 @@ public final class OresContext implements AutoCloseable {
     private final BufferedReader input;
     private final PrintWriter output;
     private final AsyncStdioLogs asyncStdio;
+    private final AsyncStdioLogs asyncStderr;
+    private final BufferedStdioOutputs bufferedOutputs;
     private final OresVM vm;
     private final ArrayBlockingQueue<Runnable> isolatedRootTurns;
     private final ActorRuntime actors;
@@ -155,6 +157,9 @@ public final class OresContext implements AutoCloseable {
         this.input = new BufferedReader(new InputStreamReader(env.in(), StandardCharsets.UTF_8));
         this.output = new PrintWriter(new OutputStreamWriter(env.out(), StandardCharsets.UTF_8), true);
         this.asyncStdio = new AsyncStdioLogs(this.output);
+        this.asyncStderr = new AsyncStdioLogs(new PrintWriter(
+                new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true));
+        this.bufferedOutputs = new BufferedStdioOutputs(asyncStdio, asyncStderr, null);
         this.isolatePolicy = IsolatePolicy.fromApplicationArguments(env.getApplicationArguments());
         if (isolatePolicy.adversarial()
                 && (sourceQuantumBackedges != SourceCooperationQuantum.MAX_BACKEDGES_PER_DISPATCH
@@ -264,10 +269,8 @@ public final class OresContext implements AutoCloseable {
             catch (RuntimeException | Error cleanup) {
                 finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanup);
             }
-            try { asyncStdio.close(); }
-            catch (RuntimeException | Error cleanup) {
-                finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanup);
-            }
+            finalFailure = sealBufferedOutput(finalFailure, asyncStdio, asyncStderr);
+            finalFailure = closeBufferedOutput(finalFailure, asyncStdio, asyncStderr);
             CleanupFailurePrecedence.throwUnchecked(finalFailure);
             throw new AssertionError("unreachable");
         }
@@ -283,6 +286,44 @@ public final class OresContext implements AutoCloseable {
     public BufferedReader input() { return input; }
     public PrintWriter output() { return output; }
     public AsyncStdioLogs asyncStdio() { return asyncStdio; }
+
+    /** Internal lowering target, not a guest member or a delivery receipt.
+     * Resolved call-site proof and safe continuation lowering are required
+     * before the compiler may use this entry. Null means immediate admission.
+     */
+    public <T> OresScheduler.Step<T> prepareBufferedStdio(boolean stderr, String text) {
+        requireCapability(IsolatePolicy.Capability.STDOUT, "buffered process stdio");
+        return OresScheduler.stdioAdmissionOrImmediate(bufferedOutputs.queue(stderr ? BufferedStdioOutputs.Endpoint.ERR : BufferedStdioOutputs.Endpoint.OUT), text);
+    }
+
+    /** Internal lowering target only; shares existing stderr authority and physical queue. */
+    public <T> OresScheduler.Step<T> prepareBufferedMetadata(String text) {
+        requireCapability(IsolatePolicy.Capability.STDOUT, "buffered process metadata");
+        return OresScheduler.stdioAdmissionOrImmediate(bufferedOutputs.queue(BufferedStdioOutputs.Endpoint.META), text);
+    }
+
+    // Seal both endpoints before joining either; independent cleanup must
+    // continue after a failure and retain the existing fatal precedence.
+    static Throwable sealBufferedOutput(Throwable failure, AsyncStdioLogs out, AsyncStdioLogs err) {
+        try { out.sealAdmission(); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        try { err.sealAdmission(); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        return failure;
+    }
+
+    static Throwable closeBufferedOutput(Throwable failure, AsyncStdioLogs out, AsyncStdioLogs err) {
+        long deadline = AsyncStdioLogs.closeDeadlineNanos();
+        try { out.beginClose(); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        try { err.beginClose(); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        try { out.awaitCloseUntil(deadline); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        try { err.awaitCloseUntil(deadline); }
+        catch (RuntimeException | Error e) { failure = CleanupFailurePrecedence.merge(failure, e); }
+        return failure;
+    }
     public OresVM vm() { return vm; }
     /** Futures of `do task` detached tasks, joined after root main completes. */
     private final java.util.List<OresFuture<?>> detachedTasks =
@@ -753,11 +794,7 @@ public final class OresContext implements AutoCloseable {
             // waiting for (or re-entering) the potentially blocked sink.
             // Quarantine retains the context, native I/O, actors, and worker.
             Throwable finalFailure = incomplete;
-            try {
-                asyncStdio.sealAdmission();
-            } catch (RuntimeException | Error sealingFailure) {
-                finalFailure = CleanupFailurePrecedence.merge(finalFailure, sealingFailure);
-            }
+            finalFailure = sealBufferedOutput(finalFailure, asyncStdio, asyncStderr);
             // A blocked async writer owns PrintWriter's monitor; do not re-enter
             // that lock on an already-failed physical retirement path.
             if (finalFailure instanceof Error fatal) throw fatal;
@@ -784,16 +821,8 @@ public final class OresContext implements AutoCloseable {
         // Sealing is a cleanup action too: if it fails, retain that failure,
         // continue with the bounded drain and VM close, and preserve any
         // already-observed fatal failure as the primary throwable.
-        try {
-            asyncStdio.sealAdmission();
-        } catch (RuntimeException | Error sealingFailure) {
-            failure = CleanupFailurePrecedence.merge(failure, sealingFailure);
-        }
-        try {
-            asyncStdio.close();
-        } catch (RuntimeException | Error stdioFailure) {
-            failure = CleanupFailurePrecedence.merge(failure, stdioFailure);
-        }
+        failure = sealBufferedOutput(failure, asyncStdio, asyncStderr);
+        failure = closeBufferedOutput(failure, asyncStdio, asyncStderr);
         try {
             vm.close();
         } catch (RuntimeException | Error vmFailure) {

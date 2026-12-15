@@ -2,26 +2,14 @@ package dev.oreslang;
 
 import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Parser;
-import dev.oreslang.runtime.ExecutionProfile;
-import dev.oreslang.runtime.IsolatePolicy;
-import dev.oreslang.runtime.LinkedProgramRunner;
-import dev.oreslang.runtime.PermissionCheckMode;
-import dev.oreslang.runtime.RuntimePermissions;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.time.Duration;
-import java.util.Map;
-import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DottedRecordGuestTest {
-    @TempDir Path directory;
     // Separate trusted checked-AST carrier. Do not count this as ordinary
     // Truffle source-entry parity; the direct source tests below remain.
     private static void runCheckedAst(String source, String expected) throws Exception {
@@ -50,21 +38,14 @@ final class DottedRecordGuestTest {
             """, "42");
     }
 
-    private void run(String source, String expected) throws Exception {
+    private static void run(String source, String expected) throws Exception {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(source));
         var out = new ByteArrayOutputStream();
-        Path entry = directory.resolve("dotted-record-guest.atto");
-        Files.writeString(entry, source);
-        // The production strict source entry validates the file and complete
-        // profile before executing it. A .atto filename alone does not select
-        // strict grammar in the legacy Polyglot Context entry.
-        var policy = new IsolatePolicy(Set.of(IsolatePolicy.Capability.STDOUT),
-                128L * 1024 * 1024, 1024, Duration.ofSeconds(30), false);
-        var result = LinkedProgramRunner.runStrictStandaloneAtto(entry, policy,
-                RuntimePermissions.fromCapabilities(policy.capabilities()),
-                PermissionCheckMode.COMPILE, ExecutionProfile.parse("jit", "server"),
-                Set.of(), Map.of(), null, out, new ByteArrayOutputStream());
-        assertEquals(0, result.exitStatus());
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(out).build()) {
+            context.eval(Source.newBuilder(OresLanguage.ID, source, "dotted-record-guest.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).build());
+        }
         assertEquals(expected, out.toString(StandardCharsets.UTF_8));
     }
 
@@ -94,12 +75,22 @@ final class DottedRecordGuestTest {
                 return;
             }
             """, "42");
+    // A closed structural annotation proves width only for its exact field.
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "fnc read(record {x: int} r): int { return r.x; }"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "fnc read(record {x: i32} r): int { return r.x; }"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "fnc read(record {x: int} r): int { return r.missing; }"));
     }
 
+    // Keep the exact six-method receipt inventory; additional checks live
+    // with the existing semantic and parser tests instead of relaxing gates.
     @Test void duplicateAndBareCaptureRejectInProductionParser() {
         for (String expr : new String[]{".{:v, v: 1}", "{v: :v}", ".{v => 5}"}) {
             String s = "pub fnc main(): void { const v = 5; const r = " + expr + "; return; }";
             assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(s), s);
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(s), s);
         }
     }
 

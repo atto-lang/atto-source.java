@@ -1,0 +1,67 @@
+name: SQLite owned Java host gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/SqliteOwnedGateV1.java'
+      - 'verification/SqliteOwnedGateV1Check.java'
+      - 'src/main/java/dev/oreslang/runtime/SqliteFencedHostV1.java'
+      - 'src/main/java/dev/oreslang/runtime/SqliteReceiptV1.java'
+      - 'verification/Sqlite*V1Check.java'
+      - '.github/workflows/sqlite-owned-java-host.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact checkout and host gate
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          if [[ -n ${JAVA_HOME_21_X64:-} ]]; then export JAVA_HOME="$JAVA_HOME_21_X64"; export PATH="$JAVA_HOME/bin:$PATH"; fi
+          javac -version 2>&1 | grep -E '^javac 21([.]|$)'
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          javac -Xlint:all -Werror -d "$d" src/main/java/dev/oreslang/runtime/SqliteOwnedGateV1.java verification/SqliteOwnedGateV1Check.java
+          java -cp "$d" dev.oreslang.runtime.SqliteOwnedGateV1Check
+      - name: Checkout exact public native provider
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-db
+          ref: 72a78b82f57f25788572b9ed740622c277ff281b
+          path: .native-provider
+          persist-credentials: false
+      - name: Verify provider and Java source identity; execute actual JNI binding
+        run: |
+          set -euo pipefail
+          if [[ -n ${JAVA_HOME_21_X64:-} ]]; then export JAVA_HOME="$JAVA_HOME_21_X64"; export PATH="$JAVA_HOME/bin:$PATH"; fi
+          javac -version 2>&1 | grep -E '^javac 21([.]|$)'
+          test "$(git -C .native-provider rev-parse HEAD)" = "72a78b82f57f25788572b9ed740622c277ff281b"
+          test "$(git hash-object 'src/main/java/dev/oreslang/runtime/SqliteFencedHostV1.java')" = "156ca7f13400f74019556a1c5ff0b599751a602e"
+          cmp 'src/main/java/dev/oreslang/runtime/SqliteFencedHostV1.java' '.native-provider/native/java/SqliteFencedHostV1.java'
+          test "$(git hash-object 'src/main/java/dev/oreslang/runtime/SqliteReceiptV1.java')" = "38c9a7e77200ec466a693637b14cf989c62aebfa"
+          cmp 'src/main/java/dev/oreslang/runtime/SqliteReceiptV1.java' '.native-provider/native/java/SqliteReceiptV1.java'
+          test "$(git hash-object 'verification/SqliteFencedHostV1Check.java')" = "23ac9660d076fef62deace8d2fbf6644a273c78f"
+          cmp 'verification/SqliteFencedHostV1Check.java' '.native-provider/native/java/SqliteFencedHostV1Check.java'
+          test "$(git hash-object 'verification/SqliteReceiptV1Check.java')" = "5bc6483b4a907fbe2148f1580c9838958618bc6a"
+          cmp 'verification/SqliteReceiptV1Check.java' '.native-provider/native/java/SqliteReceiptV1Check.java'
+          test "$(git hash-object 'verification/SqliteKeyCommitmentV1Check.java')" = "2341fa7e4a3d38ab75c0a5b61398efad16a4fb3b"
+          cmp 'verification/SqliteKeyCommitmentV1Check.java' '.native-provider/native/java/SqliteKeyCommitmentV1Check.java'
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          java_home=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+          javac -Xlint:all -Werror -h "$d" -d "$d" src/main/java/dev/oreslang/runtime/SqliteFencedHostV1.java src/main/java/dev/oreslang/runtime/SqliteReceiptV1.java verification/SqliteFencedHostV1Check.java verification/SqliteReceiptV1Check.java verification/SqliteKeyCommitmentV1Check.java
+          cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared -I"$java_home/include" -I"$java_home/include/linux" -I"$d" -include dev_oreslang_runtime_SqliteFencedHostV1.h -I.native-provider/native .native-provider/native/sqlite_local_store.c .native-provider/native/sqlite_owned_gate.c .native-provider/native/java/sqlite_fenced_jni.c -lsqlite3 -o "$d/libatto_sqlite_fenced_jni.so"
+          java -Xcheck:jni -Djava.library.path="$d" -cp "$d" dev.oreslang.runtime.SqliteFencedHostV1Check
+          cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared -I.native-provider/native .native-provider/native/sqlite_local_store.c .native-provider/native/sqlite_owned_gate.c .native-provider/native/sqlite_receipt_auth.c -lsqlite3 -lcrypto -o "$d/libreceipt.so"
+          python3 .native-provider/reference/sqlite-receipt-differential.py "$d/libreceipt.so" "$d/receipt-vectors.tsv"
+          java -cp "$d" dev.oreslang.runtime.SqliteReceiptV1Check < "$d/receipt-vectors.tsv"
+          python3 .native-provider/reference/sqlite-key-commitment-vectors.py > "$d/key-vectors.txt"
+          java -cp "$d" dev.oreslang.runtime.SqliteKeyCommitmentV1Check < "$d/key-vectors.txt"

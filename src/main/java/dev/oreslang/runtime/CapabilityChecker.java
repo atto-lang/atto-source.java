@@ -610,14 +610,19 @@ public final class CapabilityChecker {
         }
         else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.STATIC_CALLABLE) {
             // Closed static conversion: inspect the target and the entire
-            // operand under the unchanged policy. Other casts have their
-            // own narrowly scoped admission below.
-            if (!(e.value() instanceof Ast.LambdaExpr lambda)) {
-                throw new SecurityException("static callable conversion requires a fresh lambda");
-            }
+            // operand under the unchanged policy. Other casts keep their
+            // existing fail-closed admission until independently qualified.
             checkType(e.targetType(), policy);
-            checkCallableTypes(lambda.parameters(), lambda.declaredReturnType(), policy);
-            checkExpr(lambda, policy);
+            if (e.value() instanceof Ast.LambdaExpr lambda) {
+                checkCallableTypes(lambda.parameters(), lambda.declaredReturnType(), policy);
+                checkExpr(lambda, policy);
+            } else if (e.value() instanceof Ast.NameExpr name) {
+                // Normal name checks remain in force. The type checker must
+                // independently prove the local binding's source signature.
+                checkExpr(name, policy);
+            } else {
+                throw new SecurityException("static callable conversion requires a fresh lambda or proven local name");
+            }
         }
         else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.CHECKED) {
             // Only an ordinary, non-generic, locally declared nominal guest
