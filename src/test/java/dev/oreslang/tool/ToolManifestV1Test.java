@@ -130,7 +130,7 @@ final class ToolManifestV1Test {
         assertThrows(IllegalArgumentException.class,
                 () -> ToolManifestV1.canonicalJson(program(withBadDescription)));
 
-        Ast.FunctionDecl badParameter = function("badParameter", "bad_parameter", "valid description",
+        Ast.FunctionDecl badParameter = function("badParameter", "bad_parameter", "invalid parameter name",
                 List.of(new Ast.Param(Ast.TypeRef.simple("int"), "bad-name")), "int");
         assertThrows(IllegalArgumentException.class,
                 () -> ToolManifestV1.canonicalJson(program(badParameter)));

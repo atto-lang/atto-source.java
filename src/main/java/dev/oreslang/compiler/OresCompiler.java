@@ -41,6 +41,18 @@ public final class OresCompiler {
         return parseAndTypeCheckNumericProfile(ReusableScalarSlotV1.lower(source), true);
     }
 
+    /**
+     * Opt-in initial fixed-local class loan profile. Elaborates the restricted
+     * parsed AST into explicit shared loan operations before normal type and
+     * ownership admission. Ordinary legacy parsing is unchanged.
+     * Single-unit, sequential scalar-field classes only; no AOT claim.
+     */
+    public static Ast.Program parseAndTypeCheckImplicitLocalLoansV1(String source) {
+        if (source == null || source.length() > 65536)
+            throw new IllegalArgumentException("E_LOCAL_LOAN_PROFILE: source budget");
+        return analyze(ImplicitLocalLoanProfileV1.elaborate(Parser.parse(source)));
+    }
+
     public static Ast.Program parseAndTypeCheck(String source) {
         Ast.Program parsed = Parser.parse(source);
         // Imports of compiler-owned core/alloc/std units are typed against

@@ -25,11 +25,15 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java')" = 316cf61e29f7dc42355d9d99633d376d560cac5c
           test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java')" = 5dc8f513ec1bfff83cafecd74d692140fc8ac628
-          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java')" = 8bec25da51bbfdb70aa1d99b90e3974eff7e6b12
+          test "$(git hash-object 'src/main/java/dev/atto/runtime/memory/GrowingArrayBackingV1.java')" = 808ed568a5c402a516cebb0564168f178ee45082
           test "$(git hash-object 'src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java')" = 7627cc5384c36758516a8dd50d63d3e082e5b80e
           test "$(git hash-object 'verification/managed-array-guest-v1/corpus.mjs')" = 82c95d16096831ae92a4ee32d5645b28c8fb53d4
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless z3
+          test "$(git hash-object verification/managed-array-guest-v1/GuestPressureGeometry.smt2)" = d8dcebbf3012cbe465bfc4b9d07ce975a9cb27e1
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/pressure-proof.expected"
+          z3 -T:60 verification/managed-array-guest-v1/GuestPressureGeometry.smt2 | diff -u "$RUNNER_TEMP/pressure-proof.expected" -
+
           j=/usr/lib/jvm/java-21-openjdk-amd64/bin
           "$j/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/emitter" src/main/java/dev/oreslang/compiler/GrowingArrayGuestEmitterV1.java
           d="$RUNNER_TEMP/guest"
@@ -44,4 +48,16 @@ jobs:
           done
           cat "$d/counts.txt"
           node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1])); if(c.programs!==36||c.runs!==11556||c.rejected!==14||c.success+c.indexErrors+c.budgetErrors!==c.runs)process.exit(1)' "$d/counts.txt"
+          test "$(git hash-object verification/managed-array-guest-v1/pressure.atto)" = 75751952f49c9a01bf7c3abe54d2c962a30508e7
+          test "$(git hash-object verification/managed-array-guest-v1/GuestPressureCheck.java)" = 48c2cc6c2c50f4606c1c44983162be1b4128984b
+          p="$RUNNER_TEMP/pressure"
+          mkdir -p "$p" "$p/empty-source"
+          "$j/java" -cp "$RUNNER_TEMP/emitter" dev.oreslang.compiler.GrowingArrayGuestEmitterV1 verification/managed-array-guest-v1/pressure.atto "$p/Guest0.java"
+          "$j/javac" --enable-preview --release 21 -sourcepath "$p/empty-source" -Xlint:all,-preview -Werror -cp "$RUNNER_TEMP/classes" -d "$p/classes" "$p/Guest0.java" verification/managed-array-guest-v1/GuestPressureCheck.java
+          for mode in tiered interpreted; do
+           flags=()
+           if [ "$mode" = interpreted ]; then flags=(-Xint); fi
+           "$j/java" --enable-preview "${flags[@]}" -cp "$p/classes:$RUNNER_TEMP/classes" GuestPressureCheck | tee "$p/$mode.out"
+           grep -Fx 'MANAGED_GUEST_PRESSURE_PASS runs=1928 denied=482 retries=482' "$p/$mode.out"
+          done
           git diff --exit-code HEAD --

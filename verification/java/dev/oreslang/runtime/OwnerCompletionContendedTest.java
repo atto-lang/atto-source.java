@@ -12,6 +12,9 @@ public final class OwnerCompletionContendedTest {
     static void bench(int cap,int n,LongSupplier bytes)throws Exception{
         var p=new OwnerCompletionPump(cap);var b=new CyclicBarrier(n+1);
         long[] stamps=new long[n*COUNT],latency=new long[n*COUNT],alloc=new long[n+1],retries=new long[n];
+        long[] reserveBytes=new long[n],completeBytes=new long[n],startTick={0};
+        boolean diagnostic="1".equals(System.getenv("ATTO_ALLOC_ATTRIBUTION"));
+        long dispatchBytes=0;
         int[] seen=new int[n];var workers=new Thread[n];
         var failure=new AtomicReference<Throwable>();
         long epoch=System.nanoTime();
@@ -34,9 +37,13 @@ public final class OwnerCompletionContendedTest {
                         long before=bytes.getAsLong();
                         int count=measured?COUNT:WARM;
                         for(int seq=0;seq<count;seq++){
+                            long r0=diagnostic&&measured?bytes.getAsLong():-1;
                             while(!p.reserveInto(scratch)){rejected++;Thread.yield();}
-                            if(measured)stamps[id*COUNT+seq]=System.nanoTime()-epoch;
+                            if(r0>=0)reserveBytes[id]+=bytes.getAsLong()-r0;
+                            if(measured){stamps[id*COUNT+seq]=System.nanoTime()-epoch;check(stamps[id*COUNT+seq]>=startTick[0]);}
+                            long c0=diagnostic&&measured?bytes.getAsLong():-1;
                             check(p.completeScalar(scratch.pumpIdentity,scratch.slot,scratch.generation,((long)id<<32)|seq));
+                            if(c0>=0)completeBytes[id]+=bytes.getAsLong()-c0;
                         }
                         long after=bytes.getAsLong();
                         if(measured){alloc[id]=before<0?-1:after-before;retries[id]=rejected;}
@@ -47,9 +54,15 @@ public final class OwnerCompletionContendedTest {
         }
         for(int i=0;i<n*WARM;i++)check(p.runOne(10000,cb)==OwnerCompletionPump.Result.RAN);
         for(int x:seen)check(x==WARM);Arrays.fill(seen,0);cb.measured=true;
-        barrier(b);barrier(b);
-        long before=bytes.getAsLong(),start=System.nanoTime();
-        for(int i=0;i<n*COUNT;i++)check(p.runOne(10000,cb)==OwnerCompletionPump.Result.RAN);
+        barrier(b);
+        long start=System.nanoTime();startTick[0]=start-epoch;
+        barrier(b);
+        long before=bytes.getAsLong();
+        for(int i=0;i<n*COUNT;i++){
+            long d0=diagnostic?bytes.getAsLong():-1;
+            check(p.runOne(10000,cb)==OwnerCompletionPump.Result.RAN);
+            if(d0>=0)dispatchBytes+=bytes.getAsLong()-d0;
+        }
         long elapsed=System.nanoTime()-start,after=bytes.getAsLong();
         alloc[n]=before<0?-1:after-before;
         barrier(b);for(var w:workers)w.join();check(failure.get()==null);
@@ -58,6 +71,9 @@ public final class OwnerCompletionContendedTest {
         Arrays.sort(latency);long total=0,rejected=0;
         for(long x:alloc){if(x<0){total=-1;break;}total+=x;}
         for(long x:retries)rejected+=x;
+        if(diagnostic&&total>=0){long r=0,c=0;for(long x:reserveBytes)r+=x;for(long x:completeBytes)c+=x;
+            check(total>=r+c+dispatchBytes);
+            System.out.printf(java.util.Locale.ROOT,"JAVA_ALLOC_ATTR producers=%d capacity=%d reserve_retry=%d complete=%d dispatch_callback=%d residual=%d total=%d%n",n,cap,r,c,dispatchBytes,total-r-c-dispatchBytes,total);}
         System.out.printf(java.util.Locale.ROOT,"JAVA_OWNER_CONTENDED producers=%d capacity=%d completions=%d elapsed_ns=%d retry_attempts=%d p50_ns=%d p95_ns=%d p99_ns=%d allocated_bytes=%d%n",n,cap,n*COUNT,elapsed,rejected,latency[(latency.length*50+99)/100-1],latency[(latency.length*95+99)/100-1],latency[(latency.length*99+99)/100-1],total);
     }
     static void run(LongSupplier bytes)throws Exception{

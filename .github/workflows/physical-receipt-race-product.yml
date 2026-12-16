@@ -1,0 +1,30 @@
+name: Physical receipt terminal arbitration (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['tests/PhysicalReceiptRaceProductSmoke.java', 'src/main/java/dev/oreslang/runtime/PoolRetirementRegistryV1.java', '.github/workflows/physical-receipt-race-product.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          export JAVA_HOME="${JAVA_HOME_21_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/{ActorRetirementLedgerV1,ActorPooledIoV1,PoolRetirementRegistryV1}.java tests/PhysicalReceiptRaceProductSmoke.java
+          for mode in normal interpreted; do
+            opts=()
+            if [ "$mode" = interpreted ]; then opts=(-Xint); fi
+            timeout 90 java "${opts[@]}" -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.PhysicalReceiptRaceProductSmoke
+          done

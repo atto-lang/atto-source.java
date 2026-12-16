@@ -1,0 +1,46 @@
+name: Native carrier exact affinity mask
+on:
+  pull_request:
+    paths:
+      - 'src/main/c/oresthread.c'
+      - 'src/test/c/affinity_mask_test.c'
+      - 'formal/ExactMaskFastPath.smt2'
+      - '.github/workflows/native-carrier-affinity-mask.yml'
+permissions:
+  contents: read
+jobs:
+  mask:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute full native carrier translation unit with wrapped affinity syscalls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          JDK=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+          test "$(git hash-object src/main/c/oresthread.c)" = 2023e3ed713b18682ab5ae10b2bc23ffbe194f02
+          test "$(git hash-object src/test/c/affinity_mask_test.c)" = 1a4ac8dd4c8f02f35b5acccd734515840fcb97b0
+          for compiler in gcc clang; do
+            flags=(-O2 -DNDEBUG)
+            if [ "$compiler" = clang ]; then
+              flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all)
+            fi
+            "$compiler" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -I"$JDK/include" -I"$JDK/include/linux" -pthread src/main/c/oresthread.c src/test/c/affinity_mask_test.c -Wl,--wrap=sched_getaffinity,--wrap=sched_setaffinity -o "$RUNNER_TEMP/affinity-$compiler"
+            "$RUNNER_TEMP/affinity-$compiler" | tee "$RUNNER_TEMP/affinity-$compiler.out"
+            grep -Fx 'AFFINITY_MASK_PASS mask_cpu_cases=2048 error_controls=3' "$RUNNER_TEMP/affinity-$compiler.out"
+          done
+          test "$(git hash-object formal/ExactMaskFastPath.smt2)" = a6042743f1e896804e0fc62e4c68033e30996f0d
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 formal/ExactMaskFastPath.smt2 > "$RUNNER_TEMP/proof.out" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.out"
+          echo EXACT_MASK_PROOF_PASS unsat=6 sat=3
+          test -z "$(git status --porcelain --untracked-files=all)"

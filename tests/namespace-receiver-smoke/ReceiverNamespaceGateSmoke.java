@@ -40,7 +40,22 @@ public final class ReceiverNamespaceGateSmoke {
             if (!expected.getMessage().endsWith("[a, z]")) throw expected;
             checks++;
         }
-        if (checks != 385) throw new AssertionError("incomplete");
+        // Old #1675 explicitly rejected malformed declaration identity. Preserve
+        // current unknown-owner deferral and deterministic foreign diagnostics.
+        for (int field = 0; field < 3; field++) {
+            for (String malformed : new String[]{null, "", " \t"}) {
+                String[] args3 = {"alpha", "Worker", "call"};
+                args3[field] = malformed;
+                try {
+                    ReceiverNamespaceGate.requireLocalOwner(args3[0], args3[1], args3[2], new HashMap<>());
+                    throw new AssertionError("malformed declaration accepted: field=" + field);
+                } catch (IllegalArgumentException expected) {
+                    if (!expected.getMessage().equals("invalid out-of-line receiver declaration")) throw expected;
+                    checks++;
+                }
+            }
+        }
+        if (checks != 394) throw new AssertionError("incomplete");
         System.out.println("RECEIVER_NAMESPACE_DIAGNOSTIC_CHECKS=" + checks);
     }
 }
