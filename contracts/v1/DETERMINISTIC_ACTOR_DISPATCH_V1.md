@@ -26,7 +26,7 @@ mvn -B -ntp -Dtest=DeterministicActorDispatchTest \
   -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
 ```
 
-An exact-head CI job must execute all five tests without skips, failures or errors. No `compiled_atto_guest` badge can be given to these tests: the receivers are Java host callbacks, not a compiled `.atto` module.
+An exact-head CI job must execute all six tests without skips, failures or errors. No `compiled_atto_guest` badge can be given to these tests: the receivers are Java host callbacks, not a compiled `.atto` module.
 
 ## Successive gates
 
@@ -35,3 +35,7 @@ An exact-head CI job must execute all five tests without skips, failures or erro
 3. Create an equivalent two-actor `.atto` guest and prove schedule capture + replay on the same compiled artifact; then add cross-backend conformance receipts and AOT verification.
 
 Related: [atto-spec #207](https://github.com/atto-lang/atto-spec/pull/207), [atto-test.cli #16](https://github.com/atto-lang/atto-test.cli/issues/16), [atto-platform-conformance #562](https://github.com/atto-lang/atto-platform-conformance/issues/562). Existing Java [#953](https://github.com/atto-lang/atto-source.java/pull/953) has older concurrency CLI/perturbation code and is thousands of commits behind current main. Do not blindly merge it or claim that this scoped test seam replaces all its unique functionality.
+
+## Order-dependent host failure witness
+
+The sixth test uses two real controlled actor callbacks as response and timeout notifications. It records a deliberate duplicate-terminal effect only in the timeout-first ordering, replays that trace twice, and requires repaired-handler divergence and a clean repaired replay. It does not use an actual timer or compiled guest handler; no new runtime authority or production scheduling seam is added. Exact-head JVM execution is required.

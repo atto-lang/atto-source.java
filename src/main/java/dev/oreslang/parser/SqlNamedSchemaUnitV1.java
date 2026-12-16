@@ -26,6 +26,7 @@ public final class SqlNamedSchemaUnitV1 {
         byte[] bytes=source.clone();String text;
         try{text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();}
         catch(CharacterCodingException e){throw new IllegalArgumentException("source UTF-8",e);}
+        SourceAdmissionV1.validate(text);
         var result=checkFrom(pkg,path,bytes,text,0,schemas);
         CheckedStringBundleV1.publishDescribed(destination,result.entries());
         return result.checked();
@@ -42,6 +43,7 @@ public final class SqlNamedSchemaUnitV1 {
         byte[] bytes=source.clone();String text;
         try{text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();}
         catch(CharacterCodingException e){throw new IllegalArgumentException("source UTF-8",e);}
+        SourceAdmissionV1.validate(text);
         var prefix=SqlSchemaDeclarationsV1.parse(text);
         return checkFrom(pkg,path,bytes,text,prefix.next(),prefix.schemas());
     }
@@ -57,18 +59,25 @@ public final class SqlNamedSchemaUnitV1 {
             int start=cursor;
             if(census.size()>=4096 || !header.region(cursor,text.length()).lookingAt())throw new IllegalArgumentException("schema header");
             String schema=header.group(1);boolean trim="true".equals(header.group(2));
-            cursor=header.end();int quote=cursor;
-            while(quote<text.length() && text.charAt(quote)=='|')quote++;
-            if(quote==text.length())throw new IllegalArgumentException("literal opener");
-            char q=text.charAt(quote);
-            if(q!='\'' && q!='"' && (quote==cursor || q!='`'))throw new IllegalArgumentException("literal opener");
+            cursor=header.end();
             String payload;
-            if(quote>cursor){var span=RawStringFence.scan(text,cursor,quote);payload=text.substring(span.payloadStart(),span.payloadEnd());cursor=span.end();}
-            else{
-                int body=++cursor;
-                while(cursor<text.length() && text.charAt(cursor)!=q){if(text.charAt(cursor)=='\\')throw new IllegalArgumentException("ordinary escapes unsupported");cursor++;}
-                if(cursor==text.length())throw new IllegalArgumentException("unterminated literal");
-                payload=text.substring(body,cursor++);
+            if(PipeTemplateText.hasOpener(text,cursor)) {
+                // Preserve the exact source occurrence, and never stringify holes.
+                var span=PipeTemplateText.scan(text,cursor);
+                payload=span.value();cursor=span.end();
+            } else {
+                int quote=cursor;
+                while(quote<text.length() && text.charAt(quote)=='|')quote++;
+                if(quote==text.length())throw new IllegalArgumentException("literal opener");
+                char q=text.charAt(quote);
+                if(q!='\'' && q!='"' && (quote==cursor || q!=0x60))throw new IllegalArgumentException("literal opener");
+                if(quote>cursor){var span=RawStringFence.scan(text,cursor,quote);payload=text.substring(span.payloadStart(),span.payloadEnd());cursor=span.end();}
+                else{
+                    int body=++cursor;
+                    while(cursor<text.length() && text.charAt(cursor)!=q){if(text.charAt(cursor)=='\\')throw new IllegalArgumentException("ordinary escapes unsupported");cursor++;}
+                    if(cursor==text.length())throw new IllegalArgumentException("unterminated literal");
+                    payload=text.substring(body,cursor++);
+                }
             }
             int end=offset+text.substring(start,cursor).getBytes(StandardCharsets.UTF_8).length;
             census.add(new SqlNamedSchemaExportV1.Literal(identity.identity(offset,end),schema,payload,trim));offset=end;

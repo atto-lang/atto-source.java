@@ -71,9 +71,14 @@ final class ActorPooledIoV1 {
     private final ActorRetirementLedgerV1 ledger;
     private final ActorRetirementLedgerV1.Ticket ticket;
     private final int slot;
+    private final Object settlement_gate;
     private final AtomicReference<Stage> stage=new AtomicReference<>(Stage.READY);
     private Exception error;
     ActorPooledIoV1(Pool pool,ActorRetirementLedgerV1 ledger,ActorRetirementLedgerV1.Ticket handler){
+        this(pool,ledger,handler,null);
+    }
+    ActorPooledIoV1(Pool pool,ActorRetirementLedgerV1 ledger,ActorRetirementLedgerV1.Ticket handler,Object settlement_gate){
+        this.settlement_gate=settlement_gate;
         this.pool=pool;this.ledger=ledger;slot=pool.acquire();
         try{ticket=ledger.launch_io(handler,pool.storage[slot].length);}
         catch(RuntimeException failure){pool.release(slot);throw failure;}
@@ -96,7 +101,12 @@ final class ActorPooledIoV1 {
         claim(Stage.CALLBACK,Stage.SETTLING);ledger.start_callback(ticket);
         Exception failure=null;
         try{callback.run(ByteBuffer.wrap(pool.storage[slot]),error);}catch(Exception e){failure=e;}
-        pool.release(slot);error=null;ledger.finish_handler(ticket);stage.set(Stage.SETTLED);return failure;
+        if(settlement_gate==null)publish_settlement();
+        else synchronized(settlement_gate){publish_settlement();}
+        return failure;
+    }
+    private void publish_settlement(){
+        pool.release(slot);error=null;ledger.finish_handler(ticket);stage.set(Stage.SETTLED);
     }
     private void claim(Stage from,Stage to){
         if(!stage.compareAndSet(from,to))throw new IllegalStateException("execution stage");

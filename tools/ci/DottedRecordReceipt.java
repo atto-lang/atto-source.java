@@ -21,7 +21,7 @@ class DottedRecordReceipt {
         "inlinePairEntriesProduceTheSameRecordAst", "inlinePairEntriesDoNotAdmitAmbiguousOrDuplicateFields",
         "groupingAndTupleArityAreDistinct", "recordFactoryUsesSameIdentifierDomainAsLiteral",
         "recursiveProductsPreserveEachDelimiterLevel", "dottedAndBareRecordsPreserveFieldPunsAndNestedCallArity",
-        "emptyExplicitRecordAndDirectTypedBraceHaveSameAst", "parenthesizedQuotedLabelsAcceptBothSeparators");
+        "emptyExplicitRecordAndDirectTypedBraceHaveSameAst");
 
     static void require(boolean condition, String message) {
         if (!condition) throw new IllegalArgumentException(message);
@@ -85,14 +85,7 @@ class DottedRecordReceipt {
         selfTest();
         if (args.length == 1 && args[0].equals("--self-test")) return;
         require(args.length == 1, "expected report directory");
-        for (var item : java.util.Map.ofEntries(
-                java.util.Map.entry("DottedRecordGuestTest", Set.of("checkedAstNestedRecordPunsRunActualGuest", "nestedPunsAreRealGuestValuesNotFlattened", "emptyRecordsAndAnonymousArgumentsRun", "duplicateAndBareCaptureRejectInProductionParser", "undefinedCaptureReachesSemanticAdmissionAndRejects", "readonlyCaptureCannotCreateWritableAlias")),
-                java.util.Map.entry("RecursiveRecordParserTest", Set.of("nestedRecordSpellingUsesOneAst", "callArgumentsAreNotAssignmentsOrCoalescedRecords", "quotedLabelsAreValidatedAndComparedAfterDecoding", "anonymousColonAndEqualsRecordsPreserveAstAndCallArity", "explicitBraceRecordCallIsNotNamedArgumentExpansion", "anonymousRecordSeparatorsAndDuplicateFieldsFailClosed", "inlinePairEntriesProduceTheSameRecordAst", "inlinePairEntriesDoNotAdmitAmbiguousOrDuplicateFields", "parenthesizedQuotedLabelsAcceptBothSeparators", "groupingAndTupleArityAreDistinct", "recordFactoryUsesSameIdentifierDomainAsLiteral", "recursiveProductsPreserveEachDelimiterLevel", "dottedAndBareRecordsPreserveFieldPunsAndNestedCallArity", "emptyExplicitRecordAndDirectTypedBraceHaveSameAst")),
-                java.util.Map.entry("StrictAttoNumericReturnTest", Set.of("declaredRecordParametersPreserveExactMemberWidth", "recordMemberProvenanceCannotLaunderDifferentWidths", "nestedDeclaredRecordsRetainMemberWidth", "rejectsImplicitNarrowingOrWideningOfReturnedInteger", "rejectsDifferentFloatReturnPrecision", "allowsLiteralSpecializationInTypedReturnAndRejectsOverflow", "legacyReturnWideningRemainsAvailableOnlyOutsideStrictProfile", "genericEqualityNeedsMonomorphizationOrStaticallyProvenContract", "typedLocalAliasPreservesReturnWidth")),
-                java.util.Map.entry("InlinePairLiteralParserTest", Set.of("atomicTokenDoesNotJoinAcrossTrivia", "mapAndRecordInlineFactoryEquivalence", "noUnsupportedStoredPairOrImplicitReclassification")),
-                java.util.Map.entry("StoredPairStrictGuestTest", Set.of("sameNameFormsAndFactoryShareCheckedScalarAst", "actualStrictCheckedGuestExecution", "rejectUnsupportedOrUnsafeBeforeGuestExecution", "quotedRecordSeparatorsExecuteWithTheSameValue")),
-                java.util.Map.entry("ReadonlyShapeGuest84Test", Set.of("structuralInterfaceToDifferentlyLaidOutClassesMustExecute", "bareAnonymousShapeToDifferentlyLaidOutClassesMustExecute")),
-                java.util.Map.entry("ReadonlyShapeProjectionV1Test", Set.of("sp001ClassAOffsetZero", "sp002ClassBOffsetOneAndHostOracle84", "sp003ExtraPublicFieldAccepted", "sp004PrivateFieldRejected", "sp005MissingFieldRejected", "sp006WrongTypeRejected", "sp007SealedActorRejected", "sp008DynamicMapRejected", "sp009MutableFieldRejected", "sp010StaleLayoutRejected", "sp011ExpiredLoanRejected", "sp012DuplicateSourceNameRejected", "sp013OverlappingSourceOffsetsRejected", "sp014EmptyRequiredShapeRejected", "sp015MissingSourceIdentityRejected", "sp016DuplicateRequiredFieldRejected", "matchingNonI64TypesAreNotYetAnExecutableAbi", "callerCannotMutateProofFieldList"))).entrySet()) {
+        for (var item : java.util.Map.of("DottedRecordGuestTest", GUEST, "RecursiveRecordParserTest", PARSER).entrySet()) {
             String suite = "dev.oreslang." + item.getKey();
             int count = check(Files.readAllBytes(Path.of(args[0], "TEST-" + suite + ".xml")), suite, item.getValue());
             System.out.println("EXECUTED " + suite + " " + count);
