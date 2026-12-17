@@ -46,15 +46,8 @@ public final class ActorStateRwLoans implements AutoCloseable {
     private long nextEpoch;
     private boolean closed;
     private boolean publishing;
-    // Every queued Future owns exactly one retirement pin from queue admission
-    // through terminal notification drain, even if promotion/cancellation wins
-    // a CAS after the waiter leaves pending. No removal path may omit this pin.
-    private long terminalNotificationsInFlight;
-    // If a Future's cancellation revoker fails, the owner cannot treat
-    // terminal notification drain as proof that its actor arena was safely
-    // released. Quarantine physical retirement until an authorized runtime
-    // owner diagnoses the failed revocation. Never silently drop this error.
-    private Throwable retirementQuarantineCause;
+    /** close() is still notifying rejected waiters, possibly on blocked host callbacks. */
+    private boolean failingPendingCallbacks;
     private final Runnable retirementWakeup;
     private boolean retirementWakeupDelivered;
 
@@ -90,10 +83,7 @@ public final class ActorStateRwLoans implements AutoCloseable {
     private boolean physicallyRetiredLocked() {
         return closed && writer == null && readers.isEmpty()
                 && pending.isEmpty() && completions.isEmpty() && !publishing
-                && reserved.isEmpty() && reservedExecutions.isEmpty()
-                && reservedHandles.isEmpty() && reservedSlots.isEmpty()
-                && terminalNotificationsInFlight == 0
-                && retirementQuarantineCause == null;
+                && !failingPendingCallbacks;
     }
 
     private void maybeWakeRetirement() {
@@ -321,10 +311,11 @@ public final class ActorStateRwLoans implements AutoCloseable {
                 else firstFailure.addSuppressed(failure);
             }
         }
-        // The last completion may retire during close() while publishing is
-        // still true. No other caller is guaranteed to issue a wakeup once
-        // the publisher clears that flag, so perform the final retirement
-        // check here even when completion callbacks failed.
+        // A completion callback may close the last loan while publishing is
+        // true. Its local retirement check then correctly sees a publisher
+        // still in flight and declines to wake. Recheck AFTER publishing is
+        // cleared or actor memory can remain pinned forever with no future
+        // event left to perform the retirement handoff.
         maybeWakeRetirement();
         if (firstFailure != null) {
             if (firstFailure instanceof Error fatal) throw fatal;
@@ -497,40 +488,37 @@ public final class ActorStateRwLoans implements AutoCloseable {
             closed = true;
             abandoned = new ArrayDeque<>(pending);
             pending.clear();
-            for (Pending waiter : abandoned) {
-                // The queued Future retains this authority through failure
-                // notification drain, even though the queue slot is freed.
-                waiter.abandoned = true;
-            }
-            // Every abandoned Future already has a terminal drain pin from
-            // queue admission; shutdown must neither add nor duplicate one.
+            for (Pending waiter : abandoned) reserved.remove(waiter.authority);
+            // Clearing pending is NOT a physical cancellation receipt:
+            // failFromRuntime can synchronously invoke a blocked subscriber.
+            failingPendingCallbacks = !abandoned.isEmpty();
         }
-
         Throwable firstFailure = null;
-        for (Pending waiter : abandoned) {
-            try {
-                Throwable quarantine;
-                synchronized (monitor) { quarantine = retirementQuarantineCause; }
-                waiter.future.failFromRuntime(quarantine == null
-                        ? new IllegalStateException("actor state RW loans closed")
-                        : new IllegalStateException(
-                                "actor state RW loans quarantined after failed revocation",
-                                quarantine));
-            } catch (Throwable failure) {
-                // Attempt to settle the other abandoned requests too. A
-                // failed/undrained Future retains its retirement fence.
-                if (firstFailure == null) firstFailure = failure;
-                else firstFailure.addSuppressed(failure);
+        try {
+            for (Pending waiter : abandoned) {
+                try {
+                    waiter.future.failFromRuntime(new IllegalStateException(
+                            "actor state RW loans closed"));
+                } catch (Throwable callbackFailure) {
+                    if (firstFailure == null) firstFailure = callbackFailure;
+                    else firstFailure.addSuppressed(callbackFailure);
+                }
             }
+        } finally {
+            synchronized (monitor) {
+                failingPendingCallbacks = false;
+            }
+            // Publication must physically quiesce before notifying actor
+            // finalization; even throwing completion callbacks cannot skip it.
+            maybeWakeRetirement();
         }
-
-        // Active loans remain physically held until handler cleanup closes
-        // them; logical close merely fences further state access.
-        maybeWakeRetirement();
         if (firstFailure instanceof Error fatal) throw fatal;
         if (firstFailure instanceof RuntimeException failure) throw failure;
         if (firstFailure != null) {
-            throw new IllegalStateException("state RW shutdown notification failed", firstFailure);
+            throw new IllegalStateException(
+                    "state RW close completion failed", firstFailure);
         }
+        // Active loans remain physically held until handler cleanup closes them;
+        // logical close merely fences further state access.
     }
 }
