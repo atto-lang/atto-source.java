@@ -67,7 +67,7 @@ final class ActorReliabilityKernel {
             long value) {
         Event {
             if (sequence < 0) throw new IllegalArgumentException("sequence must be nonnegative");
-            if (monotonicNanos < 0) throw new IllegalArgumentException("monotonic time must be nonnegative");
+            // System.nanoTime() has an arbitrary origin and may be negative.
             Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(actor, "actor");
             Objects.requireNonNull(fault, "fault");
@@ -77,6 +77,8 @@ final class ActorReliabilityKernel {
     record Snapshot(
             long nextSequence,
             long overwrittenEvents,
+            long droppedObserverEvents,
+            long clockRegressions,
             List<Event> recentEvents,
             Map<EventKind, Long> counters,
             long clockRegressions,
@@ -94,11 +96,11 @@ final class ActorReliabilityKernel {
     private final long[] counters = new long[EventKind.values().length];
     private long nextSequence;
     private long overwritten;
+    private long droppedObserverEvents;
     private long clockRegressions;
-    private long saturatedSequenceDrops;
-    private boolean clockInitialized;
-    private long lastClockSample;
-    private long monotonicElapsed;
+    private long lastTimestamp;
+    private boolean hasTimestamp;
+    private boolean sequenceExhausted;
 
     ActorReliabilityKernel(int capacity, LongSupplier monotonicNanos) {
         if (capacity < 1 || capacity > 65_536)
@@ -117,35 +119,35 @@ final class ActorReliabilityKernel {
         Objects.requireNonNull(actor, "actor");
         Objects.requireNonNull(fault, "fault");
         synchronized (lock) {
-            // Sample inside the publication lock. A clock read before the
-            // lock can be overtaken by a second carrier, producing a fake
-            // "regression" and dropping otherwise valid fault telemetry.
-            // nanoTime is signed and may start negative; all event timestamps
-            // are relative to this kernel's first successful sample.
-            long sample = monotonicNanos.getAsLong();
-            if (!clockInitialized) {
-                clockInitialized = true;
-                lastClockSample = sample;
-            } else {
-                long delta = sample - lastClockSample;
-                if (delta < 0) {
-                    // Unlike scheduling and restart admission, diagnostic
-                    // telemetry MUST NOT bring an actor down when its clock
-                    // source regresses. Freeze time and count the anomaly.
-                    clockRegressions = saturatingIncrement(clockRegressions);
-                } else {
-                    lastClockSample = sample;
-                    monotonicElapsed = saturatingAdd(monotonicElapsed, delta);
-                }
-            }
-            counters[kind.ordinal()] = saturatingIncrement(counters[kind.ordinal()]);
-            if (nextSequence == Long.MAX_VALUE) {
-                // Never publish duplicate sequence IDs after exhaustion.
-                // Keep counters alive and explicitly report dropped history.
-                saturatedSequenceDrops = saturatingIncrement(saturatedSequenceDrops);
+            // Telemetry is observational: a bad clock or exhausted sequence
+            // must not change actor/GenServer correctness.
+            final long now;
+            try {
+                now = monotonicNanos.getAsLong();
+            } catch (RuntimeException observerFailure) {
+                droppedObserverEvents = saturatingIncrement(droppedObserverEvents);
                 return;
             }
-            long sequence = nextSequence++;
+
+            // nanoTime-style clocks may be negative. Subtraction is the
+            // overflow-safe ordering rule for intervals < 2^63 ticks.
+            if (hasTimestamp && now - lastTimestamp < 0) {
+                clockRegressions = saturatingIncrement(clockRegressions);
+                droppedObserverEvents = saturatingIncrement(droppedObserverEvents);
+                return;
+            }
+            hasTimestamp = true;
+            lastTimestamp = now;
+
+            if (sequenceExhausted) {
+                droppedObserverEvents = saturatingIncrement(droppedObserverEvents);
+                return;
+            }
+            long sequence = nextSequence;
+            if (nextSequence == Long.MAX_VALUE) sequenceExhausted = true;
+            else nextSequence++;
+
+            counters[kind.ordinal()] = saturatingIncrement(counters[kind.ordinal()]);
             if (recent.size() == capacity) {
                 recent.removeFirst();
                 overwritten = saturatingIncrement(overwritten);
@@ -162,6 +164,8 @@ final class ActorReliabilityKernel {
             return new Snapshot(
                     nextSequence,
                     overwritten,
+                    droppedObserverEvents,
+                    clockRegressions,
                     new ArrayList<>(recent),
                     counts,
                     clockRegressions,
@@ -219,16 +223,27 @@ final class ActorReliabilityKernel {
         }
 
         synchronized Decision tryAcquire() {
+            return tryAcquire(1);
+        }
+
+        synchronized Decision tryAcquire(int requestedRestarts) {
+            if (requestedRestarts < 1) {
+                throw new IllegalArgumentException(
+                        "requestedRestarts must be positive");
+            }
             long now = checkedNow();
             evictExpired(now);
             if (now < blockedUntil)
                 return new Decision(false, blockedUntil - now, size);
-            if (size >= maxRestarts) {
+            if (requestedRestarts > maxRestarts
+                    || size > maxRestarts - requestedRestarts) {
                 blockedUntil = saturatingAdd(now, quarantineNanos);
                 return new Decision(false, quarantineNanos, size);
             }
-            accepted[(start + size) % accepted.length] = now;
-            size++;
+            for (int i = 0; i < requestedRestarts; ++i) {
+                accepted[(start + size) % accepted.length] = now;
+                size++;
+            }
             return new Decision(true, 0L, size);
         }
 
@@ -269,7 +284,7 @@ final class ActorReliabilityKernel {
             while (size > 0) {
                 long then = accepted[start];
                 long age = now - then;
-                if (age < 0 || age < windowNanos) break;
+                if (age < 0 || age <= windowNanos) break;
                 start = (start + 1) % accepted.length;
                 size--;
             }
@@ -331,16 +346,20 @@ final class ActorReliabilityKernel {
         }
 
         long delayNanos(int attempt, long stableSalt) {
-            if (attempt < 0) throw new IllegalArgumentException("attempt must be nonnegative");
-            long cap = baseNanos;
-            for (int i = 0; i < attempt && cap < maxNanos; i++) {
-                cap = cap > maxNanos / 2 ? maxNanos : Math.min(maxNanos, cap * 2);
+            if (attempt < 1) throw new IllegalArgumentException("attempt must be positive");
+            long delay = baseNanos;
+            for (int i = 1; i < attempt && delay < maxNanos; i++) {
+                delay = delay > maxNanos / 2
+                        ? maxNanos
+                        : Math.min(maxNanos, delay * 2);
             }
-            long floor = Math.max(1L, cap / 2);
-            long span = cap - floor + 1L;
-            long mixed = mix64(stableSalt ^ (0x9E3779B97F4A7C15L * (attempt + 1L)));
-            long offset = Long.remainderUnsigned(mixed, span);
-            return floor + offset;
+            long remaining = maxNanos - delay;
+            long spreadCap = Math.min(delay >>> 3, remaining);
+            if (spreadCap == 0) return delay;
+            long mixed = mix64(stableSalt
+                    ^ (0x9E3779B97F4A7C15L * attempt));
+            long offset = Long.remainderUnsigned(mixed, spreadCap + 1L);
+            return delay + offset;
         }
 
         private static long mix64(long z) {
@@ -348,5 +367,9 @@ final class ActorReliabilityKernel {
             z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
             return z ^ (z >>> 31);
         }
+    }
+
+    private static long saturatingIncrement(long value) {
+        return value == Long.MAX_VALUE ? Long.MAX_VALUE : value + 1L;
     }
 }
