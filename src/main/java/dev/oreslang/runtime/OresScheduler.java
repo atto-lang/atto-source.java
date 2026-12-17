@@ -93,6 +93,46 @@ public final class OresScheduler implements AutoCloseable {
     /** Source tasks unwind lexical cleanup before cancellation becomes terminal. */
     public interface CleanupAwareTask<T> extends Task<T> { }
 
+    /**
+     * A scheduler-minted dispatch envelope, not an actor message.
+     * The private constructor prevents outside producers from claiming
+     * post-STOP cleanup authority. Admission remains a separate actor gate.
+     */
+    public static final class CleanupTurn implements Runnable {
+        private final OresScheduler scheduler;
+        private final Runnable action;
+        private final java.util.function.BooleanSupplier authorization;
+        private final java.util.function.BooleanSupplier previouslyEnteredGuest;
+
+        private CleanupTurn(OresScheduler scheduler, Runnable action,
+                java.util.function.BooleanSupplier authorization,
+                java.util.function.BooleanSupplier previouslyEnteredGuest) {
+            this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+            this.action = Objects.requireNonNull(action, "action");
+            this.authorization = Objects.requireNonNull(authorization, "authorization");
+            this.previouslyEnteredGuest = Objects.requireNonNull(
+                    previouslyEnteredGuest, "previouslyEnteredGuest");
+        }
+
+        boolean ownedBy(OresScheduler expected) {
+            return expected != null && scheduler == expected;
+        }
+
+        public boolean authorizedBy(OresScheduler expected) {
+            return ownedBy(expected) && authorization.getAsBoolean();
+        }
+
+        /** Only an entered, still-live source task may occupy post-STOP control headroom. */
+        boolean eligibleForStoppedCleanup(OresScheduler expected) {
+            return ownedBy(expected) && previouslyEnteredGuest.getAsBoolean();
+        }
+
+        @Override
+        public void run() {
+            action.run();
+        }
+    }
+
     /** Result of one resumable task turn. */
     public sealed interface Step<T> permits Done, Await, Cooperate { }
 
@@ -315,6 +355,21 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     /**
+     * Trusted runtime proof that the currently executing scheduler task
+     * is actively unwinding an accepted deferred cancellation. A copied
+     * Runnable or unrelated scheduler task cannot manufacture this permit.
+     */
+    public static boolean currentTaskInCleanup() {
+        Object domain = CURRENT_TASK_DOMAIN.get();
+        return domain instanceof TaskRunner<?> runner
+                && runner.cleanupAuthorized()
+                // An accepted request does not mean the RUNNING guest frame
+                // has observed cancellation. Only a terminally-resumed frame
+                // has the authority to emit cleanup output after STOP.
+                && runner.cancellationInjected.get();
+    }
+
+    /**
      * Identifier for the current scheduler dispatch turn, or {@code 0} outside
      * an OresScheduler dispatch. A continuation resumed after {@code await}
      * always observes a different dispatch id, even when the scheduler chooses
@@ -467,11 +522,13 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     private void executeTurn(Runnable turn, Runnable afterTurn,
-            java.util.function.Consumer<Throwable> admissionFailure) {
+            java.util.function.Consumer<Throwable> admissionFailure,
+            java.util.function.BooleanSupplier cleanupAuthorization,
+            java.util.function.BooleanSupplier previouslyEnteredGuest) {
         Objects.requireNonNull(turn, "turn");
         Objects.requireNonNull(afterTurn, "afterTurn");
         ensureOpen();
-        executor.execute(() -> {
+        Runnable dispatch = () -> {
             boolean priorCarrier = Boolean.TRUE.equals(SCHEDULER_CARRIER.get());
             OresScheduler previousCarrierScheduler = CURRENT_CARRIER_SCHEDULER.get();
             SCHEDULER_CARRIER.set(Boolean.TRUE);
@@ -501,7 +558,10 @@ public final class OresScheduler implements AutoCloseable {
                     }
                 }
             }
-        });
+        };
+        executor.execute(cleanupAuthorization == null
+                ? dispatch : new CleanupTurn(this, dispatch, cleanupAuthorization,
+                        previouslyEnteredGuest));
     }
 
     private void ensureOpen() {
@@ -569,11 +629,17 @@ public final class OresScheduler implements AutoCloseable {
         private final Task<T> task;
         private final Runnable onQuiescent;
         private final AtomicBoolean quiescenceNotified = new AtomicBoolean();
+        /** Observable terminal completion requires full lifecycle retirement. */
+        private final AtomicBoolean quiescenceRetired = new AtomicBoolean();
+        /** Publish terminal state and bounded diagnostics at most once. */
+        private final AtomicBoolean terminalPublicationClaimed = new AtomicBoolean();
         private final java.util.Map<String, dev.oreslang.interop.MixedInteropBridge.Invoker>
                 interopScope = dev.oreslang.interop.MixedInteropBridge.capture();
         private final AtomicInteger phase = new AtomicInteger(NEW);
         private final AtomicBoolean executing = new AtomicBoolean();
         private final AtomicBoolean cancellationInjected = new AtomicBoolean();
+        /** True only after a guest resume entered, never for queued initial dispatches. */
+        private final AtomicBoolean previouslyEnteredGuest = new AtomicBoolean();
         private final AtomicBoolean closeCancellationPending = new AtomicBoolean();
         private final AtomicReference<Resume> pendingResume =
                 new AtomicReference<>(Resume.initialResume());
@@ -675,11 +741,30 @@ public final class OresScheduler implements AutoCloseable {
                     try (var scope = dev.oreslang.interop.MixedInteropBridge.open(interopScope)) {
                         runTurn(ownsExecution);
                     }
-                }, () -> afterCarrierTurn(ownsExecution.get()), this::failTerminal);
+                }, () -> afterCarrierTurn(ownsExecution.get()), this::failTerminal,
+                        task instanceof CleanupAwareTask<?> ? this::cleanupAuthorized : null,
+                        this::hasLivePreviouslyEnteredGuest);
             } catch (RuntimeException | Error rejected) {
                 failTerminal(rejected);
                 throw rejected;
             }
+        }
+
+        private boolean hasLivePreviouslyEnteredGuest() {
+            // STOP pruning happens before cancellation injection. We cannot
+            // require an injected cancellation here, but terminal tasks have
+            // already exhausted their lexical cleanup authority and must not
+            // monopolize the bounded control queue.
+            return previouslyEnteredGuest.get() && phase.get() != TERMINAL
+                    && !closed.get();
+        }
+
+        private boolean cleanupAuthorized() {
+            return task instanceof CleanupAwareTask<?>
+                    && completion.deferredCancellationCause() != null
+                    && !completion.isDone()
+                    && phase.get() != TERMINAL
+                    && !closed.get();
         }
 
         private void runTurn(AtomicBoolean ownsExecution) {
@@ -725,6 +810,7 @@ public final class OresScheduler implements AutoCloseable {
 
                 final Step<T> step;
                 try {
+                    previouslyEnteredGuest.set(true);
                     step = Objects.requireNonNull(
                             task.resume(resume),
                             "OresScheduler task returned null Step");
@@ -991,17 +1077,25 @@ public final class OresScheduler implements AutoCloseable {
                 try {
                     onQuiescent.run();
                 } finally {
-                    deadlineQuiescenceRetired.set(true);
-                    releaseDeadlineSlotIfRetired();
+                    try {
+                        deadlineQuiescenceRetired.set(true);
+                        releaseDeadlineSlotIfRetired();
+                    } finally {
+                        // quiescenceNotified only means that retirement began.
+                        // An accepted late cancellation must not publish while
+                        // an actor's onQuiescent callback still owns resources.
+                        quiescenceRetired.set(true);
+                    }
                 }
             }
         }
 
         private void publishTerminalIfReady() {
             if (phase.get() != TERMINAL || completion.isDone() || executing.get()
-                    || closeCancellationPending.get()) return;
+                    || closeCancellationPending.get() || !quiescenceRetired.get()) return;
             TerminalOutcome<T> outcome = terminalOutcome.get();
-            if (outcome == null) return;
+            if (outcome == null
+                    || !terminalPublicationClaimed.compareAndSet(false, true)) return;
             java.util.concurrent.CancellationException requested =
                     completion.deferredCancellationCause();
             if (requested != null && !(outcome instanceof TerminalFailure<?> failure
