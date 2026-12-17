@@ -17,6 +17,133 @@ import org.junit.jupiter.api.Timeout;
  */
 @Timeout(20)
 final class ActorPhysicalRetirementRegistryTest {
+    @Test void runtimeCloseCannotForgetActorRemovedBeforeTerminalSubscriberDrains()
+            throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var runtime = new ActorRuntime();
+        var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
+        var mapField = ActorRuntime.class.getDeclaredField("actors");
+        mapField.setAccessible(true);
+        var map = (java.util.Map<?, ?>) mapField.get(runtime);
+        var cell = map.get(actor.id());
+        assertNotNull(cell);
+        var subscriberField = cell.getClass().getDeclaredField("finalizedFuture");
+        subscriberField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var finalized = (OresFuture<Void>) subscriberField.get(cell);
+        finalized.whenCompleteRuntime((ignored, failure) -> {
+            entered.countDown();
+            while (release.getCount() != 0) {
+                try { release.await(20, TimeUnit.MILLISECONDS); }
+                catch (InterruptedException ignoredInterrupt) {
+                    // Native host subscribers may ignore a STOP interrupt.
+                }
+            }
+        });
+        var stopper = Thread.ofVirtual().start(actor::cancel);
+        try {
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertFalse(map.containsKey(actor.id()),
+                    "unregisterActor has removed the original actor");
+            assertFalse(actor.done().isDone());
+            var closingFailure = new AtomicReference<Throwable>();
+            var closer = Thread.ofVirtual().start(() -> {
+                try { runtime.close(); }
+                catch (Throwable t) { closingFailure.set(t); }
+            });
+            closer.join(3_000);
+            assertFalse(closer.isAlive(),
+                    "runtime close must not block indefinitely on lifecycleLock");
+            assertInstanceOf(IllegalStateException.class, closingFailure.get());
+            assertTrue(ActorRuntime.physicallyQuarantined(runtime),
+                    "the actor's terminal callback must remain strongly owned");
+            assertFalse(actor.done().isDone(),
+                    "a failed close cannot pretend the last observer drained");
+        } finally {
+            release.countDown();
+            stopper.join(3_000);
+        }
+        assertFalse(stopper.isAlive());
+        assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+        assertDoesNotThrow(runtime::close, "verified retry must drain the host lane");
+        assertFalse(ActorRuntime.physicallyQuarantined(runtime));
+    }
+
+    @Test void failingInternalFinalizationSubscriberNeverPublishesSuccessfulDone()
+            throws Exception {
+        var listenerFailure = new IllegalStateException(
+                "trusted finalization notifier failed");
+        try (var runtime = new ActorRuntime()) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
+            var actorsField = ActorRuntime.class.getDeclaredField("actors");
+            actorsField.setAccessible(true);
+            var active = (java.util.Map<?, ?>) actorsField.get(runtime);
+            Object cell = active.get(actor.id());
+            assertNotNull(cell);
+            var finalizedField = cell.getClass().getDeclaredField("finalizedFuture");
+            finalizedField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var finalized = (OresFuture<Void>) finalizedField.get(cell);
+            finalized.whenCompleteRuntime((ignored, failure) -> {
+                throw listenerFailure;
+            });
+            assertTrue(actor.cancel());
+            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+            var doneFailure = assertThrows(ExecutionException.class,
+                    () -> actor.done().get(3, TimeUnit.SECONDS)).getCause();
+            assertInstanceOf(OresScheduler.CleanupIncompleteError.class, doneFailure);
+            assertSame(listenerFailure, doneFailure.getCause(),
+                    "an isolated runtime listener failure cannot become clean DONE");
+        }
+    }
+
+    @Test void actorMapRemovalCannotPretendDoneWhileFinalizedObserverIsBlocked()
+            throws Exception {
+        var observerEntered = new CountDownLatch(1);
+        var allowObserverExit = new CountDownLatch(1);
+        try (var runtime = new ActorRuntime()) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
+            // Intentionally observe the private runtime-only finalizedFuture:
+            // ordinary ActorRef consumers cannot register this callback.
+            var actorsField = ActorRuntime.class.getDeclaredField("actors");
+            actorsField.setAccessible(true);
+            var active = (java.util.Map<?, ?>) actorsField.get(runtime);
+            Object cell = active.get(actor.id());
+            assertNotNull(cell, "actor incarnation must still be live");
+            var finalizedField = cell.getClass().getDeclaredField("finalizedFuture");
+            finalizedField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var finalized = (OresFuture<Void>) finalizedField.get(cell);
+            finalized.whenCompleteRuntime((ignored, failure) -> {
+                observerEntered.countDown();
+                while (allowObserverExit.getCount() != 0) {
+                    try { allowObserverExit.await(20, TimeUnit.MILLISECONDS); }
+                    catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    }
+                }
+            });
+            Thread stop = Thread.ofVirtual().start(actor::cancel);
+            try {
+                assertTrue(observerEntered.await(3, TimeUnit.SECONDS));
+                assertFalse(active.containsKey(actor.id()),
+                        "the actor is removed before the final internal subscriber exits");
+                assertFalse(actor.done().isDone(),
+                        "external DONE must remain pending behind that subscriber");
+                assertFalse(actor.awaitTermination(75, TimeUnit.MILLISECONDS),
+                        "removal from actors cannot be mistaken for completed physical STOP");
+            } finally {
+                allowObserverExit.countDown();
+                stop.join(3_000);
+            }
+            assertFalse(stop.isAlive());
+            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+            assertTrue(actor.done().isDone());
+        }
+    }
+
     @Test void actorStopWaitsForRealPhysicalIOAndFfiReceipts() throws Exception {
         try (var runtime = new ActorRuntime()) {
             AtomicReference<ActorPhysicalRetirementRegistry.Receipt> tcp =
@@ -597,6 +724,419 @@ final class ActorPhysicalRetirementRegistryTest {
         assertSame(failure, registry.snapshot().failure());
         assertThrows(IllegalStateException.class, registry::retireVerified,
                 "notifier failure must quarantine even when a handle physically closed");
+    }
+
+    @Test void throwingLastHostWakeupMustLatchFailureAndDenyRegistryRetirement()
+            throws Exception {
+        var notifications = new AtomicInteger();
+        var failure = new IllegalStateException("last host retirement wake failed");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 29, () -> {
+                    if (notifications.incrementAndGet() == 2) throw failure;
+                });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                receipt::completeAfterPhysicalRelease));
+        assertEquals(2, notifications.get());
+        assertEquals(0, registry.snapshot().inFlightNotifications(),
+                "throwing final notifier must release its fence exactly once");
+        assertSame(failure, registry.snapshot().failure());
+        assertFalse(registry.snapshot().retired());
+        assertThrows(IllegalStateException.class, registry::retireVerified,
+                "the failed last host wake cannot be a successful arena release");
+    }
+
+    @Test void failedRuntimeCloseRetainsNativeLoansAndAllowsVerifiedRetry()
+            throws Exception {
+        // A STOP timeout must not dismantle the physical notifier lane:
+        // the late FFI completion needs it to finalize its actor safely.
+        var runtime = new ActorRuntime();
+        var receipt = new AtomicReference<ActorPhysicalRetirementRegistry.Receipt>();
+        var admitted = new CountDownLatch(1);
+        var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+            receipt.set(context.runtime().registerCurrentActorPhysicalReceipt(
+                    ActorPhysicalRetirementRegistry.Kind.FFI_LOAN));
+            admitted.countDown();
+        });
+        try {
+            actor.send("register");
+            assertTrue(admitted.await(3, TimeUnit.SECONDS));
+            assertTrue(actor.cancel());
+            var timeout = assertThrows(IllegalStateException.class, runtime::close);
+            assertTrue(timeout.getMessage().contains("quarantined"));
+            assertTrue(ActorRuntime.physicallyQuarantined(runtime),
+                    "a failed standalone close must retain the exact runtime");
+            assertFalse(actor.done().isDone(), "failed global close cannot fabricate DONE");
+            assertEquals(Integer.valueOf(1),
+                    actor.pendingPhysicalRetirementsByKind().get("FFI_LOAN"));
+            assertTrue(receipt.get().completeAfterPhysicalRelease(),
+                    "the late physical receipt must still have a live host wake lane");
+            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS),
+                    "native notifier must complete STOP after the first failed close");
+            assertDoesNotThrow(runtime::close,
+                    "retry should reclaim only after actor and notifier retirement");
+            assertFalse(ActorRuntime.physicallyQuarantined(runtime),
+                    "only successful verified close may release quarantine root");
+        } finally {
+            // If the assertions fail, settle the trusted test-only loan to
+            // allow eventual cleanup instead of pinning the JUnit process.
+            if (receipt.get() != null) receipt.get().completeAfterPhysicalRelease();
+            try { runtime.close(); } catch (IllegalStateException ignored) { }
+        }
+    }
+
+    @Test void actorPostDrainWakeIsDeferredAfterNativeNotifierExit() {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var notifications = new AtomicInteger();
+        var callbackInFlight = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 51, () -> {
+                    callbackInFlight.incrementAndGet();
+                    try { notifications.incrementAndGet(); }
+                    finally { callbackInFlight.decrementAndGet(); }
+                }, queued::add);
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        assertTrue(receipt.completeAfterPhysicalRelease());
+        assertEquals(1, notifications.get(), "native retirement notifier only runs once");
+        assertEquals(0, callbackInFlight.get());
+        assertEquals(1, queued.size(), "post-drain actor STOP is a separate host wake");
+        assertEquals(1, registry.snapshot().inFlightNotifications(),
+                "a queued wake is still an outstanding physical notification fence");
+        assertThrows(IllegalStateException.class, registry::retireVerified,
+                "STOP may not retire before its queued final wake executes");
+        queued.removeFirst().run();
+        assertEquals(0, registry.snapshot().inFlightNotifications());
+        assertEquals(2, notifications.get());
+        registry.retireVerified();
+        assertTrue(registry.snapshot().retired());
+    }
+
+    @Test void actualActorDoneWaitsForQueuedHostPhysicalWake()
+            throws Exception {
+        var runtime = new ActorRuntime();
+        var releaseLane = new CountDownLatch(1);
+        var allLaneWorkers = new CountDownLatch(8);
+        var ticket = new AtomicReference<ActorPhysicalRetirementRegistry.Receipt>();
+        var admitted = new CountDownLatch(1);
+        try {
+            // Test-only lane saturation, via reflection: no guest/runtime
+            // production accessor for the trusted native-close executor.
+            var field = ActorRuntime.class.getDeclaredField("physicalCloseDispatcher");
+            field.setAccessible(true);
+            var lane = (java.util.concurrent.ThreadPoolExecutor) field.get(runtime);
+            for (int i = 0; i < 8; i++) {
+                lane.execute(() -> {
+                    allLaneWorkers.countDown();
+                    while (releaseLane.getCount() != 0) {
+                        try { releaseLane.await(20, TimeUnit.MILLISECONDS); }
+                        catch (InterruptedException ignored) { /* test holds host lane */ }
+                    }
+                });
+            }
+            assertTrue(allLaneWorkers.await(3, TimeUnit.SECONDS));
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                ticket.set(context.runtime().registerCurrentActorPhysicalReceipt(
+                        ActorPhysicalRetirementRegistry.Kind.FFI_LOAN));
+                admitted.countDown();
+            });
+            actor.send("begin");
+            assertTrue(admitted.await(3, TimeUnit.SECONDS));
+            assertTrue(actor.cancel());
+            assertFalse(actor.done().isDone());
+            assertTrue(ticket.get().completeAfterPhysicalRelease(),
+                    "native ticket is physically released but host wake is queued");
+            assertTrue(actor.pendingPhysicalRetirementsByKind().isEmpty(),
+                    "the ticket itself must be removed after physical release");
+            assertFalse(actor.done().isDone(),
+                    "last ticket removal alone cannot publish DONE");
+            assertFalse(actor.awaitTermination(100, TimeUnit.MILLISECONDS),
+                    "queued host-only STOP wake must run before actor retirement");
+            releaseLane.countDown();
+            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+            assertTrue(actor.done().isDone());
+            assertTrue(actor.physicalRetirementFailure().isEmpty());
+        } finally {
+            releaseLane.countDown();
+            if (ticket.get() != null) ticket.get().completeAfterPhysicalRelease();
+            try { runtime.close(); } catch (IllegalStateException ignored) { }
+        }
+    }
+
+    @Test void rejectedPostDrainWakeCannotRaceConcurrentStopRetirement()
+            throws Exception {
+        var enteredDispatch = new CountDownLatch(1);
+        var releaseDispatch = new CountDownLatch(1);
+        var notifications = new AtomicInteger();
+        var rejection = new java.util.concurrent.RejectedExecutionException(
+                "STOP wake dispatch failed after the first notifier returned");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 56, notifications::incrementAndGet,
+                wake -> {
+                    enteredDispatch.countDown();
+                    try {
+                        if (!releaseDispatch.await(3, TimeUnit.SECONDS)) {
+                            throw new AssertionError("STOP wake admission did not resume");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interrupted);
+                    }
+                    throw rejection;
+                });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
+        registry.seal();
+        var failure = new AtomicReference<Throwable>();
+        var settler = Thread.ofVirtual().start(() -> {
+            try { receipt.completeAfterPhysicalRelease(); }
+            catch (Throwable thrown) { failure.set(thrown); }
+        });
+        try {
+            assertTrue(enteredDispatch.await(3, TimeUnit.SECONDS));
+            assertEquals(0, registry.snapshot().pending());
+            assertEquals(1, registry.snapshot().inFlightNotifications(),
+                    "first notifier exit must not drop the wake admission fence");
+            assertThrows(IllegalStateException.class, registry::retireVerified,
+                    "a concurrent actor STOP cannot overtake rejected host dispatch");
+        } finally {
+            releaseDispatch.countDown();
+        }
+        settler.join(3_000);
+        assertFalse(settler.isAlive());
+        assertSame(rejection, failure.get());
+        assertSame(rejection, registry.snapshot().failure());
+        assertEquals(0, registry.snapshot().inFlightNotifications());
+        assertEquals(1, notifications.get());
+        assertThrows(IllegalStateException.class, registry::retireVerified,
+                "dispatch rejection permanently quarantines this incarnation");
+    }
+
+    @Test void actualNioCompletionWrapperQuarantinesDuplicateAfterRelease()
+            throws Exception {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var callbackCalls = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 61, () -> { }, queued::add);
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        java.nio.channels.CompletionHandler<Integer, Void> delegate =
+                new java.nio.channels.CompletionHandler<>() {
+                    @Override public void completed(Integer value, Void ignored) {
+                        callbackCalls.incrementAndGet();
+                    }
+                    @Override public void failed(Throwable failure, Void ignored) {
+                        throw new AssertionError(failure);
+                    }
+                };
+        var wrapper = new ActorPhysicalIoCallbackLease<Integer, Void>(receipt, delegate);
+        registry.seal();
+        wrapper.completed(1, null);
+        assertEquals(1, callbackCalls.get());
+        assertEquals(0, registry.snapshot().pending());
+        assertEquals(1, registry.snapshot().inFlightNotifications());
+        var duplicated = assertThrows(IllegalStateException.class,
+                () -> wrapper.completed(2, null));
+        assertTrue(duplicated.getMessage().contains("duplicate native I/O callback"));
+        assertEquals(1, registry.snapshot().pending(),
+                "the real completion wrapper must restore the quarantine ticket");
+        assertSame(duplicated, registry.snapshot().failure());
+        queued.remove().run();
+        assertEquals(1, callbackCalls.get(), "duplicate callback never enters delegate");
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void duplicateNativeCallbackAfterReleaseBeforeDoneRevokesReceipt() {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var notices = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 59,
+                notices::incrementAndGet, queued::add);
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        assertTrue(receipt.completeAfterPhysicalRelease());
+        assertEquals(0, registry.snapshot().pending());
+        assertEquals(1, registry.snapshot().inFlightNotifications());
+        var duplicate = new IllegalStateException("second completion from native driver");
+        assertTrue(receipt.failPhysicalRelease(duplicate),
+                "late duplicate invalidates unretired physical-exit proof");
+        assertFalse(receipt.failPhysicalRelease(duplicate),
+                "failure must remain sticky without double accounting");
+        assertEquals(1, registry.snapshot().pending());
+        assertSame(duplicate, registry.snapshot().failure());
+        queued.removeFirst().run();
+        assertEquals(0, registry.snapshot().inFlightNotifications());
+        assertThrows(IllegalStateException.class, registry::retireVerified,
+                "post-drain notifier cannot override an intervening duplicate callback");
+        assertTrue(notices.get() >= 2);
+    }
+
+    @Test void driverCallbackAfterVerifiedRetirementIsNotSilentlyAccepted() {
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 60, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        assertTrue(receipt.completeAfterPhysicalRelease());
+        registry.retireVerified();
+        var late = new IllegalStateException("driver illegally called after retirement");
+        var failure = assertThrows(IllegalStateException.class,
+                () -> receipt.failPhysicalRelease(late));
+        assertSame(late, failure.getCause());
+        assertTrue(registry.snapshot().retired());
+        // Native drivers capable of such a callback MUST register a distinct
+        // callback-drain ticket before they can authorize actor reclamation.
+    }
+
+    @Test void deferredFinalWakeFailureSticksBeforeVerifiedRetirement() {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var calls = new AtomicInteger();
+        var notificationFailure = new IllegalStateException("final host STOP recheck failed");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 58, () -> {
+                    if (calls.incrementAndGet() == 2) throw notificationFailure;
+                }, queued::add);
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        registry.seal();
+        assertTrue(receipt.completeAfterPhysicalRelease());
+        assertEquals(1, registry.snapshot().inFlightNotifications());
+        assertEquals(1, calls.get());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+        assertSame(notificationFailure, assertThrows(
+                IllegalStateException.class, () -> queued.remove().run()));
+        assertEquals(0, registry.snapshot().inFlightNotifications());
+        assertSame(notificationFailure, registry.snapshot().failure(),
+                "a failed final wake must permanently quarantine the generation");
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void acceptedButNeverRunPostDrainWakeKeepsRetirementFenced() {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var notifications = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 57,
+                notifications::incrementAndGet, queued::add);
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        assertTrue(receipt.completeAfterPhysicalRelease());
+        assertEquals(1, notifications.get());
+        assertEquals(1, queued.size());
+        assertEquals(1, registry.snapshot().inFlightNotifications(),
+                "the host can drop a queued wake but may never fake DONE");
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+        queued.remove().run();
+        assertEquals(2, notifications.get());
+        assertEquals(0, registry.snapshot().inFlightNotifications());
+        registry.retireVerified();
+    }
+
+    @Test void enqueueThenThrowCannotAuthorizeNativePostDrainWake() {
+        var queued = new java.util.ArrayDeque<Runnable>();
+        var notifications = new AtomicInteger();
+        var rejection = new java.util.concurrent.RejectedExecutionException(
+                "bounded host close lane rejected wake");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 52, notifications::incrementAndGet,
+                wake -> {
+                    queued.add(wake);  // simulate an executor accepting then throwing
+                    throw rejection;
+                });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
+        registry.seal();
+        assertSame(rejection, assertThrows(
+                java.util.concurrent.RejectedExecutionException.class,
+                receipt::completeAfterPhysicalRelease));
+        assertEquals(1, notifications.get());
+        assertSame(rejection, registry.snapshot().failure());
+        assertEquals(1, queued.size());
+        queued.removeFirst().run();
+        assertEquals(1, notifications.get(),
+                "a queued-but-unapproved post-drain callback cannot finalize");
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void fastAsyncFinalWakeWaitsForAcceptedDispatch() throws Exception {
+        var enteredBeforeReturn = new CountDownLatch(1);
+        var wakeCompleted = new CountDownLatch(1);
+        var callbackCount = new AtomicInteger();
+        var dispatchThread = new AtomicReference<Thread>();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 55, () -> {
+                    if (callbackCount.incrementAndGet() == 2) wakeCompleted.countDown();
+                }, wake -> {
+                    Thread worker = Thread.ofVirtual().start(() -> {
+                        enteredBeforeReturn.countDown();
+                        wake.run();
+                    });
+                    dispatchThread.set(worker);
+                    try {
+                        assertTrue(enteredBeforeReturn.await(3, TimeUnit.SECONDS));
+                    } catch (InterruptedException interruption) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interruption);
+                    }
+                    // Worker has started while execute() is still on stack,
+                    // but must wait for explicit post-dispatch approval.
+                    assertEquals(1, callbackCount.get());
+                });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        assertTrue(receipt.completeAfterPhysicalRelease());
+        try {
+            assertTrue(wakeCompleted.await(3, TimeUnit.SECONDS));
+        } finally {
+            Thread worker = dispatchThread.get();
+            if (worker != null) worker.join(3_000);
+        }
+        assertEquals(2, callbackCount.get());
+        assertNull(registry.snapshot().failure());
+        registry.retireVerified();
+    }
+
+    @Test void swallowedCallerRunsErrorStillQuarantinesFinalWake() {
+        var notifications = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 54, notifications::incrementAndGet,
+                wake -> {
+                    try { wake.run(); }
+                    catch (IllegalStateException deliberatelySwallowed) {
+                        // A malicious executor must not convert inline dispatch
+                        // rejection into a successful retirement admission.
+                    }
+                });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        var rejected = assertThrows(IllegalStateException.class,
+                receipt::completeAfterPhysicalRelease);
+        assertTrue(rejected.getMessage().contains("asynchronous host dispatch"));
+        assertEquals(1, notifications.get());
+        assertSame(rejected, registry.snapshot().failure());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void callerRunsPhysicalPostDrainIsRejectedWithoutDeadlock() {
+        var notifications = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 53, notifications::incrementAndGet,
+                Runnable::run);
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        registry.seal();
+        var rejection = assertThrows(IllegalStateException.class,
+                receipt::completeAfterPhysicalRelease);
+        assertTrue(rejection.getMessage().contains("asynchronous host dispatch"));
+        assertEquals(1, notifications.get(), "no inline final owner notification");
+        assertSame(rejection, registry.snapshot().failure());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
     }
 
     @Test void concurrentlySettledPhysicalTicketCannotUnderflow() throws Exception {

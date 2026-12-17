@@ -16,6 +16,19 @@ public final class AsyncNativeIo implements AutoCloseable {
     private final ExecutorService workers;
     private final Set<Operation<?>> admittedWork = new HashSet<>();
     private final Set<AutoCloseable> closingResources = new HashSet<>();
+    private final Set<StopThenRelease> deferredResources = new HashSet<>();
+
+    /**
+     * Trusted host resource whose shutdown request cannot certify physical release.
+     * requestStop() may interrupt/close a transport, but MUST NOT reclaim pinned
+     * buffers, FFI state, or callback-owned memory. close() is the final resource
+     * release, invoked only after every context I/O operation and inline
+     * completion notification has retired. External callbacks still require
+     * their own generation-scoped physical receipts.
+     */
+    interface StopThenRelease extends AutoCloseable {
+        void requestStop() throws Exception;
+    }
     private final OresFuture<Void> physicalShutdown = new OresFuture<>(() -> false, () -> { });
     private boolean closeScanPending;
     private int rejectedResourceCloses; // physical close attempts outside context monitor
@@ -55,15 +68,18 @@ public final class AsyncNativeIo implements AutoCloseable {
         private final OresFuture<T> result;
         private final Set<OresFuture<?>> admissionSet;
         private final long queued;
+        private final ActorPhysicalRetirementRegistry.Receipt actorReceipt;
         private Phase phase = Phase.ADMITTED; // guarded by AsyncNativeIo.this
 
         Operation(String operation, Callable<T> work, OresFuture<T> result,
-                Set<OresFuture<?>> admissionSet, long queued) {
+                Set<OresFuture<?>> admissionSet, long queued,
+                ActorPhysicalRetirementRegistry.Receipt actorReceipt) {
             this.operation = operation;
             this.work = work;
             this.result = result;
             this.admissionSet = admissionSet;
             this.queued = queued;
+            this.actorReceipt = actorReceipt;
         }
 
         /** Called ONLY on a runnable returned by shutdownNow: not started. */
@@ -88,22 +104,28 @@ public final class AsyncNativeIo implements AutoCloseable {
                         "native I/O worker not started before context close"), null, true);
                 return;
             }
-            CorePerf.end(CorePerf.ASYNC_IO_QUEUE, queued);
-            long workPerf = CorePerf.start();
             T value = null;
             Throwable failure = null;
             try {
-                value = work.call();
+                // Diagnostic counters are host-owned finalizers too. A
+                // throw during queue/work accounting must not strand an
+                // admitted operation without a terminal retirement path.
+                CorePerf.end(CorePerf.ASYNC_IO_QUEUE, queued);
+                long workPerf = CorePerf.start();
+                try {
+                    value = work.call();
+                } finally {
+                    CorePerf.end(CorePerf.ASYNC_IO_WORK, workPerf);
+                }
             } catch (Throwable thrown) {
                 failure = thrown;
-            } finally {
-                CorePerf.end(CorePerf.ASYNC_IO_WORK, workPerf);
             }
             synchronized (AsyncNativeIo.this) { phase = Phase.RETIRING; }
             settle(failure, value, false);
         }
 
         private void settle(Throwable failure, T value, boolean neverStarted) {
+            Throwable notificationFailure = null;
             try {
                 // The worker has either provably never entered Callable, or
                 // finished its host I/O and perf finalizer. Keep this Operation
@@ -122,21 +144,50 @@ public final class AsyncNativeIo implements AutoCloseable {
                 } else {
                     result.completeFromRuntime(value);
                 }
+                // OresFuture intentionally isolates a throwing runtime
+                // waiter from its siblings. Native shutdown is stricter:
+                // an observed host cleanup notifier failure cannot produce
+                // a clean actor or context physical-retirement receipt.
+                Throwable subscriberFailure = result.runtimeNotificationFailure();
+                if (subscriberFailure != null) {
+                    notificationFailure = subscriberFailure;
+                    recordPhysicalShutdownFailure(subscriberFailure);
+                }
                 if (failure instanceof VirtualMachineError fatal) throw fatal;
                 if (failure instanceof ThreadDeath fatal) throw fatal;
                 if (failure instanceof LinkageError fatal) throw fatal;
-            } catch (RuntimeException | Error notificationFailure) {
+            } catch (RuntimeException | Error failedNotification) {
                 // Future terminal notifications run synchronous host listeners.
                 // A failed listener is not a completed physical drain receipt.
-                recordPhysicalShutdownFailure(notificationFailure);
-                throw notificationFailure;
+                notificationFailure = failedNotification;
+                recordPhysicalShutdownFailure(failedNotification);
+                throw failedNotification;
             } finally {
                 synchronized (AsyncNativeIo.this) {
-                    phase = neverStarted ? Phase.CANCELLED_BEFORE_START : Phase.RETIRED;
                     admissionSet.remove(result);
-                    admittedWork.remove(this);
                 }
-                maybePublishPhysicalShutdown();
+                // The actor ticket was minted on its OWN execution lease
+                // before dispatch. Its physical proof is issued only after
+                // Callable, perf finalizers and terminal subscribers return.
+                // Keep the context operation admitted during this notifier.
+                try {
+                    if (actorReceipt != null) {
+                        if (notificationFailure == null) {
+                            actorReceipt.completeAfterPhysicalRelease();
+                        } else {
+                            actorReceipt.failPhysicalRelease(notificationFailure);
+                        }
+                    }
+                } catch (RuntimeException | Error receiptFailure) {
+                    recordPhysicalShutdownFailure(receiptFailure);
+                    throw receiptFailure;
+                } finally {
+                    synchronized (AsyncNativeIo.this) {
+                        phase = neverStarted ? Phase.CANCELLED_BEFORE_START : Phase.RETIRED;
+                        admittedWork.remove(this);
+                    }
+                    maybePublishPhysicalShutdown();
+                }
             }
         }
     }
@@ -148,60 +199,183 @@ public final class AsyncNativeIo implements AutoCloseable {
 
     /** Never publish success while unstarted/running work or close is unresolved. */
     private void maybePublishPhysicalShutdown() {
+        Set<StopThenRelease> ready;
         boolean publish;
         synchronized (this) {
-            publish = closed && !closeScanPending && resourceCloseFinished
+            boolean operationsDrained = closed && !closeScanPending
+                    && resourceCloseFinished && admittedWork.isEmpty();
+            // Claim the final close batch under the same lock as admission.
+            // Counter is reserved BEFORE callbacks execute outside the lock.
+            if (operationsDrained && !deferredResources.isEmpty()) {
+                ready = new HashSet<>(deferredResources);
+                deferredResources.clear();
+                rejectedResourceCloses += ready.size();
+            } else {
+                ready = Set.of();
+            }
+            publish = operationsDrained && ready.isEmpty()
                     && rejectedResourceCloses == 0
-                    && resourceCloseFailure == null && admittedWork.isEmpty()
+                    && resourceCloseFailure == null
                     && !physicalShutdownPublished;
             if (publish) {
                 physicalShutdownPublished = true;
                 closingResources.clear();
             }
         }
+        // No final resource disposer may race a RUNNING Callable or the
+        // synchronous completion listeners that may still hold a host loan.
+        Throwable fatal = null;
+        for (StopThenRelease resource : ready) {
+            try {
+                resource.close();
+            } catch (Throwable failure) {
+                recordPhysicalShutdownFailure(failure);
+                if ((failure instanceof VirtualMachineError || failure instanceof ThreadDeath)
+                        && fatal == null) fatal = failure;
+            } finally {
+                synchronized (this) { rejectedResourceCloses--; }
+            }
+        }
+        if (!ready.isEmpty()) maybePublishPhysicalShutdown();
         if (publish) physicalShutdown.completeFromRuntime(null);
+        if (fatal instanceof Error error) throw error;
     }
 
     public <T> OresFuture<T> submit(OresContext context,
             RuntimePermissions.Permission permission, String operation, Callable<T> work) {
-        // Actor-local authority must be checked before leaving its execution turn.
+        // Check context affinity before evaluating actor-local authority.
+        if (context.nativeIo() != this) {
+            throw new SecurityException("native I/O context affinity mismatch");
+        }
         context.requireCapability(permission.capability(), operation);
-        return submit(operation, work);
+        return submitActorAware(context, operation, work, pending, capacity);
     }
 
     public <T> OresFuture<T> submitClose(OresContext context, Callable<T> work) {
+        if (context.nativeIo() != this) {
+            throw new SecurityException("native I/O context affinity mismatch");
+        }
         context.requireCapability(IsolatePolicy.Capability.NETWORK, "socket.close_async");
-        return submitControl("socket.close_async", work);
+        return submitActorAware(context, "socket.close_async", work, controls, 16);
     }
 
-    synchronized <T> OresFuture<T> submitControl(String operation, Callable<T> work) {
+    /**
+     * Mint the actor's generation-bound release ticket before queue admission.
+     * Root context work has no actor incarnation and retains the context-level
+     * physicalShutdown receipt instead. An actor from another runtime may not
+     * delegate its loan into this context.
+     */
+    private <T> OresFuture<T> submitActorAware(OresContext context, String operation,
+            Callable<T> work, Set<OresFuture<?>> admitted, int limit) {
+        if (context.nativeIo() != this) {
+            throw new SecurityException("native I/O context affinity mismatch");
+        }
+        ActorPhysicalRetirementRegistry.Receipt actorReceipt = null;
+        if (ActorRuntime.inActorExecution()) {
+            ActorRuntime runtime = context.actors();
+            if (ActorRuntime.currentActorRuntime() != runtime) {
+                throw new SecurityException("native I/O actor runtime affinity mismatch");
+            }
+            actorReceipt = runtime.registerCurrentActorPhysicalReceipt(
+                    ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION);
+        }
+        return submit(operation, work, admitted, limit, actorReceipt);
+    }
+
+    /**
+     * Trusted in-runtime admission for native drivers already holding
+     * their own permission-checked actor turn. This deliberately requires
+     * a live single-writer actor lease; a foreign/root host thread cannot
+     * manufacture a generation-owned I/O operation.
+     */
+    <T> OresFuture<T> submitCurrentActor(
+            ActorRuntime runtime, String operation, Callable<T> work) {
+        java.util.Objects.requireNonNull(runtime, "runtime");
+        if (!ActorRuntime.inActorExecution()
+                || ActorRuntime.currentActorRuntime() != runtime) {
+            throw new SecurityException("native I/O requires exact actor execution lease");
+        }
+        var receipt = runtime.registerCurrentActorPhysicalReceipt(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION);
+        return submit(operation, work, pending, capacity, receipt);
+    }
+
+    <T> OresFuture<T> submitControl(String operation, Callable<T> work) {
         return submit(operation, work, controls, 16);
     }
 
-    synchronized <T> OresFuture<T> submit(String operation, Callable<T> work) {
+    <T> OresFuture<T> submit(String operation, Callable<T> work) {
         return submit(operation, work, pending, capacity);
     }
 
     private <T> OresFuture<T> submit(String operation, Callable<T> work,
             Set<OresFuture<?>> admitted, int limit) {
+        return submit(operation, work, admitted, limit, null);
+    }
+
+    private <T> OresFuture<T> submit(String operation, Callable<T> work,
+            Set<OresFuture<?>> admitted, int limit,
+            ActorPhysicalRetirementRegistry.Receipt actorReceipt) {
         OresFuture<T> result = new OresFuture<>(() -> false, () -> { });
-        if (closed || admitted.size() >= limit) {
-            CoreLog.record(CoreLog.Level.WARN, CoreLog.ASYNC_IO_REJECTED, 1L);
-            result.failFromRuntime(new RejectedExecutionException(
-                    closed ? "I/O context closed" : "I/O admission capacity exhausted"));
+        Operation<T> operationTask = null;
+        String rejection = null;
+        synchronized (this) {
+            if (closed || admitted.size() >= limit) {
+                rejection = closed ? "I/O context closed" : "I/O admission capacity exhausted";
+            } else {
+                // Compute potentially throwing instrumentation and construct
+                // the runnable BEFORE admitting its Future. A host perf
+                // failure cannot leave an admission slot with no Operation.
+                long queued = CorePerf.start();
+                operationTask = new Operation<>(
+                        operation, work, result, admitted, queued, actorReceipt);
+                admitted.add(result);
+                admittedWork.add(operationTask);
+            }
+        }
+        if (rejection != null) {
+            // Neither Future notification nor actor receipt settlement may
+            // execute under the AsyncNativeIo monitor. Even an immediately
+            // rejected task has synchronous host listeners that must drain.
+            Throwable failure = null;
+            try {
+                CoreLog.record(CoreLog.Level.WARN, CoreLog.ASYNC_IO_REJECTED, 1L);
+            } catch (RuntimeException | Error diagnosticFailure) {
+                failure = diagnosticFailure;
+                recordPhysicalShutdownFailure(diagnosticFailure);
+            }
+            try {
+                result.failFromRuntime(new RejectedExecutionException(rejection));
+            } catch (RuntimeException | Error completionFailure) {
+                if (failure == null) failure = completionFailure;
+                recordPhysicalShutdownFailure(completionFailure);
+            } finally {
+                Throwable listenerFailure = result.runtimeNotificationFailure();
+                if (listenerFailure != null) {
+                    if (failure == null) failure = listenerFailure;
+                    recordPhysicalShutdownFailure(listenerFailure);
+                }
+                if (actorReceipt != null) {
+                    if (failure == null) actorReceipt.completeAfterPhysicalRelease();
+                    else actorReceipt.failPhysicalRelease(failure);
+                }
+            }
             return result;
         }
-        admitted.add(result);
-        Operation<T> operationTask = new Operation<>(
-                operation, work, result, admitted, CorePerf.start());
-        admittedWork.add(operationTask);
         try {
             workers.execute(operationTask);
         } catch (RuntimeException failure) {
-            // execute() returned an explicit rejection before accepting the
-            // runnable; it cannot have issued native I/O on this path.
-            CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_REJECTED, 1L);
-            operationTask.cancelBeforeStart();
+            // A rejected execute() is not proof that a malicious executor did
+            // not concurrently run the task. The phase CAS decides whether
+            // the worker is already RUNNING. Diagnostic failures may not
+            // prevent the never-started task's physical retirement path.
+            try {
+                CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_REJECTED, 1L);
+            } catch (RuntimeException | Error diagnosticFailure) {
+                recordPhysicalShutdownFailure(diagnosticFailure);
+            } finally {
+                operationTask.cancelBeforeStart();
+            }
         }
         return result;
     }
@@ -271,7 +445,15 @@ public final class AsyncNativeIo implements AutoCloseable {
         // prevent attempts for every other resource.
         for (AutoCloseable resource : closing) {
             try {
-                resource.close();
+                if (resource instanceof StopThenRelease staged) {
+                    // Defer physical reclamation until the last host worker
+                    // AND its terminal observer have left. STOP is merely a
+                    // cancellation request and can run while they still own loans.
+                    synchronized (this) { deferredResources.add(staged); }
+                    staged.requestStop();
+                } else {
+                    resource.close();
+                }
             } catch (Throwable failure) {
                 recordPhysicalShutdownFailure(failure);
                 if ((failure instanceof VirtualMachineError || failure instanceof ThreadDeath)
@@ -293,7 +475,7 @@ public final class AsyncNativeIo implements AutoCloseable {
             resourceCloseFinished = true;
             closeScanPending = false;
         }
-                maybePublishPhysicalShutdown();
+        maybePublishPhysicalShutdown();
         if (fatal instanceof Error error) throw error;
     }
 }

@@ -273,14 +273,113 @@ public final class NativeIo {
         String endpoint = host.toLowerCase(java.util.Locale.ROOT) + ":" + port;
         context.requirePermission(RuntimePermissions.Permission.NET, endpoint, "network.connect");
         Socket socket = new Socket();
+        SocketStopThenRelease ownership = new SocketStopThenRelease(socket);
         try {
-            context.nativeIo().register(socket);
+            context.nativeIo().register(ownership);
             socket.connect(new InetSocketAddress(host, port), 15_000);
-            return new TcpConnection(context, endpoint, socket);
+            return new TcpConnection(context, endpoint, socket, ownership);
         } catch (Exception failure) {
-            context.nativeIo().unregister(socket);
-            try { socket.close(); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+            context.nativeIo().unregister(ownership);
+            try { ownership.close(); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw new IllegalStateException("network connection failed for " + endpoint + ": " + failure.getMessage(), failure);
+        }
+    }
+
+    /**
+     * A TCP STOP is a half-close/cancellation request, not socket descriptor
+     * reclamation. The final close is deferred by AsyncNativeIo until its
+     * tracked native read/write and terminal callback workers are retired.
+     * Non-context external callback loans require separate actor receipts.
+     */
+    static final class SocketStopThenRelease implements AsyncNativeIo.StopThenRelease {
+        private final Socket socket;
+        private final Object lock = new Object();
+        private int activeOperations;
+        private boolean stopRequested;
+        private boolean closing;
+        private boolean closed;
+
+        SocketStopThenRelease(Socket socket) {
+            this.socket = java.util.Objects.requireNonNull(socket, "socket");
+        }
+
+        /**
+         * A read/write owns a physical connection lease for its entire host
+         * call (including protocol decoding/flushing). STOP seals admission
+         * before requesting half-close, which wakes blocking socket calls.
+         */
+        AutoCloseable borrowOperation() {
+            synchronized (lock) {
+                if (stopRequested || closing || closed || socket.isClosed()) {
+                    throw new IllegalStateException(
+                            "TCP physical connection no longer accepts I/O");
+                }
+                activeOperations++;
+            }
+            final Thread physicalOwner = Thread.currentThread();
+            final java.util.concurrent.atomic.AtomicBoolean released =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            return () -> {
+                if (Thread.currentThread() != physicalOwner) {
+                    throw new SecurityException(
+                            "TCP physical loan release requires its acquiring host worker");
+                }
+                if (!released.compareAndSet(false, true)) return;
+                synchronized (lock) {
+                    if (activeOperations <= 0) {
+                        throw new IllegalStateException(
+                                "TCP physical operation loan underflow");
+                    }
+                    activeOperations--;
+                    lock.notifyAll();
+                }
+            };
+        }
+
+        int activeOperationCount() {
+            synchronized (lock) { return activeOperations; }
+        }
+
+        @Override public void requestStop() throws IOException {
+            synchronized (lock) { stopRequested = true; }
+            if (!socket.isConnected() || socket.isClosed()) return;
+            IOException failed = null;
+            try {
+                if (!socket.isInputShutdown()) socket.shutdownInput();
+            } catch (IOException failure) {
+                failed = failure;
+            }
+            try {
+                if (!socket.isOutputShutdown()) socket.shutdownOutput();
+            } catch (IOException failure) {
+                if (failed == null) failed = failure;
+                else failed.addSuppressed(failure);
+            }
+            if (failed != null) throw failed;
+        }
+
+        @Override public void close() throws IOException {
+            synchronized (lock) {
+                stopRequested = true;
+                if (closed) return;
+                if (closing || activeOperations != 0) {
+                    throw new IOException(
+                            "TCP descriptor still owns in-flight physical operation loans");
+                }
+                closing = true;
+            }
+            try {
+                socket.close();
+                if (!socket.isClosed()) {
+                    throw new IOException("TCP socket close returned without closed descriptor");
+                }
+                synchronized (lock) { closed = true; }
+            } finally {
+                synchronized (lock) {
+                    closing = false;
+                    lock.notifyAll();
+                }
+            }
         }
     }
 
@@ -288,13 +387,16 @@ public final class NativeIo {
         private final OresContext context;
         private final String endpoint;
         private final Socket socket;
+        private final SocketStopThenRelease ownership;
         private final BufferedReader reader;
         private final BufferedWriter writer;
 
-        private TcpConnection(OresContext context, String endpoint, Socket socket) throws IOException {
+        private TcpConnection(OresContext context, String endpoint, Socket socket,
+                SocketStopThenRelease ownership) throws IOException {
             this.context = context;
             this.endpoint = endpoint;
             this.socket = socket;
+            this.ownership = ownership;
             this.reader = new BufferedReader(
                     new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
             this.writer = new BufferedWriter(
@@ -303,29 +405,38 @@ public final class NativeIo {
 
         public String readLine() {
             context.requirePermission(RuntimePermissions.Permission.NET, endpoint, "network.socket.read_line");
-            try {
+            try (var loan = ownership.borrowOperation()) {
                 return reader.readLine();
             } catch (IOException failure) {
                 throw new IllegalStateException("network read failed for " + endpoint + ": " + failure.getMessage(), failure);
+            } catch (Exception failure) {
+                throw new IllegalStateException("network read release failed for " + endpoint, failure);
             }
         }
 
         public void writeText(String value) {
             context.requirePermission(RuntimePermissions.Permission.NET, endpoint, "network.socket.write_text");
-            try {
+            try (var loan = ownership.borrowOperation()) {
                 writer.write(value);
                 writer.flush();
             } catch (IOException failure) {
                 throw new IllegalStateException("network write failed for " + endpoint + ": " + failure.getMessage(), failure);
+            } catch (Exception failure) {
+                throw new IllegalStateException("network write release failed for " + endpoint, failure);
             }
         }
 
         @Override
         public void close() {
             try {
-                socket.close();
-                context.nativeIo().unregister(socket);
+                // Explicit close and context STOP obey the same two-phase
+                // protocol. Wake readers/writers without claiming their exit.
+                ownership.requestStop();
+                ownership.close();
+                context.nativeIo().unregister(ownership);
             } catch (IOException failure) {
+                // A still-active read/write keeps the descriptor registered
+                // for later STOP retry/quarantine. Never unregister first.
                 throw new IllegalStateException("network close failed for " + endpoint + ": " + failure.getMessage(), failure);
             }
         }

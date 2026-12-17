@@ -445,6 +445,13 @@ public final class ActorRuntime implements AutoCloseable {
     private final UUID runtimeInstanceId = UUID.randomUUID();
     private final AtomicLong nextActorGeneration = new AtomicLong(1);
     private final Map<ActorId, ActorCell<?>> actors = new ConcurrentHashMap<>();
+    /**
+     * A terminal callback may run after unregisterActor removes an ActorCell
+     * but before ActorRef.done() is published. Keep a separate strong owner
+     * and include these incarnations in every runtime-close join snapshot.
+     * Added BEFORE map removal, released only AFTER terminal publication.
+     */
+    private final Set<ActorCell<?>> terminalPublications = ConcurrentHashMap.newKeySet();
     private final Map<ActorGroupId, ActorGroup> actorGroups = new ConcurrentHashMap<>();
     /**
      * Reverse cooperation-membership index. All mutations to this map AND an
@@ -2563,10 +2570,20 @@ public final class ActorRuntime implements AutoCloseable {
                     "synchronously wait for actor termination");
             Objects.requireNonNull(unit);
             if (timeout < 0) throw new IllegalArgumentException("timeout must be non-negative");
-            ActorCell<?> cell = actors.get(id);
-            if (cell == null) return true;
-            cell.awaitFinalized(unit.toNanos(timeout));
-            return cell.finalized();
+            // Never acquire ActorCell.lifecycleLock just to await DONE: the
+            // last runtime finalization observer may still hold that monitor.
+            // Waiting on the non-cancellable Future is bounded and never
+            // mistakes actor-map removal for full terminal publication.
+            try {
+                doneFuture.get(timeout, unit);
+                return true;
+            } catch (ExecutionException | java.util.concurrent.CancellationException settled) {
+                // Failed completion is still terminal. Inspect done() for
+                // its error; do not conflate success with physical cleanup.
+                return true;
+            } catch (TimeoutException notYetDone) {
+                return false;
+            }
         }
 
         public void send(M message) {
@@ -5122,6 +5139,10 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     private void unregisterActor(ActorCell<?> cell) {
+        // Atomically preserve a strong runtime-owned terminal publication
+        // reference BEFORE removing the actor from the normal registry.
+        // A concurrent runtime.close must join this in-flight incarnation.
+        terminalPublications.add(cell);
         // Keep the actor discoverable until all runtime-owned teardown that is
         // part of its termination contract has completed. ActorRef.awaitTermination()
         // treats absence from this map as terminal, so removing the actor first
@@ -7038,17 +7059,38 @@ public final class ActorRuntime implements AutoCloseable {
                 || value instanceof ActorGroupId;
     }
 
+    /**
+     * Standalone ActorRuntime.close() can fail before a native receipt arrives.
+     * Retain the runtime, ActorCells and arenas even if its caller discards
+     * the Java reference after the quarantine exception. This is intentionally
+     * strong and must only be released after a verified full shutdown.
+     */
+    private static final Set<ActorRuntime> PHYSICAL_SHUTDOWN_QUARANTINE =
+            ConcurrentHashMap.newKeySet();
+
+    static boolean physicallyQuarantined(ActorRuntime runtime) {
+        return PHYSICAL_SHUTDOWN_QUARANTINE.contains(runtime);
+    }
+
     @Override
     public void close() {
         requireSupervisorContext("close an ActorRuntime");
+        PHYSICAL_SHUTDOWN_QUARANTINE.add(this);
 
         final boolean firstClose;
         final List<ActorCell<?>> snapshot;
         synchronized (runtimeLifecycleLock) {
             firstClose = closed.compareAndSet(false, true);
-            snapshot = List.copyOf(actors.values());
+            var owning = new java.util.HashSet<ActorCell<?>>(actors.values());
+            owning.addAll(terminalPublications);
+            snapshot = List.copyOf(owning);
         }
-        for (ActorCell<?> cell : snapshot) cell.stop();
+        for (ActorCell<?> cell : snapshot) {
+            // An already STOPPED actor may be blocked inside its final
+            // publication callback while holding lifecycleLock. Do not
+            // synchronously enter stop() again and defeat bounded close.
+            if (!cell.stopped.get()) cell.stop();
+        }
         if (firstClose && physicalTurnGate != null) physicalTurnGate.close();
 
         if (firstClose) {
@@ -7065,7 +7107,11 @@ public final class ActorRuntime implements AutoCloseable {
             // Clear those cells' scheduled bits only when no carrier actually
             // entered the TurnExecutor boundary. Active carriers retain the bit
             // until their executor finally exits.
-            for (ActorCell<?> cell : snapshot) cell.cancelQueuedScheduleOnShutdown();
+            for (ActorCell<?> cell : snapshot) {
+                if (!terminalPublications.contains(cell)) {
+                    cell.cancelQueuedScheduleOnShutdown();
+                }
+            }
         }
 
         long deadline = System.nanoTime() + CLOSE_WAIT_NANOS;
@@ -7075,13 +7121,19 @@ public final class ActorRuntime implements AutoCloseable {
             long remaining = deadline - System.nanoTime();
             if (remaining > 0) {
                 try {
-                    cell.awaitFinalized(remaining);
+                    // Unlike ActorCell.awaitFinalized(), Future.get does not
+                    // contend with a blocked teardown lifecycleLock.
+                    cell.ref.doneFuture.get(remaining, TimeUnit.NANOSECONDS);
+                } catch (ExecutionException | java.util.concurrent.CancellationException terminal) {
+                    // Exceptional DONE is still a completed physical join.
+                } catch (TimeoutException notYetDone) {
+                    // Retain actor/quarantine; no false termination.
                 } catch (InterruptedException waitInterrupted) {
                     interrupted = true;
                     break;
                 }
             }
-            if (!cell.finalized()) stillRunning.add(cell.ref.id());
+            if (!cell.ref.doneFuture.isDone()) stillRunning.add(cell.ref.id());
         }
 
         boolean dispatchersTerminated = true;
@@ -7103,13 +7155,62 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
-        // The dedicated host close lane is not a guest actor pool and is
-        // terminated only after the actor retirement join. If a native close
-        // stalls, interrupt the lane and fail closed rather than falsely
-        // publishing successful runtime shutdown.
-        physicalCloseDispatcher.shutdown();
+        // A terminal Future becomes observable just before the owning
+        // finalization callback relinquishes its strong publication lease.
+        // The callback is still running while that lease is present; do not
+        // use Future.isDone alone as a full callback-exit certificate.
+        long publicationRemaining = deadline - System.nanoTime();
+        while (!terminalPublications.isEmpty() && publicationRemaining > 0
+                && !interrupted) {
+            java.util.concurrent.locks.LockSupport.parkNanos(
+                    Math.min(publicationRemaining, TimeUnit.MILLISECONDS.toNanos(1)));
+            if (Thread.interrupted()) {
+                interrupted = true;
+                break;
+            }
+            publicationRemaining = deadline - System.nanoTime();
+        }
+        for (ActorCell<?> cell : terminalPublications) {
+            if (!stillRunning.contains(cell.ref.id())) stillRunning.add(cell.ref.id());
+        }
+
+        // An incomplete STOP MUST NOT close the host physical-notification
+        // lane or invalidate shared/actor-owned resources. Late native-worker
+        // receipts still need this lane to recheck STOP and unblock retries.
+        // The ActorCells stay strongly reachable from actors and their
+        // arena/loans are quarantined until a subsequent verified close.
         if (!stillRunning.isEmpty() || !dispatchersTerminated || interrupted) {
-            physicalCloseDispatcher.shutdownNow();
+            if (interrupted) {
+                for (ActorCell<?> cell : snapshot) {
+                    if (!cell.finalized() && !stillRunning.contains(cell.ref.id())) {
+                        stillRunning.add(cell.ref.id());
+                    }
+                }
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException(
+                    "ActorRuntime close did not observe full actor termination/carrier exit: "
+                            + stillRunning.size() + " actor(s) still running, dispatchersTerminated="
+                            + dispatchersTerminated + "; physical shutdown quarantined");
+        }
+
+        // All ActorCells and guest dispatchers are physically quiescent. A
+        // host-only post-drain wake is not a native loan, but any accepted
+        // wake still needs to leave its executor before global teardown.
+        physicalCloseDispatcher.shutdown();
+        try {
+            long remaining = deadline - System.nanoTime();
+            if (!physicalCloseDispatcher.isTerminated()
+                    && !physicalCloseDispatcher.awaitTermination(
+                            Math.max(0L, remaining), TimeUnit.NANOSECONDS)) {
+                throw new IllegalStateException(
+                        "ActorRuntime physical close notification lane still active; quarantined");
+            }
+        } catch (InterruptedException waitInterrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                    "ActorRuntime physical close notification drain interrupted; quarantined",
+                    waitInterrupted);
         }
 
         for (ActorGroup group : List.copyOf(actorGroups.values())) group.closeFromRuntime();
@@ -7124,22 +7225,9 @@ public final class ActorRuntime implements AutoCloseable {
         sharedValues.clear();
         sharedMemoryBytes.set(0L);
 
-        if (interrupted) Thread.currentThread().interrupt();
-        if (!stillRunning.isEmpty() || !dispatchersTerminated || interrupted) {
-            if (interrupted) {
-                for (ActorCell<?> cell : snapshot) {
-                    if (!cell.finalized() && !stillRunning.contains(cell.ref.id())) {
-                        stillRunning.add(cell.ref.id());
-                    }
-                }
-            }
-            throw new IllegalStateException(
-                    "ActorRuntime close did not observe full actor termination/carrier exit: "
-                            + stillRunning.size() + " actor(s) still running, dispatchersTerminated="
-                            + dispatchersTerminated);
-        }
         actors.clear();
         actorCount.set(0);
+        PHYSICAL_SHUTDOWN_QUARANTINE.remove(this);
     }
 
     private ExecutorService dispatcherFor(ActorKind kind) {
@@ -7764,10 +7852,32 @@ public final class ActorRuntime implements AutoCloseable {
                                 ? new ActorTerminatedException(ref.id(), kind, null)
                                 : terminal);
             }
-            if (terminal == null) ref.doneFuture.completeFromRuntime(null);
-            else ref.doneFuture.failFromRuntime(terminal);
+            // All teardown and internal finalization observers must drain
+            // BEFORE publishing externally visible ActorRef.done(). A failing
+            // finalization observer must never be discovered only after DONE.
             finalizedFuture.completeFromRuntime(null);
+            // Internal finalizedFuture subscribers can execute inline and
+            // OresFuture isolates their exceptions. Do not silently promote
+            // such a host-side notifier failure into a successful actor DONE.
+            // The notification is already terminal here, so its observed
+            // failure is stable before the externally visible DONE settles.
+            Throwable finalizationListenerFailure = finalizedFuture.runtimeNotificationFailure();
+            if (finalizationListenerFailure != null) {
+                ref.terminationCause.compareAndSet(null,
+                        new OresScheduler.CleanupIncompleteError(
+                                "actor finalization notification failed",
+                                finalizationListenerFailure));
+            }
             lifecycleLock.notifyAll();
+            Throwable doneTerminal = ref.terminationCause.get();
+            try {
+                if (doneTerminal == null) ref.doneFuture.completeFromRuntime(null);
+                else ref.doneFuture.failFromRuntime(doneTerminal);
+            } finally {
+                // Last action in a successful finalization callback. A
+                // failure before DONE leaves this strong quarantine root.
+                if (ref.doneFuture.isDone()) terminalPublications.remove(this);
+            }
         }
 
         /**
@@ -7783,9 +7893,13 @@ public final class ActorRuntime implements AutoCloseable {
 
         private void sourceTaskCleanupQuiesced() {
             synchronized (lifecycleLock) {
+                // The physical registry uses this as the *last* trusted
+                // post-drain wake. Notify blocked joiners first: once
+                // finalizeStopLocked() publishes ActorRef.done(), this
+                // callback must be a leaf with no further fallible actions.
+                lifecycleLock.notifyAll();
                 if (stopped.get() && !sourceStopCleanupPending
                         && activeTurns == 0) finalizeStopLocked();
-                lifecycleLock.notifyAll();
             }
         }
 

@@ -239,3 +239,236 @@ This branch now changes context-close behavior:
 **Limits:** This fixes premature `OresFuture` terminal publication and context bookkeeping. The context's existing resource-close traversal can still run while a worker is active; each resource driver must independently fence native access and physical release. Context close itself is not proof that every uncooperative worker has returned, and it is not a substitute for the incarnation-bound `ActorPhysicalRetirementRegistry`.
 
 **CI evidence at head:** push-triggered [focused run #39993103400](https://github.com/ores-truffle-oreslang/oreslang-source.java/actions/runs/39993103400) failed before any job step in both `java` and `native` configurations; runner_name was empty. This is NO source-level JUnit/AOT test evidence. The project cannot export its private Git tree to another organization without the exact reviewed destination allowlist becoming active on protected main.
+
+## Deferred physical notifier handoff (2026-10-23 follow-up)
+
+The final physical-ticket notifier previously invoked `sourceTaskCleanupQuiesced`
+a second time inline *after* decreasing `inFlightNotifications`. That could
+authorize `ActorRef.done()` while the final host notifier remained on the native
+completion stack; a reentrant or throwing callback could then report failure
+after actor memory reclamation.
+
+The actual ActorCell now passes a **bounded, host-only asynchronous executor**
+(`physicalCloseDispatcher::execute`) into its physical registry. The first
+state-change notification runs while `inFlightNotifications > 0`, so it cannot
+finalize the actor; after that notification exits and its in-flight fence
+decrements, the registry **queues** the final actor STOP recheck off the native
+completion stack. The queue is not a guest carrier and cannot run guest code.
+
+The deferred wake uses a one-shot dispatch-approval gate: a fast worker waits
+until the submitter proves the queue accepted the task without throwing.
+Executor rejection and an executor that enqueues then throws both fail closed;
+the queued but unapproved task is inert. Caller-runs/inline execution is
+forbidden, and even a caller-runs executor that **swallows** its inline error
+is detected and quarantined. Old direct registry-only test instances retain
+their synchronous behavior for isolated callback fault tests; real ActorCells
+always use the deferred dispatcher.
+
+Committed deterministic Java JUnit regressions cover deferred first/final
+notifications, enqueue-then-throw with a stale queued callback, inline
+caller-runs, swallowed inline failure, and a worker that starts before dispatch
+acceptance returns. This is source coverage until JDK25 actually runs it.
+
+**Limits/release gates:** The bounded close lane can be saturated or stopped,
+in which case a release is quarantined rather than forged. Driver callbacks
+outside the registered scope still require physical tickets. Host-actor
+notification code that throws after emitting DONE, fatal VM errors, late
+callbacks after device/driver shutdown, and concurrent actor STOP plus host
+close require executed integration verification before #1944 can be closed.
+Do not treat the queued wake alone as universal proof of native driver exit.
+No approval to cross-org mirror private source is implied.
+
+## Fail-closed runtime close and last observable DONE (2026-10-23)
+
+`ActorRuntime.close()` previously went on to clear ActorGroup, output-stream,
+sync-cell and shared-value registries even when `awaitFinalized` or dispatcher
+termination had **failed**. It also shut down the bounded physical-notification
+lane before late native receipts could wake STOP. That means a timeout could
+both discard ownership and prevent a future actor from finalizing.
+
+Now failed termination/carrier quiescence aborts before the shared-resource
+teardown and **does not shut down** the host physical-finalization lane.
+The ActorCells remain held in the runtime registry. A later physical loan
+receipt can perform the final STOP wake; a trusted caller can retry
+`ActorRuntime.close()` after its actors retire. The host-notification lane
+is shut down and joined before global shared-resource teardown *only after*
+the actors and dispatcher carriers have exited; a lane that cannot join
+also causes a quarantine error.
+
+The actor's internal `finalizedFuture` notification now precedes the
+external `ActorRef.done()` terminal notification. This prevents a
+late **internal finalization subscriber** from being invoked only after DONE
+has already been published. It does **not** replace the native-driver-specific
+physical loan receipts and is not a general proof that all possible
+callbacks are infallible after publication.
+
+A deterministic JUnit regression, `failedRuntimeCloseRetainsNativeLoansAndAllowsVerifiedRetry`,
+pins a trusted FFI receipt across an initial failed runtime shutdown;
+it checks that DONE remains pending and the late receipt can still
+finalize via the live host lane before an eventual successful close.
+
+**Not executed:** these changes and the previous final-notifier patches
+still require an authorized exact-head JDK25 JUnit and GraalVM native-image
+run, plus race testing with the real transport/FFI drivers.
+A successful source scan is only an audit of intended code paths, not
+an execution proof. Keep #1940 draft until all safety gates pass.
+
+## No empty-fence window during deferred STOP admission (2026-10-23)
+
+A concurrent STOP was still able to observe `pending=0` and
+`inFlightNotifications=0` between the first `stateChanged` callback
+returning and `postDrainExecutor.execute()` being accepted. Such a STOP
+could retire the actor *before* asynchronous dispatch failed and latched
+a quarantine error. This is a deterministic safety counterexample even
+though the first owner notification itself was fenced.
+
+`Receipt.completeAfterPhysicalRelease()` now **keeps the in-flight
+notification reservation** across the entire host-wake submission
+handshake. A successful queued task releases that reservation only when
+its accepted post-drain wake begins. If dispatch rejects, the registry
+latches `firstFailure` before decreasing the reservation; the queued
+but rejected runnable cannot execute its notification. If an accepted
+task is never run, the reservation remains nonzero and no STOP can
+fabricate `Actor.done()`. The legacy direct registry test path consumes
+the reservation immediately before its final synchronous notification.
+
+Deterministic regressions:
+- `rejectedPostDrainWakeCannotRaceConcurrentStopRetirement`: blocks
+  inside `execute` after the first callback and attempts verified
+  retirement from another thread, then rejects; both before and after
+  rejection retirement must be refused.
+- `acceptedButNeverRunPostDrainWakeKeepsRetirementFenced`: a dropped
+  accepted wake cannot permit DONE; executing it subsequently permits
+  retirement.
+- `deferredFinalWakeFailureSticksBeforeVerifiedRetirement`: a
+  failing final notifier leaves a sticky quarantine failure.
+- `actualActorDoneWaitsForQueuedHostPhysicalWake`: blocks every
+  worker in the real ActorRuntime bounded native-close executor,
+  releases its last FFI receipt, and verifies `ActorRef.done()` stays
+  pending until the final host wake runs.
+- Existing queued post-drain tests now explicitly require one
+  outstanding notification reservation until the wake is delivered.
+
+`sourceTaskCleanupQuiesced()` now notifies blocked joiners *before*
+calling `finalizeStopLocked()` as its terminal operation, so the real
+last host callback contains no further fallible Java operations after
+the point at which `ActorRef.done()` is published. This change does
+not claim that arbitrary third-party native driver code has exited merely
+because a registry receipt was settled; driver-specific physical-exit
+evidence is still mandatory.
+
+**Release gate:** All of these tests are source-only until the JDK25
+Java-carrier and native-carrier suites actually execute. Exhaustive
+scheduler interleaving, fatal VM conditions and native callback-exit
+semantics are not established by this limited protocol patch.
+
+## Duplicate native completion after initial release (2026-10-23)
+
+A second failure window existed when the first NIO callback had called
+`Receipt.completeAfterPhysicalRelease()` and removed the pending ticket,
+but the accepted deferred host wake had not yet retired the actor. A
+duplicate callback caused `Receipt.failPhysicalRelease()` to return
+`false` on its already-successful state, discarding the duplicate's
+quarantine signal. This was a concrete race even with the post-drain
+notification fence.
+
+`failPhysicalRelease()` now handles an already-physically-released
+ticket **while its owning actor is not retired**: restore the ticket
+to the strong pending set, mark it failed, latch the original failure
+and notify the owner. That failure cannot subsequently be reclassified
+as successful, and the queued host STOP wake still cannot finalize
+the actor. A duplicate after a verified `retired` state instead raises
+an explicit protocol-violation exception; such a driver MUST have a
+separate callback-drain guarantee before its release receipt is
+admissible. No implementation can retract a previously published
+`ActorRef.done()`.
+
+JUnit regressions cover both the registry-level late duplicate and
+the actual `ActorPhysicalIoCallbackLease` wrapper that dispatches a
+duplicate `CompletionHandler.completed()` after its first callback
+returned but before the queued final STOP wake ran. Another test
+asserts that a callback after verified retirement is reported as a
+violation rather than silently accepted.
+
+**Unresolved:** These are unexecuted JDK25 source tests. The
+JDK CompletionHandler once-only contract is not a universal guarantee
+for arbitrary FFI/native drivers. Their own driver-specific
+physical callback-exit and no-late-notification evidence remain P0.
+
+## Synchronous notifier failure accounting (2026-10-23)
+
+The first reservation-fence patch exposed a compatibility trap for the
+legacy isolated-registry test constructor with no asynchronous executor:
+`requestPostDrainWake()` itself calls the last notifier directly, and
+`postDrainWake()` already decrements the in-flight count. If this final
+notifier threw, the surrounding asynchronous-dispatch rejection handler
+would decrement **again**, potentially making
+`inFlightNotifications < 0`. The synchronous branch now exits separately
+before the asynchronous rejection handler. Its throwing-notifier JUnit
+regression explicitly verifies that the final count is zero and that
+the registry retains the original sticky failure. A negative count
+must never be interpreted as clean physical retirement.
+
+## Actor-map removal is not an actor-DONE receipt (2026-10-23)
+
+A new teardown audit found two externally visible correctness gaps:
+
+1. `ActorRef.awaitTermination(timeout)` used to return success immediately
+   when the actor was no longer in `ActorRuntime.actors`, even though
+   `unregisterActor` runs **before** the final internal `finalizedFuture`
+   subscribers and external `doneFuture` settle. That is not a valid
+   terminal receipt. It now waits on the non-cancellable `doneFuture`
+   for its entire bounded timeout. Both successful and exceptional DONE
+   mean the actor reached a terminal state, but callers must inspect
+   `done()` to distinguish success from failure.
+
+2. `ActorRuntime.close()` formerly took its shutdown snapshot from
+   `actors` alone and could omit a cell that was already removed but
+   still executing its finalization subscriber. This could permit global
+   resource teardown while such a subscriber was still running. The
+   runtime now maintains a separate strong `terminalPublications` set:
+   registration precedes ordinary-map removal and release follows
+   externally observable DONE. Every runtime-close snapshot includes
+   both sets. STOP and cancel-queued callbacks skip already-finalizing
+   cells; the shutdown join waits on terminal Futures with a deadline
+   rather than acquiring a potentially blocked `lifecycleLock`.
+
+A trusted `finalizedFuture` observer error is now inspected before
+publishing `doneFuture`; a swallowed runtime-notification error produces
+an exceptional DONE instead of a false successful completion. The
+runtime-only Future is not a guest callback interface. This failure
+conversion does **not** by itself constitute proof that driver callback
+memory remained pinned after teardown; driver-specific release receipts
+are still required.
+
+Deterministic source JUnit cases:
+- `actorMapRemovalCannotPretendDoneWhileFinalizedObserverIsBlocked`
+- `failingInternalFinalizationSubscriberNeverPublishesSuccessfulDone`
+- `runtimeCloseCannotForgetActorRemovedBeforeTerminalSubscriberDrains`
+
+The last case deliberately blocks a terminal subscriber after ordinary
+actor-map removal, then asserts that runtime close terminates within a
+bounded time with quarantine and can succeed on retry after the callback
+exits. Those tests have not executed in JDK25 CI.
+
+**CI authorization and capacity observations:** The protected-main
+`.github/private-ci-approved-repositories.txt` has zero approved private
+source transfer destinations, and #1538 remains draft. The proposed
+private destination
+`ores-dummy-org-oreslang-stack/ores-dummy-org-oreslang-stack-infra`
+(repository ID `1412142815`) is listed as an unapproved review-only
+candidate. Its most recent source-free runner-capacity canary also
+failed before assigning a runner (zero steps). A tokenless Git-tree
+mirror is still a private source transfer and must NOT be performed
+until independent approval and an actually executable destination
+are verified. Source-org Actions retries likewise produced no runner,
+so they provide neither passed tests nor evidence of a source defect.
+
+Additional boundary: an already-terminal `doneFuture` may be observed
+just *before* the final runtime callback releases its strong
+`terminalPublications` lease. `ActorRuntime.close()` therefore performs
+a **bounded join of the terminal-publication lease set itself** before
+shutting down the host-close lane or invalidating shared resources.
+A retained lease at the deadline triggers quarantine even if `done()`
+was already marked terminal. The JDK25 deterministic tests for this
+boundary are committed but remain unexecuted.
