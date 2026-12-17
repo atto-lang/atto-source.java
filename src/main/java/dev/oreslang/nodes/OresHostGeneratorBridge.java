@@ -1,132 +1,148 @@
 package dev.oreslang.nodes;
 
-import dev.oreslang.runtime.OresContext;
+import dev.oreslang.runtime.HostGeneratorSession;
 import org.graalvm.polyglot.Value;
 
 import java.util.ArrayDeque;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Typed Java-only handoff for a restricted, compiler-lowered Oreslang generator.
+ * Java-only scoped handoff for a typechecked, scheduler-backed source
+ * generator. The opaque handle is published while the original Polyglot
+ * Value.execute call is entered, and retrieved without a second Truffle
+ * Value.asHostObject entry competing with scheduler CONTROL carriers.
  *
- * The Polyglot command returns a primitive acknowledgment, never a guest
- * Value wrapping a live generator. This is an explicitly EXPERIMENTAL bridge:
- * whole-context entry serialization has not been proven for all actors.
+ * Host-controlled unresolved test dependencies remain in this scope; they
+ * are never forwarded as unsafe async guest callable parameters.
  */
 public final class OresHostGeneratorBridge {
-    private static final ThreadLocal<ArrayDeque<Slot>> SCOPES = new ThreadLocal<>();
+    private static final ThreadLocal<ArrayDeque<Slot>> SLOTS = new ThreadLocal<>();
 
-    static final class Slot {
+    private static final class Slot {
         private final String function;
         private final String nonce = UUID.randomUUID().toString();
+        private final Map<String, ?> dependencies;
         private Object context;
         private Object root;
-        private boolean claimed;
-        private boolean published;
-        private OresContext.SourceHostGenerator generator;
+        private HostGeneratorSession session;
+        private int state; // 0 open, 1 claimed, 2 published, 3 closed
 
-        Slot(String function) { this.function = Objects.requireNonNull(function); }
-        String nonce() { return nonce; }
-
-        void claim(String requested, String ticket, Object context, Object root) {
-            if (claimed || !function.equals(requested) || !nonce.equals(ticket)) {
-                throw new SecurityException("host generator ticket is missing, stale, or reused");
-            }
-            this.context = Objects.requireNonNull(context);
-            this.root = Objects.requireNonNull(root);
-            claimed = true;
+        Slot(String function, Map<String, ?> dependencies) {
+            this.function = function;
+            this.dependencies = Map.copyOf(dependencies);
         }
 
-        void publish(String requested, String ticket, Object context, Object root,
-                     OresContext.SourceHostGenerator candidate) {
-            if (!claimed || published || this.context != context || this.root != root
-                    || !function.equals(requested) || !nonce.equals(ticket)) {
-                throw new SecurityException("host generator result is not owned by this scope");
+        void claim(String function, String nonce, Object context, Object root) {
+            if (state != 0 || !this.function.equals(function)
+                    || !this.nonce.equals(nonce)) {
+                throw new SecurityException("host generator admission scope is invalid or replayed");
             }
-            generator = Objects.requireNonNull(candidate);
-            published = true;
+            this.context = Objects.requireNonNull(context, "context");
+            this.root = Objects.requireNonNull(root, "root");
+            state = 1;
         }
 
-        OresContext.SourceHostGenerator take() {
-            if (!published || generator == null) {
-                throw new IllegalStateException("source generator handle was not published");
+        void publish(String function, String nonce, Object context, Object root,
+                     HostGeneratorSession result) {
+            if (state != 1 || !this.function.equals(function)
+                    || !this.nonce.equals(nonce)
+                    || this.context != context || this.root != root) {
+                throw new SecurityException("host generator publication lost its owner");
             }
-            return generator;
+            session = Objects.requireNonNull(result, "result");
+            state = 2;
+        }
+
+        HostGeneratorSession consume() {
+            if (state != 2 || session == null) {
+                throw new IllegalStateException("host generator was not published");
+            }
+            return session;
         }
 
         void close() {
+            state = 3;
             context = null;
             root = null;
-            generator = null;
-        }
-
-        void cancelOnFailedHostReturn() {
-            if (generator != null) generator.close();
+            session = null;
         }
     }
 
     private OresHostGeneratorBridge() { }
 
-    /**
-     * Experimental opt-in is required, but does not relax Truffle permissions.
-     * No guest body is started by this invocation. All pulls use the original
-     * scheduler root and its authenticated, one-use physical DONE certificate.
-     */
-    public static OresContext.SourceHostGenerator invokePublicGenerator(
-            Value parsedSource, String function) {
+    public static HostGeneratorSession open(
+            Value parsedSource, String function, Map<String, ?> dependencies) {
         Objects.requireNonNull(parsedSource, "parsedSource");
         if (function == null || function.isBlank()) {
-            throw new IllegalArgumentException("public generator function is required");
+            throw new IllegalArgumentException("generator function name required");
         }
-        if (!Boolean.getBoolean("ores.host.generator.experimental")) {
-            throw new SecurityException("host generator bridge is disabled by default");
-        }
-        ArrayDeque<Slot> stack = SCOPES.get();
+        Objects.requireNonNull(dependencies, "dependencies");
+        ArrayDeque<Slot> stack = SLOTS.get();
         if (stack == null) {
             stack = new ArrayDeque<>();
-            SCOPES.set(stack);
+            SLOTS.set(stack);
         }
-        if (stack.size() >= 32) throw new IllegalStateException("nested generator scope limit");
-        Slot slot = new Slot(function);
+        if (stack.size() >= 32) {
+            throw new IllegalStateException("nested host generator bridge limit");
+        }
+        Slot slot = new Slot(function, dependencies);
         stack.push(slot);
         try {
-            // The returned Value is deliberately NOT inspected: no
-            // Value.asHostObject() guest reentry after host turn dispatch.
-            parsedSource.execute(OresEvalRootNode.INVOKE_PUBLIC_GENERATOR_BRIDGE_COMMAND,
-                    function, slot.nonce());
-            return slot.take();
+            parsedSource.execute(
+                    OresEvalRootNode.OPEN_PUBLIC_GENERATOR_BRIDGE_COMMAND,
+                    function, slot.nonce);
+            return slot.consume();
         } catch (RuntimeException | Error failure) {
-            slot.cancelOnFailedHostReturn();
+            // The published session may own a producer turn even if the host
+            // failed to receive it. Seal new admission; physical cleanup is
+            // still owned by OresContextLifecycle, not this catch block.
+            if (slot.session != null) slot.session.seal();
             throw failure;
         } finally {
             Slot popped = stack.pop();
             slot.close();
             if (popped != slot) {
+                for (Slot remaining : stack) remaining.close();
                 stack.clear();
-                SCOPES.remove();
-                throw new IllegalStateException("host generator scope stack was corrupted");
+                SLOTS.remove();
+                throw new IllegalStateException("host generator capture stack corrupted");
             }
-            if (stack.isEmpty()) SCOPES.remove();
+            if (stack.isEmpty()) SLOTS.remove();
         }
     }
 
     static void requireActiveScope(String function, String nonce,
                                    Object context, Object root) {
-        ArrayDeque<Slot> stack = SCOPES.get();
+        ArrayDeque<Slot> stack = SLOTS.get();
         if (stack == null || stack.isEmpty()) {
-            throw new SecurityException("host generator command requires an active host scope");
+            throw new SecurityException("host generator command has no scoped receiver");
         }
         stack.peek().claim(function, nonce, context, root);
     }
 
-    static void publish(String function, String nonce, Object context, Object root,
-                        OresContext.SourceHostGenerator handle) {
-        ArrayDeque<Slot> stack = SCOPES.get();
+    static Map<String, ?> dependencies(String function, String nonce,
+                                       Object context, Object root) {
+        ArrayDeque<Slot> stack = SLOTS.get();
         if (stack == null || stack.isEmpty()) {
-            handle.close();
-            throw new SecurityException("missing generator host receiver");
+            throw new SecurityException("host generator dependencies have no receiver");
         }
-        stack.peek().publish(function, nonce, context, root, handle);
+        Slot slot = stack.peek();
+        if (slot.state != 1 || !slot.function.equals(function)
+                || !slot.nonce.equals(nonce)
+                || slot.context != context || slot.root != root) {
+            throw new SecurityException("host generator dependencies lost source scope");
+        }
+        return slot.dependencies;
+    }
+
+    static void publish(String function, String nonce, Object context, Object root,
+                        HostGeneratorSession session) {
+        ArrayDeque<Slot> stack = SLOTS.get();
+        if (stack == null || stack.isEmpty()) {
+            throw new SecurityException("host generator result has no receiver");
+        }
+        stack.peek().publish(function, nonce, context, root, session);
     }
 }
