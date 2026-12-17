@@ -7,12 +7,11 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Host/CONTROL-only foundation for future typed GenServer call/reply.
+ * Host-only bounded reply ledger. No per-call UUID, random source, hashing, or
+ * guest-observable handle. Do not serialize Ticket or treat a slot as authority.
  *
- * Tickets are opaque single-use local objects; they MUST NOT be serialized,
- * exposed as guest DATA, or mistaken for supervisor authority. This is only
- * correlation admission, not a guest GenServer or transport implementation.
- * No callbacks or guest code are invoked while holding the short ledger lock.
+ * This is not actor mailbox integration, network correlation, CONTROL, or a
+ * complete OresFuture implementation. No callbacks execute under the gate.
  */
 final class GenServerReplyLedger {
     record Target(UUID runtimeId, UUID actorId, long incarnation) {
@@ -31,7 +30,8 @@ final class GenServerReplyLedger {
         private Ticket(GenServerReplyLedger ledger, Target target, long correlation) {
             this.ledger = ledger;
             this.target = target;
-            this.correlation = correlation;
+            this.slotIndex = slotIndex;
+            this.slotGeneration = slotGeneration;
         }
 
         long correlationForDiagnostics() {
@@ -69,7 +69,7 @@ final class GenServerReplyLedger {
 
     Ticket register(Target target) {
         Objects.requireNonNull(target, "target");
-        synchronized (pending) {
+        synchronized (gate) {
             if (closed) throw new IllegalStateException("ledger is closed");
             if (pending.size() >= capacity) {
                 capacityRejected++;
@@ -87,11 +87,7 @@ final class GenServerReplyLedger {
         }
     }
 
-    /**
-     * True at most once when target and incarnation match and ticket is live.
-     * Caller separately publishes the reply to a runtime-owned Future.
-     * False never settles another request and never proves actor death.
-     */
+    /** True only once for the exact live Ticket object and target incarnation. */
     boolean tryReply(Ticket ticket, Target respondingActor) {
         Objects.requireNonNull(respondingActor, "respondingActor");
         if (ticket == null || ticket.ledger != this || !ticket.target.equals(respondingActor)) {
@@ -106,7 +102,7 @@ final class GenServerReplyLedger {
         }
     }
 
-    /** Timeout/cancel retire correlation; accepted server work may still run. */
+    /** Timeout/cancel retire only the original ticket; accepted work continues. */
     boolean retire(Ticket ticket) {
         if (ticket == null || ticket.ledger != this) {
             synchronized (pending) { rejectedClaims++; }
@@ -120,8 +116,24 @@ final class GenServerReplyLedger {
         }
     }
 
+    private boolean claim(Ticket ticket) {
+        if (closed || ticket.slotIndex >= slots.size() || ticket.slotIndex < 0)
+            return false;
+        Slot slot = slots.get(ticket.slotIndex);
+        if (slot.current != ticket || slot.generation != ticket.slotGeneration)
+            return false;
+        slot.current = null;
+        live--;
+        // Never wrap generation: permanently retire an exhausted slot.
+        if (slot.generation < MAX_SLOT_GENERATION) {
+            slot.generation++;
+            free.addLast(ticket.slotIndex);
+        }
+        return true;
+    }
+
     int pendingCount() {
-        synchronized (pending) { return pending.size(); }
+        synchronized (gate) { return live; }
     }
 
     Snapshot snapshot() {
