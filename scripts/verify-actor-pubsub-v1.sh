@@ -77,6 +77,28 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 expected = {
+    "dev.oreslang.runtime.ProcessGroupRegistryTest": {
+        "duplicateJoinIsIdempotentAndExplicitLeaveReclaimsName",
+        "namedGroupOutlivesFirstMemberAndNeverOwnsMemberLifecycle",
+        "groupNameCardinalityIsBoundedAndReclaimed",
+        "actorCannotDeleteOrCloseRegistryAndCannotCrossRuntimeBoundary",
+        "actorCannotEnumerateGroupItDidNotJoin",
+    },
+    "dev.oreslang.runtime.ProcessGroupRegistryRetirementTest": {
+        "managerDeleteCompletesPendingReadAfterRegistryMonitorIsReleased",
+        "lastMemberLeaveDoesNotInvokeCallbackUnderRegistryMonitor",
+        "deletedGroupCannotRetireSameNameReplacement",
+    },
+    "dev.oreslang.runtime.ProcessGroupRegistryReentrantNameReuseTest": {
+        "pendingReadCallbackCanRecreateSameNameWhileOldGroupIsClosing",
+        "staleHandleAfterDeleteAndRecreateCannotRetireReplacement",
+        "concurrentDeleteAndJoinNeverResurrectDetachedEntry",
+        "registryAndMembershipTokensCannotCrossActorMessageOrFrozenDataBoundary",
+    },
+    "dev.oreslang.runtime.ActorEventBusMembershipChurnTest": {
+        "thirtyTwoLeaveRejoinCyclesReclaimSubscriptionCreditExactlyOnce",
+        "queuedReliableWriteSettlesOnRevocationWithoutCreditUnderflow",
+    },
     "dev.oreslang.runtime.ActorGroupAtomicMonitorRegistrationTest": {
         "registrationAndConcurrentJoinProvideEitherBaselineOrNextRevision",
         "invalidCapacityNeverAllocatesSnapshotOrMembershipMonitor",
