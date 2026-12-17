@@ -89,6 +89,8 @@ public final class TypeChecker {
     private final Set<String> importedValues = new HashSet<>();
     private final Set<Ast.TypeAliasDecl> resolvingAliases = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private Ast.ActorKind currentActorKind = Ast.ActorKind.NONE;
+    // on_start is not a DATA receive and cannot own a sealed route frame.
+    private boolean currentActorStartupHook;
     private Ast.ClassDecl currentClassOwner;
     // Only an actual constructor may initialize an otherwise fixed, initially
     // absent class field. Class methods never inherit constructor privileges.
@@ -1566,7 +1568,9 @@ public final class TypeChecker {
             Ast.ActorKind previousActorKind = currentActorKind;
             Ast.ClassDecl previousClassOwner = currentClassOwner;
             Ast.ClassDecl previousLexicalClass = lexicalClassOrigin;
+            boolean previousActorStartupHook = currentActorStartupHook;
             currentActorKind = method.isStatic() ? Ast.ActorKind.NONE : klass.actorKind();
+            currentActorStartupHook = actorStartupHook;
             currentClassOwner = klass;
             lexicalClassOrigin = klass;
             boolean previousMaySuspend = currentMaySuspend;
@@ -1575,6 +1579,7 @@ public final class TypeChecker {
                 checkBlock(method.body(), env, generics, returns, callableSelf);
             } finally {
                 currentActorKind = previousActorKind;
+                currentActorStartupHook = previousActorStartupHook;
                 currentClassOwner = previousClassOwner;
                 lexicalClassOrigin = previousLexicalClass;
                 currentMaySuspend = previousMaySuspend;
@@ -2213,7 +2218,12 @@ public final class TypeChecker {
                     "ActorStream mailbox domain for " + actorClass.name());
             if (domain == null) {
                 domain = mailbox;
-            } else if (!assignable(mailbox, domain) || !assignable(domain, mailbox)) {
+            } else if (!mailbox.equals(domain)) {
+                // The transport erases per-edge guest payload types. Mutual
+                // assignability (including structural/readonly coercions) is
+                // not proof of an identical bidirectional mailbox contract.
+                // Every routed stage must therefore use the exact same type.
+
                 throw new IllegalArgumentException(
                         "ActorStream pipe stage ActorMail domains must match exactly: "
                                 + domain + " versus " + mailbox);
@@ -2868,6 +2878,11 @@ public final class TypeChecker {
                         throw new IllegalArgumentException(
                                 "self." + operation
                                         + " currently requires a SHARED actor routed receive");
+                    }
+                    if (currentActorStartupHook) {
+                        throw new IllegalArgumentException(
+                                "self." + operation
+                                        + " requires an admitted DATA receive; on_start is not routed mail");
                     }
                     if (operation.equals("forward_all")) {
                         throw new IllegalArgumentException(
@@ -3567,13 +3582,13 @@ public final class TypeChecker {
                     throw new IllegalArgumentException(
                             "ActorStream<T> requires exactly one mailbox domain");
                 }
-                return switch (member.member()) {
-                    case "send", "get_done" -> throw new IllegalArgumentException(
+                if (member.member().equals("send") || member.member().equals("get_done")) {
+                    throw new IllegalArgumentException(
                             "ActorStream." + member.member()
                                     + " is direct-call-only; invoke it with (...)");
-                    default -> throw new IllegalArgumentException(
-                            "unknown ActorStream member '" + member.member() + "'");
-                };
+                }
+                throw new IllegalArgumentException(
+                        "unknown ActorStream member '" + member.member() + "'");
             }
 
             if (sumReceiver instanceof Named actorRef
