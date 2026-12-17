@@ -1,5 +1,6 @@
 name: Private CI destination policy self-test
 on:
+  # Required job must always be reported for a PR, including doc-only PRs.
   pull_request:
     paths:
       - 'scripts/check-private-ci-destination.sh'
