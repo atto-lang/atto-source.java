@@ -94,4 +94,82 @@ final class ActorReceiveInvocationTest {
         assertEquals(ActorReceiveInvocation.ROOT_BYTES, restarted.usedBytes());
         fresh.finish();
     }
+
+    @Test
+    void quotaFailureUsesPreReservedActorLocalErrors() throws Exception {
+        ActorFrameArena frames = arena(16, 1, 2, ActorReceiveInvocation.ROOT_BYTES);
+        var quotaField = ActorFrameArena.class.getDeclaredField("quotaExhausted");
+        var poisonedField = ActorFrameArena.class.getDeclaredField("poisonedFailure");
+        quotaField.setAccessible(true);
+        poisonedField.setAccessible(true);
+        Object reservedQuota = quotaField.get(frames);
+        Object reservedPoisoned = poisonedField.get(frames);
+        ActorReceiveInvocation first = ActorReceiveInvocation.begin(frames);
+        assertSame(reservedQuota, assertThrows(ActorFrameArena.BudgetExceeded.class,
+                () -> ActorReceiveInvocation.begin(frames)));
+        assertSame(reservedPoisoned, assertThrows(ActorFrameArena.BudgetExceeded.class,
+                () -> ActorReceiveInvocation.begin(frames)));
+        assertTrue(frames.isPoisoned());
+        first.cancelAfterFailure();
+        assertEquals(0, frames.usedBytes());
+        assertSame(reservedPoisoned, assertThrows(ActorFrameArena.BudgetExceeded.class,
+                () -> ActorReceiveInvocation.begin(frames)));
+        ActorFrameArena sibling = arena(17, 1, 2, ActorReceiveInvocation.ROOT_BYTES);
+        assertNotSame(reservedQuota, quotaField.get(sibling));
+        assertNotSame(reservedPoisoned, poisonedField.get(sibling));
+        ActorReceiveInvocation.begin(sibling).finish();
+        assertFalse(sibling.isPoisoned());
+    }
+
+    @Test
+    void schedulerPreservesFirstBudgetFailureAfterUnwind() {
+        ActorFrameArena frames = arena(18, 1, 2, ActorReceiveInvocation.ROOT_BYTES);
+        ActorReceiveInvocation first = ActorReceiveInvocation.begin(frames);
+        var original = assertThrows(ActorFrameArena.BudgetExceeded.class,
+                () -> ActorReceiveInvocation.begin(frames));
+        first.cancelAfterFailure();
+        assertEquals(0, frames.usedBytes());
+        assertSame(original, assertThrows(ActorFrameArena.BudgetExceeded.class,
+                frames::checkTerminalBudgetFailure));
+        assertSame(original, assertThrows(ActorFrameArena.BudgetExceeded.class,
+                frames::checkTerminalBudgetFailure));
+        assertEquals(0, original.getStackTrace().length);
+        assertEquals(0, original.getSuppressed().length);
+        ActorFrameArena sibling = arena(19, 1, 2, ActorReceiveInvocation.ROOT_BYTES);
+        assertDoesNotThrow(sibling::checkTerminalBudgetFailure);
+    }
+
+    @Test
+    void guardPoisonHasReservedSchedulerFailureEvenWithoutQuotaThrow() {
+        ActorFrameArena frames = arena(20, 1, 2, 128);
+        frames.poisonFromGuestGuard();
+        var first = assertThrows(ActorFrameArena.BudgetExceeded.class,
+                frames::checkTerminalBudgetFailure);
+        assertEquals("actor-owned frame byte quota exhausted", first.getMessage());
+        assertSame(first, assertThrows(ActorFrameArena.BudgetExceeded.class,
+                frames::checkTerminalBudgetFailure));
+    }
+
+    @Test
+    void oneHundredThousandIncarnationsDrainFramesAndKeepFailureIdentityLocal() {
+        ActorFrameArena.BudgetExceeded previous = null;
+        for (long generation = 1; generation <= 100_000; generation++) {
+            ActorFrameArena frames = arena(21, generation, 2, 128);
+            ActorReceiveInvocation first = ActorReceiveInvocation.begin(frames);
+            first.suspendAfterHandlerExit();
+            ActorReceiveInvocation second = ActorReceiveInvocation.begin(frames);
+            var cause = assertThrows(ActorFrameArena.BudgetExceeded.class,
+                    () -> ActorReceiveInvocation.begin(frames));
+            assertNotSame(previous, cause);
+            first.cancelAfterFailure();
+            second.cancelAfterFailure();
+            assertEquals(0, frames.usedBytes());
+            assertEquals(0, frames.liveFrames());
+            assertSame(cause, assertThrows(ActorFrameArena.BudgetExceeded.class,
+                    frames::checkTerminalBudgetFailure));
+            frames.retireQuiesced();
+            assertTrue(frames.isRetired());
+            previous = cause;
+        }
+    }
 }
