@@ -12095,6 +12095,11 @@ public final class Parser {
         }
         if (match(LBRACKET)) {
             List<Ast.Expr> items = parseArgumentsUntil(RBRACKET);
+            if (check(FOR)) {
+                Token first = peek();
+                parseListComprehensionTail(items);
+                throw error(first, "E_LIST_COMPREHENSION_UNSUPPORTED: typed lowering is unavailable");
+            }
             consume(RBRACKET, "expected ']'");
             return new Ast.ListExpr(items);
         }
@@ -12902,6 +12907,35 @@ public final class Parser {
             return new Ast.UnaryExpr("&mut", new Ast.NameExpr(owner.lexeme()));
         }
         return named && canonicalAttoSource ? parseRecordFieldValue() : parseExpression();
+    }
+
+    // Syntax only. Keep the ordered clause stream outside executable Ast.Expr
+    // until the checker can bind each generator after checking its source.
+    sealed interface ListClause permits GeneratorClause, GuardClause {}
+    record GeneratorClause(Token keyword, Token binder, Ast.Expr source) implements ListClause {}
+    record GuardClause(Token keyword, Ast.Expr predicate) implements ListClause {}
+    record ListComprehensionSyntax(Ast.Expr projection, List<ListClause> clauses, Token close) {
+        ListComprehensionSyntax { clauses = List.copyOf(clauses); }
+    }
+
+    ListComprehensionSyntax parseListComprehensionTail(List<Ast.Expr> items) {
+        if (items.size() != 1)
+            throw error(peek(), "E_LIST_COMPREHENSION_MIXED: expected a single projection");
+        List<ListClause> clauses = new ArrayList<>();
+        do {
+            Token keyword = consume(FOR, "expected 'for' in list comprehension");
+            Token binder = consume(IDENT, "expected a list comprehension binding");
+            if (peek().type() != IDENT || !peek().lexeme().equals("in"))
+                throw error(peek(), "expected 'in' after list comprehension binding");
+            advance();
+            clauses.add(new GeneratorClause(keyword, binder, parseExpression()));
+            while (match(IF)) {
+                Token guard = previous();
+                clauses.add(new GuardClause(guard, parseExpression()));
+            }
+        } while (check(FOR));
+        Token close = consume(RBRACKET, "expected ']' after list comprehension");
+        return new ListComprehensionSyntax(items.getFirst(), clauses, close);
     }
 
     private List<Ast.Expr> parseArgumentsUntil(Token.Type terminator) {
