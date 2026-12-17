@@ -166,6 +166,59 @@ final class FirstClassModelGraphTest {
     }
 
     @Test
+    void zeroFormalModelShorthandExecutesPortableNonMlGraph() throws Exception {
+        // The canonical no-parentheses declaration is not a class or ML-only syntax.
+        String source = """
+                fnc Identity(int input): int { return input; }
+                fnc AddDelta(int delta, int input): int { return input + delta; }
+                define model x as
+                  Identity()
+                  AddDelta(2)
+                end
+                pub fnc main(): int { return x().run(40); }
+                """;
+        Ast.Program parsed = Parser.parse(source);
+        assertTrue(parsed.modules().stream()
+                .flatMap(module -> module.declarations().stream())
+                .filter(Ast.ModelDecl.class::isInstance)
+                .map(Ast.ModelDecl.class::cast)
+                .anyMatch(model -> model.name().equals("x")
+                        && model.parameters().isEmpty()
+                        && model.operations().size() == 2));
+        var model = ModelGraphCompiler.compile(OresCompiler.parseAndTypeCheck(source))
+                .find("x");
+        assertTrue(model.supportsPortableProfile(ModelGraphCompiler.PORTABLE_PROFILE_I64_V1));
+        assertEquals(42L, evalLong(source));
+    }
+
+    @Test
+    void structurallyIdenticalModelsRemainNominallyDistinct() throws Exception {
+        String source = """
+                fnc Identity(int input): int { return input; }
+                define model x as
+                  Identity()
+                end
+                define model y as
+                  Identity()
+                end
+                pub fnc main(): int { return x().run(42); }
+                """;
+        var catalog = ModelGraphCompiler.compile(OresCompiler.parseAndTypeCheck(source));
+        var x = catalog.find("x");
+        var y = catalog.find("y");
+        assertNotEquals(x.modelTypeName(), y.modelTypeName());
+        assertNotEquals(x.graphDigest(), y.graphDigest(),
+                "nominal model identity must not collapse structurally identical graphs");
+        assertNotEquals(
+                x.configuredGraphDigest(x.bindConfiguration(java.util.List.of())),
+                y.configuredGraphDigest(y.bindConfiguration(java.util.List.of())),
+                "configured graph caches must never alias two nominal model types");
+        assertTrue(x.supportsPortableProfile(ModelGraphCompiler.PORTABLE_PROFILE_I64_V1));
+        assertTrue(y.supportsPortableProfile(ModelGraphCompiler.PORTABLE_PROFILE_I64_V1));
+        assertEquals(42L, evalLong(source));
+    }
+
+    @Test
     void publicModelVisibilitySpellingsPreserveGraphIdentity() {
         String canonical = PRICE_MODEL.replace(
                 "pub define model PriceEstimate(",
@@ -183,6 +236,26 @@ final class FirstClassModelGraphTest {
                         legacyModel.bindConfiguration(java.util.List.of())),
                 canonicalModel.configuredGraphDigest(
                         canonicalModel.bindConfiguration(java.util.List.of())));
+    }
+
+    @Test
+    void lineCommentEndingsPreserveModelBlueprintAndConfiguredIdentity() {
+        var original = ModelGraphCompiler.compile(OresCompiler.parseAndTypeCheck(PRICE_MODEL))
+                .find("PriceEstimate");
+        for (String ending : java.util.List.of("\r", "\r\n", "\n")) {
+            String variant = PRICE_MODEL.replace(
+                    "pub define model PriceEstimate(",
+                    "// ignored source model declaration" + ending
+                            + "pub define model PriceEstimate(");
+            var parsed = ModelGraphCompiler.compile(OresCompiler.parseAndTypeCheck(variant))
+                    .find("PriceEstimate");
+            assertEquals(original.graphDigest(), parsed.graphDigest(),
+                    "comment line ending must not alter blueprint identity");
+            assertEquals(
+                    original.configuredGraphDigest(original.bindConfiguration(java.util.List.of())),
+                    parsed.configuredGraphDigest(parsed.bindConfiguration(java.util.List.of())),
+                    "comment line ending must not alter configured graph identity");
+        }
     }
 
     @Test
