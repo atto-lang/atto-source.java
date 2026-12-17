@@ -120,10 +120,17 @@ final class OresJsonValueTest {
         assertFalse(fields.containsKey("self"));
         assertSame(kept, fields.getRequired("x"),
                 "rejected insertion must preserve previous live storage");
+    }
 
-        OresJsonValue replacement = OresJsonValue.of("replacement");
-        OresKeyedMap.OwnedPutAttempt<OresJsonValue> committed =
-                fields.attemptOwnedPut("x", replacement);
+    @Test
+    void ownedPutAttemptRecoversExactPolicyCandidateBeforeFailurePropagates() {
+        OresKeyedMap<String, OresJsonValue> fields =
+                OresKeyedMap.stringKeys(
+                        OresKeyedMap.ValueDomain.JSON,
+                        (key, value) -> {
+                            throw new IllegalStateException("policy rejected");
+                        });
+        OresJsonValue offered = OresJsonValue.of("candidate");
 
         assertTrue(committed.committed());
         assertSame(kept, committed.takePrevious());
