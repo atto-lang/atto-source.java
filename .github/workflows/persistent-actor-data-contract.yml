@@ -10,6 +10,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/PersistentActorMap.java'
       - 'src/main/java/dev/oreslang/types/ActorStateModeContracts.java'
       - 'src/test/java/dev/oreslang/runtime/PersistentActorMapTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSharedLocalMemoryTest.java'
       - 'src/test/java/dev/oreslang/types/ActorStateModeContractsTest.java'
   push:
     paths:
@@ -21,6 +22,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/PersistentActorMap.java'
       - 'src/main/java/dev/oreslang/types/ActorStateModeContracts.java'
       - 'src/test/java/dev/oreslang/runtime/PersistentActorMapTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSharedLocalMemoryTest.java'
       - 'src/test/java/dev/oreslang/types/ActorStateModeContractsTest.java'
   workflow_dispatch:
 permissions:
@@ -46,12 +48,75 @@ jobs:
         shell: bash
         run: |
           test "$(git hash-object contracts/v1/persistent_actor_data_v1.json)" = "83a40f637ab77437108d02fedc8cde997f753928"
-          test "$(git hash-object scripts/verify_persistent_actor_data_contract.py)" = "64de299cfa548cbea3ab15a37f7a7638631fe73e"
-          test "$(git hash-object scripts/test_persistent_actor_data_contract.py)" = "ff744f14de6d0da46f8bdc6eb1b04208480158b6"
+          test "$(git hash-object scripts/verify_persistent_actor_data_contract.py)" = "b51f648518aa4f0573a732716988684171b94867"
+          test "$(git hash-object scripts/test_persistent_actor_data_contract.py)" = "f9b9292d1903acc1f8a78e3d78ceb052bf9d28ad"
+      - name: Compile policy and tests in Python isolated mode
+        run: python3 -I -m py_compile scripts/verify_persistent_actor_data_contract.py scripts/test_persistent_actor_data_contract.py
       - name: Reject capability and fixture drift
-        run: python3 scripts/verify_persistent_actor_data_contract.py
+        run: python3 -I scripts/verify_persistent_actor_data_contract.py
       - name: Execute negative policy mutation suite
-        run: python3 scripts/test_persistent_actor_data_contract.py -v
+        run: python3 -I scripts/test_persistent_actor_data_contract.py -v
+
+      # This artifact is metadata only; never upload source, binaries or test logs.
+      - name: Record source-local checkout identity (diagnostic only)
+        if: ${{ always() }}
+        shell: bash
+        env:
+          EXPECTED_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          sha = re.compile(r"^[a-f0-9]{40}$")
+          workspace = os.environ.get("GITHUB_WORKSPACE", "")
+          def rev(expression):
+              try:
+                  completed = subprocess.run(
+                      ["git", "-C", workspace, "rev-parse", "--verify", expression],
+                      text=True, capture_output=True, timeout=5, check=False)
+              except (OSError, subprocess.TimeoutExpired):
+                  return None
+              value = completed.stdout.strip()
+              return value if completed.returncode == 0 and sha.fullmatch(value) else None
+
+          evidence = {
+              "schema": "oreslang-integration-ci-diagnostic-v1",
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "repository_id": os.environ["GITHUB_REPOSITORY_ID"],
+              "workflow": os.environ["GITHUB_WORKFLOW"],
+              "job": os.environ["GITHUB_JOB"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "event": os.environ["GITHUB_EVENT_NAME"],
+              "ref": os.environ["GITHUB_REF"],
+              "workflow_run_sha": os.environ["GITHUB_SHA"],
+              "expected_tested_source_commit": os.environ["EXPECTED_SOURCE_HEAD"],
+              "checkout_matches_expected_source": rev("HEAD") == os.environ["EXPECTED_SOURCE_HEAD"],
+              "checkout_commit": rev("HEAD"),
+              "checkout_tree": rev("HEAD^{tree}"),
+              "runner_name": os.environ.get("RUNNER_NAME", ""),
+              "verified_execution_claim": False,
+              "native_runtime_parity_certified": False,
+              "requires_independent_job_step_and_test_report_verification": True,
+          }
+          output = Path(os.environ["RUNNER_TEMP"]) / "actor-memory-ci-diagnostic.json"
+          output.write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n",
+                            encoding="utf-8")
+          PY
+      - name: Upload source-local diagnostic metadata (not runtime certification)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: actor-memory-ci-diagnostic-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/actor-memory-ci-diagnostic.json
+          if-no-files-found: error
+          retention-days: 3
+
   java-runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -74,6 +139,66 @@ jobs:
           distribution: graalvm
           cache: maven
       - name: HAMT and pure-actor runtime regression
-        run: mvn -B -ntp -Dtest=PersistentActorMapTest,ActorStateModeContractsTest test
+        run: mvn -B -ntp -Dtest=PersistentActorMapTest,ActorSharedLocalMemoryTest,ActorStateModeContractsTest test
       - name: Full Java/GraalVM verification
         run: mvn -B -ntp -Dores.runtime.carriers=native verify
+
+      # This artifact is metadata only; never upload source, binaries or test logs.
+      - name: Record source-local checkout identity (diagnostic only)
+        if: ${{ always() }}
+        shell: bash
+        env:
+          EXPECTED_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          sha = re.compile(r"^[a-f0-9]{40}$")
+          workspace = os.environ.get("GITHUB_WORKSPACE", "")
+          def rev(expression):
+              try:
+                  completed = subprocess.run(
+                      ["git", "-C", workspace, "rev-parse", "--verify", expression],
+                      text=True, capture_output=True, timeout=5, check=False)
+              except (OSError, subprocess.TimeoutExpired):
+                  return None
+              value = completed.stdout.strip()
+              return value if completed.returncode == 0 and sha.fullmatch(value) else None
+
+          evidence = {
+              "schema": "oreslang-integration-ci-diagnostic-v1",
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "repository_id": os.environ["GITHUB_REPOSITORY_ID"],
+              "workflow": os.environ["GITHUB_WORKFLOW"],
+              "job": os.environ["GITHUB_JOB"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "event": os.environ["GITHUB_EVENT_NAME"],
+              "ref": os.environ["GITHUB_REF"],
+              "workflow_run_sha": os.environ["GITHUB_SHA"],
+              "expected_tested_source_commit": os.environ["EXPECTED_SOURCE_HEAD"],
+              "checkout_matches_expected_source": rev("HEAD") == os.environ["EXPECTED_SOURCE_HEAD"],
+              "checkout_commit": rev("HEAD"),
+              "checkout_tree": rev("HEAD^{tree}"),
+              "runner_name": os.environ.get("RUNNER_NAME", ""),
+              "verified_execution_claim": False,
+              "native_runtime_parity_certified": False,
+              "requires_independent_job_step_and_test_report_verification": True,
+          }
+          output = Path(os.environ["RUNNER_TEMP"]) / "actor-memory-ci-diagnostic.json"
+          output.write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n",
+                            encoding="utf-8")
+          PY
+      - name: Upload source-local diagnostic metadata (not runtime certification)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: actor-memory-ci-diagnostic-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/actor-memory-ci-diagnostic.json
+          if-no-files-found: error
+          retention-days: 3
