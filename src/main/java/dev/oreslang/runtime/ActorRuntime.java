@@ -6431,8 +6431,7 @@ public final class ActorRuntime implements AutoCloseable {
                 for (Object item : tuple) frozen.add(freeze(item, visiting, depth + 1));
                 return new OresTuple(frozen);
             }
-            if (value instanceof List<?> || value instanceof OresTuple) {
-                List<?> list = value instanceof OresTuple tuple ? tuple.elements() : (List<?>) value;
+            if (value instanceof List<?> list) {
                 List<Object> frozen = new ArrayList<>(list.size());
                 for (Object item : list) frozen.add(freeze(item, visiting, depth + 1));
                 return List.copyOf(frozen);
@@ -6505,8 +6504,7 @@ public final class ActorRuntime implements AutoCloseable {
                 for (Object item : tuple) copy.add(isolateCopy(item, visiting, depth + 1));
                 return new OresTuple(copy);
             }
-            if (value instanceof List<?> || value instanceof OresTuple) {
-                List<?> list = value instanceof OresTuple tuple ? tuple.elements() : (List<?>) value;
+            if (value instanceof List<?> list) {
                 List<Object> copy = new ArrayList<>(list.size());
                 for (Object item : list) copy.add(isolateCopy(item, visiting, depth + 1));
                 return Collections.unmodifiableList(copy);

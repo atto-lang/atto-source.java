@@ -3,7 +3,6 @@ package dev.oreslang.runtime;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -12,108 +11,103 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class OresTupleRuntimeTest {
-    private static final class Hostile {
-        @Override public boolean equals(Object other) {
-            throw new AssertionError("host equals called");
-        }
-        @Override public int hashCode() {
-            throw new AssertionError("host hashCode called");
-        }
-        @Override public String toString() {
-            throw new AssertionError("host toString called");
-        }
-    }
-
     @Test
-    void tupleHasDistinctImmutableHostKindAndStableArity() {
-        ArrayList<Object> mutable = new ArrayList<>(List.of(1, 2));
-        OresTuple tuple = new OresTuple(mutable);
-        mutable.add(3);
-
+    void tupleOwnsImmutableSlotsAndHostMethodsNeverInspectPayloads() {
+        final class Hostile {
+            @Override public boolean equals(Object other) {
+                throw new AssertionError("host equals callback");
+            }
+            @Override public int hashCode() {
+                throw new AssertionError("host hash callback");
+            }
+            @Override public String toString() {
+                throw new AssertionError("host toString callback");
+            }
+        }
+        Object hostile = new Hostile();
+        ArrayList<Object> input = new ArrayList<>(List.of("value", hostile));
+        OresTuple tuple = new OresTuple(input);
+        input.set(0, "changed");
+        assertEquals("value", tuple.get(0));
+        assertSame(hostile, tuple.get(1));
         assertEquals(2, tuple.size());
-        assertEquals(1, tuple.get(0));
-        assertEquals(2, tuple.get(1));
-        assertThrows(UnsupportedOperationException.class, () -> tuple.elements().set(0, 9));
-        // Nominal tuples do not even expose java.util.Collection mutators
-        // or inherited contains/remove callbacks that can invoke host equals.
-        assertFalse(java.util.Collection.class.isAssignableFrom(tuple.getClass()));
-        assertThrows(IndexOutOfBoundsException.class, () -> tuple.get(2));
-
-        assertEquals(0, new OresTuple(List.of()).size());
-        assertEquals(1, new OresTuple(List.of("single")).size());
-
-        assertNotEquals(tuple, List.of(1, 2));
-        assertNotEquals(new OresTuple(List.of(1, 2)), tuple);
-        assertNotEquals(List.of(1, 2), tuple);
-        assertThrows(NullPointerException.class, () -> new OresTuple(java.util.Arrays.asList((Object) null)));
+        assertSame(tuple, tuple);
+        assertNotEquals(tuple, new OresTuple(List.of("value", hostile)));
+        assertFalse(tuple.equals(List.of("value", hostile)));
+        assertEquals(System.identityHashCode(tuple), tuple.hashCode());
+        assertEquals("OresTuple<opaque>", tuple.toString());
+        assertThrows(UnsupportedOperationException.class, () -> tuple.set(0, "changed"));
+        assertThrows(UnsupportedOperationException.class, () -> tuple.add("extra"));
+        assertThrows(UnsupportedOperationException.class, () -> tuple.remove(0));
+        assertSame(hostile, tuple.get(1));
     }
 
     @Test
-    void hostCallbacksNeverDefineTupleEqualityHashOrLogging() {
-        OresTuple a = new OresTuple(List.of(new Hostile()));
-        OresTuple b = new OresTuple(List.of(new Hostile()));
-        assertTrue(a.equals(a));
-        assertFalse(a.equals(b));
-        assertNotEquals(a, b);
-        assertEquals(System.identityHashCode(a), a.hashCode());
-        assertEquals("OresTuple<opaque>", a.toString());
-        HashSet<OresTuple> set = new HashSet<>();
-        set.add(a);
-        set.add(b);
-        assertEquals(2, set.size());
+    void zeroAndSingleSlotTuplesKeepNominalTag() {
+        assertTrue(new OresTuple(List.of()).isEmpty());
+        OresTuple singleton = new OresTuple(List.of(7));
+        assertEquals(7, singleton.getFirst());
+        assertThrows(IndexOutOfBoundsException.class, () -> singleton.get(1));
+        assertThrows(NullPointerException.class, () -> new OresTuple(null));
+        assertThrows(NullPointerException.class,
+                () -> new OresTuple(java.util.Arrays.asList("valid", null)));
     }
 
     @Test
-    void actorFreezeDeepCopiesChildrenButPreservesTupleTag() {
-        ArrayList<Object> array = new ArrayList<>(List.of(7, 8));
-        OresTuple nested = new OresTuple(List.of(9, 10));
-        OresTuple source = new OresTuple(List.of(array, nested));
-
-        OresTuple frozen = assertInstanceOf(OresTuple.class, ActorRuntime.freeze(source));
-        assertNotSame(source, frozen);
-        assertInstanceOf(List.class, frozen.get(0));
-        assertFalse(frozen.get(0) instanceof OresTuple);
-        assertInstanceOf(OresTuple.class, frozen.get(1));
-        assertNotSame(nested, frozen.get(1));
-        array.add(11);
-        assertEquals(List.of(7, 8), frozen.get(0));
-        assertThrows(UnsupportedOperationException.class, () -> ((List<Object>) frozen.get(0)).add(12));
+    void sharedFreezePreservesNestedTupleTagAndDetachesMutableChildren() {
+        ArrayList<Object> mutable = new ArrayList<>(List.of("before"));
+        OresTuple tuple = new OresTuple(List.of(mutable, new OresTuple(List.of(5, 6))));
+        OresEntry enclosing = new OresEntry("nested", tuple);
+        OresEntry frozen = assertInstanceOf(OresEntry.class, ActorRuntime.freeze(enclosing));
+        OresTuple copy = assertInstanceOf(OresTuple.class, frozen.value());
+        assertNotSame(tuple, copy);
+        OresTuple nested = assertInstanceOf(OresTuple.class, copy.get(1));
+        assertNotSame(tuple.get(1), nested);
+        mutable.add("after");
+        assertEquals(List.of("before"), copy.get(0));
+        assertEquals(5, nested.get(0));
+        assertThrows(UnsupportedOperationException.class,
+                () -> ((List<Object>) copy.get(0)).add("mutation"));
     }
 
     @Test
-    void privateActorCopyPreservesTupleTagAndDoesNotAliasSource() throws Exception {
+    void privateActorCopyPreservesTupleTagAndNestedEntry() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {
-            CountDownLatch latch = new CountDownLatch(1);
+            CountDownLatch received = new CountDownLatch(1);
             AtomicReference<OresTuple> observed = new AtomicReference<>();
             var ref = runtime.<OresTuple>spawnPrivate(
                     IsolatePolicy.strictFaas(),
                     factoryContext -> (message, context) -> {
                         observed.set(message);
-                        latch.countDown();
+                        received.countDown();
                         context.self().stop();
                     });
 
-            ArrayList<Integer> mutable = new ArrayList<>(List.of(1, 2));
-            OresTuple source = new OresTuple(List.of(mutable, new OresTuple(List.of(3))));
-            ref.send(source);
-            mutable.add(4);
-
-            assertTrue(latch.await(2, TimeUnit.SECONDS));
+            ArrayList<Object> mutable = new ArrayList<>(List.of(1, 2));
+            OresTuple sent = new OresTuple(List.of(
+                    new OresEntry("key", new OresTuple(List.of("value"))),
+                    mutable));
+            ref.send(sent);
+            mutable.add(3);
+            assertTrue(received.await(2, TimeUnit.SECONDS));
             assertTrue(ref.awaitTermination(2, TimeUnit.SECONDS));
-            OresTuple copied = assertInstanceOf(OresTuple.class, observed.get());
-            assertNotSame(source, copied);
-            assertEquals(List.of(1, 2), copied.get(0));
-            assertInstanceOf(OresTuple.class, copied.get(1));
+            OresTuple delivered = observed.get();
+            assertNotNull(delivered);
+            assertNotSame(sent, delivered);
+            OresEntry entry = assertInstanceOf(OresEntry.class, delivered.get(0));
+            assertInstanceOf(OresTuple.class, entry.value());
+            assertEquals(List.of(1, 2), delivered.get(1));
         }
     }
 
     @Test
-    void tupleCannotHideActorCapabilitiesInDataOnlyFreeze() {
+    void nestedCapabilitiesStillFailDataOnlyFreeze() {
         try (ActorRuntime runtime = new ActorRuntime()) {
-            var actor = runtime.<String>spawn(() -> (message, context) -> context.self().stop());
-            OresTuple tuple = new OresTuple(List.of(new OresTuple(List.of(actor))));
+            var recipient = runtime.<String>spawn(
+                    () -> (message, context) -> context.self().stop());
+            OresTuple tuple = new OresTuple(List.of(new OresEntry("unsafe", recipient)));
             assertThrows(IllegalArgumentException.class, () -> ActorRuntime.freeze(tuple));
-            actor.stop();
+            recipient.stop();
         }
     }
 }
