@@ -29,7 +29,9 @@ final class ActorPubSubAdversarialAdmissionTest {
     void dynamicCallableAndNestedCallablePayloadsAreRejectedBeforeFanout() {
         try (ActorRuntime runtime = new ActorRuntime()) {
             ActorRuntime.ActorGroup group = runtime.createActorGroup();
-            group.events().topic("data-only", ActorEventBus.DeliveryPolicy.LATEST, 2);
+            group.events().topic("data-only", ActorEventBus.DeliveryPolicy.LATEST, 1);
+            assertEquals(1L, group.events().publishSystem("data-only", "valid").sequence(),
+                    "valid data must reach admission before negative payload controls");
             Runnable dynamicCallable = () -> { };
             assertThrows(IllegalArgumentException.class,
                     () -> group.events().publishSystem("data-only", dynamicCallable));
@@ -39,6 +41,8 @@ final class ActorPubSubAdversarialAdmissionTest {
             assertThrows(IllegalArgumentException.class,
                     () -> group.events().publishSystem("data-only",
                             new Object[] { 42, dynamicCallable }));
+            assertEquals(2L, group.events().publishSystem("data-only", "valid-again").sequence(),
+                    "rejected payloads must not consume a sequence");
         }
     }
 
