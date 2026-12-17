@@ -108,7 +108,9 @@ jobs:
               ExternalActorScalarBodyCheckTest \
               ExternalActorCriticalStateCheckTest \
               ActorReceiverBinderTest \
-              ExternalActorReceiverAstAdmissionTest; do
+              ExternalActorReceiverAstAdmissionTest \
+              NamespaceHeaderAliasGuestTest \
+              NativeAttoCounterNamespaceGuestTest; do
             report="target/surefire-reports/TEST-dev.oreslang.${suite}.xml"
             test -s "$report"
             grep -q '<testcase ' "$report"
