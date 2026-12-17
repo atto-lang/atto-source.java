@@ -132,12 +132,15 @@ public final class PackageNamespaceBuild {
             dev.oreslang.types.ActorContractWitness.Result contractWitness,
             ActorMethodIndex actorMethods,
             Map<String, String> sourceSha256,
-            String manifestSha256) {
+            String manifestSha256,
+            Map<ActorMethodIndex.ActorKey, DeclaredActorDescriptor> descriptors) {
         public ActorAudit {
             java.util.Objects.requireNonNull(contractWitness);
             java.util.Objects.requireNonNull(actorMethods);
             sourceSha256 = java.util.Collections.unmodifiableMap(
                     new LinkedHashMap<>(sourceSha256));
+            descriptors = java.util.Collections.unmodifiableMap(
+                    new LinkedHashMap<>(descriptors));
         }
     }
 
@@ -183,8 +186,10 @@ public final class PackageNamespaceBuild {
             hashes.put(source.getKey(), java.util.HexFormat.of().formatHex(
                     digest(source.getValue().getBytes(StandardCharsets.UTF_8))));
         }
-        return new ActorAudit(witness, index, hashes,
-                java.util.HexFormat.of().formatHex(manifestFingerprint));
+        String manifestHash = java.util.HexFormat.of().formatHex(manifestFingerprint);
+        var descriptors = DeclaredActorDescriptor.collect(
+                packageIdentity, witness, index, snapshot.parsed(), hashes, manifestHash);
+        return new ActorAudit(witness, index, hashes, manifestHash, descriptors);
     }
 
     /**
@@ -193,6 +198,48 @@ public final class PackageNamespaceBuild {
      */
     public synchronized ActorAudit auditDeclaredActors() throws IOException {
         return auditSnapshot(snapshot());
+    }
+
+    /**
+     * A separately opted-in, scalar-only BODY analysis of contracted external
+     * mtd declarations. Its metadata cannot enable codegen or actor dispatch;
+     * the general actor-owned state/effect checker is not implemented.
+     */
+    public record ScalarBodyAudit(
+            ActorAudit actorAudit,
+            Map<ActorMethodIndex.MethodKey,
+                    ExternalActorScalarBodyCheck.VerifiedBody> verifiedBodies) {
+        public ScalarBodyAudit {
+            java.util.Objects.requireNonNull(actorAudit);
+            verifiedBodies = java.util.Collections.unmodifiableMap(
+                    new LinkedHashMap<>(verifiedBodies));
+        }
+    }
+
+    public synchronized ScalarBodyAudit auditScalarContractBodies() throws IOException {
+        SourceSnapshot source = snapshot();
+        ActorAudit audit = auditSnapshot(source);
+        return new ScalarBodyAudit(audit, ExternalActorScalarBodyCheck.verify(
+                audit.contractWitness(), audit.actorMethods()));
+    }
+
+    /** Checked lexical state-loan SHAPE metadata only; never runnable MIR. */
+    public record CriticalStateAudit(
+            ActorAudit actorAudit,
+            Map<ActorMethodIndex.MethodKey,
+                    ExternalActorCriticalStateCheck.CheckedLoan> checkedLoans) {
+        public CriticalStateAudit {
+            java.util.Objects.requireNonNull(actorAudit);
+            checkedLoans = java.util.Collections.unmodifiableMap(
+                    new LinkedHashMap<>(checkedLoans));
+        }
+    }
+
+    public synchronized CriticalStateAudit auditCriticalStateBodies() throws IOException {
+        SourceSnapshot source = snapshot();
+        ActorAudit audit = auditSnapshot(source);
+        return new CriticalStateAudit(audit, ExternalActorCriticalStateCheck.verify(
+                audit.contractWitness(), audit.actorMethods(), audit.descriptors()));
     }
 
     public synchronized Result build() throws IOException {
