@@ -9,6 +9,8 @@ cp "$original_script_dir/run-in-private-ci-destination.sh" "$work/fixture/script
 cp "$original_script_dir/publish-private-ci-source.py" "$work/fixture/scripts/"
 cp "$original_script_dir/publish-private-ci-source-v3.py" "$work/fixture/scripts/"
 script_dir="$work/fixture/scripts"
+# Only the disposable test copy accepts a synthetic pinned destination.
+sed -i 's@chapter-publishing-test/zed-pkg-integration-e2e@trusted/ci@g; s@1344442382@123456789@g' "$script_dir/check-private-ci-destination.sh"
 policy="$work/fixture/.github/private-ci-approved-repositories.txt"
 printf '# Approved for this isolated test only\ntrusted/ci 246810\n' > "$policy"
 cat > "$work/gh" <<'MOCK'
