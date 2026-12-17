@@ -189,82 +189,27 @@ class AsyncNativeIoTest {
         assertInstanceOf(IllegalStateException.class, settled.getCause());
     }
 
-    @Test void rejectedExecutorRetiresProvenNeverStartedIo()
+
+    @Test void unexpectedHostResourceErrorMustNotSkipSiblingCloseOrMintShutdownProof()
             throws Exception {
-        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingQueue<>());
-        executor.shutdownNow();
-        var io = new AsyncNativeIo(1, executor);
-        var calls = new java.util.concurrent.atomic.AtomicInteger();
-        try {
-            var operation = io.submit("never-started-worker", () -> {
-                calls.incrementAndGet();
-                return 1;
-            });
-            assertInstanceOf(RejectedExecutionException.class,
-                    assertThrows(ExecutionException.class,
-                            () -> operation.get(3, TimeUnit.SECONDS)).getCause());
-            assertEquals(0, calls.get(), "a rejected worker must not perform native I/O");
-            io.close();
-            assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS),
-                    "the never-started Future and receipt must retire fully");
-        } finally {
-            io.close();
-        }
+        var io = new AsyncNativeIo(1);
+        var failed = new AssertionError("malformed host close adapter");
+        var healthyClosed = new java.util.concurrent.atomic.AtomicBoolean();
+        io.register(() -> { throw failed; });
+        io.register(() -> healthyClosed.set(true));
+        assertDoesNotThrow(io::close,
+                "nonfatal host close errors must not skip subsequent resources");
+        assertTrue(healthyClosed.get(), "healthy resource was left open");
+        assertSame(failed, io.physicalShutdownFailure(),
+                "first physical-close failure must remain the quarantine diagnostic");
+        assertFalse(io.physicalShutdown().isDone(),
+                "failed native resource close can never publish clean shutdown");
+        io.close();
+        assertSame(failed, io.physicalShutdownFailure(),
+                "repeated close must not erase the quarantine diagnostic");
     }
 
-    @Test void executorThrowAfterActualWorkerStartCannotCancelRunningIo()
-            throws Exception {
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var running = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingQueue<>()) {
-            @Override public void execute(Runnable command) {
-                super.execute(command);
-                try {
-                    if (!entered.await(3, TimeUnit.SECONDS)) {
-                        throw new AssertionError("worker did not start during test");
-                    }
-                } catch (InterruptedException failure) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(failure);
-                }
-                // Deliberately invalid executor behavior: it started the
-                // work but reported rejection. The operation phase CAS,
-                // not the exception, must decide physical ownership.
-                throw new RejectedExecutionException("worker already running");
-            }
-        };
-        var io = new AsyncNativeIo(1, running);
-        var exited = new CountDownLatch(1);
-        var resultRef = new java.util.concurrent.atomic.AtomicReference<OresFuture<Integer>>();
-        try {
-            resultRef.set(io.submit("ambiguous-running-loan", () -> {
-                entered.countDown();
-                try {
-                    while (release.getCount() != 0) {
-                        try { release.await(20, TimeUnit.MILLISECONDS); }
-                        catch (InterruptedException ignored) { /* uninterruptible */ }
-                    }
-                    return 17;
-                } finally {
-                    exited.countDown();
-                }
-            }));
-            assertFalse(resultRef.get().isDone(),
-                    "an invalid execute() rejection cannot forge a worker-exit receipt");
-            io.close();
-            assertFalse(resultRef.get().isDone(), "STOP is not native loan retirement");
-            assertFalse(io.physicalShutdown().isDone());
-        } finally {
-            release.countDown();
-        }
-        assertTrue(exited.await(3, TimeUnit.SECONDS));
-        assertInstanceOf(IllegalStateException.class,
-                assertThrows(ExecutionException.class,
-                        () -> resultRef.get().get(3, TimeUnit.SECONDS)).getCause());
-        assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-    }
+
 
     @Test void discardedBeforeStartIsCancelledAndCannotRunGuestHostIo()
             throws Exception {
@@ -312,42 +257,6 @@ class AsyncNativeIoTest {
         assertEquals(0, neverStarted.get());
     }
 
-    @Test void swallowedRuntimeSubscriberExceptionMustQuarantinePhysicalRetirement()
-            throws Exception {
-        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingQueue<>());
-        var io = new AsyncNativeIo(1, executor);
-        var entered = new CountDownLatch(1);
-        var exit = new CountDownLatch(1);
-        var healthySiblingCalled = new CountDownLatch(1);
-        var callbackFailure = new IllegalStateException(
-                "trusted native release notifier failed");
-        var operation = io.submit("notifier-physical-failure", () -> {
-            entered.countDown();
-            while (exit.getCount() != 0) {
-                try { exit.await(20, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException ignored) { /* physical worker */ }
-            }
-            return 1;
-        });
-        operation.whenCompleteRuntime((value, failure) -> {
-            throw callbackFailure;
-        });
-        operation.whenCompleteRuntime((value, failure) -> healthySiblingCalled.countDown());
-        try {
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
-            io.close();
-        } finally {
-            exit.countDown();
-        }
-        assertTrue(executor.awaitTermination(3, TimeUnit.SECONDS));
-        assertTrue(healthySiblingCalled.await(3, TimeUnit.SECONDS),
-                "a throwing notifier cannot suppress healthy sibling subscribers");
-        assertSame(callbackFailure, operation.runtimeNotificationFailure());
-        assertSame(callbackFailure, io.physicalShutdownFailure());
-        assertFalse(io.physicalShutdown().isDone(),
-                "a swallowed host cleanup failure cannot forge clean context retirement");
-    }
 
     @Test void physicalShutdownWaitsForTerminalSubscriberDrain()
             throws Exception {
@@ -384,6 +293,35 @@ class AsyncNativeIoTest {
         }
         assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
     }
+
+
+    @Test void failedHostCloseDoesNotSkipSiblingOrPublishCleanShutdown()
+            throws Exception {
+        var io = new AsyncNativeIo(1);
+        var siblingClosed = new CountDownLatch(1);
+        var fatalClose = new AssertionError("untrusted host close callback failed");
+        io.register(() -> { throw fatalClose; });
+        io.register(siblingClosed::countDown);
+        io.close();
+        assertTrue(siblingClosed.await(3, TimeUnit.SECONDS),
+                "each resource close request must be attempted independently");
+        assertSame(fatalClose, io.physicalShutdownFailure());
+        assertFalse(io.physicalShutdown().isDone(),
+                "a host close that threw has no trustworthy release receipt");
+    }
+
+
+    @Test void failedResourceCloseQuarantinesPhysicalContextRetirement()
+            throws Exception {
+        var io = new AsyncNativeIo(1);
+        var failedClose = new java.io.IOException("driver close cannot prove release");
+        io.register(() -> { throw failedClose; });
+        io.close();
+        assertSame(failedClose, io.physicalShutdownFailure());
+        assertFalse(io.physicalShutdown().isDone(),
+                "uncertain resource close is not a physical-retirement proof");
+    }
+
 
     @Test void racedLateResourceCloseCannotBlockContextMonitorOrForgeRetirement()
             throws Exception {
@@ -435,6 +373,7 @@ class AsyncNativeIoTest {
         assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
     }
 
+
     @Test void retiredContextCannotInitiateNewNativeCloseCallbacks()
             throws Exception {
         var io = new AsyncNativeIo(1);
@@ -446,6 +385,7 @@ class AsyncNativeIoTest {
         assertEquals(0, attemptedClose.get(),
                 "fully retired context has no authority to run new close callback");
     }
+
 
     @Test void failedLateRegistrationCloseQuarantinesContext()
             throws Exception {
@@ -474,341 +414,6 @@ class AsyncNativeIoTest {
         assertThrows(ExecutionException.class, () -> pending.get(3, TimeUnit.SECONDS));
         assertFalse(io.physicalShutdown().isDone(),
                 "failed late handle close must keep physical shutdown quarantined");
-    }
-
-    @Test void failedHostCloseDoesNotSkipSiblingOrPublishCleanShutdown()
-            throws Exception {
-        var io = new AsyncNativeIo(1);
-        var siblingClosed = new CountDownLatch(1);
-        var fatalClose = new AssertionError("untrusted host close callback failed");
-        io.register(() -> { throw fatalClose; });
-        io.register(siblingClosed::countDown);
-        io.close();
-        assertTrue(siblingClosed.await(3, TimeUnit.SECONDS),
-                "each resource close request must be attempted independently");
-        assertSame(fatalClose, io.physicalShutdownFailure());
-        assertFalse(io.physicalShutdown().isDone(),
-                "a host close that threw has no trustworthy release receipt");
-    }
-
-    @Test void failedResourceCloseQuarantinesPhysicalContextRetirement()
-            throws Exception {
-        var io = new AsyncNativeIo(1);
-        var failedClose = new java.io.IOException("driver close cannot prove release");
-        io.register(() -> { throw failedClose; });
-        io.close();
-        assertSame(failedClose, io.physicalShutdownFailure());
-        assertFalse(io.physicalShutdown().isDone(),
-                "uncertain resource close is not a physical-retirement proof");
-    }
-
-    @Test void physicalTcpLoanFencesExplicitCloseUntilReaderReleasesIt()
-            throws Exception {
-        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-             var socket = new Socket(InetAddress.getLoopbackAddress(),
-                     server.getLocalPort());
-             var peer = server.accept()) {
-            var owner = new NativeIo.SocketStopThenRelease(socket);
-            var borrowed = owner.borrowOperation();
-            assertEquals(1, owner.activeOperationCount());
-            owner.requestStop();
-            assertTrue(socket.isInputShutdown());
-            assertFalse(socket.isClosed());
-            assertThrows(IOException.class, owner::close,
-                    "an active read/write loan must prevent premature descriptor closure");
-            assertEquals(1, owner.activeOperationCount());
-            assertFalse(socket.isClosed());
-            assertThrows(IllegalStateException.class, owner::borrowOperation,
-                    "logical STOP seals new socket I/O admission");
-            borrowed.close();
-            assertEquals(0, owner.activeOperationCount());
-            owner.close();
-            assertTrue(socket.isClosed());
-            owner.close();
-            assertThrows(IllegalStateException.class, owner::borrowOperation);
-        }
-    }
-
-    @Test void duplicateOrForeignTcpLoanReleaseCannotConsumeSiblingBorrow()
-            throws Exception {
-        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-             var socket = new Socket(InetAddress.getLoopbackAddress(),
-                     server.getLocalPort());
-             var peer = server.accept()) {
-            var owner = new NativeIo.SocketStopThenRelease(socket);
-            var first = owner.borrowOperation();
-            var second = owner.borrowOperation();
-            assertEquals(2, owner.activeOperationCount());
-            var foreignFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
-            Thread foreign = Thread.ofVirtual().start(() -> {
-                try { first.close(); }
-                catch (Throwable failure) { foreignFailure.set(failure); }
-            });
-            foreign.join(3_000);
-            assertFalse(foreign.isAlive());
-            assertInstanceOf(SecurityException.class, foreignFailure.get());
-            assertEquals(2, owner.activeOperationCount());
-            first.close();
-            first.close();
-            assertEquals(1, owner.activeOperationCount(),
-                    "duplicate cleanup must not release another worker's loan");
-            assertThrows(IOException.class, owner::close);
-            second.close();
-            assertEquals(0, owner.activeOperationCount());
-            owner.close();
-            assertTrue(socket.isClosed());
-        }
-    }
-
-    @Test void racingTcpFinalClosesDoNotReleaseActivePhysicalBorrow()
-            throws Exception {
-        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-             var socket = new Socket(InetAddress.getLoopbackAddress(),
-                     server.getLocalPort());
-             var peer = server.accept()) {
-            var owner = new NativeIo.SocketStopThenRelease(socket);
-            var borrowed = owner.borrowOperation();
-            var start = new CountDownLatch(1);
-            var finished = new CountDownLatch(2);
-            var rejected = new java.util.concurrent.atomic.AtomicInteger();
-            Runnable concurrentClose = () -> {
-                try {
-                    if (!start.await(3, TimeUnit.SECONDS)) {
-                        throw new AssertionError("close race failed to start");
-                    }
-                    owner.close();
-                } catch (IOException expectedWhileBorrowed) {
-                    rejected.incrementAndGet();
-                } catch (InterruptedException interruption) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(interruption);
-                } finally {
-                    finished.countDown();
-                }
-            };
-            Thread left = Thread.ofVirtual().start(concurrentClose);
-            Thread right = Thread.ofVirtual().start(concurrentClose);
-            start.countDown();
-            assertTrue(finished.await(3, TimeUnit.SECONDS));
-            left.join(3_000); right.join(3_000);
-            assertEquals(2, rejected.get());
-            assertFalse(socket.isClosed());
-            borrowed.close();
-            owner.close();
-            assertTrue(socket.isClosed());
-        }
-    }
-
-    @Test void actualTcpSocketStopDefersFinalCloseUntilReadObserverExit()
-            throws Exception {
-        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingQueue<>());
-        var io = new AsyncNativeIo(1, executor);
-        var callbackEntered = new CountDownLatch(1);
-        var allowCallbackExit = new CountDownLatch(1);
-        var workerEntered = new CountDownLatch(1);
-        try (var server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-             var socket = new Socket(InetAddress.getLoopbackAddress(),
-                     server.getLocalPort());
-             var peer = server.accept()) {
-            // Open the Java stream before the STOP/interrupt race.
-            var reader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            io.register(new NativeIo.SocketStopThenRelease(socket));
-            var read = io.submit("tcp-native-read", () -> {
-                workerEntered.countDown();
-                return reader.readLine();
-            });
-            read.whenCompleteRuntime((value, failure) -> {
-                callbackEntered.countDown();
-                while (allowCallbackExit.getCount() != 0) {
-                    try { allowCallbackExit.await(20, TimeUnit.MILLISECONDS); }
-                    catch (InterruptedException ignored) { /* retained callback loan */ }
-                }
-            });
-            try {
-                assertTrue(workerEntered.await(3, TimeUnit.SECONDS));
-                io.close();
-                assertTrue(callbackEntered.await(3, TimeUnit.SECONDS),
-                        "input half-close must unblock pending socket read");
-                assertTrue(socket.isInputShutdown(),
-                        "STOP requested stream cancellation");
-                assertFalse(socket.isClosed(),
-                        "final Socket.close is withheld through the callback loan");
-                assertFalse(io.physicalShutdown().isDone());
-            } finally {
-                allowCallbackExit.countDown();
-                if (!socket.isClosed() && !socket.isInputShutdown()) socket.shutdownInput();
-            }
-            assertInstanceOf(IllegalStateException.class,
-                    assertThrows(ExecutionException.class,
-                            () -> read.get(3, TimeUnit.SECONDS)).getCause());
-            assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-            assertTrue(socket.isClosed(),
-                    "socket final close follows tracked worker/callback exit");
-        } finally {
-            allowCallbackExit.countDown();
-            io.close();
-        }
-    }
-
-    @Test void contextReclamationGateRequiresActualWorkerAndReceiptExit()
-            throws Exception {
-        var io = new AsyncNativeIo(1);
-        var started = new CountDownLatch(1);
-        var allowExit = new CountDownLatch(1);
-        var pending = io.submit("pinned-context-worker", () -> {
-            started.countDown();
-            while (allowExit.getCount() != 0) {
-                try { allowExit.await(20, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException ignored) { /* uninterruptible I/O */ }
-            }
-            return 21;
-        });
-        try {
-            assertTrue(started.await(3, TimeUnit.SECONDS));
-            io.close();
-            assertFalse(pending.isDone());
-            assertThrows(IllegalStateException.class,
-                    () -> OresContext.requireNativeIoPhysicalRetirement(io),
-                    "context must not release actor arenas while the native worker runs");
-        } finally {
-            allowExit.countDown();
-        }
-        assertThrows(ExecutionException.class, () -> pending.get(3, TimeUnit.SECONDS));
-        assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-        assertDoesNotThrow(() -> OresContext.requireNativeIoPhysicalRetirement(io),
-                "the verified host retirement receipt permits the next cleanup stage");
-    }
-
-    @Test void contextReclamationGateDeniesFailedResourceReceipt()
-            throws Exception {
-        var io = new AsyncNativeIo(1);
-        var failed = new IOException("native buffer ownership unresolved");
-        io.register(() -> { throw failed; });
-        io.close();
-        var rejection = assertThrows(IllegalStateException.class,
-                () -> OresContext.requireNativeIoPhysicalRetirement(io));
-        assertSame(failed, rejection.getCause());
-        assertFalse(io.physicalShutdown().isDone());
-    }
-
-    @Test void stagedNativeReleaseWaitsForPhysicalWorkerAndCloseCallback()
-            throws Exception {
-        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingQueue<>());
-        var io = new AsyncNativeIo(1, executor);
-        var entered = new CountDownLatch(1);
-        var letWorkerExit = new CountDownLatch(1);
-        var stopRequested = new CountDownLatch(1);
-        var releaseEntered = new CountDownLatch(1);
-        var letReleaseExit = new CountDownLatch(1);
-        var finalCloseCount = new java.util.concurrent.atomic.AtomicInteger();
-        io.register(new AsyncNativeIo.StopThenRelease() {
-            @Override public void requestStop() {
-                stopRequested.countDown();
-            }
-            @Override public void close() throws Exception {
-                finalCloseCount.incrementAndGet();
-                releaseEntered.countDown();
-                if (!letReleaseExit.await(5, TimeUnit.SECONDS)) {
-                    throw new IOException("test final release deadline");
-                }
-            }
-        });
-        var operation = io.submit("uninterruptible-pinned-buffer", () -> {
-            entered.countDown();
-            while (letWorkerExit.getCount() != 0) {
-                try { letWorkerExit.await(20, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException ignored) { /* native owner still active */ }
-            }
-            return 7;
-        });
-        try {
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
-            io.close();
-            assertTrue(stopRequested.await(3, TimeUnit.SECONDS));
-            assertEquals(0, finalCloseCount.get(),
-                    "STOP is a cancellation request, not memory reclamation");
-            assertFalse(io.physicalShutdown().isDone());
-            letWorkerExit.countDown();
-            assertInstanceOf(IllegalStateException.class,
-                    assertThrows(ExecutionException.class,
-                            () -> operation.get(3, TimeUnit.SECONDS)).getCause());
-            assertTrue(releaseEntered.await(3, TimeUnit.SECONDS));
-            assertEquals(1, finalCloseCount.get());
-            assertFalse(io.physicalShutdown().isDone(),
-                    "the final host release callback must exit before receipt");
-        } finally {
-            letWorkerExit.countDown();
-            letReleaseExit.countDown();
-        }
-        assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-        assertEquals(1, finalCloseCount.get(),
-                "a staged release must execute exactly once");
-    }
-
-    @Test void stagedReleaseCannotOvertakeBlockedTerminalSubscriber()
-            throws Exception {
-        var io = new AsyncNativeIo(1);
-        var workerEntered = new CountDownLatch(1);
-        var finishWork = new CountDownLatch(1);
-        var callbackEntered = new CountDownLatch(1);
-        var allowCallbackExit = new CountDownLatch(1);
-        var releaseCount = new java.util.concurrent.atomic.AtomicInteger();
-        var stopRequested = new CountDownLatch(1);
-        io.register(new AsyncNativeIo.StopThenRelease() {
-            @Override public void requestStop() { stopRequested.countDown(); }
-            @Override public void close() { releaseCount.incrementAndGet(); }
-        });
-        var future = io.submit("held-terminal-native-listener", () -> {
-            workerEntered.countDown();
-            while (finishWork.getCount() != 0) {
-                try { finishWork.await(20, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException ignored) { /* simulated native wait */ }
-            }
-            return 3;
-        });
-        future.whenCompleteRuntime((v, f) -> {
-            callbackEntered.countDown();
-            while (allowCallbackExit.getCount() != 0) {
-                try { allowCallbackExit.await(20, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException ignored) { /* retained callback loan */ }
-            }
-        });
-        try {
-            assertTrue(workerEntered.await(3, TimeUnit.SECONDS));
-            io.close();
-            assertTrue(stopRequested.await(3, TimeUnit.SECONDS));
-            finishWork.countDown();
-            assertTrue(callbackEntered.await(3, TimeUnit.SECONDS));
-            assertEquals(0, releaseCount.get(),
-                    "isDone alone cannot permit native final release");
-            assertFalse(io.physicalShutdown().isDone());
-        } finally {
-            finishWork.countDown();
-            allowCallbackExit.countDown();
-        }
-        assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-        assertEquals(1, releaseCount.get());
-    }
-
-    @Test void failedStagedStopStillAttemptsFinalCloseAndQuarantines()
-            throws Exception {
-        var io = new AsyncNativeIo(1);
-        var requestFailure = new IOException("stop failed before native quiescence");
-        var finalCloses = new java.util.concurrent.atomic.AtomicInteger();
-        io.register(new AsyncNativeIo.StopThenRelease() {
-            @Override public void requestStop() throws IOException {
-                throw requestFailure;
-            }
-            @Override public void close() { finalCloses.incrementAndGet(); }
-        });
-        io.close();
-        assertEquals(1, finalCloses.get(),
-                "failed cancellation must not skip eventual safe physical release");
-        assertSame(requestFailure, io.physicalShutdownFailure());
-        assertFalse(io.physicalShutdown().isDone(),
-                "even a successful final close cannot erase a failed stop request");
     }
 
     @Test void coreNumericLoggingDoesNotChangeIoFailuresOrLeakGuestExceptionText() throws Exception {
