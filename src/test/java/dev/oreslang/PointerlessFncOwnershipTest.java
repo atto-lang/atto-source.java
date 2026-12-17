@@ -34,6 +34,59 @@ final class PointerlessFncOwnershipTest {
     }
 
     @Test
+    void firstClassFncCannotStealOrMutateMoveOnlyCallBorrow() {
+        IllegalArgumentException returned = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let int value = 7;
+                        end
+
+                        fnc bad(): void {
+                          val Fnc<Box, Box> steal = |value| -> {
+                            return value;
+                          };
+                          let Box owner = new Box();
+                          val Box stolen = steal(owner);
+                          stdio.println(owner.value);
+                          return;
+                        }
+                        """)));
+        assertTrue(returned.getMessage().contains("borrow")
+                || returned.getMessage().contains("owned return type"),
+                returned::getMessage);
+
+        IllegalArgumentException mutated = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let int value = 7;
+                        end
+
+                        fnc bad(): void {
+                          val Fnc<Box, void> mutate = |Box mut value| -> {
+                            value.value = 9;
+                            return;
+                          };
+                          return;
+                        }
+                        """)));
+        assertTrue(mutated.getMessage().contains("temporary read borrows")
+                || mutated.getMessage().contains("mutable"),
+                mutated::getMessage);
+    }
+
+    @Test
+    void contextualFncKeepsCopyIdentityLambdaCopySafe() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                fnc ok(): int {
+                  val Fnc<int, int> identity = |value| -> value;
+                  return identity(42);
+                }
+                """)));
+    }
+
+    @Test
     void storedRtBorrowBlocksMutationUntilItsScopeEnds() {
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
@@ -71,6 +124,36 @@ final class PointerlessFncOwnershipTest {
                         }
                         """)));
         assertTrue(error.getMessage().toLowerCase().contains("moved"), error.getMessage());
+    }
+
+    @Test
+    void rtTakeMemberProjectionFailsClosedWithoutSlotInvalidation() {
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Box as
+                          pub let int value = 7;
+                        end
+
+                        define class Holder as
+                          pub let Box child;
+
+                          constructor(Box child) {
+                            self.child = child;
+                          }
+                        end
+
+                        fnc bad(): void {
+                          let Holder holder = new Holder(new Box());
+                          val Box moved = rt take holder.child;
+                          stdio.println(holder.child.value);
+                          stdio.println(moved.value);
+                          return;
+                        }
+                        """)));
+        assertTrue(error.getMessage().contains("projection-level")
+                || error.getMessage().contains("field slot"),
+                error::getMessage);
     }
 
     @Test
@@ -198,14 +281,14 @@ final class PointerlessFncOwnershipTest {
                 fnc update(borrow mut Array<int> values): void { values.add(7); return; }
                 fnc ok(): void {
                   val Array<int> values = new Array<int>();
-                  update(rt borrow mut values);
+                  update(rt mut borrow values);
                   return;
                 }
                 """)));
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 fnc bad(): void {
                   val Array<int> values = new Array<int>();
-                  val first = rt borrow mut values;
+                  val first = rt mut borrow values;
                   val second = rt borrow values;
                   return;
                 }

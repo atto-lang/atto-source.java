@@ -99,7 +99,7 @@ public final class InvertedArray implements AutoCloseable {
                         throw new IllegalArgumentException("only direct fixed-layout record aliases are supported");
                     }
                 }
-                if (type.isRecordType()) {
+                if (type.isClosedAggregateType()) {
                     ordered.add(new Field(field.name(), InvertedColumnStore.Kind.RECORD,
                             InvertedRecordLayout.fromType(type)));
                 } else {
@@ -281,17 +281,14 @@ public final class InvertedArray implements AutoCloseable {
     }
 
     /**
-     * Checked lowering target for source bracket syntax on an admitted
-     * inverted array. The projection carries logical handle identity, never a
-     * persistent physical row offset.
+     * Runtime target for a compiler-admitted bracket projection.
      */
     public RowView index(int rowIndex) {
         return new RowView(store.handleAt(rowIndex));
     }
 
     /**
-     * Checked wide-integral entrypoint. Generated code must not truncate a
-     * guest integer before validating the signed 32-bit dense index domain.
+     * Generated code must range-check before narrowing a guest integral index.
      */
     public RowView index(long rowIndex) {
         final int narrowed;

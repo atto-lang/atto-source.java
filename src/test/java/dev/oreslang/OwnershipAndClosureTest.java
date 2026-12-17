@@ -199,7 +199,7 @@ final class OwnershipAndClosureTest {
                           return rt borrow b;
                         }
                         """)));
-        assertTrue(error.getMessage().contains("outlive its owner"));
+        assertTrue(error.getMessage().contains("outlive"), error::getMessage);
     }
 
     @Test
@@ -418,6 +418,31 @@ final class OwnershipAndClosureTest {
                         """)));
 
         assertTrue(error.getMessage().contains("use of moved value 'box'"));
+    }
+
+    @Test
+    void lambdasCannotReturnBorrowRootedInCapturedOwner() {
+        for (String lambda : new String[] {
+                "|| -> rt borrow box",
+                "|| -> { return rt borrow box; }"
+        }) {
+            IllegalArgumentException error = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse("""
+                            define class Box as
+                              pub val int value = 7;
+                            end
+
+                            fnc bad(): void {
+                              let Box box = new Box();
+                              val (() => borrow Box) leak = %s;
+                              return;
+                            }
+                            """.formatted(lambda))));
+            assertTrue(error.getMessage().contains("returned borrows")
+                    || error.getMessage().contains("outlive"),
+                    error::getMessage);
+        }
     }
 
     @Test

@@ -46,6 +46,100 @@ final class ProjectedBorrowOwnershipTest {
     }
 
     @Test
+    void moveOnlyProjectionCannotEscapeBorrowedReceiverAsOwnedAlias() {
+        IllegalArgumentException field = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(TYPES + """
+                        fnc bad(borrow Holder holder): void {
+                          val List<Item> escaped = holder.items;
+                          return;
+                        }
+                        """)));
+        assertTrue(field.getMessage().contains("move-only field")
+                && field.getMessage().contains("borrowed receiver"), field::getMessage);
+
+        IllegalArgumentException indexed = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Item as
+                          pub val int number;
+                        end
+
+                        fnc bad(borrow List<Item> items): void {
+                          val Item escaped = items[0];
+                          return;
+                        }
+                        """)));
+        assertTrue(indexed.getMessage().contains("move-only indexed")
+                && indexed.getMessage().contains("borrowed receiver"), indexed::getMessage);
+    }
+
+    @Test
+    void borrowedAggregateDestructureAndIterationKeepProvenance() {
+        IllegalArgumentException destructured = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Item as
+                          pub val int number;
+                        end
+
+                        fnc bad(borrow [Item, int] pair): void {
+                          const [item, number] = pair;
+                          val moved = rt take item;
+                          return;
+                        }
+                        """)));
+        assertTrue(destructured.getMessage().contains("owned data")
+                || destructured.getMessage().contains("borrow"),
+                destructured::getMessage);
+
+        IllegalArgumentException iterated = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Item as
+                          pub val int number;
+                        end
+
+                        fnc bad(borrow List<Item> items): void {
+                          for const item of items do
+                            val moved = rt take item;
+                          done
+                          return;
+                        }
+                        """)));
+        assertTrue(iterated.getMessage().contains("owned data")
+                || iterated.getMessage().contains("borrow"),
+                iterated::getMessage);
+
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                fnc ok(borrow [int, int] pair): int {
+                  const [left, right] = pair;
+                  return left + right;
+                }
+                """)));
+    }
+
+    @Test
+    void projectedBorrowLeaseIsReleasedAtLexicalScopeExit() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Item as
+                  pub val int number;
+                end
+
+                fnc ok(): void {
+                  let mut List<Item> items = new List<Item>();
+                  items.add(new Item(1));
+                  if true; do
+                    val borrow List<Item> view = rt borrow items;
+                    for const item of view do
+                      stdio.stdout.write(item.number);
+                    done
+                  fi
+                  items.add(new Item(2));
+                  return;
+                }
+                """)));
+    }
+
+    @Test
     void storedProjectionGuardsEntireOwnerAgainstMove() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(TYPES + """
