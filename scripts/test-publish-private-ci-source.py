@@ -14,6 +14,10 @@ MODULE = Path(__file__).with_name("publish-private-ci-source.py")
 spec = importlib.util.spec_from_file_location("private_publisher", MODULE)
 pub = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pub)
+ORIGINAL_VERIFY_PROTECTED_ORIGIN = pub.verify_protected_origin
+ORIGINAL_VERIFY_EXACT_SOURCE_TREE = pub.verified_exact_source_tree
+ORIGINAL_REQUIRE_PREFLIGHT = pub.require_preflight
+ORIGINAL_REQUIRE_RESOLVED = pub.require_resolved_blocking_incidents
 A, B, C, D, E = ("a"*40, "b"*40, "c"*40, "d"*40, "e"*40)
 
 
@@ -26,7 +30,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.source.mkdir()
         (self.root / ".github").mkdir()
         self.approval = self.root / ".github" / "private-ci-approved-repositories.txt"
-        self.approval.write_text("trusted/ci\n")
+        self.approval.write_text("trusted/ci 246810\n")
         (self.source / "hello.ores").write_text("pub fnc main(): int { return 42; }\n")
         self.protected_policy = b"trusted/ci\n"
         self.main_protected = True
@@ -56,13 +60,296 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.preflight = patch.object(pub, "require_preflight")
         self.preflight.start()
         self.addCleanup(self.preflight.stop)
-        # Earlier identity/policy tests use a synthetic, uncommitted fixture.
-        # Keep the existing write-contract tests independent of Git checkout,
-        # and separately exercise the REAL exact-tree provenance gate below.
-        self.real_tree_gate = pub.require_source_tree_match
-        self.tree_gate = patch.object(pub, "require_source_tree_match", return_value=(A, D))
-        self.tree_gate.start()
-        self.addCleanup(self.tree_gate.stop)
+        # Other publisher tests exercise the downstream write path. The real
+        # incident API predicate is tested separately with identity fixtures.
+        self.incident_guard = patch.object(pub, "require_resolved_blocking_incidents")
+        self.incident_mock = self.incident_guard.start()
+        self.addCleanup(self.incident_guard.stop)
+        # Existing isolated transfer/FS tests model the downstream publisher;
+        # protected-source provenance gets independent real-guard tests below.
+        self.origin_guard = patch.object(pub, "verify_protected_origin")
+        self.origin_guard.start()
+        self.addCleanup(self.origin_guard.stop)
+        # Existing transfer/FS tests verify post-attestation behavior; the
+        # source Git-tree verifier is tested separately against mocked origin.
+        self.source_tree_guard = patch.object(
+            pub, "verified_exact_source_tree", return_value=D)
+        self.source_tree_mock = self.source_tree_guard.start()
+        self.addCleanup(self.source_tree_guard.stop)
+
+    def incident_api(self, states=None, repository_id=None, issue_ids=None):
+        states = states or {
+            22: ("closed", "completed"),
+            77: ("closed", "completed"),
+            127: ("closed", "completed"),
+            171: ("closed", "completed"),
+            172: ("closed", "completed"),
+        }
+        repository_id = (
+            pub.BLOCKING_INCIDENT_REPOSITORY_ID
+            if repository_id is None else repository_id
+        )
+        issue_ids = dict(pub.BLOCKING_INCIDENT_IDS if issue_ids is None else issue_ids)
+        def api(route, method="GET", payload=None):
+            if route == "repos/" + pub.BLOCKING_INCIDENT_REPO:
+                return {
+                    "id": repository_id,
+                    "full_name": pub.BLOCKING_INCIDENT_REPO,
+                    "private": True,
+                    "visibility": "private",
+                    "archived": False,
+                    "disabled": False,
+                    "fork": False,
+                }
+            prefix = "repos/" + pub.BLOCKING_INCIDENT_REPO + "/issues/"
+            if route.startswith(prefix):
+                number = int(route[len(prefix):])
+                state, reason = states[number]
+                repository_url = (
+                    "https://api.github.com/repos/"
+                    + pub.BLOCKING_INCIDENT_REPO
+                )
+                return {
+                    "id": issue_ids[number],
+                    "number": number,
+                    "repository_url": repository_url,
+                    "url": repository_url + "/issues/" + str(number),
+                    "html_url": (
+                        "https://github.com/"
+                        + pub.BLOCKING_INCIDENT_REPO
+                        + "/issues/"
+                        + str(number)
+                    ),
+                    "state": state,
+                    "state_reason": reason,
+                }
+            raise AssertionError((method, route))
+        return api
+
+    def test_blocking_p0_incidents_accept_only_completed_closure(self):
+        with patch.object(pub, "gh_api", side_effect=self.incident_api()):
+            ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_open_issue(self):
+        states = {
+            22: ("closed", "completed"),
+            77: ("open", None),
+        }
+        with patch.object(pub, "gh_api", side_effect=self.incident_api(states)):
+            with self.assertRaisesRegex(pub.Denied, "#77 remains unresolved"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_open_issue_127(self):
+        states = {
+            22: ("closed", "completed"),
+            77: ("closed", "completed"),
+            127: ("open", None),
+        }
+        with patch.object(pub, "gh_api", side_effect=self.incident_api(states)):
+            with self.assertRaisesRegex(pub.Denied, "#127 remains unresolved"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_not_planned_closure(self):
+        states = {
+            22: ("closed", "not_planned"),
+            77: ("closed", "completed"),
+        }
+        with patch.object(pub, "gh_api", side_effect=self.incident_api(states)):
+            with self.assertRaisesRegex(pub.Denied, "#22 remains unresolved"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_issue_identity_drift(self):
+        ids = dict(pub.BLOCKING_INCIDENT_IDS)
+        ids[22] += 1
+        with patch.object(
+            pub, "gh_api",
+            side_effect=self.incident_api(issue_ids=ids),
+        ):
+            with self.assertRaisesRegex(pub.Denied, "incident identity"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_issue_127_identity_drift(self):
+        ids = dict(pub.BLOCKING_INCIDENT_IDS)
+        ids[127] += 1
+        with patch.object(
+            pub, "gh_api",
+            side_effect=self.incident_api(issue_ids=ids),
+        ):
+            with self.assertRaisesRegex(pub.Denied, "incident identity"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_repository_identity_drift(self):
+        with patch.object(
+            pub, "gh_api",
+            side_effect=self.incident_api(
+                repository_id=pub.BLOCKING_INCIDENT_REPOSITORY_ID + 1
+            ),
+        ):
+            with self.assertRaisesRegex(pub.Denied, "repository identity/state"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_quarantined_incident_carrier_rejected_before_incident_or_local_guard(self):
+        with (
+            patch.object(pub, "require_resolved_blocking_incidents") as incidents,
+            patch.object(pub.subprocess, "run") as run,
+            patch.object(pub, "gh_api") as api,
+        ):
+            with self.assertRaisesRegex(pub.Denied, "quarantined"):
+                ORIGINAL_REQUIRE_PREFLIGHT("zed-pkg-test/java-app", self.root)
+            incidents.assert_not_called()
+            run.assert_not_called()
+            api.assert_not_called()
+
+    def test_blocking_p0_incidents_reject_open_issue_171(self):
+        states = {
+            22: ("closed", "completed"),
+            77: ("closed", "completed"),
+            127: ("closed", "completed"),
+            171: ("open", None),
+        }
+        with patch.object(pub, "gh_api", side_effect=self.incident_api(states)):
+            with self.assertRaisesRegex(pub.Denied, "#171 remains unresolved"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_issue_171_identity_drift(self):
+        ids = dict(pub.BLOCKING_INCIDENT_IDS)
+        ids[171] += 1
+        with patch.object(
+            pub, "gh_api", side_effect=self.incident_api(issue_ids=ids),
+        ):
+            with self.assertRaisesRegex(pub.Denied, "incident identity"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_issue_171_not_planned(self):
+        states = {
+            22: ("closed", "completed"),
+            77: ("closed", "completed"),
+            127: ("closed", "completed"),
+            171: ("closed", "not_planned"),
+        }
+        with patch.object(pub, "gh_api", side_effect=self.incident_api(states)):
+            with self.assertRaisesRegex(pub.Denied, "#171 remains unresolved"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_open_issue_172(self):
+        states = {
+            22: ("closed", "completed"),
+            77: ("closed", "completed"),
+            127: ("closed", "completed"),
+            171: ("closed", "completed"),
+            172: ("open", None),
+        }
+        with patch.object(pub, "gh_api", side_effect=self.incident_api(states)):
+            with self.assertRaisesRegex(pub.Denied, "#172 remains unresolved"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_issue_172_identity_drift(self):
+        ids = dict(pub.BLOCKING_INCIDENT_IDS)
+        ids[172] += 1
+        with patch.object(
+            pub, "gh_api", side_effect=self.incident_api(issue_ids=ids),
+        ):
+            with self.assertRaisesRegex(pub.Denied, "incident identity"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_blocking_p0_incidents_reject_issue_172_not_planned(self):
+        states = {
+            22: ("closed", "completed"),
+            77: ("closed", "completed"),
+            127: ("closed", "completed"),
+            171: ("closed", "completed"),
+            172: ("closed", "not_planned"),
+        }
+        with patch.object(pub, "gh_api", side_effect=self.incident_api(states)):
+            with self.assertRaisesRegex(pub.Denied, "#172 remains unresolved"):
+                ORIGINAL_REQUIRE_RESOLVED()
+
+    def test_quarantined_recovery_carrier_rejected_before_any_source_access(self):
+        with (
+            patch.object(pub, "require_resolved_blocking_incidents") as incidents,
+            patch.object(pub, "checked_policy_approval") as policy,
+            patch.object(pub, "checked_repo") as identity,
+            patch.object(pub, "collect_source") as collect,
+            patch.object(pub, "gh_api") as api,
+        ):
+            with self.assertRaisesRegex(pub.Denied, "quarantined"):
+                ORIGINAL_REQUIRE_PREFLIGHT(
+                    "agent-pontifex-test/agent-pontifex-e2e-tests", self.root,
+                )
+            incidents.assert_not_called()
+            policy.assert_not_called()
+            identity.assert_not_called()
+            collect.assert_not_called()
+            api.assert_not_called()
+
+    def test_quarantined_llvm_carrier_rejected_before_any_source_access(self):
+        with (
+            patch.object(pub, "require_resolved_blocking_incidents") as incidents,
+            patch.object(pub, "checked_policy_approval") as policy,
+            patch.object(pub, "checked_repo") as identity,
+            patch.object(pub, "collect_source") as collect,
+            patch.object(pub, "gh_api") as api,
+        ):
+            with self.assertRaisesRegex(pub.Denied, "quarantined"):
+                ORIGINAL_REQUIRE_PREFLIGHT("led-dynamo/leddy-e2e", self.root)
+            incidents.assert_not_called()
+            policy.assert_not_called()
+            identity.assert_not_called()
+            collect.assert_not_called()
+            api.assert_not_called()
+
+    def test_preflight_checks_blocking_incidents_before_local_guard(self):
+        with (
+            patch.object(
+                pub, "require_resolved_blocking_incidents",
+                side_effect=pub.Denied("blocking incident"),
+            ),
+            patch.object(pub.subprocess, "run") as run,
+        ):
+            with self.assertRaisesRegex(pub.Denied, "blocking incident"):
+                ORIGINAL_REQUIRE_PREFLIGHT("trusted/ci", self.root)
+            run.assert_not_called()
+
+    def test_preflight_treats_checkout_guard_as_data_only(self):
+        digest = b"x" * 32
+        with (
+            patch.object(pub, "require_resolved_blocking_incidents") as incidents,
+            patch.object(
+                pub, "checked_policy_approval",
+                return_value=(digest, 246810),
+            ) as policy,
+            patch.object(pub, "checked_repo", return_value={"id": 246810}) as repo,
+            patch.object(pub.subprocess, "run") as run,
+        ):
+            ORIGINAL_REQUIRE_PREFLIGHT("trusted/ci", self.root)
+            incidents.assert_called_once_with()
+            policy.assert_called_once_with(self.root, "trusted/ci")
+            repo.assert_called_once_with("trusted/ci", 246810)
+            run.assert_not_called()
+
+    def test_descriptor_safety_flags_require_distinct_positive_integers(self):
+        with (
+            patch.object(pub.os, "O_DIRECTORY", 1, create=True),
+            patch.object(pub.os, "O_NOFOLLOW", 2, create=True),
+            patch.object(pub.os, "O_NONBLOCK", 4, create=True),
+        ):
+            self.assertTrue(pub.safe_descriptor_flags_available())
+
+        invalid = (
+            (0, 2, 4),
+            (1, 1, 4),
+            (1, 2, 3),
+            ("1", 2, 4),
+            (True, 2, 4),
+        )
+        for directory, nofollow, nonblock in invalid:
+            with self.subTest(flags=(directory, nofollow, nonblock)):
+                with (
+                    patch.object(pub.os, "O_DIRECTORY", directory, create=True),
+                    patch.object(pub.os, "O_NOFOLLOW", nofollow, create=True),
+                    patch.object(pub.os, "O_NONBLOCK", nonblock, create=True),
+                ):
+                    self.assertFalse(pub.safe_descriptor_flags_available())
 
     def fake_api(self, route, method="GET", payload=None):
         self.route_calls.append((method, route, payload))
@@ -86,10 +373,8 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                         sha=hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
                                          + bytes([0]) + raw).hexdigest())
         if route == "repos/trusted/ci":
-            return dict(id=self.destination_ids.pop(0),
-                        full_name="trusted/ci", visibility=self.visibility.pop(0),
-                        private=True, default_branch="main",
-                        archived=False, disabled=False)
+            return dict(id=246810, full_name="trusted/ci", visibility=self.visibility.pop(0),
+                        private=True, default_branch="main")
         if route == "repos/trusted/ci/git/blobs":
             raw = base64.b64decode(payload["content"])
             return {"sha": hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
@@ -129,398 +414,445 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
     def publish(self, repo="trusted/ci", branch="ci/oreslang-test"):
         with patch.object(pub, "gh_api", side_effect=self.fake_api):
-            return pub.publish(repo, self.source, branch, self.root, A, D)
+            return pub.publish(repo, self.source, branch, self.root, A)
 
-    def test_root_tree_attestation_rejects_wrong_or_ambiguous_prefix(self):
-        correct = {"sha": E, "truncated": False,
-                   "tree": [{"path": pub.PREFIX, "mode": "040000",
-                             "type": "tree", "sha": D}]}
-        with patch.object(pub, "gh_api", return_value=correct) as api:
-            pub.verify_private_ci_root_tree("trusted/ci", E, D)
-            api.assert_called_once_with("repos/trusted/ci/git/trees/" + E)
-        malformed = [
-            {},
-            {"sha": A, "truncated": False, "tree": correct["tree"]},
-            {"sha": E, "truncated": True, "tree": correct["tree"]},
-            {"sha": E, "truncated": False, "tree": None},
-            {"sha": E, "truncated": False, "tree": []},
-            {"sha": E, "truncated": False, "tree": [
-                {"path": pub.PREFIX, "mode": "100644", "type": "blob", "sha": D}]},
-            {"sha": E, "truncated": False, "tree": [
-                {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": B}]},
-            {"sha": E, "truncated": False, "tree": correct["tree"] * 2},
-            {"sha": E, "truncated": False, "tree": [
-                {"path": "not-the-source", "mode": "040000", "type": "tree",
-                 "sha": D}]},
-        ]
-        for malformed_reply in malformed:
-            with self.subTest(reply=malformed_reply):
-                with patch.object(pub, "gh_api", return_value=malformed_reply):
-                    with self.assertRaises(pub.Denied):
-                        pub.verify_private_ci_root_tree("trusted/ci", E, D)
+    def test_reopened_p0_blocks_legacy_write_before_git_object_creation(self):
+        self.incident_mock.side_effect = pub.Denied(
+            "blocking P0 incident #77 remains unresolved"
+        )
+        with self.assertRaisesRegex(pub.Denied, "#77 remains unresolved"):
+            self.publish()
+        self.incident_mock.assert_called_once_with()
+        self.assertFalse(
+            any(method == "POST" for method, _, _ in self.route_calls)
+        )
 
-    def test_wrong_destination_root_tree_blocks_commit_and_ref(self):
+    def verified_origin_api(self, protected=True, policy=b"trusted/ci 246810\n",
+                            codeowners=True, stale=True, admins=True,
+                            approvals=1, force=False, deletions=False,
+                            bypasses=None, strict_checks=True, contexts=None,
+                            named_checks=None, source_id=None, codeowners_file=None):
+        routes = []
+        if contexts is None:
+            contexts = ["private-ci-gate"]
+        if named_checks is None:
+            named_checks = []
+        if source_id is None:
+            source_id = pub.SOURCE_REPOSITORY_ID
+        if codeowners_file is None:
+            codeowners_file = (
+                "# Terminal private-export ownership rules\n"
+                + "\n".join(
+                    path + " @ORESoftware"
+                    for path in pub.SECURITY_CODEOWNER_PATHS
+                )
+                + "\n"
+            ).encode("utf-8")
+        def fake(route, method="GET", payload=None):
+            routes.append(route)
+            if route == "repos/"+pub.SOURCE_REPO:
+                return {"id": source_id, "full_name": pub.SOURCE_REPO, "private": True}
+            if route == "repos/"+pub.SOURCE_REPO+"/branches/main":
+                return {"name": "main", "protected": protected,
+                        "commit": {"sha": A}}
+            if route == "repos/"+pub.SOURCE_REPO+"/branches/main/protection":
+                reviews = {"require_code_owner_reviews": codeowners,
+                           "dismiss_stale_reviews": stale,
+                           "required_approving_review_count": approvals}
+                if bypasses is not None:
+                    reviews["bypass_pull_request_allowances"] = bypasses
+                return {"required_pull_request_reviews": reviews,
+                        "required_status_checks": {
+                            "strict": strict_checks,
+                            "contexts": list(contexts),
+                            "checks": list(named_checks),
+                        },
+                        "enforce_admins": {"enabled": admins},
+                        "allow_force_pushes": {"enabled": force},
+                        "allow_deletions": {"enabled": deletions}}
+            if route == ("repos/"+pub.SOURCE_REPO+"/contents/"
+                         +pub.POLICY_PATH+"?ref="+A):
+                return {"path": pub.POLICY_PATH, "type": "file",
+                        "encoding": "base64",
+                        "content": base64.b64encode(policy).decode("ascii")}
+            if route == ("repos/"+pub.SOURCE_REPO+"/contents/"
+                         +pub.CODEOWNERS_PATH+"?ref="+A):
+                return {"path": pub.CODEOWNERS_PATH, "type": "file",
+                        "encoding": "base64",
+                        "content": base64.b64encode(codeowners_file).decode("ascii")}
+            return self.fake_api(route, method, payload)
+        return fake, routes
+
+    def test_origin_verification_returns_the_authenticated_main_commit(self):
+        api, _ = self.verified_origin_api(protected=True)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            self.assertEqual(
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest),
+                A,
+            )
+
+    def test_origin_rejects_main_move_during_attestation(self):
+        api, _ = self.verified_origin_api(protected=True)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        calls = [0]
+        def moved(route, method="GET", payload=None):
+            if route == "repos/"+pub.SOURCE_REPO+"/branches/main":
+                calls[0] += 1
+                if calls[0] == 2:
+                    return {"name": "main", "protected": True,
+                            "commit": {"sha": B}}
+            return api(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=moved):
+            with self.assertRaisesRegex(pub.Denied, "changed during"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+        self.assertEqual(calls[0], 2)
+
+    def test_origin_rejects_protection_change_during_attestation(self):
+        api, _ = self.verified_origin_api(protected=True, approvals=2)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        calls = [0]
+        def changed(route, method="GET", payload=None):
+            if route.endswith("/branches/main/protection"):
+                calls[0] += 1
+                result = api(route, method, payload)
+                if calls[0] == 2:
+                    result = dict(result)
+                    reviews = dict(result["required_pull_request_reviews"])
+                    reviews["required_approving_review_count"] = 1
+                    result["required_pull_request_reviews"] = reviews
+                return result
+            return api(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=changed):
+            with self.assertRaisesRegex(pub.Denied, "protection changed during"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+        self.assertEqual(calls[0], 2)
+
+    def test_origin_rejects_source_repository_id_replacement(self):
+        api, _ = self.verified_origin_api(
+            source_id=pub.SOURCE_REPOSITORY_ID + 1
+        )
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            with self.assertRaisesRegex(pub.Denied, "identity and privacy"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+
+    def test_origin_requires_strict_nonempty_required_status_checks(self):
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        for options in (
+            {"strict_checks": False},
+            {"contexts": [], "named_checks": []},
+            {"contexts": [""]},
+            {"contexts": [], "named_checks": [{"context": ""}]},
+        ):
+            with self.subTest(options=options):
+                api, _ = self.verified_origin_api(**options)
+                with patch.object(pub, "gh_api", side_effect=api):
+                    with self.assertRaisesRegex(pub.Denied, "strict required CI"):
+                        ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+
+    def test_origin_rejects_author_codeowner_instead_of_independent_security_owner(self):
+        bad = (
+            "\n".join(path + " @the1mills"
+                      for path in pub.SECURITY_CODEOWNER_PATHS)
+            + "\n"
+        ).encode("utf-8")
+        api, _ = self.verified_origin_api(codeowners_file=bad)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            with self.assertRaisesRegex(pub.Denied, "independent security owner"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+
+    def test_origin_rejects_mixed_independent_and_author_codeowners(self):
+        mixed = (
+            "\n".join(path + " @ORESoftware @the1mills"
+                      for path in pub.SECURITY_CODEOWNER_PATHS)
+            + "\n"
+        ).encode("utf-8")
+        api, _ = self.verified_origin_api(codeowners_file=mixed)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            with self.assertRaisesRegex(pub.Denied, "solely owned"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+
+    def test_origin_protection_fingerprint_handles_duplicate_context_app_ids(self):
+        api, _ = self.verified_origin_api(
+            contexts=[],
+            named_checks=[
+                {"context": "private-ci-gate", "app_id": None},
+                {"context": "private-ci-gate", "app_id": 15368},
+            ],
+        )
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            self.assertEqual(
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest),
+                A,
+            )
+
+    def test_origin_rejects_nonterminal_security_codeowners(self):
+        valid = (
+            "\n".join(path + " @ORESoftware"
+                      for path in pub.SECURITY_CODEOWNER_PATHS)
+            + "\n/scripts/ @the1mills\n"
+        ).encode("utf-8")
+        api, _ = self.verified_origin_api(codeowners_file=valid)
+        digest = hashlib.sha256(b"trusted/ci 246810\n").digest()
+        with patch.object(pub, "gh_api", side_effect=api):
+            with self.assertRaisesRegex(pub.Denied, "exact export rules"):
+                ORIGINAL_VERIFY_PROTECTED_ORIGIN("trusted/ci", digest)
+
+    def test_policy_approval_returns_reviewed_numeric_repository_id(self):
+        digest, repository_id = pub.checked_policy_approval(
+            self.root, "trusted/ci"
+        )
+        self.assertEqual(
+            digest, hashlib.sha256(b"trusted/ci 246810\n").digest()
+        )
+        self.assertEqual(repository_id, 246810)
+
+    def test_repository_id_substitution_rejected_before_private_write(self):
         original = self.fake_api
-        def substituted(route, method="GET", payload=None):
-            if route == "repos/trusted/ci/git/trees/" + E:
-                self.route_calls.append((method, route, payload))
-                return {"sha": E, "truncated": False,
-                        "tree": [{"path": pub.PREFIX, "mode": "040000",
-                                  "type": "tree", "sha": B}]}
-            return original(route, method, payload)
-        with patch.object(pub, "gh_api", side_effect=substituted):
-            with self.assertRaisesRegex(pub.Denied, "root tree missing exact"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
-                            self.root, A, D)
+        def replaced(route, method="GET", payload=None):
+            result = original(route, method, payload)
+            if route == "repos/trusted/ci":
+                result = dict(result, id=246811)
+            return result
+        with patch.object(pub, "gh_api", side_effect=replaced):
+            with self.assertRaisesRegex(pub.Denied, "numeric repository ID"):
+                pub.publish("trusted/ci", self.source,
+                            "ci/oreslang-test", self.root, A)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.route_calls))
+
+    def test_origin_main_must_be_protected_before_export(self):
+        api, routes = self.verified_origin_api(protected=False)
+        with patch.object(pub, "verify_protected_origin",
+                          side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
+            with patch.object(pub, "gh_api", side_effect=api):
+                with patch.object(pub, "collect_source") as collect:
+                    with self.assertRaisesRegex(pub.Denied, "not protected"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A)
+                    collect.assert_not_called()
+        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+        self.assertNotIn("repos/"+pub.SOURCE_REPO+"/contents/"
+                         +pub.POLICY_PATH+"?ref="+A, routes)
+
+    def test_origin_main_requires_real_codeowner_and_admin_enforcement(self):
+        for rule in ("codeowners", "stale", "admins"):
+            with self.subTest(rule=rule):
+                options = {rule: False}
+                api, routes = self.verified_origin_api(**options)
+                with patch.object(pub, "verify_protected_origin",
+                                  side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
+                    with patch.object(pub, "gh_api", side_effect=api):
+                        with patch.object(pub, "collect_source") as collect:
+                            with self.assertRaisesRegex(pub.Denied, "CODEOWNER"):
+                                pub.publish("trusted/ci", self.source,
+                                            "ci/oreslang-test", self.root, A)
+                            collect.assert_not_called()
+                self.assertNotIn("repos/"+pub.SOURCE_REPO+"/contents/"
+                                 +pub.POLICY_PATH+"?ref="+A, routes)
+                self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_origin_main_rejects_force_push_delete_and_review_bypasses(self):
+        for config in ({"approvals": 0}, {"force": True},
+                       {"deletions": True},
+                       {"bypasses": {"users": ["someone"], "teams": [], "apps": []}},
+                       {"bypasses": {"users": "invalid"}}):
+            with self.subTest(config=config):
+                api, routes = self.verified_origin_api(**config)
+                with patch.object(pub, "verify_protected_origin",
+                                  side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
+                    with patch.object(pub, "gh_api", side_effect=api):
+                        with patch.object(pub, "collect_source") as collect:
+                            with self.assertRaises(pub.Denied):
+                                pub.publish("trusted/ci", self.source,
+                                            "ci/oreslang-test", self.root, A)
+                            collect.assert_not_called()
+                self.assertNotIn(
+                    "repos/"+pub.SOURCE_REPO+"/contents/"
+                    +pub.POLICY_PATH+"?ref="+A, routes)
+                self.assertFalse(any(method == "POST"
+                                     for method, _, _ in self.route_calls))
+
+    def test_origin_protection_api_permission_denial_rejects_export(self):
+        api, _ = self.verified_origin_api()
+        def denied(route, method="GET", payload=None):
+            if route.endswith("/branches/main/protection"):
+                raise pub.Denied("GitHub protection settings API unavailable")
+            return api(route, method, payload)
+        with patch.object(pub, "verify_protected_origin",
+                          side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
+            with patch.object(pub, "gh_api", side_effect=denied):
+                with patch.object(pub, "collect_source") as collect:
+                    with self.assertRaisesRegex(pub.Denied, "unavailable"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A)
+                    collect.assert_not_called()
+        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_origin_main_must_match_local_approved_policy(self):
+        api, _ = self.verified_origin_api(
+            protected=True, policy=b"# no authorized destination\n")
+        with patch.object(pub, "verify_protected_origin",
+                          side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
+            with patch.object(pub, "gh_api", side_effect=api):
+                with patch.object(pub, "collect_source") as collect:
+                    with self.assertRaisesRegex(pub.Denied, "diverges"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A)
+                    collect.assert_not_called()
+        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_protected_origin_verification_before_every_write(self):
+        api, routes = self.verified_origin_api(protected=True)
+        with patch.object(pub, "verify_protected_origin",
+                          side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
+            with patch.object(pub, "gh_api", side_effect=api):
+                sha, count = pub.publish("trusted/ci", self.source,
+                                         "ci/oreslang-test", self.root, A)
+        self.assertEqual((sha, count), (A, 1))
+        branch_reads = [r for r in routes
+                        if r == "repos/"+pub.SOURCE_REPO+"/branches/main"]
+        # Every attestation reads main twice (start/end), and publish performs
+        # one initial attestation plus one before each of five writes.
+        self.assertEqual(len(branch_reads), 12)
+        protection_reads = [r for r in routes
+                            if r == "repos/"+pub.SOURCE_REPO
+                            +"/branches/main/protection"]
+        self.assertEqual(len(protection_reads), 12)
+
+    def test_protected_origin_recheck_rejects_last_minute_revocation(self):
+        api, routes = self.verified_origin_api(protected=True)
+        calls = [0]
+        def revoke(route, method="GET", payload=None):
+            if route == "repos/"+pub.SOURCE_REPO+"/branches/main":
+                calls[0] += 1
+                # Reads 1-2 are the initial stable attestation. Revoke at the
+                # start of the per-write attestation before the first blob.
+                if calls[0] == 3:
+                    return {"name": "main", "protected": False,
+                            "commit": {"sha": A}}
+            return api(route, method, payload)
+        with patch.object(pub, "verify_protected_origin",
+                          side_effect=ORIGINAL_VERIFY_PROTECTED_ORIGIN):
+            with patch.object(pub, "gh_api", side_effect=revoke):
+                with self.assertRaisesRegex(pub.Denied, "not protected"):
+                    pub.publish("trusted/ci", self.source,
+                                "ci/oreslang-test", self.root, A)
+        self.assertEqual(calls[0], 3)
+        self.assertFalse(any(r == "repos/trusted/ci/git/refs"
+                             for m, r, _ in self.route_calls if m == "POST"))
+
+    def test_protected_origin_revocation_before_first_write_blocks_all_posts(self):
+        calls = [0]
+        def authority(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] > 1:
+                raise pub.Denied("source main is not protected; CODEOWNER approval is unenforced")
+            return A
+        with patch.object(pub, "verify_protected_origin", side_effect=authority):
+            with self.assertRaisesRegex(pub.Denied, "not protected"):
+                self.publish()
+        self.assertGreaterEqual(calls[0], 2)
+        self.assertFalse(any(method == "POST"
+                             for method, _, _ in self.route_calls))
+
+    def test_protected_origin_revocation_after_blob_blocks_next_write(self):
+        original = self.fake_api
+        revoked = [False]
+        def api(route, method="GET", payload=None):
+            result = original(route, method, payload)
+            if method == "POST" and route == "repos/trusted/ci/git/blobs":
+                revoked[0] = True
+            return result
+        def authority(*args, **kwargs):
+            if revoked[0]:
+                raise pub.Denied("source main is not protected; CODEOWNER approval is unenforced")
+            return A
+        with patch.object(pub, "verify_protected_origin", side_effect=authority):
+            with patch.object(pub, "gh_api", side_effect=api):
+                with self.assertRaisesRegex(pub.Denied, "not protected"):
+                    pub.publish("trusted/ci", self.source,
+                                "ci/oreslang-test", self.root, A)
         writes = [route for method, route, _ in self.route_calls
                   if method == "POST"]
-        self.assertEqual(writes, [
-            "repos/trusted/ci/git/blobs", "repos/trusted/ci/git/trees",
-            "repos/trusted/ci/git/trees"])
+        self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
 
-    def test_destination_commit_attestation_requires_exact_tree_and_parent(self):
-        route = "repos/trusted/ci/git/commits/" + A
-        correct = {"sha": A, "tree": {"sha": E},
-                   "parents": [{"sha": A}]}
-        malformed = [
-            {},
-            {"sha": B, "tree": {"sha": E}, "parents": [{"sha": A}]},
-            {"sha": A, "tree": {"sha": D}, "parents": [{"sha": A}]},
-            {"sha": A, "tree": {"sha": E}, "parents": [{"sha": B}]},
-            {"sha": A, "tree": {"sha": E}, "parents": []},
-            {"sha": A, "tree": {"sha": E}, "parents": [{"sha": A},
-                                                     {"sha": B}]},
-            {"sha": A, "tree": {"sha": E}, "parents": None},
-            {"sha": A, "tree": {"sha": E}, "parents": [None]},
-        ]
-        with patch.object(pub, "gh_api", return_value=correct) as api:
-            pub.verify_private_ci_commit("trusted/ci", A, E, A)
-            api.assert_called_once_with(route)
-        for invalid in malformed:
-            with self.subTest(invalid=invalid):
-                with patch.object(pub, "gh_api", return_value=invalid):
-                    with self.assertRaisesRegex(pub.Denied, "commit tree or parent"):
-                        pub.verify_private_ci_commit("trusted/ci", A, E, A)
+    def test_git_tree_proof_exactly_matches_all_local_files(self):
+        data = (self.source / "hello.ores").read_bytes()
+        git_blob = hashlib.sha1(
+            b"blob "+str(len(data)).encode("ascii")+bytes([0])+data
+        ).hexdigest()
+        tree = [{"path": "hello.ores", "type": "blob",
+                 "mode": "100644", "sha": git_blob}]
+        seen = []
+        def origin_api(route, method="GET", payload=None):
+            seen.append(route)
+            if route == "repos/"+pub.SOURCE_REPO+"/git/commits/"+A:
+                return {"sha": A, "tree": {"sha": D}}
+            if route == "repos/"+pub.SOURCE_REPO+"/git/trees/"+D+"?recursive=1":
+                return {"sha": D, "truncated": False, "tree": tree}
+            raise AssertionError("unexpected origin route: "+route)
+        with patch.object(pub, "gh_api", side_effect=origin_api):
+            self.assertEqual(
+                ORIGINAL_VERIFY_EXACT_SOURCE_TREE(
+                    [("hello.ores", data, "100644")], A), D)
+            with self.assertRaisesRegex(pub.Denied, "differs"):
+                ORIGINAL_VERIFY_EXACT_SOURCE_TREE(
+                    [("hello.ores", data+b"dirty", "100644")], A)
+            with self.assertRaisesRegex(pub.Denied, "differs"):
+                ORIGINAL_VERIFY_EXACT_SOURCE_TREE(
+                    [("hello.ores", data, "100755")], A)
+            with self.assertRaisesRegex(pub.Denied, "differs"):
+                ORIGINAL_VERIFY_EXACT_SOURCE_TREE(
+                    [("hello.ores", data, "100644"),
+                     ("untracked.secret", b"secret", "100644")], A)
+            with self.assertRaisesRegex(pub.Denied, "differs"):
+                ORIGINAL_VERIFY_EXACT_SOURCE_TREE([], A)
+        self.assertTrue(seen)
 
-    def test_destination_commit_swap_prevents_ci_branch_publication(self):
-        original = self.fake_api
-        def substituted(route, method="GET", payload=None):
-            if (route == "repos/trusted/ci/git/commits/" + A
-                    and any(m == "POST" and r == "repos/trusted/ci/git/commits"
-                            for m, r, _ in self.route_calls)):
-                self.route_calls.append((method, route, payload))
-                return {"sha": A, "tree": {"sha": D},
-                        "parents": [{"sha": A}]}
-            return original(route, method, payload)
-        with patch.object(pub, "gh_api", side_effect=substituted):
-            with self.assertRaisesRegex(pub.Denied, "commit tree or parent"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
-                            self.root, A, D)
-        self.assertFalse(any(m == "POST" and r.endswith("/git/refs")
-                             for m, r, _ in self.route_calls))
+    def test_git_tree_attestation_refuses_truncation_and_symlinks(self):
+        data = (self.source / "hello.ores").read_bytes()
+        def fake(route, method="GET", payload=None):
+            if route.endswith("/git/commits/"+A):
+                return {"sha": A, "tree": {"sha": D}}
+            if route.endswith("/git/trees/"+D+"?recursive=1"):
+                return {"sha": D, "truncated": True, "tree": []}
+            raise AssertionError(route)
+        with patch.object(pub, "gh_api", side_effect=fake):
+            with self.assertRaisesRegex(pub.Denied, "incomplete"):
+                ORIGINAL_VERIFY_EXACT_SOURCE_TREE(
+                    [("hello.ores", data, "100644")], A)
+        def symlink(route, method="GET", payload=None):
+            if route.endswith("/git/commits/"+A):
+                return {"sha": A, "tree": {"sha": D}}
+            if route.endswith("/git/trees/"+D+"?recursive=1"):
+                return {"sha": D, "truncated": False,
+                        "tree": [{"path":"link", "type":"blob",
+                                  "mode":"120000", "sha": B}]}
+            raise AssertionError(route)
+        with patch.object(pub, "gh_api", side_effect=symlink):
+            with self.assertRaisesRegex(pub.Denied, "symlink"):
+                ORIGINAL_VERIFY_EXACT_SOURCE_TREE(
+                    [("hello.ores", data, "100644")], A)
 
-    def test_git_pointer_metadata_denied_before_any_git_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / ".git").write_text("untrusted redirect")
-            (root / "source.ores").write_text("value")
-            with self.assertRaisesRegex(pub.Denied, "real directory"):
-                pub.collect_source(root, root, omit_checkout_metadata=True)
-            with self.assertRaisesRegex(pub.Denied, "real Git metadata"):
-                pub.require_source_tree_match(
-                    root, root, [("source.ores", b"value", "100644")])
-
-    def test_ref_create_acknowledgement_and_readback_both_required(self):
-        ref = "refs/heads/ci/oreslang-test"
-        good = {"ref": ref, "object": {"type": "commit", "sha": A}}
-        invalid = [{"ref": ref}, {"ref": ref, "object": {"type": "commit", "sha": B}},
-                   {"ref": ref, "object": {"type": "tree", "sha": A}},
-                   {"ref": "refs/heads/main", "object": {"type": "commit", "sha": A}}]
-        with patch.object(pub, "gh_api", return_value=good):
-            pub.verify_private_ci_ref("trusted/ci", "ci/oreslang-test", A, good)
-        for bad in invalid:
-            with self.subTest(creation=bad):
-                with patch.object(pub, "gh_api", side_effect=AssertionError("must deny early")):
-                    with self.assertRaises(pub.Denied):
-                        pub.verify_private_ci_ref("trusted/ci", "ci/oreslang-test", A, bad)
-            with self.subTest(readback=bad):
-                with patch.object(pub, "gh_api", return_value=bad):
-                    with self.assertRaises(pub.Denied):
-                        pub.verify_private_ci_ref("trusted/ci", "ci/oreslang-test", A, good)
-
-    def test_ref_switched_between_write_and_readback_rejected(self):
-        actual = self.fake_api
-        def changed(route, method="GET", payload=None):
-            if route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test":
-                self.route_calls.append((method, route, payload))
-                return {"ref": "refs/heads/ci/oreslang-test",
-                        "object": {"type": "commit", "sha": B}}
-            return actual(route, method, payload)
-        with patch.object(pub, "gh_api", side_effect=changed):
-            with self.assertRaisesRegex(pub.Denied, "readback"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
-                            self.root, A, D)
-
-    def test_explicit_commit_and_tree_inputs_are_required(self):
-        for commit, tree in [(None, D), (A, None), ("bad", D),
-                             (A, "bad"), (A.upper(), D)]:
-            with self.subTest(commit=commit, tree=tree):
-                self.route_calls.clear()
-                with patch.object(pub, "gh_api", side_effect=self.fake_api):
-                    with self.assertRaisesRegex(pub.Denied, "invalid object SHA"):
-                        pub.publish("trusted/ci", self.source,
-                                    "ci/oreslang-test", self.root, commit, tree)
-                self.assertFalse(any(method == "POST"
-                                     for method, _, _ in self.route_calls))
-
-    def test_expected_commit_tree_mismatch_aborts_before_source_export(self):
-        for commit, tree in [(B, D), (A, C)]:
-            with self.subTest(commit=commit, tree=tree):
-                self.route_calls.clear()
-                with patch.object(pub, "gh_api", side_effect=self.fake_api):
-                    with self.assertRaisesRegex(pub.Denied, "explicitly reviewed"):
-                        pub.publish("trusted/ci", self.source,
-                                    "ci/oreslang-test", self.root, commit, tree)
-                self.assertFalse(any(method == "POST"
-                                     for method, _, _ in self.route_calls))
-
-    def test_protected_source_main_commit_identity_is_mandatory(self):
-        for bad in (None, "", "not-a-SHA", "0"*39):
-            with self.subTest(bad=bad):
-                self.route_calls.clear()
-                self.main_sha = bad
-                with self.assertRaises(pub.Denied):
-                    self.publish()
-                self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-        self.main_sha = A
-
-    def test_immutable_main_policy_must_agree_with_live_main(self):
-        original = self.fake_api
-        pinned = pub.PROTECTED_POLICY_ROUTE.replace("?ref=main", "?ref=" + A)
-        def forged(route, method="GET", payload=None):
-            if route == pinned:
-                self.route_calls.append((method, route, payload))
-                return {"type": "file", "encoding": "base64",
-                        "content": base64.b64encode(b"# different approval\\n").decode(),
-                        "size": len(b"# different approval\\n"),
-                        "sha": "0"*40}
-            return original(route, method, payload)
-        with patch.object(pub, "gh_api", side_effect=forged):
-            with self.assertRaises(pub.Denied):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
-                            self.root, A, D)
-        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_protected_main_ref_change_during_export_stops_new_ci_ref(self):
-        original = self.fake_api
-        def moved(route, method="GET", payload=None):
-            response = original(route, method, payload)
-            if route == "repos/trusted/ci/git/blobs" and method == "POST":
-                self.main_sha = B
-            return response
-        with patch.object(pub, "gh_api", side_effect=moved):
-            with self.assertRaisesRegex(pub.Denied, "protected source main changed"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
-                            self.root, A, D)
+    def test_publisher_rejects_mismatched_uploaded_tree_before_branch(self):
+        # GitHub returns a different tree SHA even though blobs matched.
+        self.source_tree_mock.return_value = C
+        with self.assertRaisesRegex(pub.Denied, "uploaded source tree differs"):
+            self.publish()
         self.assertNotIn("repos/trusted/ci/git/refs",
-                         [r for m, r, _ in self.route_calls if m == "POST"])
+                         [route for method, route, _ in self.route_calls
+                          if method == "POST"])
 
-    def test_unprotected_source_main_cannot_authorize_export(self):
-        self.main_protected = False
-        with self.assertRaisesRegex(pub.Denied, "not protected"):
-            self.publish()
-        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_insufficient_source_main_review_controls_denied(self):
-        invalid = [
-            ("required_pull_request_reviews", None),
-            ("required_status_checks", None),
-            ("enforce_admins", None),
-            ("allow_force_pushes", {"enabled": True}),
-            ("allow_deletions", {"enabled": True}),
-        ]
-        for key, value in invalid:
-            with self.subTest(key=key):
-                self.route_calls.clear()
-                original = self.protection_rules[key]
-                self.protection_rules[key] = value
-                try:
-                    with self.assertRaises(pub.Denied):
-                        self.publish()
-                    self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-                finally:
-                    self.protection_rules[key] = original
-        for field, value in [
-            ("require_code_owner_reviews", False),
-            ("dismiss_stale_reviews", False),
-            ("required_approving_review_count", 0),
-        ]:
-            with self.subTest(field=field):
-                self.route_calls.clear()
-                reviews = self.protection_rules["required_pull_request_reviews"]
-                original = reviews[field]
-                reviews[field] = value
-                try:
-                    with self.assertRaises(pub.Denied):
-                        self.publish()
-                    self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-                finally:
-                    reviews[field] = original
-
-    def test_unrelated_required_checks_cannot_replace_private_ci_gate(self):
-        checks = self.protection_rules["required_status_checks"]
-        for contexts, apps in [
-            (["unrelated-lint"], []),
-            ([], [{"context": "unrelated-lint", "app_id": 1234}]),
-            ([], [{"context": "preflight-regressions", "app_id": -1}]),
-            (["preflight-regressions"],
-             [{"context": "preflight-regressions", "app_id": -1}]),
-            ([], [{"context": "preflight-regressions"}]),
-        ]:
-            with self.subTest(contexts=contexts, apps=apps):
-                self.route_calls.clear()
-                checks["contexts"] = contexts
-                checks["checks"] = apps
-                with self.assertRaises(pub.Denied):
-                    self.publish()
-                self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_private_ci_check_pinned_to_an_app_is_accepted(self):
-        checks = self.protection_rules["required_status_checks"]
-        checks["contexts"] = []
-        checks["checks"] = [{"context": "preflight-regressions", "app_id": 15368}]
-        self.publish()
-        self.assertTrue(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_legacy_context_only_cannot_authorize_private_export(self):
-        # Names alone are spoofable: a status authored by a different app
-        # must never qualify as the trusted source security check.
-        checks = self.protection_rules["required_status_checks"]
-        checks["contexts"] = ["preflight-regressions"]
-        checks["checks"] = []
-        with self.assertRaisesRegex(pub.Denied, "app-bound"):
-            self.publish()
-        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_wrong_positive_app_and_conflicting_app_are_denied(self):
-        checks = self.protection_rules["required_status_checks"]
-        for entries in [
-            [{"context": "preflight-regressions", "app_id": 1234}],
-            [{"context": "preflight-regressions", "app_id": True}],
-            [{"context": "preflight-regressions", "app_id": "15368"}],
-            [{"context": "preflight-regressions", "app_id": 15368},
-             {"context": "preflight-regressions", "app_id": 1234}],
-        ]:
-            with self.subTest(entries=entries):
-                self.route_calls.clear()
-                checks["checks"] = entries
-                with self.assertRaisesRegex(pub.Denied, "trusted GitHub Actions app"):
-                    self.publish()
-                self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_source_main_bypass_allowance_denied(self):
-        reviews = self.protection_rules["required_pull_request_reviews"]
-        reviews["bypass_pull_request_allowances"] = {
-            "users": [{"login": "unreviewed"}], "teams": [], "apps": []}
-        with self.assertRaisesRegex(pub.Denied, "bypass"):
-            self.publish()
-        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_source_main_protection_revoked_mid_transfer(self):
-        original = self.fake_api
-        def change_after_blob(route, method="GET", payload=None):
-            result = original(route, method, payload)
-            if route == "repos/trusted/ci/git/blobs" and method == "POST":
-                self.main_protected = False
-            return result
-        with patch.object(pub, "gh_api", side_effect=change_after_blob):
-            with self.assertRaisesRegex(pub.Denied, "not protected"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
-        self.assertEqual([route for method, route, _ in self.route_calls
-                          if method == "POST"], ["repos/trusted/ci/git/blobs"])
-
-    def test_checkout_cannot_self_approve_when_protected_main_does_not(self):
-        # The local file is approved, but protected main is still deny-by-default.
-        self.protected_policy = b"# no approved destination on main\n"
-        with self.assertRaisesRegex(pub.Denied, "differs from protected main"):
-            self.publish()
-        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_remote_policy_unavailable_fails_before_first_source_write(self):
-        original = self.fake_api
-        def unavailable(route, method="GET", payload=None):
-            if route == pub.PROTECTED_POLICY_ROUTE:
-                raise pub.Denied("authenticated source policy unavailable")
-            return original(route, method, payload)
-        with patch.object(pub, "gh_api", side_effect=unavailable):
+    def test_source_commit_is_mandatory_exact_sha(self):
+        with patch.object(pub, "collect_source") as source:
             with self.assertRaises(pub.Denied):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
-        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_protected_policy_revoked_mid_upload_blocks_ref_creation(self):
-        original = self.fake_api
-        def revoke_after_first_blob(route, method="GET", payload=None):
-            result = original(route, method, payload)
-            if route == "repos/trusted/ci/git/blobs":
-                self.protected_policy = b"# revoked by protected main\n"
-            return result
-        with patch.object(pub, "gh_api", side_effect=revoke_after_first_blob):
-            with self.assertRaisesRegex(pub.Denied, "differs from protected main"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
-        self.assertEqual([r for m, r, _ in self.route_calls if m == "POST"],
-                         ["repos/trusted/ci/git/blobs"])
-
-    def test_malformed_protected_policy_response_fails_closed(self):
-        original = self.fake_api
-        bad_payloads = [
-            {"type": "file", "encoding": "base64", "size": 0,
-             "content": "not base64!", "sha": "a" * 40},
-            {"type": "symlink", "encoding": "base64", "size": 0,
-             "content": "", "sha": "a" * 40},
-            {"type": "file", "encoding": "base64", "size": 0,
-             "content": "", "sha": "a" * 40},
-            {"type": "file", "encoding": "base64", "size": True,
-             "content": "", "sha": "a" * 40},
-            {"type": "file", "encoding": "base64", "size": 16385,
-             "content": "", "sha": "a" * 40},
-        ]
-        for payload in bad_payloads:
-            self.route_calls.clear()
-            def malformed(route, method="GET", payload_arg=None):
-                if route == pub.PROTECTED_POLICY_ROUTE:
-                    return payload
-                return original(route, method, payload_arg)
-            # Preserve keyword argument compatibility with the GitHub stub.
-            def proxy(route, method="GET", payload=None):
-                return malformed(route, method, payload)
-            with patch.object(pub, "gh_api", side_effect=proxy):
-                with self.assertRaises(pub.Denied):
-                    pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
-            self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
-
-    def test_ref_creation_rechecks_protected_main_after_commit(self):
-        original = self.fake_api
-        def revoke_after_commit(route, method="GET", payload=None):
-            result = original(route, method, payload)
-            if route == "repos/trusted/ci/git/commits" and method == "POST":
-                self.protected_policy = b"# revoked just before ref creation\n"
-            return result
-        with patch.object(pub, "gh_api", side_effect=revoke_after_commit):
-            with self.assertRaisesRegex(pub.Denied, "differs from protected main"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
-        writes = [r for m, r, _ in self.route_calls if m == "POST"]
-        self.assertEqual(writes[-1], "repos/trusted/ci/git/commits")
-        self.assertNotIn("repos/trusted/ci/git/refs", writes)
-
-    def test_protected_main_policy_is_read_before_each_upload_write(self):
-        self.publish()
-        for i, (method, route, _) in enumerate(self.route_calls):
-            if method != "POST":
-                continue
-            previous = self.route_calls[i - 2:i]
-            self.assertEqual([r for _, r, _ in previous],
-                             [pub.PROTECTED_POLICY_ROUTE, "repos/trusted/ci"],
-                             "every GitHub write must revalidate protected main and private identity")
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                            self.root, "main")
+            source.assert_not_called()
 
     def test_only_exact_private_repo_write_routes_and_new_ref(self):
         sha, count = self.publish()
@@ -860,7 +1192,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return result
         with patch.object(pub, "gh_api", side_effect=revoke_after_blob):
             with self.assertRaisesRegex(pub.Denied, "approval.*(revoked|changed)"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A)
         writes = [r for m, r, _ in self.route_calls if m == "POST"]
         self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
 
@@ -979,7 +1311,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
     def test_policy_symlink_swap_between_check_and_read_rejected(self):
         outside = self.root / "outside-approved-policy"
-        outside.write_text("trusted/ci\n")
+        outside.write_text("trusted/ci 246810\n")
         self.approval.write_text("# no approval\n")
         original_read = Path.read_bytes
         def malicious_read(path):
@@ -1000,7 +1332,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
     def test_policy_parent_directory_swap_rejected(self):
         outside = self.root / "external-approved-dir"
         outside.mkdir()
-        (outside / "private-ci-approved-repositories.txt").write_text("trusted/ci\n")
+        (outside / "private-ci-approved-repositories.txt").write_text("trusted/ci 246810\n")
         self.approval.write_text("# no approval\n")
         original_open = pub.os.open
         replaced = [False]
@@ -1089,7 +1421,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         import os
         import threading
         outside = self.root / "outside-policy"
-        outside.write_text("trusted/ci\n")
+        outside.write_text("trusted/ci 246810\n")
         self.approval.write_text("# no approval\n")
         stop = threading.Event()
         def attacker():
@@ -1124,7 +1456,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=bad):
             with self.assertRaises(pub.Denied):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A)
         self.assertFalse(any(r.endswith("/git/refs") for _, r, _ in self.route_calls))
 
     def test_valid_looking_but_incorrect_blob_sha_is_rejected(self):
@@ -1135,7 +1467,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             return original(route, method, payload)
         with patch.object(pub, "gh_api", side_effect=wrong):
             with self.assertRaisesRegex(pub.Denied, "digest"):
-                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A)
         self.assertFalse(any(r.endswith("/git/refs") for _, r, _ in self.route_calls))
 
     def test_candidate_checkout_can_be_separate_from_trusted_publisher(self):
@@ -1146,96 +1478,11 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             candidate = Path(external)
             (candidate / "outside.ores").write_text("private data")
             with patch.object(pub, "gh_api", side_effect=self.fake_api):
-                sha, count = pub.publish(
-                    "trusted/ci", candidate, "ci/oreslang-test", self.root, A, D)
-            self.assertEqual((sha, count), (A, 1))
-            blob_writes = [payload for method, route, payload in self.route_calls
-                           if method == "POST" and route.endswith("/git/blobs")]
-            self.assertEqual(len(blob_writes), 1)
-            self.assertEqual(base64.b64decode(blob_writes[0]["content"]),
-                             b"private data")
-
-    def test_distinct_candidate_with_real_git_tree_and_mocked_api(self):
-        # Integration-style offline proof: trusted policy root and separate
-        # real Git candidate, complete committed tree, authenticated mocked
-        # source commit, and exact Git-tree payload at destination.
-        with tempfile.TemporaryDirectory() as external:
-            candidate = Path(external)
-            (candidate / "worker.ores").write_text("define actor Worker as\nend\n")
-            subprocess.run(["git", "init", "-q", str(candidate)],
-                           check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(candidate), "add", "--all"],
-                           check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(candidate),
-                            "-c", "user.name=CI",
-                            "-c", "user.email=ci@example.invalid",
-                            "commit", "-qm", "synthetic actor"],
-                           check=True, capture_output=True)
-            commit = subprocess.run(
-                ["git", "-C", str(candidate), "rev-parse", "HEAD"],
-                check=True, capture_output=True, text=True).stdout.strip()
-            tree = subprocess.run(
-                ["git", "-C", str(candidate), "rev-parse", "HEAD^{tree}"],
-                check=True, capture_output=True, text=True).stdout.strip()
-            original_api = self.fake_api
-
-            def authenticated_synthetic_api(route, method="GET", payload=None):
-                if route == ("repos/" + pub.SOURCE_REPOSITORY
-                             + "/git/commits/" + commit):
-                    self.route_calls.append((method, route, payload))
-                    return {"sha": commit, "tree": {"sha": tree}}
-                if (route == "repos/trusted/ci/git/trees"
-                        and method == "POST"
-                        and isinstance(payload, dict)
-                        and "base_tree" not in payload):
-                    self.route_calls.append((method, route, payload))
-                    return {"sha": tree}
-                return original_api(route, method, payload)
-
-            with patch.object(pub, "require_source_tree_match",
-                              wraps=self.real_tree_gate) as verifier:
-                with patch.object(pub, "gh_api",
-                                  side_effect=authenticated_synthetic_api):
-                    result = pub.publish("trusted/ci", candidate,
-                                         "ci/oreslang-test", self.root, commit, tree)
-                    self.assertEqual(result, (A, 1))
-                self.assertEqual(verifier.call_count, 1)
-
-            # Changing the source after its commit is rejected before export.
-            self.route_calls.clear()
-            (candidate / "worker.ores").write_text("dirty source\n")
-            with patch.object(pub, "require_source_tree_match",
-                              wraps=self.real_tree_gate):
-                with patch.object(pub, "gh_api",
-                                  side_effect=authenticated_synthetic_api):
-                    with self.assertRaisesRegex(pub.Denied, "differs"):
-                        pub.publish("trusted/ci", candidate,
-                                    "ci/oreslang-test", self.root, commit, tree)
-            self.assertFalse(any(method == "POST"
-                                 for method, _, _ in self.route_calls))
-
-    def test_candidate_checkout_cannot_self_approve_private_export(self):
-        # Attacker-controlled candidate policy/script must not authorize itself.
-        with tempfile.TemporaryDirectory() as external:
-            candidate = Path(external)
-            (candidate / ".github").mkdir()
-            (candidate / ".github" / "private-ci-approved-repositories.txt"
-             ).write_text("trusted/ci\n")
-            (candidate / "run.sh").write_text("#!/bin/sh\nexit 0\n")
-            self.approval.write_text("# protected publisher policy denies\n")
-            with patch.object(pub, "gh_api", side_effect=self.fake_api):
-                with self.assertRaisesRegex(pub.Denied, "revoked or absent"):
-                    pub.publish("trusted/ci", candidate, "ci/oreslang-test",
-                                self.root, A, D)
-        self.assertFalse(any(method == "POST"
-                             for method, _, _ in self.route_calls))
-
-    def test_symlinked_candidate_checkout_refused(self):
-        link = self.root / "linked-source"
-        link.symlink_to(self.source, target_is_directory=True)
-        with patch.object(pub, "gh_api", side_effect=self.fake_api):
-            with self.assertRaisesRegex(pub.Denied, "symlink"):
-                pub.publish("trusted/ci", link, "ci/oreslang-test", self.root, A, D)
+                with self.assertRaisesRegex(pub.Denied, "trusted checkout"):
+                    pub.publish("trusted/ci", outside, "ci/oreslang-test", self.root, A)
+        finally:
+            (outside / "outside.ores").unlink()
+            outside.rmdir()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 
     def test_python_preflight_never_executes_checkout_controlled_bash(self):
@@ -1335,3 +1582,4 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

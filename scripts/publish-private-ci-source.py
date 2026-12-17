@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
+APPROVAL = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*) ([1-9][0-9]*)$")
 BRANCH = re.compile(r"^ci/oreslang-[A-Za-z0-9][A-Za-z0-9_.-]{0,70}$")
 SHA = re.compile(r"^[a-f0-9]{40}$")
 MAX_FILES = 1024
@@ -25,33 +26,76 @@ MAX_SINGLE = 10 * 1024 * 1024
 MAX_DIRECTORY_ENTRIES = 4096
 MAX_DIRECTORIES = 1024
 PREFIX = "private-oreslang-source"
-# The local checkout cannot grant itself a private-source transfer approval.
-# Always confirm the exact same bytes exist on the protected source main ref.
-REQUIRED_PRIVATE_CI_CONTEXT = "preflight-regressions"
-# GitHub Actions is App ID 15368. Merely naming a required status context
-# does not constrain its author; other actors can publish matching statuses.
-REQUIRED_PRIVATE_CI_APP_ID = 15368
-PROTECTED_POLICY_ROUTE = (
-    "repos/ores-truffle-oreslang/oreslang-source.java/contents/"
-    ".github/private-ci-approved-repositories.txt?ref=main"
-)
-
-
-
-# These IDs are bound to reviewed source code, never caller-controlled
-# environment variables or workflow inputs. A reused owner/repo slug with a
-# different immutable GitHub repository ID must not inherit export approval.
-SOURCE_REPOSITORY = "ores-truffle-oreslang/oreslang-source.java"
+SOURCE_REPO = "ores-truffle-oreslang/oreslang-source.java"
 SOURCE_REPOSITORY_ID = 1400792274
-PINNED_DESTINATION_IDS = {
-    "chapter-publishing-test/zed-pkg-integration-e2e": 1344442382,
-    # Immutable candidate identity pin is NOT transfer authorization.
-    "ores-dummy-org-oreslang-stack/ores-dummy-org-oreslang-stack-infra": 1412142815,
+BLOCKING_INCIDENT_REPO = "ores-truffle-oreslang/oreslang-platform-conformance"
+BLOCKING_INCIDENT_REPOSITORY_ID = 1413795502
+BLOCKING_INCIDENT_IDS = {
+    22: 5832921751,
+    77: 5904679716,
+    127: 5935338521,
+    171: 6042555082,  # recovery/runtime source-bearing private carrier; pending classification
+    172: 6042602777,  # LLVM exact-tree carrier; independent placement review outstanding
 }
+BLOCKING_INCIDENTS = (22, 77, 127, 171, 172)
+QUARANTINED_DESTINATIONS = (
+    "zed-pkg-test/java-app",
+    "agent-pontifex-test/agent-pontifex-e2e-tests",
+    "led-dynamo/leddy-e2e",
+)
+SOURCE_PROTECTED_BRANCH = "main"
+POLICY_PATH = ".github/private-ci-approved-repositories.txt"
+CODEOWNERS_PATH = ".github/CODEOWNERS"
+SECURITY_CODEOWNER_PATHS = (
+    "/.github/CODEOWNERS",
+    "/.github/private-ci-approved-repositories.txt",
+    "/.github/private-ci-carrier-contracts.json",
+    "/scripts/check-private-ci-destination.sh",
+    "/scripts/run-in-private-ci-destination.sh",
+    "/scripts/publish-private-ci-source.py",
+    "/scripts/publish-private-ci-source-v3.py",
+)
+SECURITY_CODEOWNER = "@ORESoftware"
 
 
 class Denied(RuntimeError):
     pass
+
+
+def safe_descriptor_flags_available():
+    """Require distinct positive descriptor-safety flag bits."""
+    flags = tuple(
+        getattr(os, name, None)
+        for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK")
+    )
+    if not all(type(value) is int and value > 0 for value in flags):
+        return False
+    return all(
+        (left & right) == 0
+        for index, left in enumerate(flags)
+        for right in flags[index + 1:]
+    )
+
+
+def require_security_codeowners(contents):
+    """Require terminal exact rules owned by an explicit Oreslang team."""
+    if not isinstance(contents, bytes) or not contents or len(contents) > 16 * 1024:
+        raise Denied("protected CODEOWNERS is missing or oversized")
+    try:
+        lines = contents.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise Denied("protected CODEOWNERS is not UTF-8") from exc
+    rules = [line.strip() for line in lines
+             if line.strip() and not line.lstrip().startswith("#")]
+    if len(rules) < len(SECURITY_CODEOWNER_PATHS):
+        raise Denied("protected CODEOWNERS lacks terminal export rules")
+    tail = rules[-len(SECURITY_CODEOWNER_PATHS):]
+    for expected_path, rule in zip(SECURITY_CODEOWNER_PATHS, tail):
+        fields = rule.split()
+        if fields != [expected_path, SECURITY_CODEOWNER]:
+            raise Denied(
+                "protected CODEOWNERS must end with terminal exact export rules solely owned by the independent security owner"
+            )
 
 
 def valid_sha(value):
@@ -83,52 +127,102 @@ def gh_api(route, method="GET", payload=None):
     return data
 
 
-def checked_identity(repository, expected_id):
-    """Recheck immutable numeric identity as well as private visibility."""
+def checked_repo(repository, expected_repository_id=None):
     result = gh_api("repos/" + repository)
     if (type(result.get("id")) is not int
             or result["id"] != expected_id
             or not isinstance(result.get("full_name"), str)
             or result["full_name"].casefold() != repository.casefold()
             or result.get("visibility") != "private"
-            or result.get("private") is not True
-            or result.get("archived") is not False
-            or result.get("disabled") is not False):
-        raise Denied("repository numeric identity or private visibility changed")
+            or result.get("private") is not True):
+        raise Denied("destination identity or private visibility changed")
+    if expected_repository_id is not None:
+        if (type(expected_repository_id) is not int
+                or expected_repository_id <= 0
+                or type(result.get("id")) is not int
+                or result["id"] != expected_repository_id):
+            raise Denied("destination numeric repository ID differs from reviewed approval")
     return result
 
 
-def checked_source():
-    return checked_identity(SOURCE_REPOSITORY, SOURCE_REPOSITORY_ID)
-
-
-def checked_repo(repository):
-    expected_id = PINNED_DESTINATION_IDS.get(repository.casefold())
-    if type(expected_id) is not int:
-        raise Denied("destination repository ID is not approved in reviewed code")
-    return checked_identity(repository, expected_id)
+def require_resolved_blocking_incidents():
+    """Fail closed until the independently tracked P0 export incidents are resolved."""
+    repo = gh_api("repos/" + BLOCKING_INCIDENT_REPO)
+    if (repo.get("id") != BLOCKING_INCIDENT_REPOSITORY_ID
+            or repo.get("full_name") != BLOCKING_INCIDENT_REPO
+            or repo.get("private") is not True
+            or repo.get("visibility") != "private"
+            or repo.get("archived") is not False
+            or repo.get("disabled") is not False
+            or repo.get("fork") is not False):
+        raise Denied("blocking incident repository identity/state invalid")
+    expected_repository_url = "https://api.github.com/repos/" + BLOCKING_INCIDENT_REPO
+    for number in BLOCKING_INCIDENTS:
+        issue = gh_api(
+            "repos/" + BLOCKING_INCIDENT_REPO + "/issues/" + str(number)
+        )
+        expected_issue_url = expected_repository_url + "/issues/" + str(number)
+        expected_html_url = (
+            "https://github.com/" + BLOCKING_INCIDENT_REPO + "/issues/" + str(number)
+        )
+        if (issue.get("id") != BLOCKING_INCIDENT_IDS[number]
+                or issue.get("number") != number
+                or issue.get("repository_url") != expected_repository_url
+                or issue.get("url") != expected_issue_url
+                or issue.get("html_url") != expected_html_url
+                or "pull_request" in issue):
+            raise Denied("blocking P0 incident identity invalid")
+        if (issue.get("state") != "closed"
+                or issue.get("state_reason") != "completed"):
+            raise Denied(
+                "blocking P0 incident #" + str(number) + " remains unresolved"
+            )
 
 
 def require_preflight(repository, root):
-    """Preflight without executing checkout-controlled shell scripts.
+    """Authorize without executing code from the candidate checkout.
 
-    The separately tested Bash guard is for human/CI use only. Executing it
-    from this privileged publisher would run arbitrary code supplied by a
-    candidate PR *before* verifying protected-main source authorization.
-    Keep the authoritative approval check in descriptor-safe Python, and
-    revalidate the pinned destination's numeric GitHub identity here.
+    The Bash destination checker remains a human/CI diagnostic, but a
+    privileged publisher must not execute checkout-controlled shell before
+    protected-origin authorization. Read the reviewed policy as data through
+    descriptor-safe Python and bind the destination's immutable repository ID.
     """
-    checked_policy_fingerprint(root, repository)
-    checked_repo(repository)
+    if repository.casefold() in {item.casefold() for item in QUARANTINED_DESTINATIONS}:
+        raise Denied("destination is quarantined by private-source incident policy")
+    require_resolved_blocking_incidents()
+    _, approved_repository_id = checked_policy_approval(root, repository)
+    checked_repo(repository, approved_repository_id)
 
-def checked_policy_fingerprint(root, repository):
-    """Read approval only through directory descriptors and O_NOFOLLOW.
+def _parse_policy_approval(contents, repository, label):
+    if not isinstance(contents, bytes):
+        raise Denied(label + " has invalid contents")
+    try:
+        lines = contents.decode("utf-8").splitlines()
+    except UnicodeDecodeError as exc:
+        raise Denied(label + " cannot be decoded") from exc
+    approved_id = None
+    seen = set()
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        match = APPROVAL.fullmatch(line)
+        if match is None:
+            raise Denied(label + " requires exact owner/repo numeric-id pairs")
+        slug, numeric_id = match.groups()
+        key = slug.casefold()
+        if key in seen:
+            raise Denied(label + " contains duplicate repository identities")
+        seen.add(key)
+        if key == repository.casefold():
+            approved_id = int(numeric_id)
+    if approved_id is None:
+        raise Denied("destination approval was revoked or absent")
+    return approved_id
 
-    A pathname symlink check followed by read_bytes() can be raced: the
-    unapproved file can briefly be replaced with an approved symlink.
-    """
-    if (not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW")
-            or not hasattr(os, "O_NONBLOCK")):
+
+def checked_policy_approval(root, repository):
+    """Return the exact policy digest and immutable approved repository ID."""
+    if not safe_descriptor_flags_available():
         raise Denied("OS cannot safely read the destination approval policy")
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     policy_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -157,21 +251,159 @@ def checked_policy_fingerprint(root, repository):
         raise Denied("private CI approval policy cannot be opened safely") from exc
     if len(contents) > 16 * 1024:
         raise Denied("private CI approval policy exceeds size limit")
+    approved_id = _parse_policy_approval(
+        contents, repository, "private CI approval policy"
+    )
+    return hashlib.sha256(contents).digest(), approved_id
+
+
+def checked_policy_fingerprint(root, repository):
+    """Compatibility wrapper returning the reviewed policy fingerprint."""
+    return checked_policy_approval(root, repository)[0]
+
+def _require_strict_source_protection(protection):
+    """Validate the security-relevant classic branch-protection contract."""
+    reviews = protection.get("required_pull_request_reviews")
+    checks = protection.get("required_status_checks")
+    administrators = protection.get("enforce_admins")
+    force_pushes = protection.get("allow_force_pushes")
+    deletions = protection.get("allow_deletions")
+    contexts = checks.get("contexts") if isinstance(checks, dict) else None
+    named_checks = checks.get("checks") if isinstance(checks, dict) else None
+    if (not isinstance(reviews, dict)
+            or reviews.get("require_code_owner_reviews") is not True
+            or reviews.get("dismiss_stale_reviews") is not True
+            or not isinstance(reviews.get("required_approving_review_count"), int)
+            or isinstance(reviews["required_approving_review_count"], bool)
+            or reviews["required_approving_review_count"] < 1
+            or not isinstance(checks, dict)
+            or checks.get("strict") is not True
+            or not isinstance(contexts, list)
+            or not isinstance(named_checks, list)
+            or not (contexts or named_checks)
+            or any(not isinstance(name, str) or not name.strip() for name in contexts)
+            or any(not isinstance(item, dict)
+                   or not isinstance(item.get("context"), str)
+                   or not item["context"].strip() for item in named_checks)
+            or not isinstance(administrators, dict)
+            or administrators.get("enabled") is not True
+            or not isinstance(force_pushes, dict)
+            or force_pushes.get("enabled") is not False
+            or not isinstance(deletions, dict)
+            or deletions.get("enabled") is not False):
+        raise Denied(
+            "origin main must enforce CODEOWNER approvals, stale-review dismissal, "
+            "strict required CI, administrator protection and deny forced pushes/deletions")
+    bypasses = reviews.get("bypass_pull_request_allowances")
+    if bypasses is not None:
+        if (not isinstance(bypasses, dict)
+                or any(not isinstance(bypasses.get(category, []), list)
+                       or bypasses.get(category)
+                       for category in ("users", "teams", "apps"))):
+            raise Denied("origin main has PR review bypass allowances")
+    named_contract = tuple(sorted(
+        (item["context"], json.dumps(item.get("app_id"), sort_keys=True,
+                                     separators=(",", ":")))
+        for item in named_checks
+    ))
+    return (
+        reviews["require_code_owner_reviews"],
+        reviews["dismiss_stale_reviews"],
+        reviews["required_approving_review_count"],
+        checks["strict"],
+        tuple(sorted(contexts)),
+        named_contract,
+        administrators["enabled"],
+        force_pushes["enabled"],
+        deletions["enabled"],
+    )
+
+
+def verify_protected_origin(repository, expected_policy_digest, expected_repository_id=None):
+    """Fail closed unless local policy matches CODEOWNER-controlled protected main.
+
+    An unreviewed test checkout can add its own allowlist line; consulting
+    only the local file is not authorization. Always pin the remote policy
+    lookup to the HEAD commit of the official protected origin/main. A
+    GitHub "protected: false" branch is explicitly insufficient even when
+    CODEOWNERS exists (without branch protection, its review is optional).
+    The branch head and security-relevant protection contract are re-read
+    before success so movement or weakening during attestation fails closed.
+    """
+    origin = gh_api(f"repos/{SOURCE_REPO}")
+    if (origin.get("full_name") != SOURCE_REPO
+            or origin.get("id") != SOURCE_REPOSITORY_ID
+            or origin.get("private") is not True):
+        raise Denied("cannot attest identity and privacy of source origin")
+    branch = gh_api(f"repos/{SOURCE_REPO}/branches/{SOURCE_PROTECTED_BRANCH}")
+    if (branch.get("name") != SOURCE_PROTECTED_BRANCH
+            or branch.get("protected") is not True):
+        raise Denied("source main is not protected; CODEOWNER approval is unenforced")
+    # A "protected" branch might enforce only status checks, without
+    # mandatory CODEOWNER approval, or allow administrators to bypass review.
+    # Require the actual classic branch-protection settings to be readable.
+    # On plans/credentials where GitHub denies this API, fail closed.
+    protection = gh_api(
+        f"repos/{SOURCE_REPO}/branches/{SOURCE_PROTECTED_BRANCH}/protection")
+    protection_contract = _require_strict_source_protection(protection)
+    commit_sha = valid_sha(branch.get("commit", {}).get("sha"))
+    policy = gh_api(f"repos/{SOURCE_REPO}/contents/{POLICY_PATH}?ref={commit_sha}")
+    if (policy.get("path") != POLICY_PATH or policy.get("type") != "file"
+            or policy.get("encoding") != "base64"):
+        raise Denied("protected origin approval policy has invalid metadata")
+    encoded = policy.get("content")
+    if not isinstance(encoded, str):
+        raise Denied("protected origin approval policy has no content")
     try:
-        lines = contents.decode("utf-8").splitlines()
-    except UnicodeDecodeError as exc:
-        raise Denied("private CI approval policy cannot be decoded") from exc
-    approved = False
-    for line in lines:
-        if not line or line.startswith("#"):
-            continue
-        if not NAME.fullmatch(line):
-            raise Denied("private CI approval policy contains an invalid entry")
-        if line.casefold() == repository.casefold():
-            approved = True
-    if not approved:
-        raise Denied("destination approval was revoked or absent")
-    return hashlib.sha256(contents).digest()
+        # Whitespace may separate base64 lines in GitHub Contents responses,
+        # but any non-whitespace/non-base64 character must be rejected.
+        packed = "".join(encoded.split())
+        remote_contents = base64.b64decode(packed, validate=True)
+    except (ValueError, base64.binascii.Error) as exc:
+        raise Denied("protected origin approval policy has invalid base64") from exc
+    if len(remote_contents) > 16 * 1024:
+        raise Denied("protected origin approval policy exceeds size limit")
+    if hashlib.sha256(remote_contents).digest() != expected_policy_digest:
+        raise Denied("source policy diverges from reviewed protected main")
+    remote_repository_id = _parse_policy_approval(
+        remote_contents, repository, "protected origin approval policy"
+    )
+    if (expected_repository_id is not None
+            and remote_repository_id != expected_repository_id):
+        raise Denied("protected origin repository ID differs from local reviewed approval")
+
+    codeowners = gh_api(
+        f"repos/{SOURCE_REPO}/contents/{CODEOWNERS_PATH}?ref={commit_sha}"
+    )
+    if (codeowners.get("path") != CODEOWNERS_PATH
+            or codeowners.get("type") != "file"
+            or codeowners.get("encoding") != "base64"):
+        raise Denied("protected CODEOWNERS has invalid metadata")
+    codeowners_encoded = codeowners.get("content")
+    if not isinstance(codeowners_encoded, str):
+        raise Denied("protected CODEOWNERS has no content")
+    try:
+        codeowners_contents = base64.b64decode(
+            "".join(codeowners_encoded.split()), validate=True
+        )
+    except (ValueError, base64.binascii.Error) as exc:
+        raise Denied("protected CODEOWNERS has invalid base64") from exc
+    require_security_codeowners(codeowners_contents)
+
+    # Close the attestation-internal TOCTOU window: main or its enforcement
+    # may change while the pinned policy/CODEOWNERS objects are being read.
+    final_branch = gh_api(
+        f"repos/{SOURCE_REPO}/branches/{SOURCE_PROTECTED_BRANCH}")
+    if (final_branch.get("name") != SOURCE_PROTECTED_BRANCH
+            or final_branch.get("protected") is not True
+            or valid_sha(final_branch.get("commit", {}).get("sha")) != commit_sha):
+        raise Denied("source main changed during protected-origin attestation")
+    final_protection = gh_api(
+        f"repos/{SOURCE_REPO}/branches/{SOURCE_PROTECTED_BRANCH}/protection")
+    if _require_strict_source_protection(final_protection) != protection_contract:
+        raise Denied("source main protection changed during protected-origin attestation")
+    return commit_sha
+
 
 def checked_source_main_protection():
     """Require independently enforced source-main reviews before export.
@@ -282,8 +514,7 @@ def collect_source(root, trusted_root, *, omit_checkout_metadata=False):
     descendants are opened relative to directory descriptors anchored at
     the trusted checkout, so a rename cannot redirect them outside it.
     """
-    if (not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY")
-            or not hasattr(os, "O_NONBLOCK")):
+    if not safe_descriptor_flags_available():
         raise Denied("OS cannot enforce descriptor-relative no-follow reads")
     if root.is_symlink() or not root.is_dir():
         raise Denied("source path must be a real directory")
@@ -402,218 +633,75 @@ def collect_source(root, trusted_root, *, omit_checkout_metadata=False):
     return sorted(entries, key=lambda item: item[0])
 
 
+def verified_exact_source_tree(files, source_commit):
+    """Match every local upload blob/mode/path to a pinned origin commit tree.
 
-def snapshot_git_tree_sha(files):
-    """Hash the exact source snapshot using Git tree/blob object encoding.
-
-    Never infer source provenance merely from filenames or a successful GitHub
-    upload. Git sorts directory entries as name + '/' and stores raw SHA bytes.
-    Empty directories are omitted because Git cannot track them.
+    Source-dir scanning alone is not a Git-tree snapshot: dirty/untracked
+    bytes could be exported under a valid destination approval. Require a
+    full (non-truncated) authoritative tree at an exact 40-hex commit SHA
+    before uploading anything. Git tree entries also reject submodules and
+    symlinks even if a caller's local snapshot omits them.
     """
-    root = {}
-    for rel, data, mode in files:
-        parts = rel.split("/")
-        if (not parts or any(not item or item in (".", "..") for item in parts)
-                or mode not in ("100644", "100755")):
-            raise Denied("snapshot contains unsupported Git tree entry")
-        parent = root
-        for component in parts[:-1]:
-            existing = parent.setdefault(component, {})
-            if not isinstance(existing, dict):
-                raise Denied("snapshot file conflicts with directory")
-            parent = existing
-        if parts[-1] in parent:
-            raise Denied("snapshot contains colliding Git tree entries")
-        parent[parts[-1]] = (mode, data)
-    if not root:
-        raise Denied("empty Git source snapshot")
-
-    def tree_digest(node):
-        entries = []
-        for name, content in node.items():
-            try:
-                encoded = name.encode("utf-8")
-            except UnicodeError as exc:
-                raise Denied("snapshot contains invalid Git filename") from exc
-            if b"/" in encoded or bytes([0]) in encoded:
-                raise Denied("snapshot contains invalid Git filename")
-            is_tree = isinstance(content, dict)
-            entries.append((encoded + (b"/" if is_tree else b""), encoded, content))
-        payload = bytearray()
-        for _, encoded, content in sorted(entries, key=lambda item: item[0]):
-            if isinstance(content, dict):
-                mode = b"40000"
-                digest = tree_digest(content)
-            else:
-                file_mode, data = content
-                mode = file_mode.encode("ascii")
-                digest = hashlib.sha1(
-                    b"blob " + str(len(data)).encode("ascii") + bytes([0]) + data
-                ).digest()
-            payload.extend(mode + b" " + encoded + bytes([0]) + digest)
-        return hashlib.sha1(
-            b"tree " + str(len(payload)).encode("ascii") + bytes([0]) + payload
-        ).digest()
-
-    return tree_digest(root).hex()
+    source_commit = valid_sha(source_commit)
+    commit = gh_api(f"repos/{SOURCE_REPO}/git/commits/{source_commit}")
+    if commit.get("sha") != source_commit:
+        raise Denied("source commit SHA is not attested by origin")
+    tree_sha = valid_sha(commit.get("tree", {}).get("sha"))
+    source_tree = gh_api(
+        f"repos/{SOURCE_REPO}/git/trees/{tree_sha}?recursive=1")
+    if source_tree.get("sha") != tree_sha or source_tree.get("truncated") is not False:
+        raise Denied("source Git tree is incomplete or its SHA changed")
+    raw_entries = source_tree.get("tree")
+    if not isinstance(raw_entries, list) or len(raw_entries) > 4096:
+        raise Denied("source Git tree entries missing or over safety limit")
+    tracked = {}
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            raise Denied("malformed source Git tree entry")
+        kind = entry.get("type")
+        if kind == "tree":
+            continue
+        if kind != "blob" or entry.get("mode") not in ("100644", "100755"):
+            raise Denied("source Git tree contains symlink or unsupported file mode")
+        path = entry.get("path")
+        if not isinstance(path, str) or not path or path in tracked:
+            raise Denied("malformed/duplicate path in source Git tree")
+        tracked[path] = (entry["mode"], valid_sha(entry.get("sha")))
+    local = {}
+    for path, data, mode in files:
+        expected_blob = hashlib.sha1(
+            b"blob " + str(len(data)).encode("ascii") + bytes([0]) + data
+        ).hexdigest()
+        if path in local:
+            raise Denied("duplicate local source path")
+        local[path] = (mode, expected_blob)
+    if not local or local != tracked:
+        raise Denied("source directory differs from pinned Git tree")
+    return tree_sha
 
 
-def checked_source_commit(commit_sha, source_tree_sha):
-    """Bind the exact local snapshot to a commit object in the pinned source repo.
-
-    A local Git repository (including one redirected via environment variables)
-    is not proof that its HEAD belongs to SOURCE_REPOSITORY. Resolve the commit
-    through the authenticated, fixed source-repository API before any export.
-    """
-    valid_sha(commit_sha)
-    valid_sha(source_tree_sha)
-    response = gh_api(f"repos/{SOURCE_REPOSITORY}/git/commits/{commit_sha}")
-    tree = response.get("tree")
-    if (response.get("sha") != commit_sha
-            or not isinstance(tree, dict)
-            or tree.get("sha") != source_tree_sha):
-        raise Denied("source commit is not authenticated against pinned source Git tree")
-
-
-def require_source_tree_match(source, trusted_root, files):
-    """Fail closed unless the snapshot is the *entire committed checkout tree*.
-
-    A subdirectory copy or dirty checkout is not an exact-tree CI mirror.
-    The source snapshot is matched to Git's committed HEAD tree *before*
-    any source bytes are published, without network or caller-provided SHAs.
-    """
-    try:
-        source_root = source.resolve(strict=True)
-        trusted = trusted_root.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise Denied("exact-tree source root unavailable") from exc
-    if source_root != trusted:
-        raise Denied("exact-tree transfer requires the checkout root")
-    marker = trusted / ".git"
-    if marker.is_symlink() or not marker.is_dir():
-        raise Denied("checkout root requires real Git metadata directory")
-    try:
-        verify = subprocess.run(
-            ["git", "-C", str(trusted), "rev-parse",
-             "--show-toplevel", "HEAD", "HEAD^{tree}"],
-            capture_output=True, text=True, timeout=20, check=False,
-            env={**{key: value for key, value in os.environ.items()
-                     if not key.startswith("GIT_")},
-                 "GIT_NO_REPLACE_OBJECTS": "1",
-                 "GIT_CONFIG_NOSYSTEM": "1",
-                 "GIT_CONFIG_GLOBAL": os.devnull},
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise Denied("exact-tree Git provenance unavailable") from exc
-    if verify.returncode != 0:
-        raise Denied("exact-tree Git provenance unavailable")
-    lines = verify.stdout.splitlines()
-    if len(lines) != 3:
-        raise Denied("exact-tree Git response malformed")
-    checkout_root, commit_sha, expected_tree = lines
-    if (Path(checkout_root).resolve() != trusted
-            or not SHA.fullmatch(commit_sha)
-            or not SHA.fullmatch(expected_tree)):
-        raise Denied("exact-tree checkout identity malformed")
-    actual_tree = snapshot_git_tree_sha(files)
-    if actual_tree != expected_tree:
-        raise Denied("source snapshot differs from committed Git HEAD tree")
-    return commit_sha, expected_tree
-
-
-def verify_private_ci_root_tree(repository, root_tree_sha, subtree_sha):
-    """Read back the assembled root tree before creating any CI commit.
-
-    GitHub's tree-creation SHA alone does not independently attest that the
-    requested source subtree was actually installed at the expected prefix.
-    A truncated or ambiguous tree response must fail closed.
-    """
-    valid_sha(root_tree_sha)
-    valid_sha(subtree_sha)
-    response = gh_api(f"repos/{repository}/git/trees/{root_tree_sha}")
-    entries = response.get("tree")
-    if (response.get("sha") != root_tree_sha
-            or response.get("truncated") is not False
-            or not isinstance(entries, list)):
-        raise Denied("destination CI root tree attestation unavailable")
-    matching = [item for item in entries
-                if isinstance(item, dict) and item.get("path") == PREFIX]
-    if (len(matching) != 1 or matching[0].get("type") != "tree"
-            or matching[0].get("mode") != "040000"
-            or matching[0].get("sha") != subtree_sha):
-        raise Denied("destination CI root tree missing exact source subtree")
-
-
-def verify_private_ci_commit(repository, commit_sha, expected_tree, expected_parent):
-    """Attest the destination commit object before exposing a new CI ref.
-
-    A successful git/commits POST response contains a SHA, not a certificate
-    that the created object points to the requested root tree and parent.
-    Independently GET that immutable commit before publishing its branch.
-    """
-    for value in (commit_sha, expected_tree, expected_parent):
-        valid_sha(value)
-    published = gh_api(f"repos/{repository}/git/commits/{commit_sha}")
-    tree = published.get("tree")
-    parents = published.get("parents")
-    if (published.get("sha") != commit_sha
-            or not isinstance(tree, dict)
-            or tree.get("sha") != expected_tree
-            or not isinstance(parents, list)
-            or len(parents) != 1
-            or not isinstance(parents[0], dict)
-            or parents[0].get("sha") != expected_parent):
-        raise Denied("private CI commit tree or parent failed independent attestation")
-
-
-def verify_private_ci_ref(repository, branch, commit_sha, created):
-    """Attest the GitHub ref write with an independent exact-commit readback."""
-    expected = "refs/heads/" + branch
-    valid_sha(commit_sha)
-    if not isinstance(created, dict):
-        raise Denied("CI ref create acknowledgement is missing")
-    written = created.get("object")
-    if (created.get("ref") != expected or not isinstance(written, dict)
-            or written.get("type") != "commit" or written.get("sha") != commit_sha):
-        raise Denied("CI ref creation did not attest the expected commit")
-    check = gh_api(f"repos/{repository}/git/ref/heads/{branch}")
-    pointed = check.get("object")
-    if (check.get("ref") != expected or not isinstance(pointed, dict)
-            or pointed.get("type") != "commit" or pointed.get("sha") != commit_sha):
-        raise Denied("CI ref readback does not match the expected commit")
-
-
-def publish(repository, source, branch, trusted_root,
-            source_commit, source_tree):
-    # Caller-selected expected commit/tree must be explicit and immutable.
-    # The live checkout and pinned private source repository independently
-    # attest these exact values before any source-bearing write.
-    valid_sha(source_commit)
-    valid_sha(source_tree)
+def publish(repository, source, branch, trusted_root, source_commit):
     if not NAME.fullmatch(repository) or not BRANCH.fullmatch(branch):
         raise Denied("invalid destination or isolated CI branch name")
+    source_commit = valid_sha(source_commit)
     # Approval comes before reading potentially sensitive source files.
     require_preflight(repository, trusted_root)
-    approved_policy = checked_policy_fingerprint(trusted_root, repository)
-    # Validate the pinned source and independently enforced source-main policy
-    # before touching any source bytes or creating Git objects.
-    checked_source()
-    approved_main_sha = checked_source_main_protection()
-    checked_protected_main_policy(approved_policy, approved_main_sha)
-    checked_repo(repository)
-    # Trust the publisher's checkout for code/policy, not the candidate tree.
-    # The candidate may be an entirely separate Git checkout: it provides
-    # source BYTES only, never scripts or source-side authorization decisions.
-    # collect_source opens files with no-follow directory descriptors, and
-    # require_source_tree_match checks the candidate's complete committed tree.
-    if source.is_symlink():
-        raise Denied("candidate source checkout cannot be a symlink")
-    files = collect_source(source, source, omit_checkout_metadata=True)
-    actual_commit, exact_source_tree = require_source_tree_match(source, source, files)
-    if actual_commit != source_commit or exact_source_tree != source_tree:
-        raise Denied("candidate checkout differs from explicitly reviewed source commit/tree")
-    checked_source_commit(source_commit, source_tree)
-    base = checked_repo(repository)
+    approved_policy, approved_repository_id = checked_policy_approval(
+        trusted_root, repository
+    )
+    # Must check the GitHub origin's protected main before reading private bytes.
+    verify_protected_origin(
+        repository, approved_policy, approved_repository_id
+    )
+    trusted = trusted_root.resolve(strict=True)
+    checked_source = source.resolve(strict=True)
+    try:
+        checked_source.relative_to(trusted)
+    except ValueError as exc:
+        raise Denied("source directory escapes the trusted checkout") from exc
+    files = collect_source(source, trusted_root)
+    expected_source_tree = verified_exact_source_tree(files, source_commit)
+    base = checked_repo(repository, approved_repository_id)
     default = base.get("default_branch")
     if not isinstance(default, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", default):
         raise Denied("destination default branch is invalid")
@@ -622,13 +710,16 @@ def publish(repository, source, branch, trusted_root,
     base_commit = gh_api(f"repos/{repository}/git/commits/{base_sha}")
     base_tree = valid_sha(base_commit.get("tree", {}).get("sha"))
     def authorize_write():
-        if checked_policy_fingerprint(trusted_root, repository) != approved_policy:
+        # Every authorization input is mutable after preflight. Re-attest the
+        # complete protected source authority before each source-bearing write.
+        require_resolved_blocking_incidents()
+        if checked_policy_approval(trusted_root, repository) != (
+                approved_policy, approved_repository_id):
             raise Denied("private CI destination approval policy changed during transfer")
-        checked_source()
-        if checked_source_main_protection() != approved_main_sha:
-            raise Denied("protected source main changed during private CI export")
-        checked_protected_main_policy(approved_policy, approved_main_sha)
-        checked_repo(repository)
+        checked_repo(repository, approved_repository_id)
+        verify_protected_origin(
+            repository, approved_policy, approved_repository_id
+        )
 
     elements = []
     for rel, data, mode in files:
@@ -650,8 +741,8 @@ def publish(repository, source, branch, trusted_root,
     isolated = gh_api(f"repos/{repository}/git/trees", method="POST",
                       payload={"tree": elements})
     isolated_sha = valid_sha(isolated.get("sha"))
-    if isolated_sha != exact_source_tree:
-        raise Denied("destination source subtree differs from committed Git HEAD tree")
+    if isolated_sha != expected_source_tree:
+        raise Denied("uploaded source tree differs from pinned Git commit")
     # Replace the entire PREFIX subtree atomically in the new root tree.
     # Preserve unrelated destination files and CI workflows from base_tree.
     authorize_write()
@@ -687,15 +778,13 @@ def main(argv=None):
     p.add_argument("--source-dir", required=True, type=Path)
     p.add_argument("--branch", required=True)
     p.add_argument("--source-commit", required=True,
-                   help="independently reviewed exact source Git commit SHA")
-    p.add_argument("--source-tree", required=True,
-                   help="independently reviewed complete source Git tree SHA")
+                   help="exact source-origin 40-hex Git commit to prove")
     args = p.parse_args(argv)
     # Policy and code are taken from the same trusted checkout as this script.
     root = Path(__file__).resolve().parent.parent
     try:
-        commit, count = publish(args.repository, args.source_dir, args.branch,
-                                root, args.source_commit, args.source_tree)
+        commit, count = publish(
+            args.repository, args.source_dir, args.branch, root, args.source_commit)
     except Denied as exc:
         print("PRIVATE_CI_DESTINATION_REJECTED: " + str(exc), file=sys.stderr)
         return 1
@@ -705,3 +794,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
