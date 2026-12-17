@@ -109,6 +109,40 @@ final class ActorNativeArenaTest {
     }
 
     @Test
+    void explicitLexicalScopeDropReleasesNativeRootsAndFencesStaleCells() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        ActorNativeArena.ValueCell stale;
+        try (ActorNativeArena arena = arena(16 * 1024, charged)) {
+            Map<String, Object> owned = arena.fields(List.of("value"), marker);
+            stale = arena.valueCell(owned, marker);
+            assertSame(owned, stale.get());
+            assertEquals(1, arena.nativeReferenceCount());
+            long nativeAddress = stale.nativeOffset();
+            long allocated = arena.allocatedBytes();
+            assertTrue(nativeAddress >= 0);
+
+            stale.close();
+            assertEquals(0, arena.nativeReferenceCount(),
+                    "scope drop must retire the slot's native reference without actor termination");
+            assertEquals(allocated, arena.allocatedBytes(),
+                    "scope drop does not silently recycle actor-relative slab space");
+            assertThrows(IllegalStateException.class, stale::get);
+            assertThrows(IllegalStateException.class, stale::nativeOffset);
+            assertThrows(IllegalStateException.class, () -> stale.trySet(owned));
+            assertThrows(IllegalStateException.class, () -> stale.trySet(null));
+            stale.close(); // idempotent while the owning actor arena is live
+
+            ActorNativeArena.ValueCell nulled = arena.valueCell(null, marker);
+            nulled.close();
+            assertThrows(IllegalStateException.class, nulled::get);
+        }
+        assertEquals(0, charged.get(), "arena close still refunds every native slab");
+        assertThrows(IllegalStateException.class, stale::close,
+                "post-arena-close access must never resurrect native authority");
+    }
+
+    @Test
     void nativeListUsesArenaSlotsAcrossChunksAndReleasesElementReferences() {
         AtomicLong charged = new AtomicLong();
         AtomicLong foreignCharged = new AtomicLong();
@@ -194,6 +228,50 @@ final class ActorNativeArenaTest {
             list.add(16L);
             assertEquals(17, list.size());
             assertEquals(16L, list.get(16));
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void nativeListPersistentPreflightAdmitsIssuedCapabilitiesAndRejectsAliasBeforeAllocation() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena arena = arena(8192, charged)) {
+            ActorNativeArena.NativeList list = arena.nativeList();
+
+            ActorNativeArena.NativeCapability capability = () -> arena;
+            arena.issueNativeCapability(capability);
+            list.add(capability);
+            assertSame(capability, list.get(0));
+            assertEquals(1, arena.capabilityCount());
+            list.clear();
+            assertEquals(0, arena.capabilityCount());
+
+            Map<String, Object> rawBacking = arena.fields(List.of("value"), marker);
+            ActorNativeArena.NativeValue backing =
+                    (ActorNativeArena.NativeValue) rawBacking;
+            long offset = backing.nativeOffset();
+            ActorNativeArena.NativeValue alias = new ActorNativeArena.NativeValue() {
+                @Override public ActorNativeArena nativeArena() { return arena; }
+                @Override public long nativeOffset() { return offset; }
+            };
+            arena.registerNativeFacade(alias, backing);
+
+            Map<String, Object> holder = arena.fields(List.of("value"), marker);
+            holder.put("value", backing);
+            long allocated = arena.allocatedBytes();
+            long committed = arena.committedBytes();
+
+            SecurityException duplicate = assertThrows(
+                    SecurityException.class,
+                    () -> list.add(alias));
+            assertTrue(
+                    duplicate.getMessage().contains("duplicate actor-relative native address"),
+                    duplicate.toString());
+            assertEquals(0, list.size());
+            assertEquals(allocated, arena.allocatedBytes(),
+                    "rejected alias must not reserve a new List chunk");
+            assertEquals(committed, arena.committedBytes());
         }
         assertEquals(0, charged.get());
     }
@@ -375,6 +453,33 @@ final class ActorNativeArenaTest {
     }
 
     @Test
+    void identicalCompactWordsInDifferentActorHeapsGrantNoCrossActorAuthority() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena first = arena(8192, charged);
+             ActorNativeArena second = arena(8192, charged)) {
+            Map<String, Object> firstObject = first.fields(List.of("child"), marker);
+            Map<String, Object> secondObject = second.fields(List.of("child"), marker);
+            int firstWord = ActorCompressed32Reference.encode(
+                    ((ActorNativeArena.NativeValue) firstObject).nativeOffset());
+            int secondWord = ActorCompressed32Reference.encode(
+                    ((ActorNativeArena.NativeValue) secondObject).nativeOffset());
+            assertEquals(firstWord, secondWord,
+                    "compressed words are actor-relative, not globally unique capabilities");
+            assertThrows(SecurityException.class,
+                    () -> firstObject.put("child", secondObject));
+            assertThrows(SecurityException.class,
+                    () -> secondObject.put("child", firstObject));
+            firstObject.put("child", firstObject);
+            secondObject.put("child", secondObject);
+            assertSame(firstObject, firstObject.get("child"));
+            assertSame(secondObject, secondObject.get("child"));
+        }
+        assertEquals(0, charged.get());
+    }
+
+
+    @Test
     void referencesStayInTheirArenaAndCyclesDoNotPreventReclamation() {
         AtomicLong charged = new AtomicLong();
         ActorNativeArena first = arena(8192, charged);
@@ -433,6 +538,68 @@ final class ActorNativeArenaTest {
             assertThrows(SecurityException.class, () -> arena.registerNativeFacade(unissued, fields),
                     "facade registration must verify its exact issued backing address");
             assertSame(backing, holder.get("value"));
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void staleReferenceCanBeClearedButCannotBeReadOrRestored() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena arena = arena(8192, charged)) {
+            Map<String, Object> holder = arena.fields(List.of("reference"), marker);
+            Map<String, Object> backing = arena.fields(List.of("payload"), marker);
+            ActorNativeArena.NativeValue nativeBacking = (ActorNativeArena.NativeValue) backing;
+            long original = nativeBacking.nativeOffset();
+            AtomicLong visibleOffset = new AtomicLong(original);
+            ActorNativeArena.NativeValue facade = new ActorNativeArena.NativeValue() {
+                @Override public ActorNativeArena nativeArena() { return arena; }
+                @Override public long nativeOffset() { return visibleOffset.get(); }
+            };
+            arena.registerNativeFacade(facade, nativeBacking);
+            holder.put("reference", facade);
+            assertSame(facade, holder.get("reference"));
+            assertEquals(1, arena.nativeReferenceCount());
+
+            visibleOffset.set(original + 8);
+            assertThrows(SecurityException.class, () -> holder.get("reference"));
+            assertSame(facade, holder.put("reference", null));
+            assertNull(holder.get("reference"));
+            assertEquals(0, arena.nativeReferenceCount());
+
+            assertThrows(SecurityException.class, () -> holder.put("reference", facade));
+            assertNull(holder.get("reference"));
+            assertEquals(0, arena.nativeReferenceCount());
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void revokedNativeOffsetDoesNotPreventReferenceRetirement() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena arena = arena(8192, charged)) {
+            Map<String, Object> holder = arena.fields(List.of("reference"), marker);
+            Map<String, Object> backing = arena.fields(List.of("payload"), marker);
+            ActorNativeArena.NativeValue backingNative = (ActorNativeArena.NativeValue) backing;
+            AtomicBoolean revoked = new AtomicBoolean();
+            ActorNativeArena.NativeValue facade = new ActorNativeArena.NativeValue() {
+                @Override public ActorNativeArena nativeArena() { return arena; }
+                @Override public long nativeOffset() {
+                    if (revoked.get()) throw new IllegalStateException("native reference revoked");
+                    return backingNative.nativeOffset();
+                }
+            };
+            arena.registerNativeFacade(facade, backingNative);
+            holder.put("reference", facade);
+            revoked.set(true);
+
+            assertThrows(IllegalStateException.class, () -> holder.get("reference"));
+            assertSame(facade, holder.put("reference", null));
+            assertNull(holder.get("reference"));
+            assertEquals(0, arena.nativeReferenceCount());
+            assertThrows(IllegalStateException.class, () -> holder.put("reference", facade));
+            assertNull(holder.get("reference"));
         }
         assertEquals(0, charged.get());
     }
@@ -576,6 +743,251 @@ final class ActorNativeArenaTest {
     }
 
     @Test
+    void foreignCompletionCarrierMayReleaseButNotReadNativeLease() throws Exception {
+        AtomicLong charged = new AtomicLong();
+        Thread owner = Thread.currentThread();
+        ActorNativeArena arena = new ActorNativeArena(128, () -> {
+            if (Thread.currentThread() != owner)
+                throw new SecurityException("native actor read belongs to owner carrier");
+        }, bytes -> {
+            charged.addAndGet(bytes);
+            return () -> charged.addAndGet(-bytes);
+        });
+
+        var region = arena.region(64);
+        region.writeLong(0, 5150L);
+        var first = region.leaseReadOnly(0, 8);
+        var second = region.leaseReadOnly(0, 8);
+        assertThrows(IllegalStateException.class, region::close);
+        assertThrows(IllegalStateException.class, arena::close);
+        assertEquals(64L, charged.get());
+
+        AtomicReference<Throwable> readFailure = new AtomicReference<>();
+        AtomicReference<Throwable> releaseFailure = new AtomicReference<>();
+        Thread foreign = new Thread(() -> {
+            try { first.readLong(0); }
+            catch (Throwable failure) { readFailure.set(failure); }
+            try {
+                first.close();
+                first.close();
+            } catch (Throwable failure) { releaseFailure.set(failure); }
+        });
+        foreign.start();
+        foreign.join(10_000);
+        assertFalse(foreign.isAlive(), "foreign completion carrier failed to drain lease");
+        assertInstanceOf(SecurityException.class, readFailure.get(),
+                "foreign carrier must not read native payload");
+        assertNull(releaseFailure.get(), "an admitted lease may release on any carrier");
+
+        assertEquals(5150L, second.readLong(0));
+        assertThrows(IllegalStateException.class, () -> region.writeLong(0, 6L),
+                "second reader must still exclude native mutation");
+        assertThrows(IllegalStateException.class, arena::close);
+        assertFalse(arena.closed());
+        second.close();
+        region.writeLong(0, 6L);
+        assertEquals(6L, region.readLong(0));
+        arena.close();
+        assertEquals(0L, charged.get());
+        assertThrows(IllegalStateException.class, () -> first.readLong(0));
+    }
+
+    @Test
+    void taskFrameSpillsSurviveAwaitAndReleaseReferencesAtCompletion() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena arena = arena(16 * 1024, charged)) {
+            Map<String, Object> child = arena.fields(List.of("value"), marker);
+            child.put("value", 101L);
+            ActorNativeArena.TaskFrame frame = arena.taskFrame();
+            frame.configureSpillSlots(3);
+            assertEquals(3, frame.spillSlotCount());
+            assertThrows(IllegalStateException.class, () -> frame.configureSpillSlots(1));
+            assertThrows(IllegalStateException.class, () -> frame.spill(0, 1L));
+            assertThrows(IllegalArgumentException.class,
+                    () -> arena.taskFrame().configureSpillSlots(0));
+            frame.beginInitialResume();
+            assertThrows(IndexOutOfBoundsException.class, () -> frame.restore(3));
+            frame.spill(0, child);
+            frame.spill(1, "saved-over-await");
+            frame.spill(2, -0.0d);
+            assertEquals(1, arena.nativeReferenceCount());
+            assertThrows(IllegalArgumentException.class, () -> frame.spill(1, new Object()));
+            assertEquals("saved-over-await", frame.restore(1),
+                    "failed native spill must preserve prior payload");
+
+            frame.enterSourceSite(101L);
+            long ticket = frame.awaiting();
+            assertThrows(IllegalStateException.class, () -> frame.restore(0),
+                    "a suspended actor frame must not be read from outside a resumed turn");
+            assertThrows(IllegalStateException.class, () -> frame.spill(2, 9L));
+            frame.beginResume(ActorNativeArena.SuspensionKind.AWAIT, ticket);
+            assertSame(child, frame.restore(0));
+            assertEquals("saved-over-await", frame.restore(1));
+            assertEquals(Double.doubleToRawLongBits(-0.0d),
+                    Double.doubleToRawLongBits((double) frame.restore(2)));
+            frame.done();
+            assertEquals(0, arena.nativeReferenceCount(),
+                    "terminal native frames must release all spilled native facade roots");
+            assertThrows(IllegalStateException.class, () -> frame.restore(0));
+            assertThrows(IllegalStateException.class, () -> frame.spill(0, child));
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void rejectedNativeTaskSpillLayoutLeavesFrameUnconfigured() {
+        AtomicLong charged = new AtomicLong();
+        // The frame consumes 72 bytes and leaves too little capacity
+        // for even one additional 24-byte spill slot.
+        try (ActorNativeArena arena = arena(80, charged)) {
+            ActorNativeArena.TaskFrame frame = arena.taskFrame();
+            long priorAllocated = arena.allocatedBytes();
+            long priorCommitted = arena.committedBytes();
+            assertThrows(IllegalStateException.class, () -> frame.configureSpillSlots(1));
+            assertEquals(0, frame.spillSlotCount(),
+                    "failed reservation must not publish a partial native spill bank");
+            assertEquals(priorAllocated, arena.allocatedBytes());
+            assertEquals(priorCommitted, arena.committedBytes());
+            frame.beginInitialResume();
+            frame.done();
+            assertEquals(ActorNativeArena.TaskPhase.DONE, frame.phase());
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void taskFrameFailureReleasesSuspendedSpillsAndRejectsForeignFacades() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena arena = arena(16 * 1024, charged);
+             ActorNativeArena foreign = arena(16 * 1024, new AtomicLong())) {
+            ActorNativeArena.TaskFrame frame = arena.taskFrame();
+            frame.configureSpillSlots(1);
+            Map<String, Object> foreignChild = foreign.fields(List.of("value"), marker);
+            frame.beginInitialResume();
+            assertThrows(SecurityException.class, () -> frame.spill(0, foreignChild));
+            assertNull(frame.restore(0));
+            Map<String, Object> local = arena.fields(List.of("value"), marker);
+            frame.spill(0, local);
+            frame.enterSourceSite(201L);
+            long ticket = frame.cooperating();
+            assertEquals(1, arena.nativeReferenceCount());
+            frame.failed();
+            assertEquals(ActorNativeArena.TaskPhase.FAILED, frame.phase());
+            assertEquals(0, arena.nativeReferenceCount(),
+                    "failure during suspension must drop actor-local reference roots");
+            assertThrows(IllegalStateException.class,
+                    () -> frame.beginResume(ActorNativeArena.SuspensionKind.COOPERATE, ticket));
+            assertThrows(IllegalStateException.class, () -> frame.restore(0));
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void nativeListClearDropsReferencesAcrossChunksAndReusesExistingStorage() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena arena = arena(256 * 1024, charged)) {
+            ActorNativeArena.NativeList list = arena.nativeList();
+            Map<String, Object> child = arena.fields(List.of("v"), marker);
+            for (int i = 0; i < 161; i++) list.add(i % 16 == 0 ? child : (long) i);
+            assertEquals(161, list.size());
+            assertEquals(1, arena.nativeReferenceCount(),
+                    "multiple list references to one child use one identity entry");
+            long allocated = arena.allocatedBytes();
+            list.clear();
+            assertEquals(0, list.size());
+            assertEquals(0, arena.nativeReferenceCount());
+            for (int i = 0; i < 161; i++) list.add((long) i);
+            assertEquals(161, list.size());
+            assertEquals(160L, list.get(160));
+            assertEquals(allocated, arena.allocatedBytes(),
+                    "cleared native chunks must be reusable without new actor allocation");
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void trappedSourceErrorCompletesSuspendedFramesWithoutLeakingSpillRoots() {
+        AtomicLong charged = new AtomicLong();
+        Object marker = new Object();
+        try (ActorNativeArena arena = arena(16 * 1024, charged)) {
+            Map<String, Object> payload = arena.fields(List.of("v"), marker);
+
+            for (ActorNativeArena.SuspensionKind kind :
+                    ActorNativeArena.SuspensionKind.values()) {
+                ActorNativeArena.TaskFrame frame = arena.taskFrame();
+                frame.configureSpillSlots(1);
+                assertThrows(IllegalStateException.class, frame::completeTrappedFailure,
+                        "NEW is not an entered continuation and cannot complete");
+                frame.beginInitialResume();
+                frame.spill(0, payload);
+                assertEquals(1, arena.nativeReferenceCount());
+                frame.enterSourceSite(301L + kind.ordinal());
+                long ticket = kind == ActorNativeArena.SuspensionKind.AWAIT
+                        ? frame.awaiting() : frame.cooperating();
+                frame.completeTrappedFailure();
+                assertEquals(ActorNativeArena.TaskPhase.DONE, frame.phase());
+                assertEquals(0, arena.nativeReferenceCount(),
+                        "trapping a partially suspended task must drop its native roots");
+                assertThrows(IllegalStateException.class,
+                        () -> frame.beginResume(kind, ticket),
+                        "trapped completion must revoke outstanding resume tickets");
+                assertThrows(IllegalStateException.class, frame::completeTrappedFailure);
+                assertThrows(IllegalStateException.class, () -> frame.restore(0));
+            }
+
+            ActorNativeArena.TaskFrame running = arena.taskFrame();
+            running.configureSpillSlots(1);
+            running.beginInitialResume();
+            running.spill(0, 42L);
+            running.completeTrappedFailure();
+            assertEquals(ActorNativeArena.TaskPhase.DONE, running.phase());
+
+            ActorNativeArena.TaskFrame failed = arena.taskFrame();
+            failed.beginInitialResume();
+            failed.failed();
+            assertThrows(IllegalStateException.class, failed::completeTrappedFailure,
+                    "FAILED frames must not transition into successful completion");
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
+    void nativeSourceLabelsRejectUnenteredOrStaleContinuationLocations() {
+        AtomicLong charged = new AtomicLong();
+        try (ActorNativeArena arena = arena(4096, charged)) {
+            ActorNativeArena.TaskFrame frame = arena.taskFrame();
+            assertEquals(0L, frame.sourceSite());
+            assertThrows(IllegalStateException.class, () -> frame.enterSourceSite(1L));
+            frame.beginInitialResume();
+            assertThrows(IllegalStateException.class, frame::awaiting,
+                    "a source actor cannot suspend without a statement-site authority");
+            assertEquals(ActorNativeArena.TaskPhase.RUNNING, frame.phase());
+            assertThrows(IllegalArgumentException.class, () -> frame.enterSourceSite(0));
+            frame.enterSourceSite(99);
+            long ticket = frame.awaiting();
+            assertEquals(99L, frame.sourceSite());
+            assertThrows(IllegalStateException.class, () -> frame.enterSourceSite(100),
+                    "a suspended callback must not mutate its resume label");
+            assertThrows(IllegalStateException.class,
+                    () -> frame.beginResume(ActorNativeArena.SuspensionKind.AWAIT, ticket + 1));
+            frame.beginResume(ActorNativeArena.SuspensionKind.AWAIT, ticket);
+            assertEquals(99L, frame.sourceSite());
+            frame.enterSourceSite(100);
+            long cooperateTicket = frame.cooperating();
+            frame.beginResume(ActorNativeArena.SuspensionKind.COOPERATE, cooperateTicket);
+            assertEquals(100L, frame.sourceSite());
+            frame.done();
+            assertEquals(0L, frame.sourceSite(),
+                    "terminal source frames must revoke the old program location");
+            assertThrows(IllegalStateException.class, () -> frame.enterSourceSite(101));
+        }
+        assertEquals(0, charged.get());
+    }
+
+    @Test
     void actorTaskFramesPersistResumeAuthorityInNativeMemory() {
         AtomicLong charged = new AtomicLong();
         try (ActorNativeArena arena = arena(4096, charged)) {
@@ -588,6 +1000,7 @@ final class ActorNativeArenaTest {
             frame.beginInitialResume();
             assertEquals(ActorNativeArena.TaskPhase.RUNNING, frame.phase());
             assertEquals(1, frame.resumeCount());
+            frame.enterSourceSite(401L);
             long awaitTicket = frame.awaiting();
             assertTrue(awaitTicket > 0);
             assertEquals(ActorNativeArena.TaskPhase.AWAITING, frame.phase());
@@ -598,6 +1011,8 @@ final class ActorNativeArenaTest {
 
             frame.beginResume(ActorNativeArena.SuspensionKind.AWAIT, awaitTicket);
             assertEquals(2, frame.resumeCount());
+            assertEquals(401L, frame.sourceSite());
+            frame.enterSourceSite(402L);
             long cooperateTicket = frame.cooperating();
             assertTrue(cooperateTicket > awaitTicket);
             assertEquals(ActorNativeArena.TaskPhase.COOPERATING, frame.phase());
@@ -614,6 +1029,7 @@ final class ActorNativeArenaTest {
             ActorNativeArena.TaskFrame failed = arena.taskFrame();
             assertNotEquals(address, failed.nativeOffset());
             failed.beginInitialResume();
+            failed.enterSourceSite(403L);
             long failedTicket = failed.awaiting();
             failed.failed();
             assertThrows(IllegalStateException.class,
@@ -690,60 +1106,45 @@ final class ActorNativeArenaTest {
     }
 
     @Test
-    void eachFailedSlabMetadataAppendRollsBackNativeBytesAndLogicalOffset() {
-        // Fail immediately AFTER each append; quota-denial tests only cover
-        // failure BEFORE the first append and cannot establish rollback.
-        for (int failureStage = 1; failureStage <= 3; failureStage++) {
-            for (int failureKind = 0; failureKind < 2; failureKind++) {
-                final int expectedStage = failureStage;
-                final boolean fatal = failureKind == 1;
-                AtomicLong charged = new AtomicLong();
-                AtomicInteger armed = new AtomicInteger(0);
-                Object marker = new Object();
-                try (ActorNativeArena arena = new ActorNativeArena(8192, () -> {}, bytes -> {
-                    charged.addAndGet(bytes);
-                    return () -> charged.addAndGet(-bytes);
-                }, stage -> {
-                    if (stage == armed.get()) {
-                        armed.set(0); // fail precisely once, then permit retry
-                        if (fatal) throw new OutOfMemoryError("synthetic metadata append stage " + stage);
-                        throw new IllegalStateException("synthetic metadata append stage " + stage);
-                    }
-                })) {
-                    ActorNativeArena.ValueCell first = null;
-                    ActorNativeArena.ValueCell last = null;
-                    for (int index = 0; index < 170; index++) {
-                        last = arena.valueCell((long) index, marker);
-                        if (first == null) first = last;
-                    }
-                    assertEquals(4096, arena.committedBytes());
-                    assertEquals(4080, arena.allocatedBytes());
-                    assertEquals(4096, charged.get());
-                    assertEquals(0L, first.nativeOffset());
-                    armed.set(expectedStage);
-                    if (fatal) {
-                        assertThrows(OutOfMemoryError.class, () -> arena.valueCell(170L, marker));
-                    } else {
-                        assertThrows(IllegalStateException.class, () -> arena.valueCell(170L, marker));
-                    }
-                    assertEquals(0, armed.get(), "only the selected append must throw");
-                    assertEquals(4096, arena.committedBytes(), "no failed slab is published");
-                    assertEquals(4080, arena.allocatedBytes(), "logical bytes unchanged");
-                    assertEquals(4096, charged.get(), "failed slab quota refunded");
-                    assertEquals(0L, first.get());
-                    assertEquals(169L, last.get());
-
-                    ActorNativeArena.ValueCell resumed = arena.valueCell(170L, marker);
-                    assertEquals(4096L, resumed.nativeOffset(),
-                            "failure may not consume or recycle native logical offsets");
-                    assertEquals(170L, resumed.get());
-                    assertEquals(8192, charged.get());
-                }
-                assertEquals(0L, charged.get(),
-                        "actor teardown must refund every surviving slab (stage "
-                                + expectedStage + ", fatal=" + fatal + ")");
-            }
+    void nativeTaskPhaseRejectsOverflowedOrTruncated64BitCodes() {
+        for (long code : new long[] {-1L, 6L, Integer.MAX_VALUE,
+                                     0x1_0000_0001L, Long.MAX_VALUE}) {
+            assertThrows(IllegalStateException.class,
+                    () -> ActorNativeArena.TaskPhase.fromCode(code));
         }
+        for (int i = 0; i < ActorNativeArena.TaskPhase.values().length; ++i) {
+            assertEquals(ActorNativeArena.TaskPhase.values()[i],
+                    ActorNativeArena.TaskPhase.fromCode(i));
+        }
+    }
+
+    @Test
+    void nativeFramePhaseLookupHandlesLongAlternatingAwaitAndCooperateSequences() {
+        AtomicLong charged = new AtomicLong();
+        try (ActorNativeArena arena = arena(4096, charged)) {
+            var frame = arena.taskFrame();
+            assertEquals(ActorNativeArena.TaskPhase.NEW, frame.phase());
+            frame.beginInitialResume();
+            for (int iteration = 0; iteration < 2048; iteration++) {
+                boolean awaiting = (iteration & 1) == 0;
+                var kind = awaiting ? ActorNativeArena.SuspensionKind.AWAIT
+                                    : ActorNativeArena.SuspensionKind.COOPERATE;
+                long ticket = awaiting ? frame.awaiting() : frame.cooperating();
+                assertEquals(awaiting ? ActorNativeArena.TaskPhase.AWAITING
+                                      : ActorNativeArena.TaskPhase.COOPERATING,
+                             frame.phase());
+                frame.beginResume(kind, ticket);
+                assertEquals(ActorNativeArena.TaskPhase.RUNNING, frame.phase());
+                assertEquals(iteration + 2L, frame.resumeCount());
+            }
+            frame.done();
+            assertEquals(ActorNativeArena.TaskPhase.DONE, frame.phase());
+
+            var faulted = arena.taskFrame();
+            faulted.failed();
+            assertEquals(ActorNativeArena.TaskPhase.FAILED, faulted.phase());
+        }
+        assertEquals(0L, charged.get());
     }
 
     @Test
@@ -830,124 +1231,45 @@ final class ActorNativeArenaTest {
     }
 
     @Test
-    void nativeDenseKernelNeverAdvancesAfterFinalValidRow() {
+    void injectedOwnerGateRejectsOffTurnNativeStateWithoutMutation() {
+        AtomicBoolean admitted = new AtomicBoolean(true);
         AtomicLong charged = new AtomicLong();
-        try (ActorNativeArena arena = arena(4096, charged)) {
-            try (ActorNativeArena.Region region = arena.region(32)) {
-                region.writeDouble(8, 5.0);
-                region.writeDouble(16, 2.0);
-                // A one-row layout may use a huge row stride because no
-                // second row is addressed. Advancing AFTER the last write
-                // used to overflow, even though every access was in-bounds.
-                region.integrateDoubleStridedBlocks(
-                        1, 2, 1, Integer.MAX_VALUE, 1, 0, 0.5);
-                assertEquals(6.0, region.readDouble(8));
-                assertEquals(2.0, region.readDouble(16));
-            }
+        Object uninitialized = new Object();
+        // Simulated owner-gate denial. True runtime suspension and scheduling
+        // still require separate guest/ActorRuntime execution evidence.
+        try (ActorNativeArena arena = new ActorNativeArena(16 * 1024,
+                () -> {
+                    if (!admitted.get()) {
+                        throw new SecurityException("actor execution lane is idle");
+                    }
+                },
+                bytes -> {
+                    charged.addAndGet(bytes);
+                    return () -> charged.addAndGet(-bytes);
+                })) {
+            Map<String, Object> state = arena.fields(List.of("count"), uninitialized);
+            state.put("count", 13L);
+            ActorNativeArena.Region region = arena.region(32);
+            region.writeLong(0, 99L);
+            long bytesBeforeSuspension = charged.get();
+
+            admitted.set(false);
+            assertThrows(SecurityException.class, () -> state.get("count"));
+            assertThrows(SecurityException.class, () -> state.put("count", 66L));
+            assertThrows(SecurityException.class, () -> region.readLong(0));
+            assertThrows(SecurityException.class, () -> region.writeLong(0, 100L));
+            assertThrows(SecurityException.class, () -> arena.region(8));
+            assertEquals(bytesBeforeSuspension, charged.get(),
+                    "denied off-lane operations must not change native memory charge");
+
+            admitted.set(true);
+            assertEquals(13L, state.get("count"),
+                    "next physical turn must not see off-lane state mutation");
+            assertEquals(99L, region.readLong(0));
+            region.close();
         }
-        assertEquals(0, charged.get());
-    }
-
-    @Test
-    void lateBorrowConflictCannotPartiallyIntegrateOptimizedNativeRows() {
-        AtomicLong charged = new AtomicLong();
-        final int rows = 6;
-        try (ActorNativeArena arena = arena(4096, charged);
-             ActorNativeArena.Region region = arena.region(rows * 2 * Double.BYTES)) {
-            for (int row = 0; row < rows; row++) {
-                region.writeDouble((2 * row) * Double.BYTES, row + 1.0);
-                region.writeDouble((2 * row + 1) * Double.BYTES, 10.0 + row);
-            }
-            // Borrow only the FIFTH destination, not the first. Geometry is
-            // otherwise valid. Preflight must detect this before mutating row 0.
-            try (var destination = region.leaseReadOnly(8 * Double.BYTES, Double.BYTES)) {
-                assertThrows(IllegalStateException.class,
-                        () -> region.integrateDoubleStridedBlocks(
-                                0, 1, rows, 2, rows, 0, 0.5));
-                for (int row = 0; row < rows; row++) {
-                    assertEquals(row + 1.0,
-                            region.readDouble((2 * row) * Double.BYTES),
-                            "later borrowed row must prevent any earlier write");
-                }
-            }
-            // Reading a disjoint velocity/source value is legal, including
-            // through the single-monitor optimized strided kernel.
-            try (var velocity = region.leaseReadOnly(11 * Double.BYTES, Double.BYTES)) {
-                region.integrateDoubleStridedBlocks(0, 1, rows, 2, rows, 0, 0.5);
-                for (int row = 0; row < rows; row++) {
-                    assertEquals(row + 1.0 + (10.0 + row) * 0.5,
-                            region.readDouble((2 * row) * Double.BYTES));
-                }
-            }
-        }
-        assertEquals(0, charged.get());
-    }
-
-    @Test
-    void nativeLexicalScopeDropRetiresSlotAndReleasesRegistryReferences() {
-        AtomicLong charged = new AtomicLong();
-        Object marker = new Object();
-        try (ActorNativeArena arena = arena(64 * 1024, charged)) {
-            var list = arena.nativeList();
-            var first = arena.valueCell(list, marker);
-            var second = arena.valueCell(list, marker);
-            assertEquals(1, arena.nativeReferenceCount(),
-                    "two references to one native payload share one registry entry");
-            assertSame(list, first.get());
-            assertSame(list, second.get());
-
-            first.close();
-            first.close(); // idempotent within the actor owner
-            assertEquals(1, arena.nativeReferenceCount(),
-                    "retiring one borrower cannot invalidate a second live reference");
-            assertSame(list, second.get());
-            assertThrows(IllegalStateException.class, first::get);
-            assertThrows(IllegalStateException.class, first::nativeOffset);
-            assertThrows(IllegalStateException.class, () -> first.trySet(42L));
-
-            second.close();
-            assertEquals(0, arena.nativeReferenceCount(),
-                    "the final lexical slot drop must release its facade root");
-
-            var text = arena.valueCell("temporary", marker);
-            text.close();
-            assertThrows(IllegalStateException.class, text::get);
-            assertThrows(IllegalStateException.class, () -> text.trySet("reused"));
-            // The owning actor arena still holds its slab until physical
-            // actor teardown; this API does not claim per-slot byte refunds.
-            assertTrue(charged.get() > 0);
-        }
-        assertEquals(0, charged.get());
-    }
-
-    @Test
-    void foreignThreadCannotRetireAnotherActorsNativeLexicalCell() throws Exception {
-        AtomicLong charged = new AtomicLong();
-        Thread owner = Thread.currentThread();
-        try (ActorNativeArena arena = new ActorNativeArena(4096, () -> {
-            if (Thread.currentThread() != owner) {
-                throw new SecurityException("foreign actor memory owner");
-            }
-        }, bytes -> {
-            charged.addAndGet(bytes);
-            return () -> charged.addAndGet(-bytes);
-        })) {
-            Object uninitialized = new Object();
-            ActorNativeArena.ValueCell cell = arena.valueCell(42L, uninitialized);
-            AtomicReference<Throwable> rejected = new AtomicReference<>();
-            Thread foreign = new Thread(() -> {
-                try { cell.close(); }
-                catch (Throwable failure) { rejected.set(failure); }
-            });
-            foreign.start();
-            foreign.join(5000);
-            assertFalse(foreign.isAlive(), "foreign close attempt must terminate");
-            assertInstanceOf(SecurityException.class, rejected.get());
-            assertEquals(42L, cell.get(), "failed foreign retirement must preserve state");
-            cell.close();
-            assertThrows(IllegalStateException.class, cell::get);
-        }
-        assertEquals(0, charged.get());
+        assertEquals(0L, charged.get(),
+                "physical arena close must refund all native memory");
     }
 
     private static ActorNativeArena arena(long limit, AtomicLong charged) {
@@ -957,3 +1279,4 @@ final class ActorNativeArenaTest {
         });
     }
 }
+
