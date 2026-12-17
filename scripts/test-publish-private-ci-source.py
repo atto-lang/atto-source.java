@@ -83,6 +83,8 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.source_visibility = ["private"] * 100
         self.source_protected = [True] * 100
         self.source_main_shas = [A] * 100
+        self.source_force_push_rules = [{"enabled": False}] * 100
+        self.source_deletion_rules = [{"enabled": False}] * 100
         self.visibility = ["private"] * 100
         self.repository_ids = [123] * 100
         self.archived = [False] * 100
@@ -104,6 +106,8 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.carrier_ref_types = ["commit"] * 100
         self.carrier_default_branches = ["main"] * 100
         self.carrier_main_protected = [True] * 100
+        self.carrier_force_push_rules = [{"enabled": False}] * 100
+        self.carrier_deletion_rules = [{"enabled": False}] * 100
         self.carrier_admin_enforced = [True] * 100
         self.carrier_status_checks = [True] * 100
         self.carrier_conversations = [True] * 100
@@ -311,7 +315,9 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     "allow_force_pushes": {"enabled": False},
                     "allow_deletions": {"enabled": False},
                     "required_conversation_resolution": {
-                        "enabled": self.carrier_conversations.pop(0)}}
+                        "enabled": self.carrier_conversations.pop(0)},
+                    "allow_force_pushes": self.carrier_force_push_rules.pop(0),
+                    "allow_deletions": self.carrier_deletion_rules.pop(0)}
         if route == "repos/trusted/ci/branches/main/protection/required_pull_request_reviews":
             return {"required_approving_review_count": self.carrier_review_count.pop(0),
                     "require_code_owner_reviews": self.carrier_codeowner.pop(0),
@@ -455,6 +461,68 @@ class DestinationBoundPublisherTests(unittest.TestCase):
     def publish(self, repo="trusted/ci", branch=TEST_BRANCH):
         with patch.object(pub, "gh_api", side_effect=self.fake_api):
             return pub.publish(repo, self.source, branch, self.root, self.expected_tree, D)
+
+    def test_source_ref_update_rules_fail_closed_before_source_read(self):
+        for attribute in ("source_force_push_rules", "source_deletion_rules"):
+            for setting in (None, True, {"enabled": None}, {"enabled": True}):
+                with self.subTest(attribute=attribute, setting=setting):
+                    previous = getattr(self, attribute)
+                    setattr(self, attribute, [setting] * 100)
+                    self.route_calls.clear()
+                    try:
+                        with patch.object(pub, "collect_source",
+                                          side_effect=AssertionError("read before approval")):
+                            with self.assertRaisesRegex(pub.Denied, "unsafe ref-update"):
+                                self.publish()
+                        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+                    finally:
+                        setattr(self, attribute, previous)
+
+    def test_carrier_ref_update_rules_fail_closed_before_source_read(self):
+        for attribute in ("carrier_force_push_rules", "carrier_deletion_rules"):
+            for setting in (None, True, {"enabled": None}, {"enabled": True}):
+                with self.subTest(attribute=attribute, setting=setting):
+                    previous = getattr(self, attribute)
+                    setattr(self, attribute, [setting] * 100)
+                    self.route_calls.clear()
+                    try:
+                        with patch.object(pub, "collect_source",
+                                          side_effect=AssertionError("read before approval")):
+                            with self.assertRaisesRegex(pub.Denied, "unsafe ref-update"):
+                                self.publish()
+                        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+                    finally:
+                        setattr(self, attribute, previous)
+
+    def test_carrier_ref_policy_revocation_prevents_new_ci_branch(self):
+        original_api = self.fake_api
+        def revoke_after_first_blob(route, method="GET", payload=None):
+            result = original_api(route, method, payload)
+            if route == "repos/trusted/ci/git/blobs" and method == "POST":
+                self.carrier_force_push_rules[0] = {"enabled": True}
+            return result
+        with patch.object(pub, "gh_api", side_effect=revoke_after_first_blob):
+            with self.assertRaisesRegex(pub.Denied, "unsafe ref-update"):
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                            self.root, self.expected_tree, D)
+        self.assertFalse(any(m == "POST" and route.endswith("/git/refs")
+                             for m, route, _ in self.route_calls))
+
+    def test_source_force_push_revocation_prevents_next_git_write(self):
+        # Revocation after one private blob write must prevent construction
+        # of a new tree, commit, or CI branch.
+        original_api = self.fake_api
+        def revoke_after_first_blob(route, method="GET", payload=None):
+            result = original_api(route, method, payload)
+            if route == "repos/trusted/ci/git/blobs" and method == "POST":
+                self.source_force_push_rules[0] = {"enabled": True}
+            return result
+        with patch.object(pub, "gh_api", side_effect=revoke_after_first_blob):
+            with self.assertRaisesRegex(pub.Denied, "unsafe ref-update"):
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test",
+                            self.root, self.expected_tree, D)
+        writes = [route for method, route, _ in self.route_calls if method == "POST"]
+        self.assertEqual(writes, ["repos/trusted/ci/git/blobs"])
 
     def test_unprotected_carrier_main_denies_before_source_read(self):
         self.carrier_main_protected = [False] * 100
