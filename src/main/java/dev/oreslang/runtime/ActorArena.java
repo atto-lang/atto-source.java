@@ -181,10 +181,11 @@ public final class ActorArena implements AutoCloseable {
             try {
                 slots.push(slot);
             } catch (RuntimeException | Error failure) {
-                // Preserve the original OOME/failure while rolling back the
-                // native slot absent from the turn's scratch ledger.
-                try { scratch.drop(slot); }
-                catch (RuntimeException | Error cleanup) {
+                // If ArrayDeque must grow and its allocation fails, the native
+                // slot must not remain live but absent from the scratch ledger.
+                try {
+                    scratch.drop(slot);
+                } catch (RuntimeException | Error cleanup) {
                     if (cleanup != failure) failure.addSuppressed(cleanup);
                 }
                 throw failure;

@@ -206,9 +206,11 @@ public final class ExplicitNativeI64Region implements AutoCloseable {
                 || generations[index] == Long.MAX_VALUE) {
             throw new IllegalStateException("actor-native allocator free-list invariant violated");
         }
-        // Allocate the handle before publishing a live native slot.
-        // A Java allocation failure cannot strand an unreachable capability.
+        // Construct the capability BEFORE committing native metadata. If
+        // allocation of the Java handle fails (including OOME), this free slot
+        // stays available and no live slot becomes unreachable.
         Slot handle = new Slot(identity, index, generations[index]);
+        // Commit only after both handle allocation and native FFM write succeed.
         put(index, value);
         freeCount--;
         live[index] = true;
@@ -263,8 +265,8 @@ public final class ExplicitNativeI64Region implements AutoCloseable {
         if (generations[index] == Long.MAX_VALUE) {
             throw new IllegalStateException("native slot generation exhausted");
         }
-        // Validate accounting before clearing the live slot or consuming its
-        // generation: corrupt metadata must fail without partial revocation.
+        // Reject corrupt accounting before zeroing and revoking a live slot:
+        // failure must not partially consume its generation or ownership.
         if (freeCount >= freeSlots.length) {
             throw new IllegalStateException("actor-native allocator free-list overflow");
         }
