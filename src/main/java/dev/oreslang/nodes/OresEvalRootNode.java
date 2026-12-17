@@ -25,7 +25,7 @@ import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.ChannelRuntime;
-import dev.oreslang.runtime.OresKeyedMap;
+import dev.oreslang.runtime.BoundedQueueRuntime;
 import dev.oreslang.runtime.Awaitable;
 import dev.oreslang.runtime.OresScheduler;
 import dev.oreslang.runtime.TaskScope;
@@ -6430,12 +6430,6 @@ public final class OresEvalRootNode extends RootNode {
             for (int i = 0; i < args.size(); i++) {
                 Object arg = args.get(i);
                 if (arg instanceof ChannelRuntime.Channel<?> channel) {
-                    // Channel<T> is an Ores-owned synchronized, copyable handle
-                    // within an execution domain. Preserve its coordinator
-                    // identity across local async source task arguments, but
-                    // require the *formal* to explicitly declare Channel<T>.
-                    // This runtime gate also protects host-entered callables
-                    // that might bypass source expression type checking.
                     Ast.TypeRef formal = parameters.get(i).type();
                     if (formal == null || formal.isBorrow()
                             || !"Channel".equals(formal.name())
@@ -6444,51 +6438,27 @@ public final class OresEvalRootNode extends RootNode {
                                 "async task channel argument " + (i + 1)
                                         + " requires an explicit Channel<T> parameter");
                     }
-                    // Actor/mailbox boundary capabilities remain forbidden.
-                    // Nested channel capabilities still fail detachAsyncValue.
                     detached.add(channel);
-                } else if (arg instanceof dev.oreslang.runtime.NativeBinaryFile file) {
-                    // Affine file handle: MOVES into an owned BinaryFile formal only.
+                } else if (arg instanceof BoundedQueueRuntime<?> queue) {
                     Ast.TypeRef formal = parameters.get(i).type();
                     if (formal == null || formal.isBorrow()
-                            || !"BinaryFile".equals(formal.name())
-                            || !formal.arguments().isEmpty()) {
+                            || !"BoundedQueue".equals(formal.name())
+                            || formal.arguments().size() != 1) {
                         throw new IllegalArgumentException(
-                                "async task argument " + (i + 1)
-                                        + " moves a BinaryFile and requires an owned BinaryFile parameter");
+                                "async task bounded-queue argument " + (i + 1)
+                                        + " requires an explicit BoundedQueue<T> parameter");
                     }
-                    detached.add(file);
-                } else if (arg instanceof dev.oreslang.runtime.AsyncNioTcp.ReadHalf
-                        || arg instanceof dev.oreslang.runtime.AsyncNioTcp.WriteHalf) {
-                    // Split halves are affine like the connection: they MOVE into
-                    // the callee only through an owned NioReader/NioWriter formal.
-                    String want = arg instanceof dev.oreslang.runtime.AsyncNioTcp.ReadHalf
-                            ? "NioReader" : "NioWriter";
+                    detached.add(queue);
+                } else if (arg instanceof BoundedQueueRuntime.Ticket ticket) {
                     Ast.TypeRef formal = parameters.get(i).type();
                     if (formal == null || formal.isBorrow()
-                            || !want.equals(formal.name())
+                            || !"QueueTicket".equals(formal.name())
                             || !formal.arguments().isEmpty()) {
                         throw new IllegalArgumentException(
-                                "async task argument " + (i + 1)
-                                        + " moves a " + want + " and requires an owned " + want + " parameter");
+                                "async task queue-ticket argument " + (i + 1)
+                                        + " requires an explicit QueueTicket parameter");
                     }
-                    detached.add(arg);
-                } else if (arg instanceof dev.oreslang.runtime.AsyncNioTcp.Connection socket) {
-                    // An accepted NIO connection is an affine, single-owner
-                    // capability: it MOVES (never copies or shares) into the
-                    // async callee. The ownership checker has already consumed
-                    // the caller binding; this runtime gate also requires the
-                    // formal to declare an owned NioConnection so host-entered
-                    // callables cannot smuggle a socket into another parameter.
-                    Ast.TypeRef formal = parameters.get(i).type();
-                    if (formal == null || formal.isBorrow()
-                            || !"NioConnection".equals(formal.name())
-                            || !formal.arguments().isEmpty()) {
-                        throw new IllegalArgumentException(
-                                "async task argument " + (i + 1)
-                                        + " moves a NIO connection and requires an owned NioConnection parameter");
-                    }
-                    detached.add(socket);
+                    detached.add(ticket);
                 } else {
                     detached.add(detachAsyncValue(arg, new IdentityHashMap<>()));
                 }
@@ -6514,6 +6484,7 @@ public final class OresEvalRootNode extends RootNode {
                     || value instanceof Enum<?>
                     || value instanceof java.util.UUID
                     || value instanceof Complex
+                    || value instanceof dev.oreslang.runtime.OresSymbol
                     || value instanceof OptionUnwrapError) {
                 return value;
             }
@@ -6561,14 +6532,18 @@ public final class OresEvalRootNode extends RootNode {
                     return step.done() ? GeneratorRuntime.Step.doneStep()
                             : GeneratorRuntime.Step.yielded(detachAsyncValue(step.value(), visiting));
                 }
-                if (value instanceof OresVector vector) {
-                    // Detached async values cannot silently lose max_capacity by
-                    // widening a bounded Vector into an unrestricted ArrayList.
-                    OresVector copy = new OresVector(vector.maxCapacity(), 0);
-                    for (Object item : vector) {
-                        copy.add(detachAsyncValue(item, visiting));
-                    }
-                    return copy;
+                if (value instanceof BoundedQueueRuntime.PushResult<?> pushed) {
+                    // QueuePush<T> is an immutable runtime-owned ownership
+                    // transfer view. OwnershipChecker moves non-Copy views at
+                    // the async boundary, so preserve the exact wrapper and
+                    // rejected payload rather than cloning/detaching T.
+                    return pushed;
+                }
+                if (value instanceof BoundedQueueRuntime.PopResult<?> popped) {
+                    // Same ownership-transfer rule as QueuePush<T>: the source
+                    // binding moves when T is non-Copy, so preserve exact value
+                    // identity for zero-copy local task return.
+                    return popped;
                 }
                 if (value instanceof List<?> list) {
                     ArrayList<Object> copy = new ArrayList<>(list.size());
@@ -8258,7 +8233,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("Mutex")) return new MutexFactory(false, context);
                 if (name.name().equals("SharedMutex")) return new MutexFactory(true, context);
                 if (name.name().equals("Channel")) return new ChannelFactory();
-                if (name.name().equals("Bytes")) return BytesFactory.INSTANCE;
+                if (name.name().equals("BoundedQueue")) return new BoundedQueueFactory();
                 if (name.name().equals("SelectCase")) return new SelectCaseFactory();
                 if (name.name().equals("SelectSet")) return new SelectSetFactory(this);
                 if (name.name().equals("SelectPlan")) return new SelectPlanFactory(this, false);
@@ -9825,6 +9800,122 @@ public final class OresEvalRootNode extends RootNode {
                     throw new IllegalArgumentException("unknown Channel factory member " + name);
                 }
                 return (Invokable) factory::create;
+            }
+            if (receiver instanceof BoundedQueueFactory factory) {
+                if (!name.equals("new")) {
+                    throw new IllegalArgumentException(
+                            "unknown BoundedQueue factory member " + name);
+                }
+                return (Invokable) factory::create;
+            }
+            if (receiver instanceof BoundedQueueRuntime<?> queue) {
+                @SuppressWarnings("unchecked")
+                BoundedQueueRuntime<Object> typed =
+                        (BoundedQueueRuntime<Object>) queue;
+                return switch (name) {
+                    case "new_ticket" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.new_ticket");
+                        return queue.newTicket();
+                    };
+                    case "try_push" -> (Invokable) args -> {
+                        requireTwo(args, "BoundedQueue.try_push");
+                        if (!(args.get(1) instanceof BoundedQueueRuntime.Ticket ticket)) {
+                            throw new IllegalArgumentException(
+                                    "BoundedQueue.try_push expects QueueTicket as second argument");
+                        }
+                        return typed.tryPush(args.getFirst(), ticket);
+                    };
+                    case "push_async" -> (Invokable) args -> {
+                        requireTwo(args, "BoundedQueue.push_async");
+                        if (!(args.get(1) instanceof BoundedQueueRuntime.Ticket ticket)) {
+                            throw new IllegalArgumentException(
+                                    "BoundedQueue.push_async expects QueueTicket as second argument");
+                        }
+                        return typed.pushResultAsync(args.getFirst(), ticket);
+                    };
+                    case "try_pop" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.try_pop");
+                        return typed.tryPop();
+                    };
+                    case "pop_async" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.pop_async");
+                        return typed.popAsync();
+                    };
+                    case "close" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.close");
+                        return queue.closeQueue();
+                    };
+                    case "is_closed" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.is_closed");
+                        return queue.isClosed();
+                    };
+                    case "capacity" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.capacity");
+                        return (long) queue.capacity();
+                    };
+                    case "generation" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.generation");
+                        return queue.generation();
+                    };
+                    case "pending_registrations" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.pending_registrations");
+                        return (long) queue.pendingRegistrations();
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown BoundedQueue member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.Ticket ticket) {
+                return switch (name) {
+                    case "cancel" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.cancel");
+                        return ticket.cancel();
+                    };
+                    case "is_cancelled" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.is_cancelled");
+                        return ticket.isCancelled();
+                    };
+                    case "is_settled" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.is_settled");
+                        return ticket.isSettled();
+                    };
+                    case "generation" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.generation");
+                        return ticket.generation();
+                    };
+                    case "id" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.id");
+                        return ticket.sequence();
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueueTicket member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.PushResult<?> pushed) {
+                return switch (name) {
+                    case "status" -> pushed.status().symbol();
+                    case "take_value" -> (Invokable) args -> {
+                        requireZero(args, "QueuePush.take_value");
+                        return pushed.status() == BoundedQueueRuntime.PushStatus.ADMITTED
+                                ? new OptionValue(false, null)
+                                : new OptionValue(true, pushed.rejectedValue());
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePush member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.PopResult<?> popped) {
+                return switch (name) {
+                    case "status" -> popped.status().symbol();
+                    case "take_value" -> (Invokable) args -> {
+                        requireZero(args, "QueuePop.take_value");
+                        return popped.status() == BoundedQueueRuntime.PopStatus.VALUE
+                                ? new OptionValue(true, popped.value())
+                                : new OptionValue(false, null);
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePop member " + name);
+                };
             }
             if (receiver instanceof SelectCaseFactory factory) {
                 return switch (name) {
@@ -11664,6 +11755,14 @@ public final class OresEvalRootNode extends RootNode {
             if (name.equals("complex") || name.equals("complex64") || name.equals("complex128")) return value instanceof Complex;
             if (name.equals("Option")) return value instanceof OptionValue;
             if (name.equals("Result")) return value instanceof ResultValue;
+            if (name.equals("BoundedQueue"))
+                return value instanceof BoundedQueueRuntime<?>;
+            if (name.equals("QueueTicket"))
+                return value instanceof BoundedQueueRuntime.Ticket;
+            if (name.equals("QueuePush"))
+                return value instanceof BoundedQueueRuntime.PushResult<?>;
+            if (name.equals("QueuePop"))
+                return value instanceof BoundedQueueRuntime.PopResult<?>;
             if (name.equals("Array") || name.equals("List")) return value instanceof List<?>;
             if (name.equals("Generator") || name.equals("Iterator")) return value instanceof GeneratorRuntime.Generator<?>;
             if (name.equals("AsyncGenerator") || name.equals("AsyncIterator")) return value instanceof GeneratorRuntime.AsyncGenerator<?>;
@@ -11696,6 +11795,10 @@ public final class OresEvalRootNode extends RootNode {
             if (value instanceof OresObject object) return object.klass.name();
             if (value instanceof OptionValue) return "Option";
             if (value instanceof ResultValue) return "Result";
+            if (value instanceof BoundedQueueRuntime<?>) return "BoundedQueue";
+            if (value instanceof BoundedQueueRuntime.Ticket) return "QueueTicket";
+            if (value instanceof BoundedQueueRuntime.PushResult<?>) return "QueuePush";
+            if (value instanceof BoundedQueueRuntime.PopResult<?>) return "QueuePop";
             if (value instanceof ActorRuntime.ActorOutput<?>) return "ActorOutput";
             if (value instanceof ActorRuntime.ActorOutputStream<?>) return "ActorOutputStream";
             if (value instanceof GeneratorRuntime.Generator<?>) return "Iterator";
@@ -13002,6 +13105,29 @@ public final class OresEvalRootNode extends RootNode {
             }
             int capacity = Math.toIntExact(number.longValue());
             return new ChannelRuntime.Channel<>(capacity);
+        }
+    }
+
+    private static final class BoundedQueueFactory {
+        private Object create(List<Object> args) {
+            if (args.size() < 1 || args.size() > 2) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> expects capacity and optional max_pending");
+            }
+            if (!(args.getFirst() instanceof Number capacityValue)) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> capacity must be an integer");
+            }
+            int capacity = Math.toIntExact(capacityValue.longValue());
+            if (args.size() == 1) {
+                return new BoundedQueueRuntime<>(capacity);
+            }
+            if (!(args.get(1) instanceof Number maxPendingValue)) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> max_pending must be an integer");
+            }
+            int maxPending = Math.toIntExact(maxPendingValue.longValue());
+            return new BoundedQueueRuntime<>(capacity, maxPending);
         }
     }
 
