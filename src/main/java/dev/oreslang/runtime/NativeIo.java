@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.util.concurrent.CompletableFuture;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -27,7 +28,25 @@ import java.util.List;
  * Guest code never receives Java IO/HTTP/socket objects.</p>
  */
 public final class NativeIo {
+    // Match the 4 MiB whole-text HTTP quota in bounded transport PR #487.
+    // Stream/chunked APIs will need separate byte and per-actor budgets.
+    static final int MAX_HTTP_TEXT_BYTES = 4 * 1024 * 1024;
     private NativeIo() { }
+
+    static byte[] checkedHttpRequestBody(String body) {
+        java.util.Objects.requireNonNull(body, "HTTP request body");
+        // Avoid allocating a large intermediate array for clearly oversized input.
+        if (body.length() > MAX_HTTP_TEXT_BYTES) {
+            throw new IllegalArgumentException("HTTP request exceeds "
+                    + MAX_HTTP_TEXT_BYTES + " UTF-8 bytes");
+        }
+        byte[] encoded = body.getBytes(StandardCharsets.UTF_8);
+        if (encoded.length > MAX_HTTP_TEXT_BYTES) {
+            throw new IllegalArgumentException("HTTP request exceeds "
+                    + MAX_HTTP_TEXT_BYTES + " UTF-8 bytes");
+        }
+        return encoded;
+    }
 
     public static String readText(OresContext context, String rawPath) {
         Path path = canonicalExistingPath(rawPath);
@@ -225,6 +244,68 @@ public final class NativeIo {
 
     public static String httpPostText(OresContext context, String rawUri, String body) {
         return httpText(context, "POST", rawUri, body);
+    }
+
+    /** Real asynchronous HTTP transport for both explicit-await and implicit
+     * _blocking suspension. Never send() or wait for HTTP completion on an
+     * Oreslang carrier or one of the native I/O offload workers.
+     * The network permission is checked before any request is submitted.
+     */
+    public static CompletableFuture<String> httpGetTextAsync(OresContext context, String rawUri) {
+        return httpTextAsync(context, "GET", rawUri, null);
+    }
+
+    public static CompletableFuture<String> httpPostTextAsync(
+            OresContext context, String rawUri, String body) {
+        return httpTextAsync(context, "POST", rawUri, body);
+    }
+
+    private static CompletableFuture<String> httpTextAsync(
+            OresContext context, String method, String rawUri, String body) {
+        URI uri = checkedHttpUri(rawUri);
+        String endpoint = networkEndpoint(uri);
+        context.requirePermission(RuntimePermissions.Permission.NET, endpoint,
+                "http." + method.toLowerCase(java.util.Locale.ROOT));
+        HttpRequest.Builder request = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofSeconds(30));
+        if ("POST".equals(method)) {
+            request.POST(HttpRequest.BodyPublishers.ofByteArray(checkedHttpRequestBody(body)));
+        } else {
+            request.GET();
+        }
+        // Never follow redirects to a destination outside the admitted grant.
+        HttpClient client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(15))
+                .build();
+        try {
+            CompletableFuture<HttpResponse<String>> requestFuture = client.sendAsync(
+                    request.build(), info -> new BoundedHttpTextBodySubscriber(
+                            MAX_HTTP_TEXT_BYTES,
+                            info.headers().firstValueAsLong("content-length").orElse(-1L)));
+            // A derived CompletableFuture does not propagate cancel() upstream.
+            // Use an explicit completion bridge so closing the owning context
+            // aborts the underlying transport rather than only the guest future.
+            CompletableFuture<String> guestFuture = new CompletableFuture<>();
+            requestFuture.whenComplete((response, failure) -> {
+                try {
+                    if (failure == null) guestFuture.complete(response.body());
+                    else guestFuture.completeExceptionally(failure);
+                } finally {
+                    client.shutdown();
+                }
+            });
+            guestFuture.whenComplete((ignored, failure) -> {
+                if (guestFuture.isCancelled()) {
+                    requestFuture.cancel(true);
+                    client.shutdownNow();
+                }
+            });
+            return guestFuture;
+        } catch (RuntimeException failure) {
+            client.shutdownNow();
+            throw failure;
+        }
     }
 
     private static String httpText(
