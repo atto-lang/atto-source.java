@@ -1,0 +1,33 @@
+name: Enum case loan authenticated release induction
+on:
+  pull_request:
+    paths: ['formal/EnumCaseLoanInduction.smt2','.github/workflows/enum-case-loan-induction-release.yml']
+  push:
+    branches: ['main','formal/enum-loan-authenticated-release-20261204']
+    paths: ['formal/EnumCaseLoanInduction.smt2','.github/workflows/enum-case-loan-induction-release.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Exact abstract authenticated-release proof
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/EnumCaseLoanInduction.smt2)" = 325996b731f2e2b756f1a277ee860872be8ea5fc
+          timeout 60 z3 formal/EnumCaseLoanInduction.smt2 > "$RUNNER_TEMP/answers"
+          cat "$RUNNER_TEMP/answers"
+          { for i in {1..6}; do echo unsat; done; for i in {1..7}; do echo sat; done; } | diff - "$RUNNER_TEMP/answers"
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

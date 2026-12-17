@@ -59,4 +59,9 @@ final class StoredPairStrictGuestTest {
         }) assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheckStrictAtto(source(body)),body);
     }
+
+    @Test void quotedRecordSeparatorsExecuteWithTheSameValue() throws Exception {
+        assertEquals(42L, run("const r = (\"x\": 40, \"y\" = 2); return r.x + r.y;"));
+        assertEquals(42L, run("const r = (\"x\" = 40, \"y\": 2); return r.x + r.y;"));
+    }
 }

@@ -14,6 +14,52 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(10)
 final class ActorAffinityDispatcherTest {
     @Test
+    void hostSnapshotRanksRealIdleStealAndPreservesIndependentGlobalSweep() throws Exception {
+        java.util.concurrent.ExecutorService[] workers = {
+            Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor(),
+            Executors.newSingleThreadExecutor()
+        };
+        var dispatcher = new ActorAffinityDispatcher(3, 64, new int[0],
+                i -> workers[i], false, TimeUnit.MICROSECONDS.toNanos(10));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try {
+            dispatcher.publishLocalitySnapshot(new CarrierTopologyPlan.Location[]{
+                new CarrierTopologyPlan.Location(0, 0, 0, 0, 0, 0),
+                new CarrierTopologyPlan.Location(8, 1, 0, 0, 0, 1),
+                new CarrierTopologyPlan.Location(1, 0, 0, 0, 0, 0)
+            });
+            assertThrows(IllegalArgumentException.class, () ->
+                    dispatcher.publishLocalitySnapshot(new CarrierTopologyPlan.Location[4]));
+            dispatcher.executeOnLane(0, () -> {
+                entered.countDown();
+                try { release.await(); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            AtomicInteger runs = new AtomicInteger();
+            for (int expected : new int[]{2, 2, 2, 1}) {
+                var actual = new java.util.concurrent.CompletableFuture<Integer>();
+                assertEquals(0, dispatcher.executeOnLane(0, (int lane) -> {
+                    runs.incrementAndGet();
+                    actual.complete(lane);
+                }));
+                assertEquals(expected, actual.get(2, TimeUnit.SECONDS));
+                workers[expected].submit(() -> {}).get(2, TimeUnit.SECONDS);
+            }
+            assertEquals(4, runs.get());
+            assertEquals(4, dispatcher.steals());
+            assertEquals(64, dispatcher.availableQueueSlots());
+            assertTrue(dispatcher.shutdownNow().isEmpty());
+        } finally {
+            release.countDown();
+            dispatcher.shutdownNow();
+            assertTrue(dispatcher.awaitTermination(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void aBusyLaneDoesNotMigrateItsQueuedWorkAndShutdownReclaimsCapacity() throws Exception {
         // Queued work stays home only with idle stealing off (ActorLaneIdleStealTest
         // covers migration of a turn stuck behind a busy lane).

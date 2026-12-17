@@ -1,0 +1,58 @@
+name: Java scalar CFG receipt budget exact head
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/AttoIndexCfg*.java'
+      - 'src/main/java/dev/oreslang/compiler/AttoIndexFactsV1.java'
+      - 'src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java'
+      - 'verification/AttoIndexCfgReceiptBudgetOracle.java'
+      - 'verification/formal/quoted-unit-prefix.smt2'
+      - '.github/workflows/java-cfg-receipt-budget.yml'
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - name: Verify source identity and execute component oracle and solver
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgReceiptBudget.java)" = 18e9ef498673f0002cc158fe5c9cb657201cd017
+          test "$(git hash-object verification/AttoIndexCfgReceiptBudgetOracle.java)" = c49d1a067380c096201f22b82429e8e478744e50
+          test "$(git hash-object verification/formal/quoted-unit-prefix.smt2)" = a63f40030295e89d00e21b5d6a5edaf9dd52afd3
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgV1.java)" = de0924546238f14f71ba744a7869e39764a8cc7e
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java)" = 1080604109be0774f8f830822c6903eed36b9f3d
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexFactsV1.java)" = 9e5a356cc9a7f03f357fc3778b8922491e4d0470
+          javac -version
+          mkdir "$RUNNER_TEMP/cfg-classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cfg-classes" src/main/java/dev/oreslang/compiler/AttoIndexCfgReceiptBudget.java verification/AttoIndexCfgReceiptBudgetOracle.java
+          actual=$(timeout 60s java -cp "$RUNNER_TEMP/cfg-classes" dev.oreslang.compiler.AttoIndexCfgReceiptBudgetOracle)
+          test "$actual" = 'JAVA_CFG_KEY_ORACLE_PASS scalars=1111997 comparisons=3335991 raw_only_mutant=1 boundary=10'
+          printf '%s\n' "$actual"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60s z3 -smt2 verification/formal/quoted-unit-prefix.smt2 > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+      - name: Execute actual Java CFG projector and checked runtime regressions
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=AttoIndexCfgV1Test,AttoCheckedI64ProfileTest,GraalI64RuntimeCharacterizationTest -DfailIfNoTests=true test | tee "$RUNNER_TEMP/maven-receipt"
+          grep -F 'JAVA_CFG_RECEIPT_BOUNDARY_PASS exact=2 one_over=2 preflight=3' "$RUNNER_TEMP/maven-receipt"
+          git diff --exit-code HEAD --

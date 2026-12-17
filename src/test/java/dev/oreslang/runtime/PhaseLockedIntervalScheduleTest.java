@@ -20,6 +20,20 @@ final class PhaseLockedIntervalScheduleTest {
     }
 
     @Test
+    void delayedReceiptRecomputesLatestDueWithoutPublishingEarly() {
+        var arm = PhaseLockedIntervalSchedule.next(10, 1, 13);
+        assertEquals(2, arm.index());
+        assertThrows(IllegalStateException.class,
+                () -> PhaseLockedIntervalSchedule.receipt(10, 1, arm.index(), 19));
+        assertEquals(new PhaseLockedIntervalSchedule.Release(5, 0, 3),
+                PhaseLockedIntervalSchedule.receipt(10, 1, arm.index(), 59));
+        assertThrows(ArithmeticException.class,
+                () -> PhaseLockedIntervalSchedule.receipt(1, 0, 1, Long.MAX_VALUE));
+        assertThrows(IllegalStateException.class,
+                () -> PhaseLockedIntervalSchedule.receipt(10, 1, 1, 59));
+    }
+
+    @Test
     void invalidAndOverflowInputsReject() {
         assertThrows(IllegalArgumentException.class,
                 () -> PhaseLockedIntervalSchedule.next(0, 0, 0));

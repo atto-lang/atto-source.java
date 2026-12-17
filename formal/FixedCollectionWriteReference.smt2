@@ -1,0 +1,63 @@
+; Abstract fixed collection indexed write obligations (#557/#532).
+; Four slots; each predicate abstracts assignability plus readonly preservation.
+; Not a compiler refinement or proof of arbitrary arity.
+(set-logic QF_LIA)
+(set-option :timeout 10000)
+(declare-const n Int)
+(declare-const index Int)
+(declare-const exact Bool)
+(declare-const tuple Bool)
+(declare-const mutable Bool)
+(declare-const ok0 Bool)
+(declare-const ok1 Bool)
+(declare-const ok2 Bool)
+(declare-const ok3 Bool)
+(assert (and (<= 0 n) (<= n 4)))
+(define-fun inBounds () Bool (and (<= 0 index) (< index n)))
+(define-fun slotOK () Bool
+  (ite (= index 0) ok0 (ite (= index 1) ok1 (ite (= index 2) ok2 ok3))))
+(define-fun every () Bool
+  (and (=> (> n 0) ok0) (=> (> n 1) ok1) (=> (> n 2) ok2) (=> (> n 3) ok3)))
+(define-fun admitted () Bool
+  (and (not tuple) mutable (> n 0) (ite exact (and inBounds slotOK) every)))
+; An actual write additionally requires the runtime index to be in bounds.
+(push)
+(assert (and admitted inBounds (not slotOK)))
+(check-sat)
+(pop)
+(push)
+(assert (and admitted tuple))
+(check-sat)
+(pop)
+(push)
+(assert (and admitted (not mutable)))
+(check-sat)
+(pop)
+(push)
+(assert (and admitted exact (not inBounds)))
+(check-sat)
+(pop)
+(push)
+(assert (and admitted (= n 0)))
+(check-sat)
+(pop)
+; Constant writes can target a compatible slot even if another slot rejects.
+(push)
+(assert (and admitted exact (= n 2) (= index 0) ok0 (not ok1)))
+(check-sat)
+(pop)
+; Mutation: treating union compatibility as sufficient for a dynamic write.
+(push)
+(assert (and (not tuple) mutable (not exact) (= n 2) (= index 1) ok0 (not ok1) (not admitted)))
+(check-sat)
+(pop)
+; Mutation: ignoring tuple immutability when every slot is compatible.
+(push)
+(assert (and tuple mutable (= n 1) exact (= index 0) ok0 (not admitted)))
+(check-sat)
+(pop)
+; Mutation: dynamic static admission does not imply runtime bounds.
+(push)
+(assert (and admitted (not exact) (not inBounds)))
+(check-sat)
+(pop)

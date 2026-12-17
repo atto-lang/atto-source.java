@@ -50,6 +50,9 @@ final class NioReadinessGroup implements AutoCloseable {
     private int pending;
     private boolean started;
     private boolean closed;
+    // Guarded by lifecycle. A blocking select has been committed, not
+    // necessarily entered; Selector.wakeup is sticky across that gap.
+    private boolean selectArmed;
 
     NioReadinessGroup() {
         this(DEFAULT_MAX_PENDING, DEFAULT_COMMAND_CAPACITY);
@@ -144,7 +147,7 @@ final class NioReadinessGroup implements AutoCloseable {
             }
             watches.put(channel, watch);
             pending++;
-            wake = selector;
+            wake = claimCommandWakeLocked();
         }
         wakeup(wake);
         return watch.future;
@@ -183,6 +186,13 @@ final class NioReadinessGroup implements AutoCloseable {
         return true;
     }
 
+    /** Called only after command publication under lifecycle. */
+    private Selector claimCommandWakeLocked() {
+        if (!selectArmed) return null;
+        selectArmed = false;
+        return selector;
+    }
+
     private void registerOnReactor(Watch watch) {
         if (watch.retired.get()) return;
         try {
@@ -211,7 +221,7 @@ final class NioReadinessGroup implements AutoCloseable {
             if (closed) {
                 retireDirectly = true;
             } else if (enqueueLocked(() -> cancelOnReactor(watch))) {
-                wake = selector;
+                wake = claimCommandWakeLocked();
             } else {
                 // Cancellation must not be blocked by a saturated command
                 // queue. The stale registration command observes retired and
@@ -249,12 +259,21 @@ final class NioReadinessGroup implements AutoCloseable {
                 synchronized (lifecycle) {
                     if (closed) break;
                     queued = !commands.isEmpty();
+                    // Same monitor as command publication: a command is either
+                    // observed here or its producer claims the sticky wake.
+                    selectArmed = !queued;
                 }
 
                 // Bound command work so a continuous producer cannot starve
                 // ready sockets. Never block with published commands waiting.
-                if (queued) selector.selectNow();
-                else selector.select();
+                try {
+                    if (queued) selector.selectNow();
+                    else selector.select();
+                } finally {
+                    synchronized (lifecycle) {
+                        selectArmed = false;
+                    }
+                }
                 processSelected();
             }
         } catch (ClosedSelectorException ignored) {
@@ -372,6 +391,7 @@ final class NioReadinessGroup implements AutoCloseable {
     private List<Watch> snapshotAndFence() {
         synchronized (lifecycle) {
             closed = true;
+            selectArmed = false;
             List<Watch> snapshot = new ArrayList<>(watches.values());
             watches.clear();
             pending = 0;
@@ -398,6 +418,7 @@ final class NioReadinessGroup implements AutoCloseable {
         synchronized (lifecycle) {
             if (closed) return;
             closed = true;
+            selectArmed = false;
             snapshot = new ArrayList<>(watches.values());
             watches.clear();
             pending = 0;

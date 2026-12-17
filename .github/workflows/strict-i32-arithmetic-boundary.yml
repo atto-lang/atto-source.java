@@ -1,0 +1,39 @@
+name: Strict i32 arithmetic boundary proof
+on:
+  pull_request:
+    paths:
+      - 'formal/StrictI32ArithmeticBoundary.smt2'
+      - 'src/main/java/**'
+      - '.github/workflows/strict-i32-arithmetic-boundary.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/StrictI32ArithmeticBoundary.smt2'
+      - 'src/main/java/**'
+      - '.github/workflows/strict-i32-arithmetic-boundary.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact abstract obligations and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/StrictI32ArithmeticBoundary.smt2)" = 9df24784d2062a28c2d45385608fc027caf8386e
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/StrictI32ArithmeticBoundary.smt2 | tee "$RUNNER_TEMP/i32-smt.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff -u - "$RUNNER_TEMP/i32-smt.txt"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -76,7 +76,7 @@ class DiagnosticProof(unittest.TestCase):
             "--revision", "a" * 40
         ]
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.object(sys, "argv", argv):
+        with patch.object(run, "verify_checkout_revision", return_value="b" * 40), patch.object(sys, "argv", argv):
             with patch.object(run, "validate_suite", return_value=(suite, "0" * 64)):
                 with patch.object(run.subprocess, "run") as compiler:
                     with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -104,7 +104,7 @@ class DiagnosticProof(unittest.TestCase):
         argv = ["run.py", "--backend", "llvm",
                 "--command", "compiler {source}", "--revision", "a" * 40]
         output, errors = io.StringIO(), io.StringIO()
-        with patch.object(sys, "argv", argv), \
+        with patch.object(run, "verify_checkout_revision", return_value="b" * 40), patch.object(sys, "argv", argv), \
              patch.object(run, "validate_suite", return_value=(suite, "0" * 64)), \
              patch.object(run, "run_case", return_value=fake) as mock_case, \
              redirect_stdout(output), redirect_stderr(errors):
@@ -130,12 +130,30 @@ class DiagnosticProof(unittest.TestCase):
                         "detail": ""}
                 if observed is not None:
                     fake["observed_exit"] = observed
-                with patch.object(sys, "argv", argv), \
+                with patch.object(run, "verify_checkout_revision", return_value="b" * 40), patch.object(sys, "argv", argv), \
                      patch.object(run, "validate_suite",
                                   return_value=(suite, "0" * 64)), \
                      patch.object(run, "run_case", return_value=fake), \
                      redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                     self.assertEqual(run.main(), expected_result)
+
+    def test_synthetic_execution_refuses_checkout_tree_change(self):
+        suite = {"cases": [{"id": "native.synthetic", "kind": "native_exit",
+                            "source": "fixtures/add.ores", "expected_exit": 42,
+                            "backends": {"llvm": "required", "graal": "required"}}]}
+        fake = {"id": "native.synthetic", "status": "pass",
+                "observed_exit": 42, "detail": ""}
+        argv = ["run.py", "--backend", "llvm", "--command", "compiler {source}",
+                "--revision", "a" * 40]
+        # A synthetic compiler receipt must still be rejected when the
+        # separately tested checkout-admission boundary changes its tree.
+        with patch.object(sys, "argv", argv), \
+             patch.object(run, "validate_suite", return_value=(suite, "0" * 64)), \
+             patch.object(run, "verify_checkout_revision", side_effect=["b" * 40, "c" * 40]) as verify, \
+             patch.object(run, "run_case", return_value=fake):
+            with self.assertRaisesRegex(ValueError, "checkout tree changed"):
+                run.main()
+        self.assertEqual(verify.call_count, 2)
 
     def test_validates_strict_schema_fixture_inventory(self):
         suite, digest = run.validate_suite()
@@ -155,8 +173,8 @@ class DiagnosticProof(unittest.TestCase):
                 self.assertEqual(case["kind"], "native_exit")
                 self.assertEqual(case["expected_exit"], expected_exit)
                 self.assertEqual(case["backends"]["graal"], "required")
-                self.assertEqual(case["backends"]["llvm"], "pending")
-                self.assertTrue(case["pending_reason"])
+                self.assertEqual(case["backends"]["llvm"], "required")
+                self.assertNotIn("pending_reason", case)
 
     def test_validate_mode_rejects_all_execution_only_flags(self):
         import io
@@ -467,16 +485,14 @@ class ComparatorParityProof(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("SUITE_COMPLETE=no", summary)
 
-    def test_strict_gate_rejects_real_pending_fixture_with_pinned_heads(self):
-        # A pending LLVM native-defer case is not full parity, even when both
-        # report revisions match the expected source heads. Only the fully
-        # required subset may be validated as complete.
-        self.assertTrue(any("pending" in case["backends"].values()
-                            for case in self.suite["cases"]))
+    def test_strict_gate_tracks_real_fixture_inventory_with_pinned_heads(self):
+        pending = sum(state == "pending"
+                      for case in self.suite["cases"]
+                      for state in case["backends"].values())
         status, summary = self.compare(strict=True, revisions=self.sha)
-        self.assertEqual(status, 1)
-        self.assertIn("SUITE_COMPLETE=no", summary)
-        self.assertIn("BACKEND_PENDING=", summary)
+        self.assertEqual(status, int(pending != 0))
+        self.assertIn(f"SUITE_COMPLETE={'no' if pending else 'yes'}", summary)
+        self.assertIn(f"BACKEND_PENDING={pending} ", summary)
 
     def test_strict_gate_demands_pinned_heads(self):
         with self.assertRaisesRegex(ValueError, "requires pinned"):

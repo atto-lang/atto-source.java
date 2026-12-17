@@ -1,0 +1,45 @@
+name: Java transactional locality host reference
+on:
+  pull_request:
+    paths:
+      - 'experiments/locality/LocalityBudgetHost.java'
+      - 'experiments/locality/locality_transaction.smt2'
+      - '.github/workflows/transactional-locality-host.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head host reference (not runtime)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO_ID" = "$REPO_ID"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters experiments/locality/LocalityBudgetHost.java)" = eecd7b067c09c426ec55a1d0501a00ac8dcdf04c
+          test "$(git hash-object --no-filters experiments/locality/locality_transaction.smt2)" = 355ef750bfcc90bfc9c67784062d08df35536124
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          actual="$(z3 -T:30 experiments/locality/locality_transaction.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat')"
+          jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
+          "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/locality" experiments/locality/LocalityBudgetHost.java
+          for mode in default interpreted; do
+            opts=()
+            if [ "$mode" = interpreted ]; then opts=(-Xint); fi
+            timeout 60 "$jdk/bin/java" "${opts[@]}" -cp "$RUNNER_TEMP/locality" LocalityBudgetHost | tee "$RUNNER_TEMP/locality-$mode.log"
+            grep -Fx 'JAVA_LOCALITY_HOST_PASS cases=1067040 checks=7469280' "$RUNNER_TEMP/locality-$mode.log"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"

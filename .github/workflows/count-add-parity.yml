@@ -1,0 +1,36 @@
+name: Checked i64 count addition
+on:
+  pull_request:
+    paths:
+      - 'parity/counts/**'
+      - '.github/workflows/count-add-parity.yml'
+      - 'src/main/java/**'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check proof and weakened guards
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 parity/counts/guard.smt2 > "$RUNNER_TEMP/results"
+          printf 'unsat\nunsat\nsat\nsat\n' | diff - "$RUNNER_TEMP/results"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Execute emitted guest
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          mvn -B -ntp -Dmaven.test.skip=true package dependency:build-classpath -Dmdep.outputFile=target/count.cp
+          java -cp "target/classes:$(cat target/count.cp)" parity/counts/Emit.java "$work/guest.c"
+          cc -std=c11 -DJAVA_GUEST -O2 parity/counts/driver.c "$work/guest.c" -o "$work/driver"
+          timeout 30 "$work/driver" | grep -Fx 'count addition values=86 overflow=35'

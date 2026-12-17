@@ -1,0 +1,36 @@
+name: Strict i32 multiply divide boundary reference
+on:
+  pull_request:
+    paths:
+      - 'formal/StrictI32MulDivBoundary.smt2'
+      - '.github/workflows/strict-i32-mul-div-boundary-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/StrictI32MulDivBoundary.smt2'
+      - '.github/workflows/strict-i32-mul-div-boundary-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact reference transcript (abstract model only)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 90s z3 -smt2 formal/StrictI32MulDivBoundary.smt2 | tee "$RUNNER_TEMP/reference-output"
+          printf '%s\n' unsat unsat sat sat sat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/reference-output"
+          git diff --exit-code HEAD --
