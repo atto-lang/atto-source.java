@@ -254,8 +254,9 @@ final class ActorPipelineMailboxRouterTest {
                     new AtomicReference<>();
             AtomicInteger correctlyDenied = new AtomicInteger();
             CountDownLatch completed = new CountDownLatch(1);
-            var a = runtime.<String>spawnShared(() -> (message, actor) -> { });
-            var b = runtime.<String>spawnShared(() -> (message, actor) -> { });
+            AtomicInteger unexpectedDelivery = new AtomicInteger();
+            var a = runtime.<String>spawnShared(() -> (message, actor) -> unexpectedDelivery.incrementAndGet());
+            var b = runtime.<String>spawnShared(() -> (message, actor) -> unexpectedDelivery.incrementAndGet());
             var source = runtime.<String>spawnShared(() -> (message, actor) -> {
                 actor.self().stop();
                 try {
@@ -276,6 +277,7 @@ final class ActorPipelineMailboxRouterTest {
             b.stop();
             a.getDone().get(5, TimeUnit.SECONDS);
             b.getDone().get(5, TimeUnit.SECONDS);
+            assertEquals(0, unexpectedDelivery.get(), "self-stop must not publish DATA");
         }
     }
 

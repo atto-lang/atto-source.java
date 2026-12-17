@@ -89,6 +89,8 @@ public final class TypeChecker {
     private final Set<String> importedValues = new HashSet<>();
     private final Set<Ast.TypeAliasDecl> resolvingAliases = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private Ast.ActorKind currentActorKind = Ast.ActorKind.NONE;
+    // on_start is not a DATA receive and cannot own a sealed route frame.
+    private boolean currentActorStartupHook;
     private Ast.ClassDecl currentClassOwner;
     // Only an actual constructor may initialize an otherwise fixed, initially
     // absent class field. Class methods never inherit constructor privileges.
@@ -1552,7 +1554,9 @@ public final class TypeChecker {
             Ast.ActorKind previousActorKind = currentActorKind;
             Ast.ClassDecl previousClassOwner = currentClassOwner;
             Ast.ClassDecl previousLexicalClass = lexicalClassOrigin;
+            boolean previousActorStartupHook = currentActorStartupHook;
             currentActorKind = method.isStatic() ? Ast.ActorKind.NONE : klass.actorKind();
+            currentActorStartupHook = actorStartupHook;
             currentClassOwner = klass;
             lexicalClassOrigin = klass;
             boolean previousMaySuspend = currentMaySuspend;
@@ -1561,6 +1565,7 @@ public final class TypeChecker {
                 checkBlock(method.body(), env, generics, returns, callableSelf);
             } finally {
                 currentActorKind = previousActorKind;
+                currentActorStartupHook = previousActorStartupHook;
                 currentClassOwner = previousClassOwner;
                 lexicalClassOrigin = previousLexicalClass;
                 currentMaySuspend = previousMaySuspend;
@@ -2767,43 +2772,61 @@ public final class TypeChecker {
                         && member.receiver() instanceof Ast.NameExpr selfName
                         && selfName.name().equals("self");
                 if (actorSelf && PIPELINE_ACTOR_INTRINSICS.contains(member.member())) {
-                    String intrinsic = member.member();
-                    if (currentActorKind != Ast.ActorKind.SHARED) {
-                        throw new IllegalArgumentException(
-                                "self." + intrinsic
-                                        + " requires a SHARED actor; PRIVATE/UNTRUSTED actors "
-                                        + "cannot receive correlated pipeline route frames");
-                    }
-                    if (intrinsic.equals("forward_all") || intrinsic.equals("reply")) {
-                        throw new IllegalArgumentException(
-                                "self." + intrinsic
-                                        + " requires the next typed pipeline routing phase; "
-                                        + "guest fan-out receipts/full-path replies are not enabled");
-                    }
+                    String operation = member.member();
                     if (call.typeArgumentsPresent()) {
                         throw new IllegalArgumentException(
-                                "self." + intrinsic + " does not accept call-site type arguments");
+                                "self." + operation
+                                        + " does not accept call-site type arguments");
                     }
-                    int expected = (intrinsic.equals("forward_to")
-                            || intrinsic.equals("forward_by_key")) ? 2 : 1;
-                    if (call.arguments().size() != expected) {
+                    if (currentActorKind != Ast.ActorKind.SHARED) {
                         throw new IllegalArgumentException(
-                                "self." + intrinsic + " expects exactly " + expected
-                                        + (expected == 1 ? " argument" : " arguments"));
+                                "self." + operation
+                                        + " currently requires a SHARED actor routed receive");
                     }
-                    int payloadIndex = expected - 1;
-                    if (expected == 2) {
-                        Type selector = typeOf(call.arguments().getFirst(), env, generics, self);
-                        requireAssignable(selector, Primitive.STRING,
-                                "self." + intrinsic + " selector");
+                    if (currentActorStartupHook) {
+                        throw new IllegalArgumentException(
+                                "self." + operation
+                                        + " requires an admitted DATA receive; on_start is not routed mail");
                     }
+                    if (operation.equals("forward_all")) {
+                        throw new IllegalArgumentException(
+                                "self.forward_all requires the typed per-edge admission receipt ABI; "
+                                        + "source lowering remains fail-closed");
+                    }
+                    int payloadIndex;
+                    switch (operation) {
+                        case "forward", "forward_round_robin", "backward", "reply" -> {
+                            if (call.arguments().size() != 1) {
+                                throw new IllegalArgumentException(
+                                        "self." + operation + " expects exactly one value");
+                            }
+                            payloadIndex = 0;
+                        }
+                        case "forward_to", "forward_by_key" -> {
+                            if (call.arguments().size() != 2) {
+                                throw new IllegalArgumentException(
+                                        "self." + operation
+                                                + " expects a string selector and one value");
+                            }
+                            Type selector = typeOf(
+                                    call.arguments().getFirst(), env, generics, self);
+                            requireAssignable(
+                                    selector,
+                                    Primitive.STRING,
+                                    "self." + operation + " selector");
+                            payloadIndex = 1;
+                        }
+                        default -> throw new IllegalStateException(
+                                "unknown sealed pipeline intrinsic " + operation);
+                    }
+
                     Type payload = typeOf(
                             call.arguments().get(payloadIndex), env, generics, self);
                     validateActorCallableBoundaryType(
                             payload,
                             currentActorKind,
                             false,
-                            "self." + intrinsic + " routed value");
+                            "self." + operation + " outbound value");
                     return Primitive.VOID;
                 }
                 if (actorSelf && (member.member().equals("on_start")
