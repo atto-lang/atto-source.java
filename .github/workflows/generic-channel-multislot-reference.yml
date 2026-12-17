@@ -1,9 +1,10 @@
-name: Generic Channel multislot bounded reference
+name: Generic Channel bounded and inductive references
 on:
   pull_request:
     paths:
       - 'formal/GenericChannelMultiSlotReference.mjs'
       - 'formal/GenericChannelInputWidth.smt2'
+      - 'formal/GenericChannelArbitraryPrefix.smt2'
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/test/java/dev/oreslang/InferredChannelWidthTest.java'
       - '.github/workflows/generic-channel-multislot-reference.yml'
@@ -12,7 +13,7 @@ permissions:
 jobs:
   reference:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -35,3 +36,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           printf 'BOUNDED_REFERENCE_PASS head=%s tree=%s model=%s\n' "$EXPECTED_HEAD" "$(git rev-parse 'HEAD^{tree}')" "$(git hash-object "$model")"
+      - name: Execute arbitrary-prefix induction obligations and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          model=formal/GenericChannelArbitraryPrefix.smt2
+          test "$(git hash-object "$model")" = 8b02c777e87a59c722a24b4117016c2bd60d2ada
+          result="$(timeout 30s z3 -smt2 "$model")"
+          test "$result" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat sat)"
+          printf '%s\n' "$result"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"

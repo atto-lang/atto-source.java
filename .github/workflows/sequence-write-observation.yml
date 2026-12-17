@@ -1,0 +1,57 @@
+name: Sequence write observation and frame
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/SequenceWriteFrameTest.java'
+      - 'src/test/java/dev/oreslang/SequenceWriteObservationTest.java'
+      - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+      - 'src/main/java/dev/oreslang/compiler/OresCompiler.java'
+      - 'pom.xml'
+      - '.github/workflows/sequence-write-observation.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute actual write path and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -P!native-thread-unix -Dtest=SequenceWriteFrameTest,SequenceWriteObservationTest,SequenceIndexArrayGuestTest,SequenceIndexGuestTest,SequenceIndexRefinementTest,FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
+          report=target/surefire-reports/TEST-dev.oreslang.SequenceWriteFrameTest.xml
+          grep -F 'tests="3"' "$report"
+          grep -F 'failures="0"' "$report"
+          grep -F 'errors="0"' "$report"
+          grep -F 'skipped="0"' "$report"
+          grep -F 'SEQUENCE_WRITE_FRAME_PASS cases=468' "$report"
+          grep -F 'SEQUENCE_WRITE_HOST_TYPE_CONTROLS_PASS cases=28' "$report"
+          grep -F 'SEQUENCE_WRITE_HISTORY_PASS histories=38416 transitions=153664 accepted=43904 rejected=109760 identityChecks=230496' "$report"
+          for pair in SequenceWriteObservationTest:2 SequenceIndexArrayGuestTest:4 SequenceIndexGuestTest:5 SequenceIndexRefinementTest:3 FixedCollectionWriteSafetyTest:2; do
+            cls="${pair%:*}"
+            count="${pair#*:}"
+            report="target/surefire-reports/TEST-dev.oreslang.$cls.xml"
+            grep '<testsuite ' "$report" | grep -F "tests=\"$count\"" | grep -F 'errors="0"' | grep -F 'skipped="0"' | grep -F 'failures="0"'
+          done
+          grep -F 'SEQUENCE_REJECTED_WRITE_FRAME_PASS cases=44' target/surefire-reports/TEST-dev.oreslang.SequenceWriteObservationTest.xml
+          grep -F 'SEQUENCE_ADMITTED_WRITE_FRAME_PASS cases=4096' target/surefire-reports/TEST-dev.oreslang.SequenceWriteObservationTest.xml
+      - name: Verify source unchanged
+        if: ${{ always() }}
+        run: |
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

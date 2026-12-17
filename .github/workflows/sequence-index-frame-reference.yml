@@ -28,9 +28,9 @@ jobs:
           sudo apt-get install -y z3
           z3 --version
           z3 -smt2 formal/SequenceIndexFrameReference.smt2 | tee "$RUNNER_TEMP/frame.out"
-          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/frame.expected"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/frame.expected"
           diff -u "$RUNNER_TEMP/frame.expected" "$RUNNER_TEMP/frame.out"
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
-          echo 'SEQUENCE_INDEX_FRAME_REFERENCE_PASS unsat=6 sat=3 implementation_refinement=false'
+          echo 'SEQUENCE_INDEX_FRAME_REFERENCE_PASS unsat=7 sat=4 implementation_refinement=false'

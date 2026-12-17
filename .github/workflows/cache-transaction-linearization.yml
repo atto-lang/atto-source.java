@@ -1,0 +1,34 @@
+name: Cache transaction linearization reference
+on:
+  pull_request:
+    paths:
+      - 'formal/CacheTransactionLinearizationReference.mjs'
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - '.github/workflows/cache-transaction-linearization.yml'
+  push:
+    branches: ['formal/2548-cache-transaction-linearization-20261203']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute complete bounded history oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/CacheTransactionLinearizationReference.mjs)" = 6fe90d74e2ada27e77138c8533a7c89b2633171b
+          actual="$(timeout 300s node formal/CacheTransactionLinearizationReference.mjs)"
+          test "$actual" = 'CACHE_TRANSACTION_LINEARIZATION_PASS {"programs":4096,"schedules":924,"admitted":614400,"linearizable":614400,"mutants":{"sharedProfile":392796,"publishRejected":267636,"clearBoth":126408,"unlocked":271104}}'
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
