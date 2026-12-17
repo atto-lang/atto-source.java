@@ -846,6 +846,25 @@ public final class OresScheduler implements AutoCloseable {
         }
     }
 
+    /**
+     * Scheduler-only delivery envelope. Origin is captured when TaskRunner is
+     * admitted, NEVER when a producer callback resolves an awaited Future.
+     * Only the owning actor's mailbox executor may interpret the origin.
+     */
+    static final class SourceTaskTurn implements Runnable {
+        private final Runnable body;
+        private final ActorRuntime.SourceMailOrigin origin;
+
+        SourceTaskTurn(Runnable body, ActorRuntime.SourceMailOrigin origin) {
+            this.body = Objects.requireNonNull(body, "source task body");
+            this.origin = Objects.requireNonNull(origin, "source mail origin");
+        }
+
+        ActorRuntime.SourceMailOrigin origin() { return origin; }
+
+        @Override public void run() { body.run(); }
+    }
+
     private final class TaskRunner<T> implements BiConsumer<Object, Throwable> {
         private static final int NEW = 0;
         private static final int QUEUED = 1;
