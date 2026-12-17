@@ -12,14 +12,19 @@ import static org.junit.jupiter.api.Assertions.*;
 final class TrapFailurePolicyTest {
     private static final class GuestPanic extends RuntimeException { }
 
-    @Test void ordinaryGuestFailuresRemainTrappable() {
-        assertTrue(TrapFailurePolicy.isTrappable(
+    @Test void onlyAuthenticatedGuestFaultsMayBeTrapped() {
+        // Ordinary JDK exceptions do not provide compiler-issued provenance.
+        // This intentionally fails closed until each built-in error emitter
+        // uses a trusted guest-effect carrier instead of mutable stack traces.
+        assertFalse(TrapFailurePolicy.isTrappable(
                 new IllegalStateException("Assert.equal: values are not equal"), GuestPanic.class));
-        assertTrue(TrapFailurePolicy.isTrappable(
+        assertFalse(TrapFailurePolicy.isTrappable(
                 new CompletionException(new IllegalArgumentException("ordinary guest error")),
                 GuestPanic.class));
-        assertTrue(TrapFailurePolicy.isTrappable(
-                new GuestControlSignal.Throw("ordinary guest throw"), GuestPanic.class));
+        GuestControlSignal.Throw forged = new GuestControlSignal.Throw("host throw");
+        assertFalse(forged.compilerIssued());
+        assertFalse(TrapFailurePolicy.isTrappable(forged, GuestPanic.class));
+        assertFalse(TrapFailurePolicy.isGuestCatchable(forged, GuestPanic.class));
     }
 
     @Test void unclassifiedHostRuntimeFailuresFailClosed() {

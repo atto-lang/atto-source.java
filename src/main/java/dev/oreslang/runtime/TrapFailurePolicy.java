@@ -1,11 +1,8 @@
 package dev.oreslang.runtime;
 
 import java.util.ArrayDeque;
-import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
-import java.util.NoSuchElementException;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -57,7 +54,7 @@ public final class TrapFailurePolicy {
             Throwable failure,
             Class<? extends Throwable> panicType,
             boolean explicitGuestCatch) {
-        if (failure == null) return false;
+        if (failure == null || panicType == null) return false;
 
         // First inspect the entire causal/suppressed graph for control signals
         // that must never be downgraded into an ordinary guest error.
