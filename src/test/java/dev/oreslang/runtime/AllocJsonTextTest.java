@@ -16,6 +16,16 @@ final class AllocJsonTextTest {
     }
 
     @Test
+    void canonicalEncoderPreservesNestedWireShapeAndEscapes() {
+        String nested = "{\"foo\":{\"hi\":5,\"bar\":{\"m\":3,\"a\":{\"b\":7}}}}";
+        assertEquals(nested, OresJsonValue.stringify(AllocJsonText.parse(nested)));
+        String escaped = "{\"text\":\"a\\\\b\\\"c\\n\\t\\u0001\"}";
+        assertEquals(escaped, OresJsonValue.stringify(AllocJsonText.parse(escaped)));
+        String large = "{\"large\":123456789012345678901234567890,\"name\":\"Ada\"}";
+        assertEquals(large, OresJsonValue.stringify(AllocJsonText.parse(large)));
+    }
+
+    @Test
     void preservesIntegersBeyondJavascriptSafeRangeExactly() {
         OresJsonValue value = AllocJsonText.parse(
                 "{\"n\":900719925474099312345678901234567890}");

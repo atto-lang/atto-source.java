@@ -37,6 +37,30 @@ final class AllocJsonStdlibTest {
     }
 
     @Test
+    void reservedLibraryPathsRejectEmptyAndMalformedSegments() throws Exception {
+        for (String invalid : new String[]{
+                "alloc/json/", "alloc/json.ores/", "alloc/json/.ores",
+                "alloc/", "alloc//json", "alloc/./json", "alloc/../json",
+                "alloc/json?x", "alloc/%2e%2e/json", "alloc/\\json",
+                "alloc/json" + (char) 0, "alloc/" + "x".repeat(4096),
+                "alloc/" + "nested/".repeat(33) + "json"
+        }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> AllocLibrarySources.unitId(invalid), invalid);
+        }
+        for (String invalid : new String[]{"std/core/", "std/core.ores/", "std/core/.ores"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.stdlib.CoreLibrarySources.unitId(invalid), invalid);
+        }
+        assertEquals(AllocLibrarySources.unitId("alloc/json"),
+                AllocLibrarySources.unitId("alloc/json.ores"));
+        assertEquals(AllocLibrarySources.source("alloc/json"),
+                AllocLibrarySources.source("alloc/json.ores"));
+        assertEquals(dev.oreslang.stdlib.CoreLibrarySources.unitId("std/core"),
+                dev.oreslang.stdlib.CoreLibrarySources.unitId("std/core.ores"));
+    }
+
+    @Test
     void jsonDescriptorIsPackagedPureOreslang() throws Exception {
         String source = AllocLibrarySources.source("alloc/json");
         MixedSourceUnit parsed = MixedSourceUnit.parse(
