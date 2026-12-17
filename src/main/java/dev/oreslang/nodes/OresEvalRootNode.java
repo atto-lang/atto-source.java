@@ -199,10 +199,20 @@ public final class OresEvalRootNode extends RootNode {
         }
         if (arguments.length >= 2
                 && (INVOKE_PUBLIC_COMMAND.equals(arguments[0])
-                    || INVOKE_PUBLIC_FUTURE_BRIDGE_COMMAND.equals(arguments[0]))
+                    || INVOKE_PUBLIC_FUTURE_BRIDGE_COMMAND.equals(arguments[0])
+                    || INVOKE_PUBLIC_GENERATOR_BRIDGE_COMMAND.equals(arguments[0]))
                 && arguments[1] instanceof String functionName) {
             boolean bridged = futureBridgeCommand;
             current.link();
+            if (generatorBridgeCommand) {
+                // Restricted source AST already passed compiler/typecheck.
+                // Hand over a Java-only handle without constructing the
+                // legacy virtual-thread producer or returning a guest Value.
+                OresHostGeneratorBridge.publish(functionName,
+                        (String) arguments[2], context, this,
+                        context.prepareExperimentalSourceGenerator(program, functionName));
+                return 0;
+            }
             Object result = current.invokePublic(
                     functionName,
                     java.util.Arrays.copyOfRange(
