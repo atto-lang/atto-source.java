@@ -1,5 +1,6 @@
 package dev.oreslang.nodes;
 
+import dev.oreslang.types.TaskAdmissionProof;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.interop.InteropLibrary;
@@ -44,6 +45,30 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Executable Truffle root. Parsing and static checks happen before this node is created. */
 public final class OresEvalRootNode extends RootNode {
+    static record ReservedTaskTransfer<T>(
+            TaskScope.Registration child,
+            T transferred) { }
+
+    /**
+     * Acquire structured lifetime authority before any move/copy projection is
+     * executed. Cancellation/close denial therefore cannot consume the caller's
+     * ownership slots. If projection itself fails after reservation, the ticket
+     * is retired through the never-started path.
+     */
+    static <T> ReservedTaskTransfer<T> reserveBeforeTaskTransfer(
+            TaskScope scope,
+            TaskScope.Registration parent,
+            java.util.function.Supplier<T> transfer) {
+        Objects.requireNonNull(transfer, "Task transfer");
+        TaskScope.Registration child =
+                scope == null ? null : scope.reserve(parent);
+        try {
+            return new ReservedTaskTransfer<>(child, transfer.get());
+        } catch (RuntimeException | Error failure) {
+            if (child != null) child.failedAdmission(failure);
+            throw failure;
+        }
+    }
     public static final String LINK_ONLY_COMMAND = "__ores_internal_link_only__";
     public static final String INIT_ONLY_COMMAND = "__ores_internal_init_only__";
     public static final String MAIN_ONLY_COMMAND = "__ores_internal_main_only__";
@@ -52,16 +77,29 @@ public final class OresEvalRootNode extends RootNode {
 
     private final Ast.Program program;
     private final String codeUnitId;
+    private final TaskAdmissionProof taskAdmissions;
     private volatile Evaluator evaluator;
 
     public OresEvalRootNode(OresLanguage language, Ast.Program program) {
-        this(language, program, "<anonymous>");
+        this(language, program, "<anonymous>", null);
     }
 
-    public OresEvalRootNode(OresLanguage language, Ast.Program program, String codeUnitId) {
+    public OresEvalRootNode(
+            OresLanguage language,
+            Ast.Program program,
+            String codeUnitId) {
+        this(language, program, codeUnitId, null);
+    }
+
+    public OresEvalRootNode(
+            OresLanguage language,
+            Ast.Program program,
+            String codeUnitId,
+            TaskAdmissionProof taskAdmissions) {
         super(language);
-        this.program = program;
+        this.program = Objects.requireNonNull(program, "program");
         this.codeUnitId = codeUnitId;
+        this.taskAdmissions = taskAdmissions;
     }
 
     @Override public String getName() { return "ores-eval"; }
@@ -118,7 +156,10 @@ public final class OresEvalRootNode extends RootNode {
         if (current != null) return current;
         synchronized (this) {
             current = evaluator;
-            if (current == null) evaluator = current = new Evaluator(program, context, codeUnitId);
+            if (current == null) {
+                evaluator = current = new Evaluator(
+                        program, context, codeUnitId, taskAdmissions);
+            }
             return current;
         }
     }
@@ -132,6 +173,7 @@ public final class OresEvalRootNode extends RootNode {
         private final Ast.Program program;
         private final OresContext context;
         private final String codeUnitId;
+        private final TaskAdmissionProof taskAdmissions;
         // Actor carriers may enter the same evaluator concurrently. The
         // identity map only retains call nodes already owned by this program.
         private final Map<Ast.CallExpr, Integer> optionDepthCache =
@@ -184,6 +226,9 @@ public final class OresEvalRootNode extends RootNode {
         private final ThreadLocal<Boolean> activeGeneratorAsync = new ThreadLocal<>();
         private static final int TAIL_SAFEPOINT_INTERVAL = 64;
         private static final Object UNINITIALIZED_FIELD = new Object();
+        // Once an affine class-field owner is taken, any alias of that class
+        // instance must observe an unusable slot until an explicit reassignment.
+        private static final Object MOVED_FIELD = new Object();
 
         private enum InvocationKind {
             FUNCTION,
@@ -212,10 +257,15 @@ public final class OresEvalRootNode extends RootNode {
         }
 
 
-        private Evaluator(Ast.Program program, OresContext context, String codeUnitId) {
+        private Evaluator(
+                Ast.Program program,
+                OresContext context,
+                String codeUnitId,
+                TaskAdmissionProof taskAdmissions) {
             this.program = program;
             this.context = context;
             this.codeUnitId = normalizeUnitId(codeUnitId);
+            this.taskAdmissions = taskAdmissions;
             indexImports();
             indexDeclarations();
             indexCallableSlots();
@@ -773,10 +823,18 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object invoke(Invocation initial) {
+            return invoke(initial, null, null);
+        }
+
+        private Object invoke(
+                Invocation initial,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             Invocation current = initial;
             int tailHops = 0;
             while (true) {
-                Object result = current.owner().executeRaw(current);
+                Object result = current.owner().executeRaw(
+                        current, taskScope, taskScopeParent);
                 if (!(result instanceof TailCall tail)) return result;
                 current = tail.invocation();
                 tailHops++;
@@ -787,23 +845,40 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object executeRaw(Invocation invocation) {
+            return executeRaw(invocation, null, null);
+        }
+
+        private Object executeRaw(
+                Invocation invocation,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             return switch (invocation.kind()) {
                 case FUNCTION -> callFunctionRaw(
                         (Ast.FunctionDecl) invocation.target(),
-                        invocation.arguments());
+                        invocation.arguments(),
+                        taskScope,
+                        taskScopeParent);
                 case FUNCTION_BODY -> callFunctionBodyRaw(
                         (Ast.FunctionDecl) invocation.target(),
-                        invocation.arguments());
+                        invocation.arguments(),
+                        taskScope,
+                        taskScopeParent);
                 case METHOD -> callMethodRaw(
                         (OresObject) invocation.receiver(),
                         (Ast.MethodDecl) invocation.target(),
-                        invocation.arguments());
+                        invocation.arguments(),
+                        taskScope,
+                        taskScopeParent);
                 case STATIC_FUNCTION -> callStaticFunctionRaw(
                         (Ast.MethodDecl) invocation.target(),
-                        invocation.arguments());
+                        invocation.arguments(),
+                        taskScope,
+                        taskScopeParent);
                 case STATIC_FUNCTION_BODY -> callStaticFunctionBodyRaw(
                         (Ast.MethodDecl) invocation.target(),
-                        invocation.arguments());
+                        invocation.arguments(),
+                        taskScope,
+                        taskScopeParent);
                 case INVOKABLE -> ((Invokable) invocation.target()).call(invocation.arguments());
             };
         }
@@ -838,6 +913,10 @@ public final class OresEvalRootNode extends RootNode {
             if (callable instanceof StaticFunctionValue function) {
                 return function.owner.prepareStaticValueInvocation(
                         function.klass, function.functionName, objectArguments(args), function.accessClass);
+            }
+            if (callable instanceof SourceFunctionValue function) {
+                return function.owner.functionInvocation(
+                        function.function, objectArguments(args));
             }
             return new Invocation(this, InvocationKind.INVOKABLE, null, callable, objectArguments(args));
         }
@@ -969,9 +1048,11 @@ public final class OresEvalRootNode extends RootNode {
             private final OresObject receiver;
             private final List<Ast.Stmt> blockBody;
             private final List<?> arguments;
+            private TaskScope inheritedTaskScope;
             private TaskScope.Registration scopeRegistration;
-            private final java.util.Set<TaskScope> liveTaskScopes =
-                    java.util.concurrent.ConcurrentHashMap.newKeySet();
+            private final Object taskScopeLock = new Object();
+            private final Set<TaskScope> activeTaskScopes =
+                    java.util.Collections.newSetFromMap(new IdentityHashMap<>());
             private Env initialBlockEnv;
 
             private SourceValueCont awaitingContinuation;
@@ -1007,27 +1088,63 @@ public final class OresEvalRootNode extends RootNode {
                 this.arguments = List.of();
             }
 
-            private void ownTaskScope(TaskScope scope) {
-                liveTaskScopes.add(scope);
-                scope.drained().whenCompleteRuntime((ignored, failure) ->
-                        liveTaskScopes.remove(scope));
+            private void registerTaskScope(TaskScope scope) {
+                Objects.requireNonNull(scope, "Task scope");
+                synchronized (taskScopeLock) {
+                    if (!activeTaskScopes.add(scope)) {
+                        throw new IllegalStateException(
+                                "source Task registered the same Task scope twice");
+                    }
+                }
+            }
+
+            private void unregisterTaskScope(TaskScope scope) {
+                synchronized (taskScopeLock) {
+                    if (!activeTaskScopes.remove(scope)) {
+                        throw new IllegalStateException(
+                                "source Task retired an unknown Task scope");
+                    }
+                }
             }
 
             @Override
             public void afterCarrierQuiescent(Runnable retire) {
-                // This runs only after this SourceTask's physical turn has
-                // unwound. Future cancellation can already be observable, but
-                // descendants must not lose actor/arena ownership yet.
-                TaskScope[] pending = liveTaskScopes.toArray(new TaskScope[0]);
-                if (pending.length == 0) {
-                    retire.run();
-                    return;
+                Objects.requireNonNull(retire, "Task retirement");
+                final List<TaskScope> snapshot;
+                synchronized (taskScopeLock) {
+                    if (activeTaskScopes.isEmpty()) {
+                        retire.run();
+                        return;
+                    }
+                    snapshot = List.copyOf(activeTaskScopes);
                 }
+
                 java.util.concurrent.atomic.AtomicInteger remaining =
-                        new java.util.concurrent.atomic.AtomicInteger(pending.length);
-                for (TaskScope scope : pending) {
-                    scope.cancelAndDrain().whenCompleteRuntime((ignored, failure) -> {
-                        if (remaining.decrementAndGet() == 0) retire.run();
+                        new java.util.concurrent.atomic.AtomicInteger(snapshot.size());
+                java.util.concurrent.atomic.AtomicBoolean retired =
+                        new java.util.concurrent.atomic.AtomicBoolean();
+                for (TaskScope scope : snapshot) {
+                    try {
+                        // Parent termination seals and revokes every still-live
+                        // lexical scope. Its barrier settles only after every
+                        // child has terminal authority and physical quiescence.
+                        scope.cancelAndDrain();
+                    } catch (RuntimeException | Error corruption) {
+                        // Fail closed: a broken scope cannot manufacture a
+                        // parent physical-retirement witness.
+                        return;
+                    }
+                    scope.afterPhysicalDrain(() -> {
+                        synchronized (taskScopeLock) {
+                            activeTaskScopes.remove(scope);
+                        }
+                        if (remaining.decrementAndGet() == 0
+                                && retired.compareAndSet(false, true)) {
+                            // A failed drain still proves all child carriers
+                            // are physically retired; its failure is logical
+                            // outcome, not a reason to retain reclaimed memory.
+                            retire.run();
+                        }
                     });
                 }
             }
@@ -1103,6 +1220,11 @@ public final class OresEvalRootNode extends RootNode {
                                 function != null
                                         ? "function " + function.name()
                                         : "method " + method.name());
+                    }
+
+                    if (inheritedTaskScope != null) {
+                        params.taskScope = inheritedTaskScope;
+                        params.taskScopeParent = scopeRegistration;
                     }
 
                     List<Ast.Stmt> body =
@@ -1280,48 +1402,109 @@ public final class OresEvalRootNode extends RootNode {
         private OresFuture<Object> startSourceFunctionTask(
                 Ast.FunctionDecl function,
                 List<?> arguments) {
-            SourceTask task = new SourceTask(function, arguments);
-            OresFuture<Object> future;
-            if (ActorRuntime.inActorExecution()) {
-                future = context.actors().startActorTask(task);
-                context.actors().ownCurrentActorFuture(future);
-            } else {
-                OresScheduler current = OresScheduler.current();
-                future = (current != null
-                        ? current
-                        : context.vm().rootScheduler()).start(task);
-            }
-            return future;
+            return startSourceFunctionTask(function, arguments, null, null);
+        }
+
+        private OresFuture<Object> startSourceFunctionTask(
+                Ast.FunctionDecl function,
+                List<?> arguments,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
+            return startSourceCallableTask(
+                    new SourceTask(function, arguments),
+                    taskScope,
+                    taskScopeParent);
         }
 
         private OresFuture<Object> startSourceBlockTask(
                 Ast.TaskExpr task,
                 Env caller) {
-            // Every capture must have been proven at the compiler ownership
-            // boundary. Project just those names into fresh independent slots:
-            // normal lambda Env.snapshot() intentionally shares its Slot
-            // instances and MUST NOT be used directly for cross-Task moves.
-            Env captured = caller.taskProjection(task.captures());
+            if (taskAdmissions == null) {
+                throw new IllegalStateException(
+                        "source Task execution requires a joined compiler admission proof");
+            }
+            if (taskAdmissions.releaseBarrier()
+                    != TaskAdmissionProof.ReleaseBarrier.PHYSICAL_TASK_SCOPE_DONE) {
+                throw new IllegalStateException(
+                        "source Task proof is not bound to physical completion");
+            }
+            List<TaskAdmissionProof.AdmittedTransfer> admitted =
+                    taskAdmissions.requireFor(program, task);
+            List<String> proofNames = admitted.stream()
+                    .map(TaskAdmissionProof.AdmittedTransfer::name)
+                    .toList();
+            if (!proofNames.equals(task.captures())) {
+                throw new IllegalStateException(
+                        "Task capture lowering differs from the exact joined proof");
+            }
+
             TaskScope scope = caller.taskScope;
-            TaskScope.Registration child = scope == null
-                    ? null : scope.reserve(caller.taskScopeParent);
-            captured.taskScopeParent = child;
+            if (scope != null && ActorRuntime.inActorExecution()) {
+                throw new IllegalStateException(
+                        "scoped Task execution inside actors is disabled until actor quota/hot-reload integration is proven");
+            }
+
+            ReservedTaskTransfer<Env> reserved =
+                    reserveBeforeTaskTransfer(
+                            scope,
+                            caller.taskScopeParent,
+                            () -> caller.taskProjection(admitted));
+            TaskScope.Registration child = reserved.child();
+            Env captured = reserved.transferred();
+
+            final TaskTransferLease lease;
             try {
-                OresFuture<Object> future = startSourceBlockTask(
-                        task.body(), captured,
-                        child == null ? () -> { } : child::quiesced);
-                if (child != null) child.attach(future);
-                return future;
+                lease = TaskTransferLease.retain(admitted, captured);
             } catch (RuntimeException | Error failure) {
+                // Projection already transferred ownership, but no runtime
+                // child exists yet. Retire only the reserved lifetime ticket.
                 if (child != null) child.failedAdmission(failure);
                 throw failure;
             }
+
+            captured.taskScopeParent = child;
+            Runnable physicalRetirement = () -> {
+                // Ownership release is the stronger authority. Do not publish
+                // scope quiescence until the transfer lease has retired.
+                lease.retire();
+                if (child != null) child.quiesced();
+            };
+
+            final OresFuture<Object> future;
+            try {
+                future = startSourceBlockTask(
+                        task.body(),
+                        captured,
+                        physicalRetirement,
+                        child == null ? ignored -> { } : child::terminalReady);
+            } catch (RuntimeException | Error failure) {
+                // start(...) did not return a Future, so no runtime child can
+                // own the transfer. This is the only post-projection path that
+                // may use failedAdmission/never-started retirement.
+                lease.retire();
+                if (child != null) child.failedAdmission(failure);
+                throw failure;
+            }
+
+            if (child != null) {
+                try {
+                    child.attach(future);
+                } catch (RuntimeException | Error attachFailure) {
+                    // A Future exists and owns physical retirement. Never
+                    // reclassify post-start bookkeeping failure as failed
+                    // admission or release the transfer early.
+                    future.cancel(false);
+                    throw attachFailure;
+                }
+            }
+            return future;
         }
 
         private OresFuture<Object> startSourceBlockTask(
                 List<Ast.Stmt> body,
                 Env env,
-                Runnable onQuiescent) {
+                Runnable onQuiescent,
+                java.util.function.Consumer<OresFuture<Object>> onTerminalReady) {
             SourceTask task = new SourceTask(body);
             task.scopeRegistration = env.taskScopeParent;
             // Lexically snapshot at spawn time. Captured owned values were
@@ -1337,23 +1520,125 @@ public final class OresEvalRootNode extends RootNode {
             }
             OresScheduler current = OresScheduler.current();
             return (current != null ? current : context.vm().rootScheduler())
-                    .start(task, onQuiescent);
+                    .startCompilerAdmittedTask(
+                            task, onQuiescent, onTerminalReady);
+        }
+
+        private static final class TaskTransferLease {
+            private final java.util.concurrent.atomic.AtomicReference<List<Object>>
+                    retained;
+            private final java.util.concurrent.atomic.AtomicBoolean retired =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+
+            private TaskTransferLease(List<Object> retained) {
+                this.retained =
+                        new java.util.concurrent.atomic.AtomicReference<>(
+                                List.copyOf(retained));
+            }
+
+            private static TaskTransferLease retain(
+                    List<TaskAdmissionProof.AdmittedTransfer> admitted,
+                    Env captured) {
+                ArrayList<Object> values = new ArrayList<>();
+                for (TaskAdmissionProof.AdmittedTransfer transfer : admitted) {
+                    if (transfer.ownership()
+                            == dev.oreslang.types.TaskTransferProvenance
+                                    .TransferKind.COPY) {
+                        continue;
+                    }
+                    Object value = captured.lookup(transfer.name());
+                    if (value == Env.MISSING) {
+                        throw new IllegalStateException(
+                                "proven Task transfer '" + transfer.name()
+                                        + "' is missing from projected environment");
+                    }
+                    values.add(value);
+                }
+                return new TaskTransferLease(values);
+            }
+
+            private void retire() {
+                if (retired.compareAndSet(false, true)) {
+                    retained.set(List.of());
+                }
+            }
         }
 
         private OresFuture<Object> startSourceMethodTask(
                 Ast.MethodDecl method,
                 OresObject receiver,
                 List<?> arguments) {
-            SourceTask task = new SourceTask(method, receiver, arguments);
-            OresFuture<Object> future;
-            if (ActorRuntime.inActorExecution()) {
-                future = context.actors().startActorTask(task);
-                context.actors().ownCurrentActorFuture(future);
+            return startSourceMethodTask(
+                    method, receiver, arguments, null, null);
+        }
+
+        private OresFuture<Object> startSourceMethodTask(
+                Ast.MethodDecl method,
+                OresObject receiver,
+                List<?> arguments,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
+            return startSourceCallableTask(
+                    new SourceTask(method, receiver, arguments),
+                    taskScope,
+                    taskScopeParent);
+        }
+
+        private OresFuture<Object> startSourceCallableTask(
+                SourceTask task,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
+            Objects.requireNonNull(task, "source callable Task");
+            if (taskScope != null && ActorRuntime.inActorExecution()) {
+                throw new IllegalStateException(
+                        "scoped callable Task execution inside actors is disabled until actor quota/hot-reload integration is proven");
+            }
+
+            final TaskScope.Registration child;
+            if (taskScope == null) {
+                child = null;
             } else {
-                OresScheduler current = OresScheduler.current();
-                future = (current != null
-                        ? current
-                        : context.vm().rootScheduler()).start(task);
+                // The helper itself is a structured child. This is essential
+                // for async helpers that are not immediately awaited: scope
+                // close must still revoke/join the helper before reclamation.
+                child = taskScope.reserve(taskScopeParent);
+                task.inheritedTaskScope = taskScope;
+                task.scopeRegistration = child;
+            }
+
+            final OresFuture<Object> future;
+            try {
+                if (ActorRuntime.inActorExecution()) {
+                    future = context.actors().startActorTask(task);
+                    context.actors().ownCurrentActorFuture(future);
+                } else {
+                    OresScheduler current = OresScheduler.current();
+                    OresScheduler scheduler =
+                            current != null
+                                    ? current
+                                    : context.vm().rootScheduler();
+                    future = child == null
+                            ? scheduler.start(task)
+                            : scheduler.startCompilerAdmittedTask(
+                                    task,
+                                    child::quiesced,
+                                    child::terminalReady);
+                }
+            } catch (RuntimeException | Error failure) {
+                if (child != null) child.failedAdmission(failure);
+                throw failure;
+            }
+
+            if (child != null) {
+                try {
+                    child.attach(future);
+                } catch (RuntimeException | Error attachFailure) {
+                    // A scheduler Future already owns physical retirement.
+                    // Cancellation is the only safe rollback; never reclassify
+                    // this as a never-started admission.
+                    future.cancel(false);
+                    throw attachFailure;
+                }
             }
             return future;
         }
@@ -2137,18 +2422,32 @@ public final class OresEvalRootNode extends RootNode {
 
                 if (stmt instanceof Ast.BlockStmt block) {
                     if (block.taskScope()) {
+                        if (ActorRuntime.inActorExecution()) {
+                            continuation.accept(
+                                    task,
+                                    SourceFlow.throwing(new IllegalStateException(
+                                            "task scope inside actor execution is disabled until actor quota/hot-reload integration is proven")));
+                            return;
+                        }
                         TaskScope scope = new TaskScope();
-                        task.ownTaskScope(scope);
+                        task.registerTaskScope(scope);
                         Env scopedEnv = new Env(env);
                         scopedEnv.taskScope = scope;
                         scopedEnv.taskScopeParent = null;
                         runBlock(task, block.body(), scopedEnv, (t, flow) -> {
-                            // The barrier waits for both terminal notification
-                            // AND physical scheduler quiescence of every child.
-                            OresFuture<Void> joined = scope.close();
-                            t.suspend(joined, (resumed, ignored, failure) ->
-                                    continuation.accept(resumed, failure == null
-                                            ? flow : mergeCleanupFailure(flow, failure)));
+                            // Exceptional scope exit revokes children first;
+                            // normal exit seals without cancellation. Both
+                            // barriers wait for terminal authority + physical
+                            // scheduler quiescence.
+                            OresFuture<Void> joined =
+                                    flow.kind() == SourceFlowKind.THROW
+                                            ? scope.cancelAndDrain()
+                                            : scope.close();
+                            t.suspend(joined, (resumed, ignored, failure) -> {
+                                resumed.unregisterTaskScope(scope);
+                                continuation.accept(resumed, failure == null
+                                        ? flow : mergeCleanupFailure(flow, failure));
+                            });
                         });
                     } else {
                         runBlock(task, block.body(), env, continuation);
@@ -4216,6 +4515,24 @@ public final class OresEvalRootNode extends RootNode {
                                 "rt " + runtime.operation() + " expects exactly one argument"));
                 return;
             }
+            // A class-field take must consume its storage. Evaluating the
+            // member first and then applying identity-level rt take would
+            // leave the same affine Task handle in the object.
+            if (runtime.operation().equals("take")
+                    && runtime.arguments().getFirst() instanceof Ast.MemberExpr member) {
+                evalSuspendableExpr(task, member.receiver(), env, (t, receiver, failure) -> {
+                    if (failure != null) {
+                        continuation.accept(t, null, failure);
+                        return;
+                    }
+                    try {
+                        continuation.accept(t, takeClassField(receiver, member.member(), env), null);
+                    } catch (RuntimeException | Error moveFailure) {
+                        continuation.accept(t, null, moveFailure);
+                    }
+                });
+                return;
+            }
             evalSuspendableExpr(
                     task,
                     runtime.arguments().getFirst(),
@@ -4360,7 +4677,10 @@ public final class OresEvalRootNode extends RootNode {
                 Env env,
                 SourceValueCont continuation) {
             try {
-                Object result = invoke(invocation);
+                Object result = invoke(
+                        invocation,
+                        env.taskScope,
+                        env.taskScopeParent);
                 if (result instanceof OresFuture<?> future
                         && !declaredFuture) {
                     // A settled Future is a value, not a suspension: do not
@@ -4499,15 +4819,21 @@ public final class OresEvalRootNode extends RootNode {
                             ownedField.field().visibility(), ownedField.owner(),
                             env.accessClass(), "field", ownedField.field().name());
                 }
-                Object fieldValue = object.fields.get(member.member());
-                if (fieldValue == UNINITIALIZED_FIELD) {
-                    throw new IllegalArgumentException("field '" + object.klass.name() + "."
-                            + member.member() + "' is read before constructor initialization");
+                Object fieldValue;
+                synchronized (object.fields) {
+                    fieldValue = object.fields.get(member.member());
+                    if (fieldValue == UNINITIALIZED_FIELD) {
+                        throw new IllegalArgumentException("field '" + object.klass.name() + "."
+                                + member.member() + "' is read before constructor initialization");
+                    }
+                    if (fieldValue == MOVED_FIELD) {
+                        throw new IllegalStateException("field '" + object.klass.name() + "."
+                                + member.member() + "' was already moved");
+                    }
                 }
+                // Never invoke guest code while holding the field-map lock.
                 if (fieldValue instanceof Invokable invokable) {
-                    return object.owner.invokableInvocation(
-                            invokable,
-                            args);
+                    return object.owner.invokableInvocation(invokable, args);
                 }
             }
 
@@ -4623,7 +4949,9 @@ public final class OresEvalRootNode extends RootNode {
                                         + "." + member.member()
                                         + "' is immutable");
                     }
-                    object.fields.put(member.member(), value);
+                    synchronized (object.fields) {
+                        object.fields.put(member.member(), value);
+                    }
                     return value;
                 }
                 if (receiver instanceof LinkedHashMap<?, ?> rawRecord) {
@@ -4701,6 +5029,14 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object callFunctionRaw(Ast.FunctionDecl fn, List<Object> args) {
+            return callFunctionRaw(fn, args, null, null);
+        }
+
+        private Object callFunctionRaw(
+                Ast.FunctionDecl fn,
+                List<Object> args,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             if (fn.name().equals("init")) {
                 throw new IllegalStateException(
                         "init is a lifecycle hook and cannot be invoked directly; startup runs it exactly once");
@@ -4730,14 +5066,19 @@ public final class OresEvalRootNode extends RootNode {
             if (fn.actorKind() == Ast.ActorKind.NONE) {
                 // Imported calls may select the scheduler path. Keep the trap
                 // wrapper around that path as well as direct execution.
-                if (fn.trapped()) return callFunctionBodyRaw(fn, normalized);
+                if (fn.trapped()) {
+                    return callFunctionBodyRaw(
+                            fn, normalized, taskScope, taskScopeParent);
+                }
                 if (fn.async() || functionContainsPotentialSuspension(fn)) {
                     OresFuture<Object> future =
                             startSourceFunctionTask(
                                     fn,
                                     fn.async()
                                             ? detachAsyncArguments(normalized, fn.parameters())
-                                            : normalized);
+                                            : normalized,
+                                    taskScope,
+                                    taskScopeParent);
 
                     if (fn.async()) {
                         return future;
@@ -4749,7 +5090,8 @@ public final class OresEvalRootNode extends RootNode {
                     return returnSourceTaskResult(future, false);
                 }
 
-                return callFunctionBodyRaw(fn, normalized);
+                return callFunctionBodyRaw(
+                        fn, normalized, taskScope, taskScopeParent);
             }
 
             if (ActorRuntime.inActorExecution()) {
@@ -4879,7 +5221,9 @@ public final class OresEvalRootNode extends RootNode {
             try {
                 if (value instanceof OresObject object) {
                     LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
-                    for (Map.Entry<String, Object> entry : object.fields.entrySet()) {
+                    // Read a stable field-map snapshot: the owner may move or
+                    // reinitialize a mutable field on another task carrier.
+                    for (Map.Entry<String, Object> entry : object.fieldSnapshot().entrySet()) {
                         fields.put(entry.getKey(), detachAsyncValue(entry.getValue(), visiting));
                     }
                     return new OresObject(object.owner, object.klass, fields);
@@ -4942,12 +5286,24 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object callFunctionBodyRaw(Ast.FunctionDecl fn, List<?> args) {
+            return callFunctionBodyRaw(fn, args, null, null);
+        }
+
+        private Object callFunctionBodyRaw(
+                Ast.FunctionDecl fn,
+                List<?> args,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             if (!fn.trapped() || functionContainsPotentialSuspension(fn)) {
                 // SourceTask owns the trap boundary for scheduled execution.
-                return callFunctionBodyUnchecked(fn, args);
+                return callFunctionBodyUnchecked(
+                        fn, args, taskScope, taskScopeParent);
             }
             try {
-                return new OptionValue(true, callFunctionBodyUnchecked(fn, args));
+                return new OptionValue(
+                        true,
+                        callFunctionBodyUnchecked(
+                                fn, args, taskScope, taskScopeParent));
             } catch (RuntimeException failure) {
                 if (!isTrappableFailure(failure)) throw failure;
                 // trap is deliberately lossy: ordinary guest/runtime failure
@@ -4980,18 +5336,37 @@ public final class OresEvalRootNode extends RootNode {
                     failure, OresPanic.class);
         }
 
-        private Object callFunctionBodyUnchecked(Ast.FunctionDecl fn, List<?> args) {
+        private Object callFunctionBodyUnchecked(
+                Ast.FunctionDecl fn,
+                List<?> args) {
+            return callFunctionBodyUnchecked(fn, args, null, null);
+        }
+
+        private Object callFunctionBodyUnchecked(
+                Ast.FunctionDecl fn,
+                List<?> args,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             if (fn.async() || functionContainsPotentialSuspension(fn)) {
                 OresFuture<Object> future =
                         startSourceFunctionTask(
                                 fn,
                                 fn.async()
                                         ? detachAsyncArguments(args, fn.parameters())
-                                        : args);
+                                        : args,
+                                taskScope,
+                                taskScopeParent);
                 return returnSourceTaskResult(future, fn.async());
             }
 
-            Env env = new Env(null, fn.nonLexical(), null, null, declarationModules.get(fn));
+            Env env = new Env(
+                    null,
+                    fn.nonLexical(),
+                    null,
+                    null,
+                    declarationModules.get(fn));
+            env.taskScope = taskScope;
+            env.taskScopeParent = taskScopeParent;
             bindCallableArguments(env, fn.parameters(), args, "function " + fn.name());
             try {
                 // A trap boundary must survive tail-call lowering. Treat it as a
@@ -5063,18 +5438,37 @@ public final class OresEvalRootNode extends RootNode {
             return invoke(methodInvocation(receiver, method, args));
         }
 
-        private Object callMethodRaw(OresObject receiver, Ast.MethodDecl method, List<?> args) {
+        private Object callMethodRaw(
+                OresObject receiver,
+                Ast.MethodDecl method,
+                List<?> args) {
+            return callMethodRaw(receiver, method, args, null, null);
+        }
+
+        private Object callMethodRaw(
+                OresObject receiver,
+                Ast.MethodDecl method,
+                List<?> args,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             if (args.size() != method.parameters().size()) {
                 throw new IllegalArgumentException(
                         "method " + method.name() + " arity mismatch");
             }
             if (method.async() || methodContainsPotentialSuspension(method)) {
                 OresFuture<Object> future =
-                        startSourceMethodTask(method, receiver, args);
+                        startSourceMethodTask(
+                                method,
+                                receiver,
+                                args,
+                                taskScope,
+                                taskScopeParent);
                 return returnSourceTaskResult(future, method.async());
             }
             if (args.size() != method.arity()) throw new IllegalArgumentException("method " + method.name() + " arity mismatch");
             Env env = new Env(null, false, declaringClass(method));
+            env.taskScope = taskScope;
+            env.taskScopeParent = taskScopeParent;
             if (!method.isStatic()) env.define("self", receiver, Ast.BindingKind.VAL);
             bindCallableArguments(env, method.parameters(), args, "method " + method.name());
             try {
@@ -5962,12 +6356,21 @@ public final class OresEvalRootNode extends RootNode {
                                 "field",
                                 ownedField.field().name());
                     }
-                    Object fieldValue = object.fields.get(methodCall.member());
-                    if (fieldValue == UNINITIALIZED_FIELD) {
-                        throw new IllegalArgumentException(
-                                "field '" + object.klass.name() + "." + methodCall.member()
-                                        + "' is read before constructor initialization");
+                    Object fieldValue;
+                    synchronized (object.fields) {
+                        fieldValue = object.fields.get(methodCall.member());
+                        if (fieldValue == UNINITIALIZED_FIELD) {
+                            throw new IllegalArgumentException(
+                                    "field '" + object.klass.name() + "." + methodCall.member()
+                                            + "' is read before constructor initialization");
+                        }
+                        if (fieldValue == MOVED_FIELD) {
+                            throw new IllegalStateException(
+                                    "field '" + object.klass.name() + "." + methodCall.member()
+                                            + "' was already moved");
+                        }
                     }
+                    // Invoke the callable outside the storage lock.
                     if (fieldValue instanceof Invokable invokable) {
                         return object.owner.invokableInvocation(invokable, args);
                     }
@@ -6167,6 +6570,38 @@ public final class OresEvalRootNode extends RootNode {
             throw new IllegalArgumentException(name + " operands must be bool");
         }
 
+        // Return the field's old value exactly once. The same object may be
+        // aliased, so the storage guard (not a caller-local demand flag) is
+        // responsible for rejecting a second move.
+        private Object takeClassField(Object receiver, String name, Env env) {
+            if (!(receiver instanceof OresObject object)) {
+                // Non-class member projections retain their pre-existing
+                // semantics. This gate is specifically for class ownership.
+                return member(receiver, name, env);
+            }
+            OwnedField ownerField = object.owner.findField(
+                    object.klass, name, new LinkedHashSet<>());
+            if (ownerField == null) {
+                throw new IllegalArgumentException("unknown class field '" + name + "'");
+            }
+            object.owner.requireClassMemberVisible(
+                    ownerField.field().visibility(),
+                    ownerField.owner(),
+                    env == null ? null : env.accessClass(),
+                    "field", ownerField.field().name());
+            if (ownerField.field().bindingKind() != Ast.BindingKind.LET) {
+                throw new IllegalArgumentException(
+                        "cannot rt take immutable/final class field '"
+                                + object.klass.name() + "." + name + "'");
+            }
+            return OresFieldSnapshots.take(
+                    object.fields,
+                    object.klass.name(),
+                    name,
+                    UNINITIALIZED_FIELD,
+                    MOVED_FIELD);
+        }
+
         private Object applyRuntimeOwnership(String operation, Object value) {
             return switch (operation) {
                 case "fail" -> {
@@ -6288,7 +6723,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    return new SourceFunctionValue(this, fn);
                 }
                 throw new IllegalArgumentException("unknown name " + name.name());
             }
@@ -6317,16 +6752,18 @@ public final class OresEvalRootNode extends RootNode {
                                 env.accessClass(),
                                 "field",
                                 field.name());
-                        Object currentValue = object.fields.get(target.member());
-                        boolean constructorInitialization =
-                                env.canInitialize(object)
-                                        && currentValue == UNINITIALIZED_FIELD;
-                        if (field.bindingKind() != Ast.BindingKind.LET
-                                && !constructorInitialization) {
-                            throw new IllegalArgumentException("field '" + object.klass.name() + "."
-                                    + target.member() + "' is immutable");
+                        synchronized (object.fields) {
+                            Object currentValue = object.fields.get(target.member());
+                            boolean constructorInitialization =
+                                    env.canInitialize(object)
+                                            && currentValue == UNINITIALIZED_FIELD;
+                            if (field.bindingKind() != Ast.BindingKind.LET
+                                    && !constructorInitialization) {
+                                throw new IllegalArgumentException("field '" + object.klass.name() + "."
+                                        + target.member() + "' is immutable");
+                            }
+                            object.fields.put(target.member(), value);
                         }
-                        object.fields.put(target.member(), value);
                         return value;
                     }
                     // Explicit anonymous structs use this mutable map path.
@@ -6478,6 +6915,10 @@ public final class OresEvalRootNode extends RootNode {
                 if (runtime.arguments().size() != 1) {
                     throw new IllegalArgumentException(
                             "rt " + runtime.operation() + " expects exactly one argument");
+                }
+                if (runtime.operation().equals("take")
+                        && runtime.arguments().getFirst() instanceof Ast.MemberExpr member) {
+                    return takeClassField(eval(member.receiver(), env), member.member(), env);
                 }
                 Object value = eval(runtime.arguments().getFirst(), env);
                 return applyRuntimeOwnership(runtime.operation(), value);
@@ -7233,13 +7674,20 @@ public final class OresEvalRootNode extends RootNode {
                                 "field",
                                 ownedField.field().name());
                     }
-                    Object value = object.fields.get(name);
-                    if (value == UNINITIALIZED_FIELD) {
-                        throw new IllegalArgumentException(
-                                "field '" + object.klass.name() + "." + name
-                                        + "' is read before constructor initialization");
+                    synchronized (object.fields) {
+                        Object value = object.fields.get(name);
+                        if (value == UNINITIALIZED_FIELD) {
+                            throw new IllegalArgumentException(
+                                    "field '" + object.klass.name() + "." + name
+                                            + "' is read before constructor initialization");
+                        }
+                        if (value == MOVED_FIELD) {
+                            throw new IllegalStateException(
+                                    "field '" + object.klass.name() + "." + name
+                                            + "' was already moved");
+                        }
+                        return value;
                     }
-                    return value;
                 }
                 if (object.owner.hasInstanceMethodNamed(object.klass, name, new LinkedHashSet<>())) {
                     return new BoundMethod(object, name, env == null ? null : env.accessClass());
@@ -7541,6 +7989,14 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object callStaticFunctionRaw(Ast.MethodDecl fn, List<?> args) {
+            return callStaticFunctionRaw(fn, args, null, null);
+        }
+
+        private Object callStaticFunctionRaw(
+                Ast.MethodDecl fn,
+                List<?> args,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             if (!fn.isStatic()) {
                 throw new IllegalArgumentException(
                         "not a static class function: " + fn.name());
@@ -7556,14 +8012,29 @@ public final class OresEvalRootNode extends RootNode {
                                 null,
                                 fn.async()
                                         ? detachAsyncArguments(args, fn.parameters())
-                                        : args);
+                                        : args,
+                                taskScope,
+                                taskScopeParent);
                 return returnSourceTaskResult(future, fn.async());
             }
-            return callStaticFunctionBodyRaw(fn, args);
+            return callStaticFunctionBodyRaw(
+                    fn, args, taskScope, taskScopeParent);
         }
 
-        private Object callStaticFunctionBodyRaw(Ast.MethodDecl fn, List<?> args) {
+        private Object callStaticFunctionBodyRaw(
+                Ast.MethodDecl fn,
+                List<?> args) {
+            return callStaticFunctionBodyRaw(fn, args, null, null);
+        }
+
+        private Object callStaticFunctionBodyRaw(
+                Ast.MethodDecl fn,
+                List<?> args,
+                TaskScope taskScope,
+                TaskScope.Registration taskScopeParent) {
             Env env = new Env(null, false, declaringClass(fn));
+            env.taskScope = taskScope;
+            env.taskScopeParent = taskScopeParent;
             bindCallableArguments(env, fn.parameters(), args, "static function " + fn.name());
             try {
                 executeBlock(fn.body(), env);
@@ -7593,6 +8064,29 @@ public final class OresEvalRootNode extends RootNode {
          * is captured; only the owning class and shared static slot family are
          * retained.  Invocation arity selects the closed-world static selector.
          */
+        /**
+         * Reified first-class source fnc. Keeping declaration identity here
+         * lets invokableInvocation recover a normal FUNCTION invocation so
+         * lexical TaskScope lineage is not erased by an opaque Java lambda.
+         */
+        private static final class SourceFunctionValue implements TailInvokable {
+            private final Evaluator owner;
+            private final Ast.FunctionDecl function;
+
+            private SourceFunctionValue(
+                    Evaluator owner,
+                    Ast.FunctionDecl function) {
+                this.owner = Objects.requireNonNull(owner, "function owner");
+                this.function = Objects.requireNonNull(function, "function");
+            }
+
+            @Override
+            public Object call(List<Object> arguments) {
+                return owner.invoke(
+                        owner.functionInvocation(function, arguments));
+            }
+        }
+
         private static final class StaticFunctionValue implements Invokable {
             private final Evaluator owner;
             private final Ast.ClassDecl klass;
@@ -7714,7 +8208,7 @@ public final class OresEvalRootNode extends RootNode {
                                         + "' must be specialized by a direct call; "
                                         + "polymorphic function values are not supported yet");
                     }
-                    yield tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                    yield new SourceFunctionValue(this, fn);
                 }
                 case CLASS -> {
                     Ast.ClassDecl klass = findClass(name);
@@ -7765,7 +8259,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return new SourceFunctionValue(this, fn);
             }
             for (Ast.ModuleDecl candidate : program.modules()) {
                 for (Ast.Decl decl : candidate.declarations()) {
@@ -7954,7 +8448,7 @@ public final class OresEvalRootNode extends RootNode {
                                     + "' must be specialized by a direct call; "
                                     + "polymorphic function values are not supported yet");
                 }
-                return tailCallable(args -> callFunctionRaw(fn, objectArguments(args)));
+                return new SourceFunctionValue(this, fn);
             }
 
             for (Ast.Decl decl : module.declarations()) {
@@ -8365,10 +8859,17 @@ public final class OresEvalRootNode extends RootNode {
                         || owned.field().visibility() != Ast.Visibility.PUBLIC) {
                     return Env.MISSING;
                 }
-                Object member = object.fields.get(name);
-                return member == null || member == UNINITIALIZED_FIELD
-                        ? Env.MISSING
-                        : member;
+                synchronized (object.fields) {
+                    Object member = object.fields.get(name);
+                    if (member == MOVED_FIELD) {
+                        throw new IllegalStateException(
+                                "field '" + object.klass.name() + "." + name
+                                        + "' was already moved");
+                    }
+                    return member == null || member == UNINITIALIZED_FIELD
+                            ? Env.MISSING
+                            : member;
+                }
             }
             return Env.MISSING;
         }
@@ -9049,14 +9550,23 @@ public final class OresEvalRootNode extends RootNode {
                 return member;
             }
             if (value instanceof OresObject object) {
-                if (!object.fields.containsKey(name)) throw new IllegalArgumentException("object destructure missing field " + name);
-                Object field = object.fields.get(name);
-                if (field == UNINITIALIZED_FIELD) {
-                    throw new IllegalArgumentException(
-                            "field '" + object.klass.name() + "." + name
-                                    + "' is read before constructor initialization");
+                synchronized (object.fields) {
+                    if (!object.fields.containsKey(name)) {
+                        throw new IllegalArgumentException("object destructure missing field " + name);
+                    }
+                    Object field = object.fields.get(name);
+                    if (field == UNINITIALIZED_FIELD) {
+                        throw new IllegalArgumentException(
+                                "field '" + object.klass.name() + "." + name
+                                        + "' is read before constructor initialization");
+                    }
+                    if (field == MOVED_FIELD) {
+                        throw new IllegalStateException(
+                                "field '" + object.klass.name() + "." + name
+                                        + "' was already moved");
+                    }
+                    return field;
                 }
-                return field;
             }
             throw new IllegalArgumentException("value is not object-destructurable");
         }
@@ -9182,20 +9692,46 @@ public final class OresEvalRootNode extends RootNode {
          * Copy-safe scalars are isolated by slot; owned heap references are
          * transferred only after the compiler has consumed their owners.
          */
-        private Env taskProjection(List<String> captureNames) {
-            Env cp = new Env(null, descendantsNonLexical, accessClass,
-                    null, lexicalModule, lexicalContainerClass);
-            // Only scheduler join authority is inherited; lexical value slots
-            // remain independently projected from compiler-proven captures.
-            cp.taskScope = taskScope;
-            cp.taskScopeParent = taskScopeParent;
-            for (String name : captureNames) {
+        private Env taskProjection(
+                List<TaskAdmissionProof.AdmittedTransfer> transfers) {
+            Objects.requireNonNull(transfers, "Task transfers");
+
+            // Validate the full exact proof before mutating any source slot.
+            ArrayList<Slot> sources = new ArrayList<>(transfers.size());
+            ArrayList<Object> values = new ArrayList<>(transfers.size());
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            for (TaskAdmissionProof.AdmittedTransfer transfer : transfers) {
+                String name = transfer.name();
+                if (!seen.add(name)) {
+                    throw new IllegalStateException(
+                            "duplicate Task capture '" + name + "' in joined proof");
+                }
                 Slot slot = findTaskCapture(name);
                 if (slot == null || slot.value == MISSING) {
                     throw new IllegalStateException(
                             "Task capture '" + name + "' missing at spawn");
                 }
-                cp.slots.put(name, new Slot(slot.value, slot.kind));
+                sources.add(slot);
+                values.add(slot.value);
+            }
+
+            Env cp = new Env(null, descendantsNonLexical, accessClass,
+                    null, lexicalModule, lexicalContainerClass);
+            cp.taskScope = taskScope;
+            cp.taskScopeParent = taskScopeParent;
+            for (int i = 0; i < transfers.size(); i++) {
+                TaskAdmissionProof.AdmittedTransfer transfer = transfers.get(i);
+                Slot source = sources.get(i);
+                cp.slots.put(
+                        transfer.name(),
+                        new Slot(values.get(i), source.kind));
+            }
+            for (int i = 0; i < transfers.size(); i++) {
+                if (transfers.get(i).ownership()
+                        != dev.oreslang.types.TaskTransferProvenance
+                                .TransferKind.COPY) {
+                    sources.get(i).value = MISSING;
+                }
             }
             return cp;
         }
@@ -9246,7 +9782,7 @@ public final class OresEvalRootNode extends RootNode {
                         && containsLiveMutexGuard(future.getNow(null), seen);
             }
             if (value instanceof OresObject object) {
-                for (Object field : object.fields.values()) {
+                for (Object field : object.fieldSnapshot().values()) {
                     if (containsLiveMutexGuard(field, seen)) return true;
                 }
                 return false;
@@ -9311,7 +9847,7 @@ public final class OresEvalRootNode extends RootNode {
                 return;
             }
             if (value instanceof OresObject object) {
-                for (Object field : object.fields.values()) {
+                for (Object field : object.fieldSnapshot().values()) {
                     releaseMutexGuardsInValue(field, failed, seen);
                 }
                 return;
@@ -9419,7 +9955,13 @@ public final class OresEvalRootNode extends RootNode {
             this.klass = klass;
             this.fields = fields;
         }
-        @Override public Iterable<?> sharedStateChildren(){return fields.values();}
+        // All mutable field operations use this monitor. Copy keys/values
+        // under the lock, but traverse the snapshot outside it so a nested
+        // guest object or host callback cannot execute while locked.
+        private Map<String,Object> fieldSnapshot() {
+            return OresFieldSnapshots.copy(fields);
+        }
+        @Override public Iterable<?> sharedStateChildren(){return fieldSnapshot().values();}
         @Override public String toString() { return CycleSafeDisplay.render(this); }
     }
 
@@ -9480,13 +10022,19 @@ public final class OresEvalRootNode extends RootNode {
                         write(object.klass.name());
                         write("{");
                         boolean first = true;
-                        for (Map.Entry<String, Object> entry : object.fields.entrySet()) {
+                        for (Map.Entry<String, Object> entry : object.fieldSnapshot().entrySet()) {
                             if (!first) write(", ");
                             first = false;
                             write(entry.getKey());
                             write("=");
-                            append(entry.getValue() == Evaluator.UNINITIALIZED_FIELD
-                                    ? "<uninitialized>" : entry.getValue(), depth + 1);
+                            Object fieldValue = entry.getValue();
+                            if (fieldValue == Evaluator.UNINITIALIZED_FIELD) {
+                                write("<uninitialized>");
+                            } else if (fieldValue == Evaluator.MOVED_FIELD) {
+                                write("<moved>");
+                            } else {
+                                append(fieldValue, depth + 1);
+                            }
                             if (output.length() >= MAX_CHARS) break;
                         }
                         write("}");
@@ -9677,7 +10225,7 @@ public final class OresEvalRootNode extends RootNode {
                 return runtimeSharedSafe(readonly.value(), seen);
             }
             if (value instanceof OresObject object) {
-                for (Object field : object.fields.values()) {
+                for (Object field : object.fieldSnapshot().values()) {
                     if (!runtimeSharedSafe(field, seen)) return false;
                 }
                 return true;
