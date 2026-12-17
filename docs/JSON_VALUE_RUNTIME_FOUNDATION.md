@@ -1,18 +1,34 @@
 # JSON value runtime descriptor foundation
 
-This slice is infrastructure for the `alloc/json` contract in
+This slice implements the first source-facing `alloc/json` contract from
 `oreslang-common-source#111`. It does **not** make JSON a core language
-builtin and does not expose source `JsonValue` yet.
+builtin. The source surface exposes the opaque compiler-owned `JsonValue`
+type, `Map<String, JsonValue>` allocation, compiler-owned construction
+factories, and a bounded stable stringify boundary through the reserved
+`alloc/json` import. Strict parsing and generated typed codecs remain later
+slices.
 
 ## Boundary
 
 `core` remains allocator-free. JSON remains an allocator-backed portable
-library feature. Until the canonical `alloc/json` module/resolver exists,
-source code spelling `JsonValue` is rejected.
+library feature. The compiler-owned source boundary is now:
 
-The Java runtime nevertheless needs a closed recursive carrier so later
-`alloc/json` lowering can use the canonical typed Map without falling back to
-host `Object`, `java.util.Map`, reflection, or guest-visible `ANY`.
+```ores
+import class JsonValue from "alloc/json";
+
+val Map<String, JsonValue> values = new Map<String, JsonValue>();
+```
+
+The `alloc/*` namespace resolves before project roots or `ORESLANG_PATH`,
+so project files cannot shadow `alloc/json`. The imported type is opaque:
+`new JsonValue()` is rejected by both the type checker and evaluator runtime
+construction paths. An aliased import does not unlock the canonical
+`JsonValue` Map domain, and a user class with the same name has no JSON
+authority.
+
+The Java runtime still uses the closed recursive `OresJsonValue` carrier so
+later `Json.*` lowering can use the canonical typed Map without falling back
+to host `Object`, `java.util.Map`, reflection, or guest-visible `ANY`.
 
 ## Runtime shape
 
@@ -66,7 +82,9 @@ per-instance synchronization and do not use this lock.
 ## Exactness and hostile-host behavior
 
 - integer values above 2^53 remain exact;
-- NaN and infinities are rejected;
+- binary floating-point input, including finite doubles, is rejected until an
+  exact decimal carrier is supplied; NaN and infinities are therefore rejected
+  at the same boundary;
 - numeric precision and absolute scale have runtime ceilings;
 - malformed surrogate strings are rejected before becoming JSON strings;
 - array input is copied instead of retained;
@@ -82,65 +100,77 @@ and configurable decode quotas remain responsibilities of the later
 
 ## Source staging
 
-This PR deliberately leaves these source spellings unavailable:
+The resolver/type-admission slice is now present. This exact unaliased import:
 
 ```ores
-Map<String, JsonValue>
-Json.decode<T>(...)
-Json.stringify(...)
+import class JsonValue from "alloc/json";
 ```
 
-They become legal only when imported/resolved through `alloc/json`. This
-prevents an allocator-backed type from accidentally becoming an ambient
-`core` builtin merely because the runtime descriptor landed first.
+admits the opaque nominal `JsonValue` type and a fresh
+`Map<String, JsonValue>`. The runtime constructs that Map with
+`OresKeyedMap.ValueDomain.JSON`; Symbol or String|Symbol key domains reject.
 
-The next implementation slice should introduce the alloc module/resolver
-boundary and compiler-generated/static JSON constructors/codecs, then bind
-source `JsonValue` to this runtime descriptor.
+Construction and stable externalization are now available only through the
+exact compiler-owned `Json` namespace:
 
-Source `Map<String, JsonValue>` mutation remains gated on
-commit-aware ownership transfer. A recursive JSON insertion can fail on graph,
-quota, or policy admission, so ordinary eager argument consumption is not
-sound for a move-only value.
+```ores
+import class JsonValue from "alloc/json";
+import class Json from "alloc/json";
 
-The runtime foundation now provides
-`OresKeyedMap.attemptOwnedPut(key, value)`. Its result is **linear** and has
-exactly two states:
+val JsonValue scalar = Json.of("value");
+val JsonValue nothing = Json.null;
+val JsonValue list = Json.array([Json.of(1), Json.of(2)]);
 
-- **committed** — the offered value is published and
-  `takePrevious()` transfers the previous mapping exactly once;
-- **rejected** — the live Map is unchanged and
-  `takeUncommittedValue()` transfers the exact offered value by identity
-  exactly once.
+val Map<String, JsonValue> fields = new Map<String, JsonValue>();
+fields["name"] = Json.of("Ada");
+val String encoded = Json.stringify(fields);
+val JsonValue object = Json.object(fields);
+```
 
-The rejection is not exposed as ordinary data. On a rejected result,
-`rethrowAfterRecovery()` refuses to propagate the original admission failure
-until the uncommitted value has been taken back. This prevents runtime lowering
-from throwing away the only owner while reporting an otherwise recoverable
-cycle/quota/policy error.
+`Json.of` currently admits bool, integer and String source scalars. Floating
+source values fail closed until the source runtime carries an exact decimal
+scalar; the runtime carrier itself already preserves exact `BigDecimal`
+numbers. `Json.array` and `Json.object` consume their owned containers,
+while `Json.stringify` is a non-consuming read.
 
-The implementation has an explicit preflight/commit boundary. Key/value-domain
-checks, JSON graph admission, key/count/byte quotas, and compiler-owned policy
-validation all run before publication and are the only RuntimeException paths
-converted into a rejected ownership result. The final canonical Map publication
-occurs outside that rejection catch; an internal failure after publication must
-never masquerade as a rejection that returns the candidate.
+`new JsonValue()` and `new Json()` remain forbidden. Strict
+`Json.parse(...)`, `Json.decode<T>(...)`, and generated typed codecs are
+still unavailable.
 
-This is intentionally a compiler/runtime lowering primitive rather than the
-guest API. Source lowering must evaluate the owned RHS into a temporary without
-committing the source move, perform `attemptOwnedPut`, and:
+The runtime/evaluator half of commit-aware ownership transfer is now present.
+`OresKeyedMap.attemptOwnedPut` returns a linear internal result:
 
-1. on **committed**, mark the source moved and consume `takePrevious()`;
-2. on **rejected**, consume `takeUncommittedValue()`, restore/retain the
-   original owner, then call `rethrowAfterRecovery()` or translate the error.
+- on rejection, `takeRejectedValue()` returns the exact offered object by
+  identity exactly once and live Map storage is unchanged;
+- on commit, `takePrevious()` returns the displaced value exactly once;
+- future JSON-domain indexed writes and named `put` lower through that path,
+  recover the rejected candidate before rethrowing admission failure, and
+  consume the previous-value token after commit.
 
-The compiler must not implement this by calling ordinary `put`, eagerly
-marking the source moved, and then attempting ownership recovery from an
-exception.
+The ownership checker now models the conditional exceptional edge only for
+the compiler-owned `JsonValue` Map value descriptor, and only for the narrow
+source shapes we can prove today. A same-named user class or unrelated future
+move-only Map domain does not inherit rollback semantics.
 
-Source `Map<String, JsonValue>` is still deliberately gated. The current
-ownership checker conservatively treats every move observed anywhere inside a
-`try` as moved on the catch edge, because a later operation may throw after a
-successful move. The next compiler slice must model this insertion's explicit
-commit/rejection edges (or lower it to a non-throwing internal result branch)
-before a catch body may safely observe the restored source owner.
+The admitted source shapes are:
+
+- terminal direct indexed assignment `m[key] = value;`;
+- terminal direct named `m.put(key, value);`;
+- terminal direct binding from `m.put(key, value)`.
+
+For those forms, the normal path consumes the move-only candidate while the
+innermost admission-failure catch sees the candidate restored. A non-terminal
+write remains conservative, as do top-level-defer/live-MutexGuard cases.
+Nested tries suppress recovery only for the innermost catch; every enclosing
+try still observes the committed move so a later outer failure cannot reuse it.
+
+Source `Map<String, JsonValue>` is admitted only through the exact
+compiler-owned `alloc/json` import. `Json.stringify` revalidates the complete
+selected root and traverses it under the same private JSON graph-stability
+guard used by `put`, `putAll`, `take/remove`, and `clear`, so concurrent
+mutation cannot produce a torn encoding. Output is bounded by a UTF-8 byte
+quota and traversal invokes no guest callbacks.
+
+The remaining source work is strict parsing followed by generated typed codecs
+(record, struct, `Option<T>`/collections, then explicit class factories).
+Scalar Map domains remain unchanged.

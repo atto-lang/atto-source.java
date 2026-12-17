@@ -97,18 +97,35 @@ public final class OresKeyedMap<K, V> {
      * RuntimeException.</p>
      */
     public static final class OwnedPutAttempt<V> {
-        private Lookup<V> previous;
-        private V uncommitted;
+        private final boolean committed;
+        private V previous;
+        private V rejectedValue;
         private final RuntimeException rejection;
-        private boolean ownershipTaken;
+        private boolean previousTaken;
+        private boolean rejectedTaken;
 
         private OwnedPutAttempt(
-                Lookup<V> previous,
-                V uncommitted,
+                boolean committed,
+                V previous,
+                V rejectedValue,
                 RuntimeException rejection) {
+            this.committed = committed;
             this.previous = previous;
-            this.uncommitted = uncommitted;
+            this.rejectedValue = rejectedValue;
             this.rejection = rejection;
+            if (committed) {
+                if (rejectedValue != null || rejection != null) {
+                    throw new IllegalArgumentException(
+                            "committed owned put cannot carry rejected state");
+                }
+            } else {
+                if (previous != null) {
+                    throw new IllegalArgumentException(
+                            "rejected owned put cannot report a displaced value");
+                }
+                Objects.requireNonNull(rejectedValue, "rejected offered Map value");
+                Objects.requireNonNull(rejection, "owned put rejection");
+            }
         }
 
         private static <V> OwnedPutAttempt<V> committed(
@@ -194,6 +211,65 @@ public final class OresKeyedMap<K, V> {
                 uncommitted = null;
             }
             throw rejection;
+        }
+
+        public boolean committed() {
+            return committed;
+        }
+
+        /**
+         * Take the displaced value exactly once after a committed replacement.
+         * A successful insertion into an absent key returns null.
+         */
+        public synchronized V takePrevious() {
+            if (!committed) {
+                throw new IllegalStateException(
+                        "rejected owned put has no displaced value");
+            }
+            if (previousTaken) {
+                throw new IllegalStateException(
+                        "owned put displaced value was already taken");
+            }
+            previousTaken = true;
+            V value = previous;
+            previous = null;
+            return value;
+        }
+
+        /**
+         * Take the exact uncommitted offered value exactly once after rejection.
+         */
+        public synchronized V takeRejectedValue() {
+            if (committed) {
+                throw new IllegalStateException(
+                        "committed owned put has no rejected offered value");
+            }
+            if (rejectedTaken) {
+                throw new IllegalStateException(
+                        "owned put rejected value was already taken");
+            }
+            rejectedTaken = true;
+            V value = rejectedValue;
+            rejectedValue = null;
+            return value;
+        }
+
+        /**
+         * Compatibility spelling for lowering/tests; this is consuming.
+         */
+        public V previous() {
+            return takePrevious();
+        }
+
+        /**
+         * Compatibility spelling for lowering/tests; this is consuming.
+         */
+        public V rejectedValue() {
+            return takeRejectedValue();
+        }
+
+        public RuntimeException rejection() {
+            return rejection;
         }
     }
 
@@ -739,11 +815,32 @@ public final class OresKeyedMap<K, V> {
         return Collections.unmodifiableMap(new LinkedHashMap<>(entries));
     }
 
-    /** Detached immutable entry pairs, in deterministic insertion order. */
+    /** Detached immutable host entry pairs, in deterministic insertion order. */
     public synchronized List<Map.Entry<K, V>> entrySnapshot() {
         List<Map.Entry<K, V>> result = new ArrayList<>(entries.size());
         for (Map.Entry<K, V> entry : entries.entrySet()) {
             result.add(Map.entry(entry.getKey(), entry.getValue()));
+        }
+        return List.copyOf(result);
+    }
+
+    /**
+     * Detached nominal Oreslang Entry values in deterministic insertion order.
+     *
+     * <p>The snapshot is captured atomically under this Map's monitor. Later
+     * puts/removes/clear operations cannot alter its cardinality or ordering.
+     * Existing-key replacement preserves the original insertion slot; removing
+     * and reinserting a key gives it a new slot at the end.
+     *
+     * <p>The list and Entry carriers are immutable at the top level, but value
+     * graphs are not recursively frozen or copied. This method is therefore a
+     * local guest-value projection only, not an actor/interop transport API.
+     * Construction performs no guest equality/hash/render callbacks.
+     */
+    public synchronized List<OresEntry> nominalEntrySnapshot() {
+        List<OresEntry> result = new ArrayList<>(entries.size());
+        for (Map.Entry<K, V> entry : entries.entrySet()) {
+            result.add(new OresEntry(entry.getKey(), entry.getValue()));
         }
         return List.copyOf(result);
     }
