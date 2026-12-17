@@ -54,26 +54,52 @@ public final class AsyncRuntime implements AutoCloseable {
         // 0: not entered, 1: running, 2: guest turn exited/cancelled before entry.
         private final AtomicInteger state = new AtomicInteger();
         private final CountDownLatch exited = new CountDownLatch(1);
+        // Defensive guard: admission rejection, early cancellation and
+        // the carrier finally block must never execute trusted retirement
+        // more than once, even when their callbacks race.
+        private final AtomicBoolean retirementClaimed = new AtomicBoolean();
         private volatile Thread thread;
         private volatile OresFuture<?> completion;
         private final OresFuture<Void> quiesced = new OresFuture<>();
+        // Set by a structured owner BEFORE submitting its carrier.
+        private Runnable retirement = () -> { };
 
         private void markExited() {
-            exited.countDown();
-            quiesced.completeFromRuntime(null);
+            if (!retirementClaimed.compareAndSet(false, true)) return;
+            try {
+                // Physical retirement is part of the completion contract:
+                // failure here must never be masked by Future waiter isolation.
+                retirement.run();
+                quiesced.completeFromRuntime(null);
+            } catch (RuntimeException | Error retirementFailure) {
+                quiesced.failFromRuntime(retirementFailure);
+            } finally {
+                exited.countDown();
+            }
         }
     }
 
-    private record Submission<T>(OresFuture<T> completion, TaskExit exit) { }
 
     public AsyncRuntime() {
         this(TurnExecutor.direct());
     }
 
     public AsyncRuntime(TurnExecutor turnExecutor) {
-        this.turnExecutor = Objects.requireNonNull(turnExecutor, "turnExecutor");
+        this(turnExecutor, newVirtualThreadExecutor());
+    }
+
+    private static ExecutorService newVirtualThreadExecutor() {
         ThreadFactory factory = Thread.ofVirtual().name("ores-async-", 0L).factory();
-        this.executor = Executors.newThreadPerTaskExecutor(factory);
+        return Executors.newThreadPerTaskExecutor(factory);
+    }
+
+    /**
+     * Package-private adversarial executor seam. Tests can delay, reject or
+     * fail admission deterministically without changing guest semantics.
+     */
+    AsyncRuntime(TurnExecutor turnExecutor, ExecutorService executor) {
+        this.turnExecutor = Objects.requireNonNull(turnExecutor, "turnExecutor");
+        this.executor = Objects.requireNonNull(executor, "executor");
     }
 
     /**
@@ -110,87 +136,174 @@ public final class AsyncRuntime implements AutoCloseable {
      * interrupts the current virtual carrier when possible.
      */
     public <T> OresFuture<T> submit(Task<T> task) {
-        return submitInternal(task).completion();
-    }
-
-    private <T> Submission<T> submitInternal(Task<T> task) {
-        Objects.requireNonNull(task, "task");
-        if (closed.get()) throw new RejectedExecutionException("async runtime is closed");
-
-        AtomicReference<Future<?>> backing = new AtomicReference<>();
-        TaskExit exit = new TaskExit();
-        OresFuture<T> completion = new OresFuture<>(() -> {
-            Future<?> carrier = backing.getAndSet(null);
-            if (carrier != null) carrier.cancel(true);
-            if (exit.state.compareAndSet(0, 2)) {
-                taskExits.remove(exit.completion, exit);
-                exit.markExited();
-            }
-        });
-        exit.completion = completion;
-        taskExits.put(completion, exit);
-        final Future<?> scheduled;
-        try {
-            scheduled = executor.submit(() -> {
-                if (!exit.state.compareAndSet(0, 1)) {
-                    taskExits.remove(completion, exit);
-                    return;
-                }
-                exit.thread = Thread.currentThread();
-                try { runTask(task, completion); }
-                finally {
-                    // TurnExecutor has returned, including its context leave.
-                    exit.state.set(2);
-                    taskExits.remove(completion, exit);
-                    exit.markExited();
-                }
-            });
-        } catch (RejectedExecutionException rejected) {
-            taskExits.remove(completion, exit);
-            exit.state.set(2);
-            exit.markExited();
-            throw new RejectedExecutionException("async runtime is closed", rejected);
-        }
-        backing.set(scheduled);
-        if (completion.isCancelled()) {
-            scheduled.cancel(true);
-            if (exit.state.compareAndSet(0, 2)) exit.markExited();
-            if (exit.state.get() == 2) taskExits.remove(completion, exit);
-        }
-        completion.whenCompleteRuntime((value, failure) -> {
-            // Cancellation delivers waiters before invoking the cancellation hook.
-            // Leave the carrier attached until that hook has interrupted it.
-            if (!completion.isCancelled()) backing.set(null);
-        });
-
-        // Close may race submission after the initial check.
-        if (closed.get()) completion.cancel(true);
-        return new Submission<>(completion, exit);
+        return submitInternal(task, new TaskExit());
     }
 
     /**
-     * Task-handle form for future source `let Task<T> r = nb { ... }`.
-     * Shares the context-owned submission path with existing async callables.
-     * Source capture/lifetime checking and scheduler continuation lowering
-     * must be complete before the compiler enables Task blocks.
+     * Task-handle form used by canonical structured ownership. The Task shell
+     * and physical-exit witness are allocated before executor admission; after
+     * admission only reference assignment remains, so allocation failure
+     * cannot orphan executable work outside its Task handle.
      */
     public <T> OresTask<T> submitTask(Task<T> task) {
-        Submission<T> submitted = submitInternal(task);
-        return new OresTask<>(submitted.completion(), submitted.exit().quiesced);
+        Objects.requireNonNull(task, "task");
+        TaskAdmission<T> admitted = prepareTaskAdmission();
+        submitPreparedTask(admitted, task);
+        return admitted.owner;
     }
 
     /**
-     * Supervised fire-and-continue form for future source `do nb { ... }`.
-     * There is deliberately no return value or discardable Future; errors
-     * (including cancellation) are observed by the owning supervisor.
+     * Compiler/runtime-only physical ownership reservation. A scope owns the
+     * Task shell and quiescence fence before dispatch, so cancellation and
+     * close can join a producer even if executor admission blocks.
      */
-    public void submitDetached(Task<?> task, java.util.function.Consumer<? super Throwable> onFailure) {
+    static final class TaskAdmission<T> {
+        private final AsyncRuntime runtime;
+        private final TaskExit exit = new TaskExit();
+        final OresTask<T> owner = OresTask.provisional(exit.quiesced);
+        private boolean started;
+        private boolean retirementInstalled;
+
+        private TaskAdmission(AsyncRuntime runtime) {
+            this.runtime = Objects.requireNonNull(runtime, "runtime");
+        }
+
+        // Installation and admission claim share one monitor. No caller may
+        // replace an owner-release hook after dispatch starts or install it
+        // twice. The executor and guest callbacks run outside this monitor.
+        synchronized void installRetirement(Runnable hook) {
+            Objects.requireNonNull(hook, "hook");
+            if (started || retirementInstalled)
+                throw new IllegalStateException(
+                        "Task retirement must be installed once before dispatch");
+            exit.retirement = hook;
+            retirementInstalled = true;
+        }
+
+        private synchronized boolean claimStart(AsyncRuntime requester) {
+            if (requester != runtime)
+                throw new IllegalArgumentException(
+                        "Task admission belongs to a different AsyncRuntime");
+            if (started) return false;
+            started = true;
+            return true;
+        }
+    }
+
+    <T> TaskAdmission<T> prepareTaskAdmission() {
+        return new TaskAdmission<>(this);
+    }
+
+    /**
+     * Failed scope reservation may have inserted an ownership slot before a
+     * hostile collection threw. Retire the unstarted owner exactly once so
+     * close() never waits forever on a provisional physical-exit fence.
+     */
+    void abandonPreparedTask(TaskAdmission<?> admission) {
+        Objects.requireNonNull(admission, "admission");
+        if (!admission.claimStart(this))
+            throw new IllegalStateException("Task admission already attempted");
+        if (admission.exit.state.compareAndSet(0, 2))
+            admission.exit.markExited();
+    }
+
+    <T> void submitPreparedTask(TaskAdmission<T> admission, Task<T> task) {
+        Objects.requireNonNull(admission, "admission");
+        Objects.requireNonNull(task, "task");
+        if (!admission.claimStart(this))
+            throw new IllegalStateException("Task admission already attempted");
+        try {
+            OresFuture<T> completion = submitInternal(task, admission.exit);
+            // If the owner was cancelled while the host executor was
+            // admitting it, binding replays cancellation without scope locks.
+            admission.owner.attachCompletion(completion);
+        } catch (RuntimeException | Error failure) {
+            // A pre-dispatch failure has no carrier to retire the fence.
+            // Never claim physical exit when a carrier already entered.
+            if (admission.exit.state.compareAndSet(0, 2)) {
+                OresFuture<?> registered = admission.exit.completion;
+                admission.exit.markExited();
+                if (registered != null) taskExits.remove(registered, admission.exit);
+            }
+            throw failure;
+        }
+    }
+
+    /** Supervised discarded-handle form; failure is never silently ignored. */
+    public void submitDetached(
+            Task<?> task, java.util.function.Consumer<? super Throwable> onFailure) {
         Objects.requireNonNull(task, "task");
         Objects.requireNonNull(onFailure, "onFailure");
         OresFuture<?> future = submit(task);
         future.whenCompleteRuntime((value, failure) -> {
             if (failure != null) onFailure.accept(failure);
         });
+    }
+
+    private <T> OresFuture<T> submitInternal(Task<T> task, TaskExit exit) {
+        Objects.requireNonNull(task, "task");
+        Objects.requireNonNull(exit, "exit");
+        if (closed.get()) throw new RejectedExecutionException("async runtime is closed");
+
+        AtomicReference<Future<?>> backing = new AtomicReference<>();
+        OresFuture<T> completion = new OresFuture<>(() -> {
+            Future<?> carrier = backing.getAndSet(null);
+            if (carrier != null) carrier.cancel(true);
+            if (exit.state.compareAndSet(0, 2)) {
+                exit.markExited();
+                taskExits.remove(exit.completion, exit);
+            }
+        });
+        exit.completion = completion;
+        // Map growth happens before executor admission. If it fails, no guest
+        // frame has been submitted and no physical-exit ownership is stranded.
+        taskExits.put(completion, exit);
+
+        final Future<?> scheduled;
+        try {
+            scheduled = executor.submit(() -> {
+                if (!exit.state.compareAndSet(0, 1)) {
+                    // A cancelling host won pre-entry retirement. It owns
+                    // map removal only AFTER the physical fence settles.
+                    return;
+                }
+                exit.thread = Thread.currentThread();
+                try {
+                    runTask(task, completion);
+                } finally {
+                    // TurnExecutor has returned, including its context leave.
+                    backing.set(null);
+                    exit.state.set(2);
+                    exit.markExited();
+                    taskExits.remove(completion, exit);
+                }
+            });
+        } catch (RuntimeException | Error admissionFailure) {
+            // A rejection, executor-factory failure or allocation fault
+            // happens before a scheduled carrier is returned. A concurrent
+            // runtime close may already have revoked the registered Future.
+            // Only the winning 0 -> 2 transition may retire its owner;
+            // keep the registration until that retirement has finished.
+            if (exit.state.compareAndSet(0, 2)) {
+                exit.markExited();
+                taskExits.remove(completion, exit);
+            }
+            if (admissionFailure instanceof RejectedExecutionException rejected)
+                throw new RejectedExecutionException("async runtime is closed", rejected);
+            throw admissionFailure;
+        }
+        backing.set(scheduled);
+        if (completion.isCancelled()) {
+            scheduled.cancel(true);
+            if (exit.state.compareAndSet(0, 2)) {
+                exit.markExited();
+                taskExits.remove(completion, exit);
+            }
+        }
+
+        // Close may race submission after the initial check.
+        if (closed.get()) completion.cancel(true);
+        return completion;
     }
 
     /** Cancellation settles a Future before its carrier leaves the guest turn. */

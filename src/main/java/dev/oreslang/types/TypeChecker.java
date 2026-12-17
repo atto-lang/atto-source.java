@@ -1880,12 +1880,21 @@ public final class TypeChecker {
                         "defer cleanup lambda must accept zero parameters");
             }
             Map<Env.Binding, Set<String>> beforeDefer = env.initializationSnapshot();
+            boolean previousRootMain = currentRootMain;
+            Env previousRootMainLocalEnv = currentRootMainLocalEnv;
+            // Deferred cleanup is not the immediate-await source continuation.
+            // In particular, it cannot inherit the entrypoint's scalar Task
+            // admission authority merely because it is nested inside main.
+            currentRootMain = false;
+            currentRootMainLocalEnv = null;
             try {
                 typeOf(defer.expression(), env, generics, self);
             } finally {
                 // Defer executes later; checking its expression now must not
                 // establish definite-initialization facts for following code.
                 env.restoreInitialization(beforeDefer);
+                currentRootMain = previousRootMain;
+                currentRootMainLocalEnv = previousRootMainLocalEnv;
             }
             return;
         }
@@ -3758,25 +3767,20 @@ public final class TypeChecker {
                             "guest scalar task requires a lexical root-main local capture");
                 }
                 Type copiedType = typeOf(returned, env, generics, self);
-                // A literal string is lowered to an independently copied
-                // scalar value, not a borrowed literal view.
-                Type ownedType = copiedType instanceof Types.StringLiteral
+                Type ownedCopy = copiedType instanceof Types.StringLiteral
                         ? Primitive.STRING : copiedType;
-                if (ownedType == Primitive.INT || ownedType == Primitive.BOOL
-                        || ownedType == Primitive.FLOAT
-                        || ownedType == Primitive.STRING) {
-                    // Reuse the compiler's resolved-type Send gate even for
-                    // this intentionally tiny v0 Task subset. No nominal
-                    // callback may mint a Send proof from guest declarations.
-                    // This only authorizes the following owned scalar copy;
-                    // it does not grant scoped borrow or shared Sync rights.
-                    if (!ThreadSafetyTraits.has(ownedType,
+                if (ownedCopy == Primitive.INT || ownedCopy == Primitive.BOOL
+                        || ownedCopy == Primitive.FLOAT || ownedCopy == Primitive.STRING) {
+                    // A trusted resolved-type Send proof must agree with the
+                    // exact scalar-copy lowering; no guest nominal callback
+                    // may override the Task transfer boundary.
+                    if (!ThreadSafetyTraits.has(ownedCopy,
                             ThreadSafetyTraits.Trait.SEND,
                             (named, trait) -> false)) {
                         throw new IllegalArgumentException(
-                                "guest scalar task capture failed Send proof");
+                                "guest scalar Task capture failed resolved Send proof");
                     }
-                    return ownedType;
+                    return ownedCopy;
                 }
                 throw new IllegalArgumentException(
                         "guest scalar task capture requires a proven copyable int, bool, float or string");

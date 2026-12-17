@@ -72,13 +72,24 @@ final class TaskAccessVerifier {
         }
     }
 
-    /** Half-open byte/element span with checked layout and backing-allocation identity. */
-    public record Range(long start, long end, boolean disjointLayoutProven)
-            implements Projection {
+    /**
+     * Coordinate units must be explicit for actual byte-layout projections.
+     * Comparing byte offsets with array element indices as if they shared one
+     * number line could falsely prove that two overlapping writes are disjoint.
+     */
+    public enum RangeUnit { ELEMENTS, BYTES }
+
+    /** Half-open span tied to a single verified allocation, unit and layout. */
+    public record Range(long start, long end, boolean disjointLayoutProven,
+                        RangeUnit unit) implements Projection {
         public Range {
-            if (start < 0 || end <= start) {
+            Objects.requireNonNull(unit, "range coordinate unit");
+            if (start < 0 || end <= start)
                 throw new IllegalArgumentException("invalid half-open range");
-            }
+        }
+        /** Backward-compatible element-index API; never interpret as bytes. */
+        public Range(long start, long end, boolean proven) {
+            this(start, end, proven, RangeUnit.ELEMENTS);
         }
     }
 
@@ -104,8 +115,16 @@ final class TaskAccessVerifier {
         }
 
         public Place range(long from, long to, boolean provenContiguousLayout) {
+            return rangeIn(from, to, provenContiguousLayout, RangeUnit.ELEMENTS);
+        }
+
+        public Place byteRange(long from, long to, boolean provenByteLayout) {
+            return rangeIn(from, to, provenByteLayout, RangeUnit.BYTES);
+        }
+
+        private Place rangeIn(long from, long to, boolean provenLayout, RangeUnit unit) {
             ArrayList<Projection> next = new ArrayList<>(projections);
-            next.add(new Range(from, to, provenContiguousLayout));
+            next.add(new Range(from, to, provenLayout, unit));
             return new Place(root, next);
         }
     }
@@ -206,18 +225,17 @@ final class TaskAccessVerifier {
         if (surface == null || lowered == null || depth >= 64
                 || surface.inferArguments() || surface.isComplement()
                 || surface.isUnion() || surface.isTupleType()) return false;
-        if (surface.isBorrow()) {
-            return lowered instanceof Types.Borrow borrowed
-                    && surface.mutableBorrow() == borrowed.mutable()
-                    && corresponds(surface.borrowedTarget(), borrowed.target(), depth + 1);
-        }
+        // A lexical or mutable borrow requires a compiler-minted lifetime,
+        // provenance and physical child-exit witness. This bridge receives
+        // only type names, so even a structurally equal &T / &mut T must deny.
+        if (surface.isBorrow() || lowered instanceof Types.Borrow) return false;
         List<Ast.TypeRef> args = surface.arguments();
         if (args.isEmpty()) {
             return switch (surface.name()) {
                 case "int" -> lowered == Types.Primitive.INT;
                 case "bool" -> lowered == Types.Primitive.BOOL;
                 case "float" -> lowered == Types.Primitive.FLOAT;
-                case "string", "String" -> lowered == Types.Primitive.STRING;
+                case "string" -> lowered == Types.Primitive.STRING;
                 case "decimal" -> lowered == Types.Primitive.DECIMAL;
                 case "complex" -> lowered == Types.Primitive.COMPLEX;
                 default -> false; // nominal, literal, native or unproven builtin
@@ -228,24 +246,23 @@ final class TaskAccessVerifier {
             return lowered instanceof Types.ListType list
                     && corresponds(args.getFirst(), list.element(), depth + 1);
         }
-        if (!(lowered instanceof Types.Named named)
-                || !named.name().equals(surface.name())
-                || named.arguments().size() != args.size()
-                || !((surface.name().equals("Option") && args.size() == 1)
-                    || (surface.name().equals("Result") && args.size() == 2))) {
-            return false;
-        }
-        for (int i = 0; i < args.size(); i++) {
-            if (!corresponds(args.get(i), named.arguments().get(i), depth + 1))
-                return false;
-        }
-        return true;
+        // Types.Named carries a spelling, not a checked intrinsic identity.
+        // Comparing "Option"/"Result" strings would allow an imported type
+        // with that spelling to impersonate the built-in. This code has no
+        // trusted nominal resolution witness; fail closed until MIR provides
+        // that immutable witness rather than accepting name equality.
+        return false;
     }
 
     /** Opaque compiler-issued child identity. A cancelled Ticket is still live. */
     public static final class Ticket {
+        private final Object scopeEpoch;
         private final long id;
-        private Ticket(long id) { this.id = id; }
+
+        private Ticket(Object scopeEpoch, long id) {
+            this.scopeEpoch = Objects.requireNonNull(scopeEpoch, "scopeEpoch");
+            this.id = id;
+        }
     }
 
     private static final class Child {
@@ -263,6 +280,8 @@ final class TaskAccessVerifier {
     private static final int MAX_CLAIMS_PER_CHILD = 1024;
     private static final int MAX_TRACKED_ALLOCATIONS = 65536;
 
+    /** Identity-only epoch for this exact verifier lifetime. */
+    private final Object scopeEpoch = new Object();
     private final Map<Ticket, Child> live = new LinkedHashMap<>();
     private final Map<AllocationKey, Long> knownGenerations = new HashMap<>();
     /** Single trusted allocation/trust domain per scope, including READ-only claims. */
@@ -297,6 +316,9 @@ final class TaskAccessVerifier {
                 continue;
             }
             if (ap instanceof Range ar && bp instanceof Range br) {
+                // Different coordinate systems are incomparable without a
+                // trusted element-width conversion / physical layout proof.
+                if (ar.unit() != br.unit()) return true;
                 if ((ar.end() <= br.start() || br.end() <= ar.start())
                         && ar.disjointLayoutProven() && br.disjointLayoutProven()) {
                     return false;
@@ -373,7 +395,7 @@ final class TaskAccessVerifier {
             throw new IllegalStateException("TaskScope allocation tracking capacity exceeded");
         }
         if (nextId == Long.MAX_VALUE) throw new IllegalStateException("Task ticket overflow");
-        Ticket ticket = new Ticket(nextId++);
+        Ticket ticket = new Ticket(scopeEpoch, nextId++);
         // Only now commit the scope domain, claims and allocation generations.
         scopeDomain = requestedDomain;
         live.put(ticket, new Child(claims));
@@ -383,6 +405,18 @@ final class TaskAccessVerifier {
                     new AllocationKey(root.domain(), root.ownerId(), root.allocationId()), root.generation());
         }
         return ticket;
+    }
+
+    /*
+     * Runtime-bound admissions intentionally have no raw Claim-only mint.
+     * Executable lowering must pass the coherent source/resolved type proof
+     * below in addition to alias and generation checks.
+     */
+    TaskLoanAdmission admitCoherentTypedRuntimeBound(
+            List<CoherentTypedClaim> requested, SendSyncTraits sourceProof,
+            ThreadSafetyTraits.NominalProof resolvedNominals) {
+        return new TaskLoanAdmission(
+                this, admitCoherentTyped(requested, sourceProof, resolvedNominals));
     }
 
     /** Cancellation is an intent; a still-running Task continues to own loans. */
@@ -411,12 +445,30 @@ final class TaskAccessVerifier {
     }
 
     /**
+     * Runtime attestation that scheduler admission failed before executable
+     * child registration. This is distinct from physical child retirement.
+     */
+    synchronized void retireNeverStarted(Ticket ticket) {
+        child(ticket);
+        live.remove(ticket);
+    }
+
+    /**
      * Called only after child execution, defers, FFI pins and cleanup are
      * physically quiescent. The ledger itself cannot prove runtime quiescence.
      */
-    public synchronized void quiescent(Ticket ticket) {
-        child(ticket); // validates this exact ticket belongs to this scope
+    synchronized void retireAfterPhysicalQuiescence(Ticket ticket) {
+        child(ticket);
         live.remove(ticket);
+    }
+
+    /**
+     * Compatibility shim for older compiler-only tests. New runtime lowering
+     * must use TaskLoanAdmission so a caller cannot choose the lifecycle edge.
+     */
+    @Deprecated
+    synchronized void quiescent(Ticket ticket) {
+        retireAfterPhysicalQuiescence(ticket);
     }
 
     /**
@@ -464,8 +516,12 @@ final class TaskAccessVerifier {
     public synchronized int activeChildren() { return live.size(); }
 
     private Child child(Ticket ticket) {
-        Child result = live.get(Objects.requireNonNull(ticket, "ticket"));
-        if (result == null) throw new IllegalArgumentException("stale or foreign Task ticket");
+        Objects.requireNonNull(ticket, "ticket");
+        if (ticket.scopeEpoch != scopeEpoch) {
+            throw new IllegalArgumentException("foreign Task verifier scope epoch");
+        }
+        Child result = live.get(ticket);
+        if (result == null) throw new IllegalArgumentException("stale Task ticket");
         return result;
     }
 }

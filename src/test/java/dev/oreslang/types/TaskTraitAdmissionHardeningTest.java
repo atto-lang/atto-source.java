@@ -106,4 +106,20 @@ final class TaskTraitAdmissionHardeningTest {
                     "nested immutable-looking wrappers cannot restore Sync");
         }
     }
+
+    @Test
+    void nullSentinelCannotAcquireWorkerTransferOrSharingProof() {
+        for (var trait : ThreadSafetyTraits.Trait.values()) {
+            assertFalse(ThreadSafetyTraits.has(Types.Primitive.NULL,
+                    trait, (name, requested) -> true));
+            assertFalse(ThreadSafetyTraits.has(Types.Primitive.VOID,
+                    trait, (name, requested) -> true));
+            assertFalse(ThreadSafetyTraits.has(
+                    new Types.Named("Option", List.of(Types.Primitive.NULL)),
+                    trait, (name, requested) -> true));
+            assertFalse(ThreadSafetyTraits.has(
+                    new Types.Record(Map.of("bad", Types.Primitive.NULL), true),
+                    trait, (name, requested) -> true));
+        }
+    }
 }

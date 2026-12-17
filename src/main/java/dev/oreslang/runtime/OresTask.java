@@ -17,8 +17,12 @@ import java.util.Objects;
  * teardown. This class does not grant a detached lifetime.</p>
  */
 public final class OresTask<T> implements Awaitable<T> {
-    private final OresFuture<T> completion;
+    private volatile OresFuture<T> completion;
     private final OresFuture<?> quiescence;
+    // A parent scope can be cancelled after reserving this shell but before
+    // scheduler.start returns its Future. Preserve the cancellation request
+    // through that unbound interval rather than treating it as an error.
+    private boolean cancelDuringAdmission;
 
     OresTask(OresFuture<T> completion) {
         this.completion = Objects.requireNonNull(completion, "completion");
@@ -32,9 +36,54 @@ public final class OresTask<T> implements Awaitable<T> {
         this.quiescence = Objects.requireNonNull(quiescence, "quiescence");
     }
 
+    /**
+     * Pre-admission owner shell. The scope allocates this before scheduler
+     * admission so OOME cannot create an executable Task with no owner record.
+     */
+    private OresTask(OresFuture<?> quiescence, boolean provisional) {
+        if (!provisional)
+            throw new IllegalArgumentException("Task shell requires provisional admission");
+        this.completion = null;
+        this.quiescence = Objects.requireNonNull(quiescence, "quiescence");
+    }
+
+    /** No erased-constructor overload ambiguity with OresTask(OresFuture<T>). */
+    static <T> OresTask<T> provisional(OresFuture<?> exitFence) {
+        return new OresTask<>(exitFence, true);
+    }
+
+    void attachCompletion(OresFuture<T> admitted) {
+        Objects.requireNonNull(admitted, "admitted");
+        boolean cancelPending;
+        synchronized (this) {
+            if (completion != null)
+                throw new IllegalStateException("Task completion already attached");
+            completion = admitted;
+            cancelPending = cancelDuringAdmission;
+        }
+        // A cancellation racing publication either observes the bound
+        // Future itself or is replayed here. Future's terminal CAS makes
+        // duplicate cancellation harmless. Run waiters outside all locks.
+        if (cancelPending) {
+            Runnable notify = admitted.cancelDeferredNotification();
+            if (notify != null) notify.run();
+        }
+    }
+
+    OresFuture<?> quiescenceFence() {
+        return quiescence;
+    }
+
+    private OresFuture<T> completion() {
+        OresFuture<T> current = completion;
+        if (current == null)
+            throw new IllegalStateException("Task has not completed scheduler admission");
+        return current;
+    }
+
     @Override
     public OresFuture<T> getAwaited() {
-        return completion;
+        return completion();
     }
 
     /**
@@ -48,24 +97,32 @@ public final class OresTask<T> implements Awaitable<T> {
      * and must never cross trust domains without explicit cancel authority.
      */
     public OresFuture<T> asFuture() {
-        return completion;
+        return completion();
     }
 
     public boolean isDone() {
-        return completion.isDone();
+        return completion().isDone();
     }
 
     public boolean isCancelled() {
-        return completion.isCancelled();
+        return completion().isCancelled();
     }
 
     public boolean cancel() {
-        return completion.cancel(true);
+        return completion().cancel(true);
     }
 
     /** Internal scope path: revoke now, deliver host waiters after siblings. */
     Runnable cancelDeferredNotification() {
-        return completion.cancelDeferredNotification();
+        OresFuture<T> bound;
+        synchronized (this) {
+            bound = completion;
+            if (bound == null) {
+                cancelDuringAdmission = true;
+                return null;
+            }
+        }
+        return bound.cancelDeferredNotification();
     }
 
     /**
