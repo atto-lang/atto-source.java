@@ -41,25 +41,24 @@ public final class TypeChecker {
     private record ResolvedField(Ast.ClassDecl owner, Named ownerType, Ast.FieldDecl field) { }
     private record CallableTarget(Ast.ClassDecl owner, Ast.MethodDecl method) { }
     private final Map<String, LinkedHashMap<Integer, Ast.FunctionDecl>> functions = new HashMap<>();
-    // A name+arity slot may have an explicitly disjoint nominal enum/primitive
-    // family; all members are validated before any call is type-checked.
-    private final Map<String, Map<Integer, List<Ast.FunctionDecl>>> nominalFunctionFamilies = new HashMap<>();
-    // Each selected same-arity overload is bound to the *source call AST*.
-    // Runtime executes this exact declaration, never a different match based
-    // on mutable runtime values or unverified imported type metadata.
-    private final IdentityHashMap<Ast.CallExpr, Ast.FunctionDecl> resolvedFreeCalls =
-            new IdentityHashMap<>();
+    /** Only compile-time-admitted, pairwise-disjoint same-arity enum fnc families. */
+    private final Map<String, Map<Integer, List<Ast.FunctionDecl>>> enumFunctionFamilies =
+            new HashMap<>();
     private final Map<String, String> unqualifiedFunctionOwners = new HashMap<>();
     private final Map<String, Ast.ClassDecl> classes = new HashMap<>();
     private final Map<String, Ast.InterfaceDecl> interfaces = new HashMap<>();
     private final Map<String, Ast.TypeAliasDecl> typeAliases = new HashMap<>();
     private TaggedMessageContracts.Registry taggedMessages;
+    private Map<String, String> eligibleEnumOverloadSymbols = Map.of();
     private final Map<String, Ast.ModuleDecl> modules = new HashMap<>();
 
     private final IdentityHashMap<Ast.ClassDecl, String> classOwners = new IdentityHashMap<>();
     private final IdentityHashMap<Ast.InterfaceDecl, String> interfaceOwners = new IdentityHashMap<>();
     private final IdentityHashMap<Ast.TypeAliasDecl, String> typeAliasOwners = new IdentityHashMap<>();
     private final IdentityHashMap<Ast.ClassDecl, Record> classShapeCache = new IdentityHashMap<>();
+    /** Compiler-selected direct declarations, keyed by AST object identity. */
+    private final IdentityHashMap<Ast.CallExpr, Ast.FunctionDecl> boundDirectCalls =
+            new IdentityHashMap<>();
 
     private final Set<String> ambiguousFunctions = new HashSet<>();
     private final Set<String> ambiguousClasses = new HashSet<>();
@@ -115,10 +114,25 @@ public final class TypeChecker {
         TaggedMessageContracts.Registry tagged = TaggedMessageContracts.forTypes(program);
         TypeChecker checker = new TypeChecker();
         checker.taggedMessages = tagged;
+        checker.eligibleEnumOverloadSymbols = NominalEnumOverloads.eligibleEnumSymbols(program);
         checker.validateImports(program);
         checker.collect(program);
         checker.validate(program);
-        return new TypeCheckResult(program, checker.warnings, checker.resolvedFreeCalls);
+        // Publication happens only after full static admission succeeds.
+        // An AST identity key prevents equal-looking calls in separate
+        // modules from sharing another call site's resolved declaration.
+        Ast.Program bound = new Ast.Program(
+                program.namespace(), program.imports(), program.modules(),
+                checker.boundDirectCalls);
+        return new TypeCheckResult(bound, checker.warnings);
+    }
+
+    private void bindDirectCall(Ast.CallExpr call, Ast.FunctionDecl target) {
+        Ast.FunctionDecl previous = boundDirectCalls.putIfAbsent(call, target);
+        if (previous != null && previous != target) {
+            throw new IllegalArgumentException(
+                    "one call expression resolved to different function declarations");
+        }
     }
 
     private void validateImports(Ast.Program program) {
@@ -196,35 +210,59 @@ public final class TypeChecker {
         } else {
             ambiguousFunctions.add(fn.name());
             functions.remove(fn.name());
-            nominalFunctionFamilies.remove(fn.name());
+            enumFunctionFamilies.remove(fn.name());
         }
     }
 
     private void putFunctionSlot(String key, Ast.FunctionDecl fn) {
-        Map<Integer, List<Ast.FunctionDecl>> byArity =
-                nominalFunctionFamilies.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
-        List<Ast.FunctionDecl> previous =
-                byArity.getOrDefault(fn.parameters().size(), List.of());
-        List<Ast.FunctionDecl> candidates = new ArrayList<>(previous);
-        candidates.add(fn);
-        FreeCallableOverloads.requireAppendOnly(
-                previous, fn, taggedMessages.enums().keySet(), key);
-        byArity.put(fn.parameters().size(), List.copyOf(candidates));
-        functions.computeIfAbsent(key, ignored -> new LinkedHashMap<>())
-                .putIfAbsent(fn.parameters().size(), fn);
+        LinkedHashMap<Integer, Ast.FunctionDecl> family =
+                functions.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
+        Ast.FunctionDecl previous = family.putIfAbsent(fn.parameters().size(), fn);
+        if (previous == null) return;
+        if (!enumOverloadCompatible(previous, fn)) {
+            throw new IllegalArgumentException(
+                    "callable '" + key + "' already has arity " + fn.parameters().size()
+                            + "; " + sameArityOverloadDiagnostic(fn.name(),
+                                    previous.parameters(), fn.parameters()));
+        }
+        Map<Integer, List<Ast.FunctionDecl>> overloads =
+                enumFunctionFamilies.computeIfAbsent(key, ignored -> new HashMap<>());
+        List<Ast.FunctionDecl> signatures = overloads.computeIfAbsent(
+                fn.parameters().size(), ignored -> new ArrayList<>(List.of(previous)));
+        var newSignature = NominalEnumOverloads.signature(
+                fn.name(), fn.parameters(), eligibleEnumOverloadSymbols);
+        for (Ast.FunctionDecl alternative : signatures) {
+            var oldSignature = NominalEnumOverloads.signature(
+                    alternative.name(), alternative.parameters(), eligibleEnumOverloadSymbols);
+            if (NominalEnumOverloads.compare(oldSignature, newSignature)
+                    != NominalEnumOverloads.PairStatus.DISTINCT_ENUMS) {
+                throw new IllegalArgumentException(
+                        "same-arity enum overload family must be pairwise "
+                                + "distinguishable by nominal enum identity");
+            }
+        }
+        if (signatures.size() >= NominalEnumOverloads.MAX_SAME_ARITY_CANDIDATES) {
+            throw new IllegalArgumentException("same-arity enum overload family exceeds "
+                    + NominalEnumOverloads.MAX_SAME_ARITY_CANDIDATES + " candidates");
+        }
+        signatures.add(fn);
     }
 
-    /** Choose by statically known tag; ordinary type/loan/effect validation follows. */
-    private Ast.FunctionDecl selectFreeFunction(String key, int arity, List<Ast.Expr> arguments,
-            Env env, Set<String> generics, Type self, Ast.CallExpr callSite) {
-        Map<Integer, List<Ast.FunctionDecl>> family = nominalFunctionFamilies.get(key);
-        List<Ast.FunctionDecl> candidates = family == null ? null : family.get(arity);
-        if (candidates == null || candidates.isEmpty()) return null;
-        if (candidates.size() == 1) return candidates.getFirst();
-        if (arguments.stream().anyMatch(arg -> arg instanceof Ast.SpreadExpr)) {
-            throw new IllegalArgumentException(
-                    "nominal-overloaded callable '" + key + "' requires explicit fixed arguments;"
-                    + " spread lowering must preserve static slot identity");
+    private boolean enumOverloadCompatible(Ast.FunctionDecl first, Ast.FunctionDecl second) {
+        // The initial executable slice excludes generic/actor/supervisor
+        // callables; fnc and routine share the callable namespace.
+        if (!first.genericParameters().isEmpty() || !second.genericParameters().isEmpty()
+                || first.actorKind() != Ast.ActorKind.NONE
+                || second.actorKind() != Ast.ActorKind.NONE) return false;
+        try {
+            return NominalEnumOverloads.compare(
+                    NominalEnumOverloads.signature(
+                            first.name(), first.parameters(), eligibleEnumOverloadSymbols),
+                    NominalEnumOverloads.signature(
+                            second.name(), second.parameters(), eligibleEnumOverloadSymbols))
+                    == NominalEnumOverloads.PairStatus.DISTINCT_ENUMS;
+        } catch (IllegalArgumentException notEligible) {
+            return false;
         }
         // Inspect argument types without committing their definite-field
         // initialization effects. checkGenericCallable will type-check these
@@ -661,16 +699,45 @@ public final class TypeChecker {
     }
 
     private void validateLocalClassOverloads(Ast.ClassDecl klass) {
-        Set<Ast.MethodArity> instanceMethodOverloads = new HashSet<>();
-        Set<Ast.MethodArity> staticFunctionOverloads = new HashSet<>();
+        Map<Ast.MethodArity, Ast.MethodDecl> instances = new HashMap<>();
+        Map<Ast.MethodArity, Ast.MethodDecl> statics = new HashMap<>();
         for (Ast.MethodDecl method : klass.methods()) {
-            Set<Ast.MethodArity> overloads = method.isStatic() ? staticFunctionOverloads : instanceMethodOverloads;
-            if (!overloads.add(method.overloadIdentity())) {
+            Map<Ast.MethodArity, Ast.MethodDecl> overloads = method.isStatic() ? statics : instances;
+            Ast.MethodDecl previous = overloads.putIfAbsent(method.overloadIdentity(), method);
+            if (previous != null) {
                 String label = method.isStatic() ? "static function" : "method";
-                throw new IllegalArgumentException(label + " '" + klass.name() + "." + method.name() + "' already has arity " + method.arity()
-                        + "; overload identity is name + arity only; parameter types and return types do not participate");
+                throw new IllegalArgumentException(label + " '" + klass.name() + "." + method.name()
+                        + "' already has arity " + method.arity() + "; "
+                        + sameArityOverloadDiagnostic(method.name(),
+                                previous.parameters(), method.parameters()));
             }
         }
+    }
+
+    private String sameArityOverloadDiagnostic(
+            String name, List<Ast.Param> previous, List<Ast.Param> next) {
+        // The policy can recognize a future legal pair, but Java and LLVM
+        // executors still use arity-only dispatch keys. Never admit an enum
+        // pair before compiler-prebound call targets and vtable slots exist.
+        try {
+            var first = NominalEnumOverloads.signature(
+                    name, previous, eligibleEnumOverloadSymbols);
+            var second = NominalEnumOverloads.signature(
+                    name, next, eligibleEnumOverloadSymbols);
+            if (NominalEnumOverloads.compare(first, second)
+                    == NominalEnumOverloads.PairStatus.DISTINCT_ENUMS) {
+                return "distinct primitive-payload nominal enum types are eligible in the new "
+                        + "overload design, but same-arity enum dispatch is not enabled until "
+                        + "compile-time call binding and runtime/LLVM slot parity are implemented; "
+                        + "no structural or runtime overload lookup is permitted";
+            }
+        } catch (IllegalArgumentException notEligible) {
+            // Existing same-arity rejection remains authoritative.
+        }
+        return "overload identity is name + arity only; parameter types and return types do not participate "
+                + "in current executable dispatch; future same-arity overloading is restricted to eligible "
+                + "distinct nominal enums, never primitive differences, structural fields, "
+                + "generic parameters or runtime type inspection";
     }
 
     private record MethodOrigin(Ast.ClassDecl owner, Named ownerType) { }
@@ -1905,6 +1972,13 @@ public final class TypeChecker {
                 Type actual = deref(typeOf(cast.value(), env, generics, self));
                 requireAssignable(actual, resolve(variant.sourcePayload(), generics, self),
                         "payload for " + variant.qualifiedName());
+                if (EXACT_WIDTH_ENUM_SCALARS.contains(variant.sourcePayload().name())) {
+                    java.math.BigInteger constant = enumIntegralConstant(cast.value());
+                    if (constant != null) {
+                        NominalEnumValueGuards.requireValue(
+                                taggedMessages, variant.sourcePayload(), constant);
+                    }
+                }
                 return new Named(variant.qualifiedName(), List.of());
             }
             requireRuntimeReifiableType(cast.targetType(), cast.mode() == Ast.CastMode.OPTIONAL ? "as?" : "as");
@@ -2072,12 +2146,14 @@ public final class TypeChecker {
                         // The present numeric Type IR erases u8/i16/u32 width.
                         // Do not accept a visibly out-of-range constant and
                         // defer a guaranteed failure until the runtime.
-                        if (call.arguments().getFirst() instanceof Ast.LiteralExpr literal
-                                && Set.of("i8", "i16", "i32", "u8", "u16",
-                                        "u32", "u64", "uint").contains(
-                                        enumCase.sourcePayload().name())) {
-                            NominalEnumValueGuards.requirePayload(
-                                    taggedMessages, enumCase, literal.value());
+                        if (EXACT_WIDTH_ENUM_SCALARS.contains(
+                                enumCase.sourcePayload().name())) {
+                            java.math.BigInteger constant =
+                                    enumIntegralConstant(call.arguments().getFirst());
+                            if (constant != null) {
+                                NominalEnumValueGuards.requirePayload(
+                                        taggedMessages, enumCase, constant);
+                            }
                         }
                     }
                     return new Named(enumCase.qualifiedName(), List.of());
@@ -2123,10 +2199,18 @@ public final class TypeChecker {
                 int arity = fixedCallArity(
                         call.arguments(), env, generics, self,
                         "function " + functionName.name());
-                Ast.FunctionDecl target = selectFreeFunction(
-                        functionName.name(), arity, call.arguments(), env, generics, self, call);
+                Ast.FunctionDecl target = selectFunctionAtCall(
+                        functionName.name(), arity, call.arguments(), env, generics, self);
                 if (target != null) {
                     rejectImplicitClassCallable(functionName.name());
+                    String ownerModule = unqualifiedFunctionOwners.get(functionName.name());
+                    if (enumFunctionFamilies.containsKey(functionName.name())
+                            && target.visibility() != Ast.Visibility.PUBLIC
+                            && !java.util.Objects.equals(ownerModule, currentLexicalModule)) {
+                        throw new IllegalArgumentException(
+                                "nominal enum overload '" + functionName.name()
+                                        + "' is private to module " + ownerModule);
+                    }
                     if (target.actorKind() != Ast.ActorKind.NONE
                             && currentActorKind != Ast.ActorKind.NONE) {
                         throw new IllegalArgumentException(
@@ -2146,6 +2230,7 @@ public final class TypeChecker {
                             explicitGenericBindings(target.genericParameters(), call.typeArguments(), generics, self, label),
                             label);
                     requireSuspendableCall(target.suspends(), "function '" + target.name() + "'");
+                    bindDirectCall(call, target);
                     return trapResult(target.trapped(), callableResult(target.async(), target.generator(), result));
                 }
             }
@@ -2161,15 +2246,17 @@ public final class TypeChecker {
                 int arity = fixedCallArity(
                         call.arguments(), env, generics, self,
                         "function " + namespace.name() + "." + qualifiedCall.member());
-                Ast.FunctionDecl target = selectFreeFunction(
+                Ast.FunctionDecl target = selectFunctionAtCall(
                         namespace.name() + "." + qualifiedCall.member(),
-                        arity, call.arguments(), env, generics, self, call);
+                        arity, call.arguments(), env, generics, self);
                 if (target != null) {
+                    // A module-qualified call is a public namespace access.
+                    // Private declarations must not type-check only to fail
+                    // later (or accidentally run via prebound dispatch).
                     if (target.visibility() != Ast.Visibility.PUBLIC) {
                         throw new IllegalArgumentException(
-                                "qualified module callable '" + namespace.name() + "."
-                                        + target.name() + "' must be public; use an unqualified"
-                                        + " local call for a private callable");
+                                "module function '" + namespace.name() + "."
+                                        + target.name() + "' is private");
                     }
                     if (target.actorKind() != Ast.ActorKind.NONE
                             && currentActorKind != Ast.ActorKind.NONE) {
@@ -2190,6 +2277,7 @@ public final class TypeChecker {
                             explicitGenericBindings(target.genericParameters(), call.typeArguments(), generics, self, label),
                             label);
                     requireSuspendableCall(target.suspends(), "function '" + target.name() + "'");
+                    bindDirectCall(call, target);
                     return trapResult(target.trapped(), callableResult(target.async(), target.generator(), result));
                 }
             }
@@ -4699,6 +4787,64 @@ public final class TypeChecker {
                 : new TaggedMessageContracts.Domain(named.name(), List.of(singleton));
     }
 
+    /**
+     * Extract a purely syntactic integer constant without evaluating user
+     * expressions or invoking the interpreter. Unary sign is significant:
+     * "-1 as E.Byte" must not bypass a u8 guard merely because its AST is
+     * a UnaryExpr rather than a LiteralExpr.
+     *
+     * This is intentionally NOT general constant folding. Nonconstant
+     * expressions are still checked by the runtime enum constructor.
+     */
+    private static java.math.BigInteger enumIntegralConstant(Ast.Expr expr) {
+        if (expr instanceof Ast.LiteralExpr literal) {
+            Object raw = literal.value();
+            if (raw instanceof java.math.BigInteger big) return big;
+            if (raw instanceof Byte || raw instanceof Short
+                    || raw instanceof Integer || raw instanceof Long) {
+                return java.math.BigInteger.valueOf(((Number) raw).longValue());
+            }
+            return null;
+        }
+        if (expr instanceof Ast.UnaryExpr unary) {
+            java.math.BigInteger inner = enumIntegralConstant(unary.operand());
+            if (inner == null) return null;
+            return switch (unary.operator()) {
+                case "+" -> inner;
+                case "-" -> inner.negate();
+                default -> null;
+            };
+        }
+        return null;
+    }
+
+    private static final Set<String> EXACT_WIDTH_ENUM_SCALARS = Set.of(
+            "i8", "i16", "i32", "u8", "u16", "u32", "u64", "uint");
+
+    /**
+     * Check payload literal patterns against the *source* integer width.
+     * The normalized type IR currently erases signedness and size. Without
+     * this fence, e.g. on Status.Byte(256) could appear reachable for u8.
+     */
+    private void validateEnumLiteralPattern(Ast.Pattern pattern, Ast.TypeRef expected) {
+        if (expected == null || pattern == null) return;
+        if (pattern instanceof Ast.LiteralPattern literal
+                && EXACT_WIDTH_ENUM_SCALARS.contains(expected.name())) {
+            NominalEnumValueGuards.requireValue(taggedMessages, expected, literal.value());
+            return;
+        }
+        if (pattern instanceof Ast.TuplePattern tuple) {
+            if (!(expected.isTupleType() || expected.name().equals("Tuple"))) return;
+            List<Ast.TypeRef> slots = expected.arguments().size() == 1
+                    && expected.arguments().getFirst().isSequenceShape()
+                    ? expected.arguments().getFirst().arguments() : expected.arguments();
+            if (slots.size() != tuple.elements().size()) return;
+            for (int i = 0; i < slots.size(); i++) {
+                validateEnumLiteralPattern(tuple.elements().get(i), slots.get(i));
+            }
+        }
+    }
+
     private boolean constructorCoversPayload(
             Ast.ConstructorPattern pattern, Type payload,
             Set<String> generics, Type self) {
@@ -4725,6 +4871,12 @@ public final class TypeChecker {
      * An unknown/infinite/oversized domain returns null and uses the
      * conservative proof below. No proof may rely on a truncated domain.
      */
+    private static boolean allTrue(boolean[] values) {
+        for (boolean value : values) if (!value) return false;
+        return true;
+    }
+
+    private static final int MAX_ADT_MATCH_ARMS = 4096;
     private static final int MAX_ADT_MATCH_WITNESSES = 4096;
     private record FiniteAdtCase(String name, List<Object> fields) {
         FiniteAdtCase { fields = List.copyOf(fields); }
@@ -5059,6 +5211,25 @@ public final class TypeChecker {
             Type expectedReturn,
             Type self) {
         List<Ast.MatchArm> arms = matched.arms();
+        if (arms.size() > MAX_ADT_MATCH_ARMS) {
+            throw new IllegalArgumentException("match exceeds " + MAX_ADT_MATCH_ARMS
+                    + " arms; split the decision into smaller match expressions");
+        }
+
+        if (!matched.ordered()) {
+            long fallbackCount = arms.stream().filter(this::isFallbackArm).count();
+            if (fallbackCount > 1) {
+                throw new IllegalArgumentException(
+                        "exclusive match has multiple fallback arms");
+            }
+        }
+
+        // Build finite witnesses once. Re-enumerating them for each arm and
+        // re-testing every earlier arm produced an avoidable quadratic/cubic
+        // proof cost for large enums or tuple products.
+        List<Object> finiteWitnesses = finiteAdtWitnesses(subject, generics, self, 0);
+        boolean[] coveredByUnguarded = finiteWitnesses == null
+                ? null : new boolean[finiteWitnesses.size()];
         for (int i = 0; i < arms.size(); i++) {
             Ast.MatchArm arm = arms.get(i);
 
@@ -5069,55 +5240,48 @@ public final class TypeChecker {
             }
             checkBlock(arm.body(), armEnv, generics, expectedReturn, self);
 
-            // In a small finite ADT, *multiple* preceding unguarded arms
-            // can collectively make a later arm unreachable, even when no
-            // individual predecessor subsumes it. Guarded arms cannot be
-            // used in this proof: their conditions might be false at runtime.
-            if (i > 0) {
-                List<Object> witnesses = finiteAdtWitnesses(subject, generics, self, 0);
-                if (witnesses != null) {
-                    boolean acceptsAny = false;
-                    boolean coveredBefore = true;
-                    for (Object witness : witnesses) {
-                        if (!patternAcceptsFiniteWitness(
-                                arm.pattern(), witness, subject, generics, self)) continue;
-                        acceptsAny = true;
-                        boolean earlierCovers = false;
-                        for (int j = 0; j < i; j++) {
-                            Ast.MatchArm earlier = arms.get(j);
-                            if (earlier.guard() == null && patternAcceptsFiniteWitness(
-                                    earlier.pattern(), witness, subject, generics, self)) {
-                                earlierCovers = true;
-                                break;
-                            }
-                        }
-                        if (!earlierCovers) {
-                            coveredBefore = false;
-                            break;
-                        }
+            if (finiteWitnesses != null) {
+                boolean acceptsAny = false;
+                boolean acceptsUncovered = false;
+                for (int k = 0; k < finiteWitnesses.size(); k++) {
+                    if (!patternAcceptsFiniteWitness(
+                            arm.pattern(), finiteWitnesses.get(k), subject, generics, self)) {
+                        continue;
                     }
-                    if (acceptsAny && coveredBefore) {
-                        throw new IllegalArgumentException("unreachable match arm " + (i + 1)
-                                + ": all its finite-domain values are covered by earlier unguarded arms");
-                    }
+                    acceptsAny = true;
+                    if (!coveredByUnguarded[k]) acceptsUncovered = true;
+                    // Guards can be false; they never discharge the proof.
+                    if (arm.guard() == null) coveredByUnguarded[k] = true;
                 }
-            }
-
-            // Match is ordered. Overlap is valid, but an earlier unguarded arm
-            // that completely contains a later pattern makes that arm dead.
-            for (int j = 0; j < i; j++) {
-                Ast.MatchArm previous = arms.get(j);
-                if (previous.guard() != null) continue;
-                if (patternSubsumes(previous.pattern(), arm.pattern(), subject, generics, self)) {
-                    throw new IllegalArgumentException(
-                            "unreachable match arm " + (i + 1)
-                                    + ": earlier arm " + (j + 1)
-                                    + " already matches every value accepted by it");
+                if (i > 0 && acceptsAny && !acceptsUncovered) {
+                    throw new IllegalArgumentException("unreachable match arm " + (i + 1)
+                            + ": all its finite-domain values are covered by earlier unguarded arms");
+                }
+            } else {
+                // For infinite/unknown domains retain the conservative
+                // pairwise subsumption proof. Never infer completeness from
+                // an arbitrarily truncated finite witness set.
+                for (int j = 0; j < i; j++) {
+                    Ast.MatchArm previous = arms.get(j);
+                    if (previous.guard() != null) continue;
+                    if (patternSubsumes(previous.pattern(), arm.pattern(), subject, generics, self)) {
+                        throw new IllegalArgumentException(
+                                "unreachable match arm " + (i + 1)
+                                        + ": earlier arm " + (j + 1)
+                                        + " already matches every value accepted by it");
+                    }
                 }
             }
         }
 
-        if (!matchProvablyExhaustive(arms, subject, generics, self)) {
+        if (!matched.ordered()) {
+            validateExclusiveMatchArms(arms, subject, generics, self);
+        }
+
+        boolean exhaustive = coveredByUnguarded != null
+                ? allTrue(coveredByUnguarded)
+                : matchProvablyExhaustive(arms, subject, generics, self);
+        if (!exhaustive) {
             throw new IllegalArgumentException(
                     "non-exhaustive match for " + subject
                             + "; add an unguarded 'on _ -> { ... }' arm or cover every provable case");
@@ -5212,6 +5376,8 @@ public final class TypeChecker {
                             + " payload pattern(s), got " + constructor.arguments().size());
                 }
                 if (arity == 1) {
+                    validateEnumLiteralPattern(
+                            constructor.arguments().getFirst(), variant.sourcePayload());
                     checkPattern(constructor.arguments().getFirst(),
                             deref(resolve(variant.sourcePayload(), generics, self)),
                             bindings, generics, self);
@@ -5332,6 +5498,19 @@ public final class TypeChecker {
         return false;
     }
 
+    /**
+     * Compare statically known numerical pattern literals using the same
+     * carrier semantics as the interpreter, not Java wrapper equality:
+     * 1L matches 1.0 and -0.0 matches +0.0. Unknown Number subclasses
+     * return null, meaning that no disjointness/subsumption proof exists.
+     */
+    private static Boolean numericPatternLiteralEquality(Number a, Number b) {
+        // Static subsumption/disjointness must use the same exact equality
+        // contract as runtime pattern matching. In particular 2^53+1 does
+        // not equal the binary64 representation of 2^53.
+        return dev.oreslang.runtime.NumericPatternEquality.equal(a, b);
+    }
+
     private boolean patternSubsumes(
             Ast.Pattern earlier,
             Ast.Pattern later,
@@ -5342,6 +5521,9 @@ public final class TypeChecker {
         if (later instanceof Ast.WildcardPattern || later instanceof Ast.BindingPattern) return false;
 
         if (earlier instanceof Ast.LiteralPattern a && later instanceof Ast.LiteralPattern b) {
+            if (a.value() instanceof Number x && b.value() instanceof Number y) {
+                return Boolean.TRUE.equals(numericPatternLiteralEquality(x, y));
+            }
             return java.util.Objects.equals(a.value(), b.value());
         }
 
@@ -5402,21 +5584,114 @@ public final class TypeChecker {
         return false;
     }
 
+    /**
+     * Legacy exclusive matching requires pairwise disjoint explicit arms.
+     * Numeric guard partitions are stable only when they compare the immutable
+     * value captured from the match subject. A same-named outer variable may
+     * change between guard evaluations (especially under suspension), so it
+     * cannot establish exclusivity.
+     */
+    private static boolean patternBindsGuardName(Ast.Pattern pattern, String name) {
+        if (pattern instanceof Ast.BindingPattern binding) {
+            return binding.name().equals(name);
+        }
+        if (pattern instanceof Ast.TuplePattern tuple) {
+            return tuple.elements().stream()
+                    .anyMatch(member -> patternBindsGuardName(member, name));
+        }
+        if (pattern instanceof Ast.ConstructorPattern constructor) {
+            return constructor.arguments().stream()
+                    .anyMatch(member -> patternBindsGuardName(member, name));
+        }
+        return false;
+    }
+
+    private void validateExclusiveMatchArms(
+            List<Ast.MatchArm> arms, Type subject,
+            Set<String> generics, Type self) {
+        boolean foundFallback = false;
+        for (int i = 0; i < arms.size(); i++) {
+            Ast.MatchArm current = arms.get(i);
+            if (isFallbackArm(current)) {
+                if (foundFallback) {
+                    throw new IllegalArgumentException(
+                            "exclusive match has multiple fallback arms");
+                }
+                foundFallback = true;
+                continue;
+            }
+            for (int j = 0; j < i; j++) {
+                Ast.MatchArm previous = arms.get(j);
+                if (isFallbackArm(previous)) continue;
+                boolean exclusive = patternsProvablyDisjoint(
+                        previous.pattern(), current.pattern(), subject, generics, self);
+                if (!exclusive && previous.guard() != null && current.guard() != null
+                        && previous.pattern().equals(current.pattern())) {
+                    GuardRange leftRange = guardRange(previous.guard());
+                    GuardRange rightRange = guardRange(current.guard());
+                    // A free variable can change between tests. Never use it
+                    // to prove unique matching, even if two ranges appear
+                    // complementary in a single snapshot.
+                    boolean stableProjection = leftRange != null && rightRange != null
+                            && leftRange.variable().equals(rightRange.variable())
+                            && patternBindsGuardName(previous.pattern(), leftRange.variable());
+                    // The same lexical name in two DIFFERENT patterns may
+                    // refer to different tuple/record positions. Comparing
+                    // their numerical guard ranges is sound only when both
+                    // patterns bind that name to the exact same projection.
+                    exclusive = stableProjection
+                            && guardsProvablyDisjoint(previous.guard(), current.guard());
+                }
+                if (!exclusive) {
+                    throw new IllegalArgumentException(
+                            "overlapping exclusive match arms " + (j + 1)
+                                    + " and " + (i + 1)
+                                    + "; use ordered 'match ... over' for precedence"
+                                    + " or prove the legacy arms disjoint");
+                }
+            }
+        }
+    }
+
     private boolean patternsProvablyDisjoint(
             Ast.Pattern left, Ast.Pattern right, Type subject, Set<String> generics, Type self) {
         if (left instanceof Ast.WildcardPattern || right instanceof Ast.WildcardPattern
                 || left instanceof Ast.BindingPattern || right instanceof Ast.BindingPattern) return false;
         if (left instanceof Ast.LiteralPattern a && right instanceof Ast.LiteralPattern b) {
+            if (a.value() instanceof Number x && b.value() instanceof Number y) {
+                // A proof of *difference* needs trusted runtime equality.
+                // Unknown numeric carriers are conservatively overlapping.
+                return Boolean.FALSE.equals(numericPatternLiteralEquality(x, y));
+            }
             return !java.util.Objects.equals(a.value(), b.value());
         }
         if (left instanceof Ast.ConstructorPattern a && right instanceof Ast.ConstructorPattern b) {
             if (!a.constructor().equals(b.constructor())) {
+                // Different qualified nominal cases have different tags,
+                // regardless of their payloads. Neither can match the other.
+                if (taggedCaseOrNull(a.constructor()) != null
+                        && taggedCaseOrNull(b.constructor()) != null) return true;
                 if ((a.constructor().equals("Some") && b.constructor().equals("None"))
                         || (a.constructor().equals("None") && b.constructor().equals("Some"))
                         || (a.constructor().equals("Ok") && b.constructor().equals("Err"))
                         || (a.constructor().equals("Err") && b.constructor().equals("Ok"))) return true;
+                return false;
+            }
+            if (a.arguments().size() != b.arguments().size()) return false;
+            for (int i = 0; i < a.arguments().size(); i++) {
+                if (patternsProvablyDisjoint(
+                        a.arguments().get(i), b.arguments().get(i),
+                        Unknown.INSTANCE, generics, self)) return true;
             }
             return false;
+        }
+        if (left instanceof Ast.TuplePattern a && right instanceof Ast.TuplePattern b
+                && a.elements().size() == b.elements().size()) {
+            for (int i = 0; i < a.elements().size(); i++) {
+                if (patternsProvablyDisjoint(
+                        a.elements().get(i), b.elements().get(i),
+                        Unknown.INSTANCE, generics, self)) return true;
+            }
         }
         if (left instanceof Ast.TypePattern a && right instanceof Ast.TypePattern b) {
             Type at = deref(resolve(a.type(), generics, self));
@@ -5440,7 +5715,25 @@ public final class TypeChecker {
                 || !(binary.left() instanceof Ast.NameExpr name)
                 || !(binary.right() instanceof Ast.LiteralExpr literal)
                 || !(literal.value() instanceof Number number)) return null;
-        double v = number.doubleValue();
+        // These range proofs use double endpoints. A wide integer (for
+        // example 2^53+1) must NOT be rounded to 2^53 here, since the two
+        // source comparisons may overlap even when their rounded bounds
+        // falsely appear adjacent/disjoint. Unknown number kinds also fail
+        // closed instead of permitting an approximate uniqueness proof.
+        final double v;
+        if (number instanceof Byte || number instanceof Short
+                || number instanceof Integer || number instanceof Long) {
+            long integer = number.longValue();
+            final long exactDoubleIntegerLimit = 9_007_199_254_740_992L;
+            if (integer < -exactDoubleIntegerLimit
+                    || integer > exactDoubleIntegerLimit) return null;
+            v = integer;
+        } else if (number instanceof Double || number instanceof Float) {
+            v = number.doubleValue();
+            if (!Double.isFinite(v)) return null;
+        } else {
+            return null;
+        }
         return switch (binary.operator()) {
             case "<" -> new GuardRange(name.name(), Double.NEGATIVE_INFINITY, false, v, false);
             case "<=" -> new GuardRange(name.name(), Double.NEGATIVE_INFINITY, false, v, true);
@@ -7897,16 +8190,79 @@ public final class TypeChecker {
         return functions.containsKey(name);
     }
 
+    private Ast.FunctionDecl selectFunctionAtCall(
+            String name, int arity, List<Ast.Expr> arguments,
+            Env env, Set<String> generics, Type self) {
+        if (ambiguousFunctions.contains(name)) {
+            throw new IllegalArgumentException(
+                    "ambiguous function/routine name '" + name + "'; qualify it with its module");
+        }
+        Map<Integer, List<Ast.FunctionDecl>> families = enumFunctionFamilies.get(name);
+        List<Ast.FunctionDecl> candidates = families == null ? null : families.get(arity);
+        if (candidates == null) {
+            LinkedHashMap<Integer, Ast.FunctionDecl> byArity = functions.get(name);
+            return byArity == null ? null : byArity.get(arity);
+        }
+        if (arguments.size() != arity || arguments.stream().anyMatch(Ast.SpreadExpr.class::isInstance)) {
+            throw new IllegalArgumentException(
+                    "enum overload calls require a statically known direct argument list");
+        }
+        List<NominalEnumOverloads.Signature> signatures = candidates.stream()
+                .map(fn -> NominalEnumOverloads.signature(
+                        fn.name(), fn.parameters(), eligibleEnumOverloadSymbols))
+                .toList();
+        Set<Integer> needed = new HashSet<>();
+        for (int i = 0; i < signatures.size(); i++) {
+            for (int j = i + 1; j < signatures.size(); j++) {
+                for (int pos = 0; pos < arity; pos++) {
+                    if (!signatures.get(i).positions().get(pos)
+                            .equals(signatures.get(j).positions().get(pos))) needed.add(pos);
+                }
+            }
+        }
+        Map<Integer, String> proofs = new HashMap<>();
+        for (int pos : needed) {
+            Type actual = typeOf(arguments.get(pos), env, generics, self);
+            String symbol = NominalEnumOverloads.staticEnumArgumentSymbol(
+                    deref(actual), taggedMessages, eligibleEnumOverloadSymbols);
+            if (symbol == null) {
+                throw new IllegalArgumentException(
+                        "cannot select nominal enum overload of '" + name
+                                + "' at argument " + (pos + 1)
+                                + ": requires a proven static enum type; "
+                                + "Any, Unknown, unions and structural shapes cannot select overloads");
+            }
+            proofs.put(pos, symbol);
+        }
+        NominalEnumOverloads.Signature selected =
+                NominalEnumOverloads.select(signatures, proofs);
+        // The selector inspects only compiler-proven enum symbol IDs.
+        // Ordinary argument assignability runs once, AFTER selection.
+        for (int i = 0; i < signatures.size(); i++) {
+            if (signatures.get(i) == selected) return candidates.get(i);
+        }
+        throw new IllegalStateException("nominal enum overload selector lost declaration identity");
+    }
+
     private Ast.FunctionDecl findFunction(String name, int arity) {
         if (ambiguousFunctions.contains(name)) {
             throw new IllegalArgumentException(
                     "ambiguous function/routine name '" + name + "'; qualify it with its module");
+        }
+        if (enumFunctionFamilies.getOrDefault(name, Map.of()).containsKey(arity)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded callable '" + name
+                            + "' requires an explicitly compiler-bound call site");
         }
         LinkedHashMap<Integer, Ast.FunctionDecl> family = functions.get(name);
         return family == null ? null : family.get(arity);
     }
 
     private Ast.FunctionDecl findSingleFunction(String name) {
+        if (enumFunctionFamilies.containsKey(name)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded function references require explicit signature specialization");
+        }
         if (ambiguousFunctions.contains(name)) {
             throw new IllegalArgumentException(
                     "ambiguous function/routine name '" + name + "'; qualify it with its module");
@@ -7915,11 +8271,20 @@ public final class TypeChecker {
     }
 
     private Ast.FunctionDecl findQualifiedFunction(String qualifiedName, int arity) {
+        if (enumFunctionFamilies.getOrDefault(qualifiedName, Map.of()).containsKey(arity)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded callable '" + qualifiedName
+                            + "' must be statically selected at its call site");
+        }
         LinkedHashMap<Integer, Ast.FunctionDecl> family = functions.get(qualifiedName);
         return family == null ? null : family.get(arity);
     }
 
     private Ast.FunctionDecl findSingleQualifiedFunction(String qualifiedName) {
+        if (enumFunctionFamilies.containsKey(qualifiedName)) {
+            throw new IllegalArgumentException(
+                    "enum-overloaded function references require explicit signature specialization");
+        }
         return singleFunction(functions.get(qualifiedName), qualifiedName);
     }
 

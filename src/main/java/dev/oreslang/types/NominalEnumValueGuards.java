@@ -23,6 +23,15 @@ public final class NominalEnumValueGuards {
                                       TaggedMessageContracts.Case variant, Object payload) {
         Objects.requireNonNull(types, "enum registry");
         Objects.requireNonNull(variant, "enum variant");
+        // A caller-supplied Case record is not a declaration capability.
+        // Reject forged case tags, payload contracts, and wire descriptors
+        // before considering the claimed case's payload value.
+        TaggedMessageContracts.Case declared =
+                types.requireCase(variant.qualifiedName());
+        if (!declared.equals(variant)) {
+            throw new IllegalArgumentException(
+                    "unregistered or forged enum case contract: " + variant.qualifiedName());
+        }
         if (variant.sourcePayload() == null) {
             if (payload != null) throw new IllegalArgumentException(
                     "payloadless enum case cannot carry data: " + variant.qualifiedName());
@@ -32,6 +41,18 @@ public final class NominalEnumValueGuards {
                 "enum case requires payload: " + variant.qualifiedName());
         validate(types, variant.sourcePayload(), payload,
                 new IdentityHashMap<>(), new int[]{0}, 0);
+    }
+
+    /**
+     * A reusable compiler/runtime guard for statically known literal values.
+     * Unlike checking normalized Types.Primitive.INT, this retains the exact
+     * source spelling (u8, i16, u64, etc.) and rejects impossible values.
+     */
+    public static void requireValue(TaggedMessageContracts.Registry types,
+                                    Ast.TypeRef type, Object value) {
+        Objects.requireNonNull(types, "enum registry");
+        Objects.requireNonNull(type, "enum payload type");
+        validate(types, type, value, new IdentityHashMap<>(), new int[]{0}, 0);
     }
 
     private static void validate(TaggedMessageContracts.Registry types, Ast.TypeRef expected,

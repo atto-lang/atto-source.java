@@ -95,8 +95,11 @@ disjointness from identical/overlapping structural shapes.
    tuple cross-products, and finite enum payloads. It rejects arms
    collectively made unreachable by earlier unconditional arms.
    Infinite, oversized, opaque and unresolved domains use a
-   conservative constructor/payload check instead. These checks
-   are not yet a general symbolic decision-matrix solver.
+   conservative constructor/payload check instead. Java constructs the
+   finite witness set only once per match and maintains incremental
+   unguarded-arm coverage. It caps match bodies at 4096 arms to prevent
+   unbounded compiler work. These checks are not yet a general symbolic
+   decision-matrix solver.
 8. Enum growth changes the resolved domain of `...Enum`; downstream
    exhaustive match compilation must be invalidated. Wire schema
    compatibility and deployed sender/receiver negotiation are
@@ -120,6 +123,17 @@ today and `TaggedMessageContracts.verify` must still reject them.
 Only separately verified wire shapes can enter typed actor mailboxes.
 Adding a local enum payload must never silently change an actor schema.
 
+A local enum may also **nest another local enum** that carries such a
+non-wire width (including through a homogeneous `List<Inner>`), even when
+the inner enum is forward-declared. This does not promote either case to a
+portable actor codec; the outer case retains `payload == null` in the wire
+registry while retaining its source payload type. Recursive list-backed
+enums are accepted as finite local values with bounded graph validation.
+Direct/unboxed recursive enum cycles remain rejected by the dependency
+checker. An explicit `Box<T>` is not yet proof of an executable boxed
+value: allocation, move/drop and serialization still need implementations.
+
+
 Named enums/patterns may not shadow builtin or ordinary declaration type
 identities, and they are not implicitly generic. Unsupported source enum
 payloads (including `Option<T>`/`Result<T,E>` *nested inside a user enum*,
@@ -142,6 +156,98 @@ implemented. Standalone `Option` and `Result` remain ADT match subjects.
 - Equality and hashing depend on nominal identity and recursively
   equality-comparable payloads; hash-map admission needs immutable
   `Hash`/`Eq` keys. Do not hash only wire tags.
+
+## Ordered versus exclusive match safety
+
+Both `match value over` and `do match value over` are valid
+statement dispatch and implement the same ordered first-match decision.
+They may contain intentionally overlapping patterns (subject to
+unreachable-arm diagnostics). Both `match value` and `do match value`
+retain **exclusive** legacy matching: exactly one non-fallback arm may
+succeed for each value. The presence of `do` alone must never change
+ordered versus exclusive semantics; the `over` boundary selects the mode.
+Both `switch value` and `do switch value` remain valid statements.
+Similarly `select { ... }` and `do select { ... }` remain valid static
+dispatch, but `do select` retains its explicitly arm-local return policy.
+`return match ...` as a first-class match expression is not yet lowered
+by this Java backend; it must not be claimed as implemented merely by
+accepting the two statement spellings. The Java runtime already
+enforces this with an ambiguous-match exception, so its type checker must
+prove explicit arms pairwise disjoint rather than treating them as ordered.
+
+Distinct registered nominal enum case tags, disjoint finite literals,
+and disjoint tuple/product projections can establish this proof.
+Numeric literals must compare with runtime equality semantics:
+`1` and `1.0` can match the same value, including nested literal
+constructor patterns. Mixed integral and binary floating comparisons MUST
+preserve the exact integer and the exact binary fraction: `9007199254740993`
+is not equal to `9007199254740992.0`. Decimal/string roundtripping of a
+binary float is not an equality proof. Signed floating zero is equal to
+integral zero; NaN is not equal to any number, including itself. Compiler
+arm-disjointness and runtime pattern matching MUST share these rules;
+unknown host Number types must not establish compile-time disjointness.
+Finite mixed-number relational comparisons must also use exact binary
+fraction/integer ordering: `9007199254740993 > 9007199254740992.0` is
+true, and signed floating zero compares as integral zero. NaN/infinity
+retain the existing special-value comparison policy and are never
+converted to finite decimal operands. Guard-range disjointness is permitted only for
+identical patterns binding the same immutable projection from the match
+subject (such as `Status.Count(x)` or `(x, _)`). A same-named outer variable
+is not a stable projection: it may change between guard evaluations and
+cannot establish exclusive-case uniqueness, especially with suspension.
+Synchronous and suspendable execution must both check all explicit legacy
+arms before running the uniquely selected body. In contrast, ordered
+`match ... over` must stop at the first successful guard.
+Each suspendable guard resumes at most once. A duplicate or late callback
+must not reevaluate a later arm, run another branch body, or deliver a second
+completion. Once a match finishes or fails, its pending continuation work
+must be discarded. The Java continuation trampoline must enforce a finite
+pending-callback budget (4096 entries), fail closed on saturation, and
+serialize queue drain ownership with cancellation/termination under one
+synchronization discipline. Cancellation suppresses pending callbacks but
+cannot interrupt an already running guest action: the owning actor scheduler
+must reject task resumption after its terminal/cancelled state. A failing guard terminates matching rather than silently
+falling through; fatal host JVM `Error` conditions must propagate rather
+than being converted into recoverable guest match failures.
+Because the guard proof uses
+floating-point bounds, wide integer guard literals above exact binary64
+range (absolute value greater than 2^53) cannot prove disjointness.
+Opaque, imprecise, or overlapping cases fail closed; use `match ... over`
+when precedence is intentional.
+
+Enum wire tags are positive signed 32-bit values, including INT32_MAX.
+A final variant tagged INT32_MAX may have an optional trailing comma or
+semicolon; introducing any further variant is invalid because no larger
+wire tag exists. The parser must examine the next case after consuming an
+optional separator, not reject the separator itself.
+
+Both parser and type checker limit match bodies to 4096 arms. Parser-side
+admission prevents oversized source programs from forcing AST allocation
+before the semantic pass. The Java suspendable matcher uses an iterative scan
+and a serial trampoline for completed guard callbacks; it must not consume one
+host stack frame per source arm, even if 4095 guards complete synchronously
+before the 4096th arm. Regression tests cover both 4096 failed pattern checks
+and 4096 immediately completed guarded branches, as well as synchronous
+versus suspendable guest output equivalence. These tests must execute before
+the stack-safety claim is verified. Interpreter match scans also poll
+actor scheduler safepoints: every tested arm for untrusted actors and once
+per 32 arms for trusted execution, so a large matrix of unsuccessful
+patterns cannot bypass the actor work budget. LLVM must implement an equivalently
+bounded dispatch rather than translating the source limit into native stack
+depth. These limits and guard restrictions are language safety contracts,
+not proof that full Java/Graal or LLVM tests have passed.
+
+## Executable differential corpus
+
+`contracts/v2/adt-conformance/cases.toml` is the versioned canonical
+Java/LLVM fixture manifest; `AdtConformanceCorpusTest` runs it under
+GraalVM (with compiler rejection and guest-stdout expectations). The
+manifest explicitly marks LLVM `pending` until native lowering and
+execution are verified. The corpus and exact-source Git tree identity
+are necessary integration assets, **not** evidence of passed tests.
+Recent external workflow runs failed with `startup_failure` before any
+JVM/Maven/JUnit step. The Java PR stays draft and must not be merged on
+source review alone.
 
 ## Required conformance matrix before language-level ADT parity
 

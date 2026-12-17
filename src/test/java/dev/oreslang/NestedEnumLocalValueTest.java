@@ -26,6 +26,120 @@ final class NestedEnumLocalValueTest {
             """;
 
     @Test
+    void nestedLocalEnumsMayContainWidthCheckedPayloadsWithoutWireCodec() {
+        String source = """
+                define enum Outer as
+                    Wrapped: Inner
+                    Empty
+                end
+                define enum Inner as
+                    Byte: u8
+                    None
+                end
+                """;
+        var program = Parser.parse(source);
+        var types = TaggedMessageContracts.forTypes(program);
+        assertNull(types.requireCase("Inner.Byte").payload());
+        assertNull(types.requireCase("Outer.Wrapped").payload(),
+                "an outer enum must never inherit a fake nested wire codec");
+        assertThrows(IllegalArgumentException.class,
+                () -> TaggedMessageContracts.verify(program));
+
+        var inner = new TaggedMessageCodec.TaggedValue("Inner", "Byte", 1, 255L);
+        assertDoesNotThrow(() -> NominalEnumValueGuards.requirePayload(
+                types, types.requireCase("Outer.Wrapped"), inner));
+        var forged = new TaggedMessageCodec.TaggedValue("Inner", "Byte", 1, 256L);
+        assertThrows(IllegalArgumentException.class, () ->
+                NominalEnumValueGuards.requirePayload(
+                        types, types.requireCase("Outer.Wrapped"), forged));
+
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source + """
+                fnc inspect(Outer outer): int {
+                    match outer over
+                        on Outer.Wrapped as Inner.Byte(v) -> { return v; }
+                        on Outer.Wrapped as Inner.None -> { return 0; }
+                        on Outer.Empty -> { return -1; }
+                        on _ -> { return -2; }
+                    end
+                }
+                """)));
+    }
+
+    @Test
+    void nestedLocalCollectionsRemainValueSafeAndWireIneligible() {
+        String source = """
+                define enum Inner as
+                    Byte: u8
+                end
+                define enum Outer as
+                    Batch: List<Inner>
+                end
+                """;
+        var program = Parser.parse(source);
+        var types = TaggedMessageContracts.forTypes(program);
+        assertNull(types.requireCase("Outer.Batch").payload());
+        assertThrows(IllegalArgumentException.class,
+                () -> TaggedMessageContracts.verify(program));
+        Object good = List.of(
+                new TaggedMessageCodec.TaggedValue("Inner", "Byte", 1, 0L),
+                new TaggedMessageCodec.TaggedValue("Inner", "Byte", 1, 255L));
+        assertDoesNotThrow(() -> NominalEnumValueGuards.requirePayload(
+                types, types.requireCase("Outer.Batch"), good));
+        Object invalid = List.of(
+                new TaggedMessageCodec.TaggedValue("Inner", "Byte", 1, 256L));
+        assertThrows(IllegalArgumentException.class, () ->
+                NominalEnumValueGuards.requirePayload(
+                        types, types.requireCase("Outer.Batch"), invalid));
+    }
+
+    @Test
+    void recursiveCollectionEnumsRemainLocalAndRejectCyclicHostGraphs() {
+        String source = """
+                define enum Chain as
+                    Stop
+                    Next: List<Chain>
+                end
+                """;
+        var program = Parser.parse(source);
+        var types = TaggedMessageContracts.forTypes(program);
+        assertNull(types.requireCase("Chain.Next").payload());
+        assertThrows(IllegalArgumentException.class,
+                () -> TaggedMessageContracts.verify(program));
+
+        var stop = new TaggedMessageCodec.TaggedValue("Chain", "Stop", 1, null);
+        var next = new TaggedMessageCodec.TaggedValue("Chain", "Next", 2, List.of(stop));
+        assertDoesNotThrow(() -> NominalEnumValueGuards.requirePayload(
+                types, types.requireCase("Chain.Next"), List.of(next)));
+
+        var mutable = new java.util.ArrayList<Object>();
+        var cyclic = new TaggedMessageCodec.TaggedValue("Chain", "Next", 2, mutable);
+        mutable.add(cyclic);
+        assertThrows(IllegalArgumentException.class,
+                () -> NominalEnumValueGuards.requirePayload(
+                        types, types.requireCase("Chain.Next"), mutable));
+    }
+
+    @Test
+    void nestedLocalWidthEnumsAreNotSerializableActorMessages() {
+        String source = """
+                define enum Inner as
+                    Byte: u8
+                end
+                define enum Outer as
+                    Wrapped: Inner
+                end
+                define actor Worker as
+                    receive(ActorMail<Outer> mail): void {
+                        self.end();
+                        return;
+                    }
+                end
+                """;
+        assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(source)));
+    }
+
+    @Test
     void nominalNestedLocalCasesRetainPayloadTypeAndAreNotWireValuesYet() {
         var program = Parser.parse(DECLS);
         var registry = TaggedMessageContracts.forTypes(program);

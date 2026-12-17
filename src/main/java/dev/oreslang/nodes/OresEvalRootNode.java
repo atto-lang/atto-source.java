@@ -8,6 +8,7 @@ import dev.oreslang.OresLanguage;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.ast.CallableSelector;
+import dev.oreslang.types.NominalEnumOverloads;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.runtime.OresContext;
 import dev.oreslang.runtime.ProcessExitSignal;
@@ -142,8 +143,7 @@ public final class OresEvalRootNode extends RootNode {
         /** Exact immutable image published by link(); shared by all source actors. */
         private volatile SharedCodeImageStore.CodeImage linkedCodeImage;
         private final Map<String, LinkedHashMap<Integer, Ast.FunctionDecl>> functions = new HashMap<>();
-        private final Map<String, Map<Integer, List<Ast.FunctionDecl>>> nominalFunctionFamilies = new HashMap<>();
-        private final Map<Ast.CallExpr, Ast.FunctionDecl> resolvedFreeCalls;
+        private final Map<String, Map<Integer, List<Ast.FunctionDecl>>> enumFunctionFamilies = new HashMap<>();
         private final Map<String, String> unqualifiedFunctionOwners = new HashMap<>();
         private final IdentityHashMap<Ast.FunctionDecl, String> declarationModules =
                 new IdentityHashMap<>();
@@ -317,37 +317,55 @@ public final class OresEvalRootNode extends RootNode {
             } else {
                 ambiguousFunctions.add(fn.name());
                 functions.remove(fn.name());
-                nominalFunctionFamilies.remove(fn.name());
+                enumFunctionFamilies.remove(fn.name());
             }
         }
 
         private void indexFunctionSlot(String key, Ast.FunctionDecl fn) {
-            Map<Integer, List<Ast.FunctionDecl>> byArity =
-                    nominalFunctionFamilies.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
-            List<Ast.FunctionDecl> previous =
-                    byArity.getOrDefault(fn.parameters().size(), List.of());
-            List<Ast.FunctionDecl> candidates = new ArrayList<>(previous);
-            candidates.add(fn);
-            dev.oreslang.types.FreeCallableOverloads.requireAppendOnly(
-                    previous, fn, messageTypes.enums().keySet(), key);
-            byArity.put(fn.parameters().size(), List.copyOf(candidates));
-            functions.computeIfAbsent(key, ignored -> new LinkedHashMap<>())
-                    .putIfAbsent(fn.parameters().size(), fn);
-        }
-
-        private List<Ast.FunctionDecl> nominalCandidates(String name, int arity) {
-            Map<Integer, List<Ast.FunctionDecl>> byArity = nominalFunctionFamilies.get(name);
-            return byArity == null ? null : byArity.get(arity);
-        }
-
-        /** Host calls and cross-file imports lack a verified static symbol manifest. */
-        private Ast.FunctionDecl selectFunctionForValues(String name, int arity, List<?> args) {
-            List<Ast.FunctionDecl> candidates = nominalCandidates(name, arity);
-            if (candidates == null || candidates.isEmpty()) return null;
-            if (candidates.size() != 1) {
+            LinkedHashMap<Integer, Ast.FunctionDecl> family =
+                    functions.computeIfAbsent(key, ignored -> new LinkedHashMap<>());
+            Ast.FunctionDecl previous = family.putIfAbsent(fn.parameters().size(), fn);
+            if (previous == null) return;
+            if (!enumRuntimeOverloadCompatible(previous, fn)) {
                 throw new IllegalArgumentException(
-                        "nominal overload '" + name + "' requires a statically bound local call;"
-                                + " dynamic/exported/imported dispatch is not enabled");
+                        "callable '" + key + "' already has arity " + fn.parameters().size()
+                                + "; only statically-bound nominal enum overloads are admissible");
+            }
+            Map<Integer, List<Ast.FunctionDecl>> overloads =
+                    enumFunctionFamilies.computeIfAbsent(key, ignored -> new HashMap<>());
+            List<Ast.FunctionDecl> declarations = overloads.computeIfAbsent(
+                    fn.parameters().size(), ignored -> new ArrayList<>(List.of(previous)));
+            var eligibleEnums = NominalEnumOverloads.eligibleEnumSymbols(program);
+            var newSignature = NominalEnumOverloads.signature(
+                    fn.name(), fn.parameters(), eligibleEnums);
+            for (Ast.FunctionDecl existing : declarations) {
+                var known = NominalEnumOverloads.signature(
+                        existing.name(), existing.parameters(), eligibleEnums);
+                if (NominalEnumOverloads.compare(known, newSignature)
+                        != NominalEnumOverloads.PairStatus.DISTINCT_ENUMS) {
+                    throw new IllegalArgumentException(
+                            "runtime image contains ambiguous same-arity enum overload ABI");
+                }
+            }
+            if (declarations.size() >= NominalEnumOverloads.MAX_SAME_ARITY_CANDIDATES) {
+                throw new IllegalArgumentException("runtime image contains too many enum overloads");
+            }
+            declarations.add(fn);
+        }
+
+        private boolean enumRuntimeOverloadCompatible(
+                Ast.FunctionDecl first, Ast.FunctionDecl second) {
+            if (!first.genericParameters().isEmpty() || !second.genericParameters().isEmpty()
+                    || first.actorKind() != Ast.ActorKind.NONE
+                    || second.actorKind() != Ast.ActorKind.NONE) return false;
+            try {
+                var enums = NominalEnumOverloads.eligibleEnumSymbols(program);
+                return NominalEnumOverloads.compare(
+                        NominalEnumOverloads.signature(first.name(), first.parameters(), enums),
+                        NominalEnumOverloads.signature(second.name(), second.parameters(), enums))
+                        == NominalEnumOverloads.PairStatus.DISTINCT_ENUMS;
+            } catch (IllegalArgumentException invalid) {
+                return false;
             }
             return candidates.getFirst();
         }
@@ -410,16 +428,66 @@ public final class OresEvalRootNode extends RootNode {
             return functions.containsKey(name);
         }
 
+        private Ast.FunctionDecl preboundFunction(Ast.CallExpr call, String name) {
+            Ast.FunctionDecl resolved = program.boundDirectCalls().get(call);
+            if (resolved != null) {
+                String declarationModule = declarationModules.get(resolved);
+                if (!resolved.name().equals(name)
+                        || declarationModule == null
+                        || ambiguousFunctions.contains(name)
+                        || !declarationModule.equals(unqualifiedFunctionOwners.get(name))) {
+                    throw new IllegalStateException(
+                            "compiler-bound direct target is not a callable of this code unit/name");
+                }
+                if (call.arguments().stream().noneMatch(Ast.SpreadExpr.class::isInstance)
+                        && resolved.parameters().size() != call.arguments().size()) {
+                    throw new IllegalStateException("compiler-bound direct target arity mismatch");
+                }
+                // Never inspect runtime argument values to select this target.
+                // TypeChecker has already validated arity, generic arguments,
+                // effects and nominal ownership for this exact source call.
+                return resolved;
+            }
+            // Only arity-unique legacy families can reach this path. Current
+            // Java admission still rejects all same-name/same-arity pairs.
+            return findFunction(name, call.arguments().size());
+        }
+
+        private Invocation preboundModuleInvocation(
+                Ast.CallExpr call, ModuleFacade module, String member, List<Object> args) {
+            Ast.FunctionDecl resolved = program.boundDirectCalls().get(call);
+            if (resolved == null) {
+                return module.owner().prepareModuleInvocation(module.module(), member, args);
+            }
+            if (module.owner() != this
+                    || !resolved.name().equals(member)
+                    || resolved.visibility() != Ast.Visibility.PUBLIC
+                    || args.size() != resolved.parameters().size()
+                    || module.module().declarations().stream().noneMatch(decl -> decl == resolved)) {
+                throw new IllegalStateException(
+                        "compiler-bound module callable does not belong to the resolved namespace");
+            }
+            return functionInvocation(resolved, args);
+        }
+
         private Ast.FunctionDecl findFunction(String name, int arity) {
             if (ambiguousFunctions.contains(name)) {
                 throw new IllegalArgumentException(
                         "ambiguous function " + name + "; qualify it with its module");
+            }
+            if (enumFunctionFamilies.getOrDefault(name, Map.of()).containsKey(arity)) {
+                throw new IllegalArgumentException(
+                        "same-arity enum overload requires a compiler-bound call target; runtime selection is forbidden");
             }
             LinkedHashMap<Integer, Ast.FunctionDecl> family = functions.get(name);
             return family == null ? null : family.get(arity);
         }
 
         private Ast.FunctionDecl findSingleFunction(String name) {
+            if (enumFunctionFamilies.containsKey(name)) {
+                throw new IllegalArgumentException(
+                        "enum-overloaded fnc reference requires explicit signature specialization");
+            }
             if (ambiguousFunctions.contains(name)) {
                 throw new IllegalArgumentException(
                         "ambiguous function " + name + "; qualify it with its module");
@@ -428,6 +496,10 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Ast.FunctionDecl findQualifiedFunction(String qualifiedName, int arity) {
+            if (enumFunctionFamilies.getOrDefault(qualifiedName, Map.of()).containsKey(arity)) {
+                throw new IllegalArgumentException(
+                        "enum-overloaded module callable requires a prebound invocation");
+            }
             LinkedHashMap<Integer, Ast.FunctionDecl> family = functions.get(qualifiedName);
             return family == null ? null : family.get(arity);
         }
@@ -435,6 +507,10 @@ public final class OresEvalRootNode extends RootNode {
         private Ast.FunctionDecl singleFunction(
                 LinkedHashMap<Integer, Ast.FunctionDecl> family,
                 String displayName) {
+            if (enumFunctionFamilies.containsKey(displayName)) {
+                throw new IllegalArgumentException(
+                        "enum-overloaded callable values require an explicitly selected signature");
+            }
             if (family == null || family.isEmpty()) return null;
             if (family.size() > 1 || (nominalFunctionFamilies.containsKey(displayName)
                     && nominalFunctionFamilies.get(displayName).values().stream()
@@ -1638,25 +1714,16 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (call.callee() instanceof Ast.NameExpr name
                         && !functionNameBoundLocally(name.name())) {
-                    List<Ast.FunctionDecl> candidates =
-                            nominalCandidates(name.name(), call.arguments().size());
-                    if (candidates != null && !candidates.isEmpty()) {
-                        // This check runs before argument evaluation and is not
-                        // allowed to assume the *first* arity slot is selected.
-                        // Every branch must be considered even when their
-                        // declaration-level async flags match.
-                        for (Ast.FunctionDecl target : candidates) {
-                            if (target.generator()) continue;
-                            if (target.async() || target.suspends()
-                                    || target.actorKind() != Ast.ActorKind.NONE)
-                                return true;
-                            Set<Object> branchSeen = java.util.Collections.newSetFromMap(
-                                    new IdentityHashMap<>());
-                            branchSeen.addAll(seen);
-                            if (functionContainsPotentialSuspension(target, branchSeen))
-                                return true;
-                        }
-                        return false;
+                    Ast.FunctionDecl target = preboundFunction(call, name.name());
+                    if (target != null) {
+                        // Creating a generator activation does not pull or await it.
+                        if (target.generator()) return false;
+                        return target.async() || target.suspends()
+                                || target.actorKind() != Ast.ActorKind.NONE
+                                || (!target.async()
+                                        && functionContainsPotentialSuspension(
+                                                target,
+                                                seen));
                     }
                 }
                 return false;
@@ -2358,6 +2425,16 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
+        /**
+         * Suspendable match scanning uses a trampoline instead of one Java
+         * stack frame per arm. The parser permits 4096 arms; neither 4096
+         * failed patterns nor 4096 immediately-completed guards may exhaust
+         * the host stack. Real suspensions resume via the same serial queue.
+         *
+         * For exclusive legacy matches the selected branch is deferred until
+         * every explicit arm has been checked. Ordered 'match ... over' stops
+         * at the first successful guarded pattern.
+         */
         private void runMatchArms(
                 SourceTask task,
                 Ast.MatchStmt matched,
@@ -2366,118 +2443,145 @@ public final class OresEvalRootNode extends RootNode {
                 int index,
                 Ast.MatchArm fallback,
                 SourceFlowCont continuation) {
-            if (index >= matched.arms().size()) {
-                if (fallback == null) {
-                    continuation.accept(
-                            task,
-                            SourceFlow.throwing(
-                                    new IllegalStateException(
-                                            "exhaustive match invariant violated")));
-                    return;
+            final class MatchDriver {
+                private final dev.oreslang.runtime.MatchContinuationQueue queue =
+                        new dev.oreslang.runtime.MatchContinuationQueue();
+
+                // A source branch can finish inline or after suspension.
+                // Terminal delivery is strictly one-shot, including when it
+                // throws while finishing the source task.
+                void complete(SourceTask active, SourceFlow flow) {
+                    queue.complete(() -> continuation.accept(active, flow));
                 }
-                LinkedHashMap<String, Object> bindings = new LinkedHashMap<>();
-                if (!patternMatches(
-                        fallback.pattern(),
-                        subject,
-                        bindings)) {
-                    continuation.accept(
-                            task,
-                            SourceFlow.throwing(
-                                    new IllegalStateException(
-                                            "match fallback did not accept subject")));
-                    return;
-                }
-                Env selectedEnv = new Env(env);
-                bindings.forEach(
-                        (name, value) ->
-                                selectedEnv.define(
-                                        name,
-                                        value,
-                                        Ast.BindingKind.VAL));
-                runBlock(
-                        task,
-                        fallback.body(),
-                        selectedEnv,
-                        continuation);
-                return;
-            }
 
-            Ast.MatchArm arm = matched.arms().get(index);
-            boolean catchAll =
-                    arm.guard() == null
-                            && (arm.pattern() instanceof Ast.WildcardPattern
-                                    || arm.pattern() instanceof Ast.BindingPattern);
-            if (!matched.ordered() && catchAll) {
-                runMatchArms(
-                        task,
-                        matched,
-                        subject,
-                        env,
-                        index + 1,
-                        arm,
-                        continuation);
-                return;
-            }
-
-            LinkedHashMap<String, Object> bindings = new LinkedHashMap<>();
-            if (!patternMatches(
-                    arm.pattern(),
-                    subject,
-                    bindings)) {
-                runMatchArms(
-                        task,
-                        matched,
-                        subject,
-                        env,
-                        index + 1,
-                        fallback,
-                        continuation);
-                return;
-            }
-
-            Env armEnv = new Env(env);
-            bindings.forEach(
-                    (name, value) ->
-                            armEnv.define(
-                                    name,
-                                    value,
-                                    Ast.BindingKind.VAL));
-
-            if (arm.guard() == null) {
-                runBlock(
-                        task,
-                        arm.body(),
-                        armEnv,
-                        continuation);
-                return;
-            }
-
-            evalSuspendableExpr(
-                    task,
-                    arm.guard(),
-                    armEnv,
-                    (t, guard, failure) -> {
-                        if (failure != null) {
-                            continuation.accept(
-                                    t,
-                                    SourceFlow.throwing(failure));
-                        } else if (truth(guard)) {
-                            runBlock(
-                                    t,
-                                    arm.body(),
-                                    armEnv,
-                                    continuation);
-                        } else {
-                            runMatchArms(
-                                    t,
-                                    matched,
-                                    subject,
-                                    env,
-                                    index + 1,
-                                    fallback,
-                                    continuation);
+                // The queue serializes immediate and resumed guard scans.
+                // Guest RuntimeExceptions are delivered as source failure,
+                // while fatal JVM Errors abort the queue and propagate.
+                void enqueue(Runnable next) {
+                    queue.enqueue(() -> {
+                        try {
+                            next.run();
+                        } catch (RuntimeException failure) {
+                            if (queue.terminated()) throw failure;
+                            complete(task, SourceFlow.throwing(failure));
                         }
                     });
+                }
+
+                void failure(SourceTask active, RuntimeException error) {
+                    complete(active, SourceFlow.throwing(error));
+                }
+
+                void scan(
+                        SourceTask active,
+                        int nextIndex,
+                        Ast.MatchArm nextFallback,
+                        Ast.MatchArm selected,
+                        Map<String, Object> selectedBindings) {
+                    // A loop, not recursion, handles all unguarded and
+                    // nonmatching arms (including the 4096-arm upper bound).
+                    for (int i = nextIndex; i < matched.arms().size(); i++) {
+                        if (queue.terminated()) return;
+                        // A long match scan is execution, even when every arm
+                        // fails before evaluating a guard. Account for this
+                        // work so 4096-arm dispatch cannot evade the actor
+                        // safepoint/fuel budget. Untrusted actors poll EVERY
+                        // arm; trusted execution polls once per 32 arms.
+                        if (ActorRuntime.currentActorKind()
+                                == ActorRuntime.ActorKind.UNTRUSTED
+                                || (i & 31) == 0) {
+                            context.schedulerSafepoint();
+                        }
+                        Ast.MatchArm arm = matched.arms().get(i);
+                        boolean catchAll = arm.guard() == null
+                                && (arm.pattern() instanceof Ast.WildcardPattern
+                                        || arm.pattern() instanceof Ast.BindingPattern);
+                        if (!matched.ordered() && catchAll) {
+                            nextFallback = arm;
+                            continue;
+                        }
+
+                        LinkedHashMap<String, Object> bindings = new LinkedHashMap<>();
+                        if (!patternMatches(arm.pattern(), subject, bindings)) continue;
+                        Env armEnv = new Env(env);
+                        bindings.forEach((name, value) ->
+                                armEnv.define(name, value, Ast.BindingKind.VAL));
+
+                        if (arm.guard() == null) {
+                            if (matched.ordered()) {
+                                runBlock(active, arm.body(), armEnv, this::complete);
+                                return;
+                            }
+                            if (selected != null) {
+                                failure(active, new IllegalStateException(
+                                        "exclusive match invariant violated at runtime: "
+                                                + "more than one explicit arm matched"));
+                                return;
+                            }
+                            selected = arm;
+                            selectedBindings = new LinkedHashMap<>(bindings);
+                            continue;
+                        }
+
+                        // Capture immutable continuation state before yielding
+                        // to an expression that might complete inline or later.
+                        final int continuationIndex = i + 1;
+                        final Ast.MatchArm capturedFallback = nextFallback;
+                        final Ast.MatchArm capturedSelected = selected;
+                        final Map<String, Object> capturedBindings = selectedBindings;
+                        final Ast.MatchArm guardedArm = arm;
+                        final Map<String, Object> guardBindings = new LinkedHashMap<>(bindings);
+                        final java.util.concurrent.atomic.AtomicBoolean guardSettled =
+                                new java.util.concurrent.atomic.AtomicBoolean();
+                        evalSuspendableExpr(active, arm.guard(), armEnv, (t, guard, error) -> {
+                            if (!guardSettled.compareAndSet(false, true)) return;
+                            enqueue(() -> {
+                                if (error != null) {
+                                    complete(t, SourceFlow.throwing(error));
+                                } else if (!truth(guard)) {
+                                    scan(t, continuationIndex, capturedFallback,
+                                            capturedSelected, capturedBindings);
+                                } else if (matched.ordered()) {
+                                    runBlock(t, guardedArm.body(), armEnv, this::complete);
+                                } else if (capturedSelected != null) {
+                                    failure(t, new IllegalStateException(
+                                            "exclusive match invariant violated at runtime: "
+                                                    + "more than one explicit arm matched"));
+                                } else {
+                                    scan(t, continuationIndex, capturedFallback,
+                                            guardedArm, guardBindings);
+                                }
+                            });
+                        });
+                        return;
+                    }
+
+                    Ast.MatchArm winner = selected != null ? selected : nextFallback;
+                    if (winner == null) {
+                        failure(active, new IllegalStateException(
+                                "exhaustive match invariant violated at runtime: no arm matched"));
+                        return;
+                    }
+
+                    Map<String, Object> bindings = selectedBindings;
+                    if (selected == null) {
+                        LinkedHashMap<String, Object> fallbackBindings = new LinkedHashMap<>();
+                        if (!patternMatches(winner.pattern(), subject, fallbackBindings)) {
+                            failure(active, new IllegalStateException(
+                                    "match fallback did not accept subject"));
+                            return;
+                        }
+                        bindings = fallbackBindings;
+                    }
+                    Env selectedEnv = new Env(env);
+                    bindings.forEach((name, value) ->
+                            selectedEnv.define(name, value, Ast.BindingKind.VAL));
+                    runBlock(active, winner.body(), selectedEnv, this::complete);
+                }
+            }
+
+            MatchDriver driver = new MatchDriver();
+            driver.enqueue(() -> driver.scan(task, index, fallback, null, Map.of()));
         }
 
         /**
@@ -4010,7 +4114,7 @@ public final class OresEvalRootNode extends RootNode {
                 SourceValueCont continuation) {
             if (call.callee() instanceof Ast.NameExpr name
                     && env.lookup(name.name()) == Env.MISSING) {
-                Ast.FunctionDecl direct = findFunction(name.name(), call.arguments().size());
+                Ast.FunctionDecl direct = preboundFunction(call, name.name());
                 if (direct != null) {
                     requireExplicitClassCallableImport(env, name.name());
                     evalSuspendableArguments(
@@ -4281,11 +4385,7 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             if (receiver instanceof ModuleFacade module) {
-                return module.owner().prepareModuleInvocation(
-                        module.module(),
-                        member.member(),
-                        args,
-                        call);
+                return preboundModuleInvocation(call, module, member.member(), args);
             }
 
             if (receiver instanceof ImportedNamespace namespace) {
@@ -5491,7 +5591,7 @@ public final class OresEvalRootNode extends RootNode {
         private Invocation prepareInvocation(Ast.CallExpr call, Env env) {
             if (call.callee() instanceof Ast.NameExpr directName
                     && env.lookup(directName.name()) == Env.MISSING) {
-                Ast.FunctionDecl direct = findFunction(directName.name(), call.arguments().size());
+                Ast.FunctionDecl direct = preboundFunction(call, directName.name());
                 if (direct != null) {
                     requireExplicitClassCallableImport(env, directName.name());
                     List<Object> args = evaluateArguments(call.arguments(), env);
@@ -5605,8 +5705,7 @@ public final class OresEvalRootNode extends RootNode {
                 }
 
                 if (receiver instanceof ModuleFacade module) {
-                    return module.owner().prepareModuleInvocation(
-                            module.module(), methodCall.member(), args, call);
+                    return preboundModuleInvocation(call, module, methodCall.member(), args);
                 }
 
                 if (receiver instanceof OresMutex.Guard<?> guard
@@ -7530,19 +7629,28 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Invocation prepareModuleInvocation(Ast.ModuleDecl module, String name, List<Object> args) {
-            // Method values have no statically bound call AST; reject nominal
-            // overload families until an explicit specialization mechanism exists.
-            return prepareModuleInvocation(module, name, args, null);
-        }
-
-        private Invocation prepareModuleInvocation(Ast.ModuleDecl module, String name,
-                List<Object> args, Ast.CallExpr callSite) {
+            // Host, imported and first-class module calls have no statically
+            // proven enum signature. Even if only one overload is PUBLIC,
+            // selecting it by filtering runtime candidates is forbidden.
             String qualified = module.name() + "." + name;
-            Ast.FunctionDecl match = callSite == null
-                    ? selectFunctionForValues(qualified, args.size(), args)
-                    : selectFunctionForCall(callSite, qualified, args.size(), args);
-            if (match != null && match.visibility() == Ast.Visibility.PUBLIC) {
-                return functionInvocation(match, args);
+            if (enumFunctionFamilies.getOrDefault(qualified, Map.of()).containsKey(args.size())) {
+                throw new IllegalArgumentException(
+                        "module callable '" + qualified + "' has same-arity nominal enum overloads; "
+                                + "an exact compiler-bound callable ID is required");
+            }
+            Ast.FunctionDecl match = null;
+            for (Ast.Decl decl : module.declarations()) {
+                if (decl instanceof Ast.FunctionDecl fn
+                        && fn.name().equals(name)
+                        && fn.parameters().size() == args.size()
+                        && fn.visibility() == Ast.Visibility.PUBLIC) {
+                    if (match != null) {
+                        throw new IllegalArgumentException(
+                                "duplicate callable slot '" + module.name() + "." + name
+                                        + "' at arity " + args.size());
+                    }
+                    match = fn;
+                }
             }
             throw new IllegalArgumentException("module '" + module.name()
                     + "' does not export callable '" + name + "' at arity " + args.size());
@@ -8245,12 +8353,13 @@ public final class OresEvalRootNode extends RootNode {
                 Object left,
                 Object right,
                 IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> seen) {
-            if (left == right) return true;
-            if (left == null || right == null) return false;
-
+            // Numeric identity is NOT equality: the same boxed Double.NaN
+            // object must still compare unequal to itself per IEEE rules.
             if (left instanceof Number a && right instanceof Number b) {
                 return numericValueEquals(a, b);
             }
+            if (left == right) return true;
+            if (left == null || right == null) return false;
             if (left instanceof Complex || right instanceof Complex) {
                 try {
                     Complex a = asComplex(left);
@@ -8347,17 +8456,11 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private boolean numericValueEquals(Number left, Number right) {
-            if (left instanceof java.math.BigDecimal || right instanceof java.math.BigDecimal
-                    || left instanceof java.math.BigInteger || right instanceof java.math.BigInteger) {
-                try {
-                    return new java.math.BigDecimal(left.toString())
-                            .compareTo(new java.math.BigDecimal(right.toString())) == 0;
-                } catch (NumberFormatException ignored) {
-                    return left.doubleValue() == right.doubleValue();
-                }
-            }
-            if (isIntegral(left) && isIntegral(right)) return left.longValue() == right.longValue();
-            return left.doubleValue() == right.doubleValue();
+            Boolean exact = dev.oreslang.runtime.NumericPatternEquality.equal(left, right);
+            // Unknown host Number implementations have no static proof.
+            // Preserve their existing dynamic comparison as a fallback;
+            // source-recognized Number carriers always use exact equality.
+            return exact != null ? exact : left.doubleValue() == right.doubleValue();
         }
 
         private boolean isScalarEqualityCarrier(Object value) {
@@ -8441,10 +8544,10 @@ public final class OresEvalRootNode extends RootNode {
 
         private int compare(Object left, Object right) {
             if (left instanceof Number a && right instanceof Number b) {
-                if (isIntegral(a) && isIntegral(b)) {
-                    return Long.compare(a.longValue(), b.longValue());
-                }
-                return Double.compare(a.doubleValue(), b.doubleValue());
+                // Exact finite ordering must agree with numeric equality:
+                // 2^53+1 > 2^53.0, not a rounding-induced tie.
+                Integer exact = dev.oreslang.runtime.NumericPatternEquality.compareFinite(a, b);
+                return exact != null ? exact : Double.compare(a.doubleValue(), b.doubleValue());
             }
             if (left instanceof String a && right instanceof String b) return a.compareTo(b);
             throw new IllegalArgumentException("values are not comparable");

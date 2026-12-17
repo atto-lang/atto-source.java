@@ -9,6 +9,9 @@ import static dev.oreslang.parser.Token.Type.*;
 
 public final class Parser {
     public static final String ROOT_MODULE = "__root__";
+    // Match exhaustiveness and runtime dispatch have the same budget; parse
+    // admission must not allocate an arbitrarily large arm list first.
+    private static final int MAX_MATCH_ARMS = 4096;
 
     public record SyntaxWarning(int line, int column, String message) { }
 
@@ -996,14 +999,16 @@ public final class Parser {
                         + "retired tags cannot be reused");
             }
             if (!tags.add(tag)) throw error(start, "duplicate enum wire tag " + tag);
-            if (tag == Integer.MAX_VALUE && !(braceDelimited ? check(RBRACE) : check(END))) {
-                throw error(start, "cannot implicitly increment enum tag after INT32_MAX");
-            }
             nextTag = tag == Integer.MAX_VALUE ? tag : tag + 1;
             cases.add(new Ast.EnumCase(start.lexeme(), payload, tag));
             boolean separator = match(COMMA, SEMICOLON);
-            if (!separator && !(braceDelimited ? check(RBRACE) : check(END))
-                    && peek().line() <= previous().line()) {
+            // A trailing delimiter is legal after the final max-width tag.
+            // Reject only when another case follows, not merely because the
+            // next token is the separator itself.
+            if (tag == Integer.MAX_VALUE && !check(END)) {
+                throw error(start, "cannot implicitly increment enum tag after INT32_MAX");
+            }
+            if (!separator && !check(END) && peek().line() <= previous().line()) {
                 throw error(peek(), "enum cases require separate lines, commas or semicolons");
             }
         }
@@ -1623,7 +1628,12 @@ public final class Parser {
             throw error(peek(), "typed exceptional effect '" + peek().lexeme()
                     + "' requires checked exception and supervision lowering; source effect is not yet enabled");
         }
-        if (looksLikeStaticSelectStatement()) return parseStaticSelectStatement();
+        if (looksLikeStaticSelectStatement()) {
+            // Both 'select { ... }' and 'do select { ... }' are legal
+            // statements. The explicit-do marker retains the existing
+            // return-suppression semantics of select arm callbacks.
+            return parseStaticSelectStatement();
+        }
         // "cb" is reserved for callback-bearing writech; it is not the
         // no-result/static-select marker. "do" is the canonical spelling.
         if (check(CB) && checkNext(SELECT)) {
@@ -1728,6 +1738,20 @@ public final class Parser {
             return new Ast.ContinueStmt();
         }
         if (match(IF)) return parseIf();
+        if (check(DO) && checkNext(MATCH)) {
+            advance();
+            advance();
+            return parseMatch();
+        }
+        if (check(DO) && checkNext(SWITCH)) {
+            advance();
+            advance();
+            return parseSwitch();
+        }
+        // 'match ... over' and 'do match ... over' are both supported.
+        // The 'do' prefix is not required for statement-form dispatch;
+        // likewise for switch. Do not change legacy exclusive matching
+        // into ordered matching when normalizing this spelling.
         if (match(MATCH)) return parseMatch();
         if (match(SWITCH)) return parseSwitch();
         if (match(TRY)) return parseTry();
@@ -2549,6 +2573,9 @@ public final class Parser {
 
         List<Ast.MatchArm> arms = new ArrayList<>();
         while (!check(END) && !check(EOF)) {
+            if (arms.size() >= MAX_MATCH_ARMS) {
+                throw error(peek(), "match exceeds " + MAX_MATCH_ARMS + " arms");
+            }
             if (canonicalOver) {
                 if (!matchContextualIdentifier("on")) {
                     if (check(ELSE) || check(DEFAULT)) {

@@ -94,6 +94,28 @@ final class EnumScalarPayloadRangeHardeningTest {
     }
 
     @Test
+    void runtimeCannotTrustForgedCaseDescriptorsEvenWithValidPayload() {
+        var types = registry("u8");
+        var declared = types.requireCase("Value.Payload");
+        var forgedTag = new TaggedMessageContracts.Case(
+                declared.owner(), declared.name(), declared.tag() + 1,
+                declared.sourcePayload(), declared.payload());
+        var forgedType = new TaggedMessageContracts.Case(
+                declared.owner(), declared.name(), declared.tag(),
+                dev.oreslang.ast.Ast.TypeRef.simple("string"), declared.payload());
+        var forgedShape = new TaggedMessageContracts.Case(
+                declared.owner(), declared.name(), declared.tag(),
+                declared.sourcePayload(),
+                dev.oreslang.runtime.MessagePackCollectionCodec.string());
+        assertDoesNotThrow(() ->
+                NominalEnumValueGuards.requirePayload(types, declared, 17L));
+        for (var forged : List.of(forgedTag, forgedType, forgedShape)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> NominalEnumValueGuards.requirePayload(types, forged, 17L));
+        }
+    }
+
+    @Test
     void scalarRuntimeGuardsRejectHostForgedValues() {
         passes("bool", true);
         rejects("bool", 1L);
@@ -134,6 +156,106 @@ final class EnumScalarPayloadRangeHardeningTest {
                 end
                 fnc valid(): Status {
                     return Status.Active(255);
+                }
+                """)));
+    }
+
+    @Test
+    void enumCastRejectsImpossibleWidthButAcceptsLegalValue() {
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                define enum Status as
+                    Active: u8
+                end
+                fnc invalid(): Status {
+                    return 256 as Status.Active;
+                }
+                """)));
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define enum Status as
+                    Active: u8
+                end
+                fnc valid(): Status {
+                    return 255 as Status.Active;
+                }
+                """)));
+    }
+
+    @Test
+    void unarySignedExactWidthConstantsCannotBypassSourceChecks() {
+        String decls = """
+                define enum Status as
+                    Byte: u8
+                    Small: i8
+                end
+                """;
+        for (String illegal : List.of(
+                "Status.Byte(-1)",
+                "Status.Byte(+256)",
+                "Status.Byte(-(+1))",
+                "-1 as Status.Byte",
+                "+256 as Status.Byte",
+                "Status.Small(-129)",
+                "Status.Small(+128)",
+                "-129 as Status.Small")) {
+            String source = decls + "fnc invalid(): void { val x = "
+                    + illegal + "; return; }";
+            var failure = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source)), illegal);
+            assertTrue(failure.getMessage().contains("out of range"),
+                    illegal + ": " + failure);
+        }
+        for (String legal : List.of(
+                "Status.Byte(+0)",
+                "Status.Byte(255)",
+                "+255 as Status.Byte",
+                "Status.Small(-128)",
+                "Status.Small(+127)",
+                "-128 as Status.Small")) {
+            String source = decls + "fnc valid(): void { val x = "
+                    + legal + "; return; }";
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)), legal);
+        }
+    }
+
+    @Test
+    void numericLiteralCasePatternsCannotRepresentOutOfRangeValues() {
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                define enum Status as
+                    Active: u8
+                    Idle
+                end
+                fnc impossible(Status value): int {
+                    match value over
+                        on Status.Active(256) -> { return 1; }
+                        on Status.Active(_) -> { return 2; }
+                        on Status.Idle -> { return 0; }
+                    end
+                }
+                """)));
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                define enum Status as
+                    Pair: Tuple[bool, u8]
+                    Idle
+                end
+                fnc impossible(Status value): int {
+                    match value over
+                        on Status.Pair as (true, 256) -> { return 1; }
+                        on Status.Pair as (_, _) -> { return 2; }
+                        on Status.Idle -> { return 0; }
+                    end
+                }
+                """)));
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define enum Status as
+                    Active: u8
+                    Idle
+                end
+                fnc legal(Status value): int {
+                    match value over
+                        on Status.Active(255) -> { return 1; }
+                        on Status.Active(_) -> { return 2; }
+                        on Status.Idle -> { return 0; }
+                    end
                 }
                 """)));
     }
