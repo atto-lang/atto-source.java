@@ -577,9 +577,8 @@ public final class OresEvalRootNode extends RootNode {
                 fields.put(field.name(), UNINITIALIZED_FIELD);
             }
             OresObject object = new OresObject(this, klass, fields);
-            // Runtime-minted owner identity, never copied from guest input.
-            // This object can be used by a sealed state loan only on this
-            // actor's execution turn (including startup and teardown).
+            // Bind sealed state to this specific authenticated actor
+            // incarnation before any field initializer or on_start runs.
             object.actorOwnerId = actorContext.self().id();
 
             // Field initializers are actor-local state construction. They run
@@ -11080,6 +11079,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private static ActorStateLoanView open(OresObject object, boolean writable) {
+            requireActorOwnership(object);
             LinkedHashSet<String> fields = new LinkedHashSet<>();
             for (Ast.FieldDecl field : object.klass.fields()) {
                 if (isActorStateSchemaField(field)) fields.add(field.name());
@@ -11087,11 +11087,25 @@ public final class OresEvalRootNode extends RootNode {
             return new ActorStateLoanView(object, fields, writable);
         }
 
+        private static void requireActorOwnership(OresObject object) {
+            ActorRuntime.ActorId ownerId = object.actorOwnerId;
+            ActorRuntime activeRuntime = ActorRuntime.currentActorRuntime();
+            if (ownerId == null || activeRuntime == null || object.owner == null
+                    || activeRuntime != object.owner.context.actors()
+                    || !ownerId.equals(ActorRuntime.currentActorId().orElse(null))) {
+                throw new SecurityException(
+                        "sealed actor state requires the owning admitted actor incarnation");
+            }
+        }
+
         private void requireActive() {
             if (!active) {
                 throw new IllegalStateException(
                         "actor state loan escaped its self.handle_state callback");
             }
+            // Never reuse a lexical view from another actor, physical carrier,
+            // hot-reload incarnation or supervisor callback.
+            requireActorOwnership(object);
         }
 
         private Ast.FieldDecl requireField(String name) {
@@ -11206,12 +11220,9 @@ public final class OresEvalRootNode extends RootNode {
     private static final class OresObject implements OresMutex.SharedState {
         private final Evaluator owner;
         private final Ast.ClassDecl klass;
-        // Atomic staged-state publication replaces the whole field snapshot;
-        // never mutate this map in place from a sealed state-loan callback.
-        private volatile Map<String,Object> fields;
+        private final Map<String,Object> fields;
+        /** Set only when ActorRuntime initializes one owning actor incarnation. */
         private ActorRuntime.ActorId actorOwnerId;
-        private final java.util.concurrent.atomic.AtomicBoolean stateLoanActive =
-                new java.util.concurrent.atomic.AtomicBoolean();
         private OresObject(Evaluator owner, Ast.ClassDecl klass, Map<String,Object> fields) {
             this.owner = owner;
             this.klass = klass;
