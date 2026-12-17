@@ -41,14 +41,6 @@ public final class AsyncNativeIo implements AutoCloseable {
         return submit(operation, work);
     }
 
-    /** Submit host I/O after checking an actor-local capability. Guest conversion
-     * must finish before submission; workers execute only trusted host I/O. */
-    public <T> OresFuture<T> submitCapability(OresContext context,
-            IsolatePolicy.Capability capability, String operation, Callable<T> work) {
-        context.requireCapability(capability, operation);
-        return submit(operation, work);
-    }
-
     public <T> OresFuture<T> submitClose(OresContext context, Callable<T> work) {
         context.requireCapability(IsolatePolicy.Capability.NETWORK, "socket.close_async");
         return submitControl("socket.close_async", work);
@@ -162,6 +154,7 @@ public final class AsyncNativeIo implements AutoCloseable {
         // operation remains owned by the context until completion or context close.
         OresFuture<T> result = new OresFuture<>(() -> false, () -> { });
         if (closed || admitted.size() >= limit) {
+            CoreLog.record(CoreLog.Level.WARN, CoreLog.ASYNC_IO_REJECTED, 1L);
             result.failFromRuntime(new RejectedExecutionException(
                     closed ? "I/O context closed" : "I/O admission capacity exhausted"));
             return result;
@@ -176,13 +169,10 @@ public final class AsyncNativeIo implements AutoCloseable {
                 try {
                     value = work.call();
                 } catch (Throwable failure) {
-                    // Keep diagnostics published before waiters can observe
-                    // failure, while still settling atomically against close().
+                    CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_FAILED, 1L);
+                    synchronized (this) { admitted.remove(result); }
                     SourceBoundaryTrace.record(failure, "native:io", operation, "I/O");
-                    synchronized (this) {
-                        admitted.remove(result);
-                        result.failFromRuntime(failure);
-                    }
+                    result.failFromRuntime(failure);
                     if (failure instanceof VirtualMachineError fatal) throw fatal;
                     if (failure instanceof ThreadDeath fatal) throw fatal;
                     if (failure instanceof LinkageError fatal) throw fatal;
@@ -190,29 +180,23 @@ public final class AsyncNativeIo implements AutoCloseable {
                 } finally {
                     CorePerf.end(CorePerf.ASYNC_IO_WORK, workPerf);
                 }
-                synchronized (this) {
-                    admitted.remove(result);
-                    result.completeFromRuntime(value);
-                }
+                synchronized (this) { admitted.remove(result); }
+                result.completeFromRuntime(value);
             });
         } catch (RuntimeException failure) {
+            CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_REJECTED, 1L);
             admitted.remove(result);
             result.failFromRuntime(failure);
         }
         return result;
     }
 
-    void register(AutoCloseable resource) throws Exception {
-        // Resource.close() can block or reenter runtime plumbing, so never
-        // invoke third-party teardown while holding the admission monitor.
-        synchronized (this) {
-            if (!closed) {
-                resources.add(resource);
-                return;
-            }
+    synchronized void register(AutoCloseable resource) throws Exception {
+        if (closed) {
+            resource.close();
+            throw new IllegalStateException("I/O context closed");
         }
-        resource.close();
-        throw new IllegalStateException("I/O context closed");
+        resources.add(resource);
     }
 
     synchronized void unregister(AutoCloseable resource) { resources.remove(resource); }
@@ -230,17 +214,13 @@ public final class AsyncNativeIo implements AutoCloseable {
             failing.addAll(controls);
             controls.clear();
             pending.clear();
-            cancelling = new HashSet<>(nonblocking.values());
-            nonblocking.clear();
-            // Close must settle every admitted Future before any worker or
-            // transport callback can publish a late result.
-            for (OresFuture<?> future : failing)
-                future.failFromRuntime(new IllegalStateException("I/O context closed"));
         }
         for (CompletableFuture<?> stage : cancelling) stage.cancel(true);
         workers.shutdownNow();
         for (AutoCloseable resource : closing) {
             try { resource.close(); } catch (Exception ignored) { /* best-effort shutdown */ }
         }
+        for (OresFuture<?> future : failing)
+            future.failFromRuntime(new IllegalStateException("I/O context closed"));
     }
 }

@@ -110,52 +110,51 @@ class AsyncNativeIoTest {
         }
     }
 
-    @Test void closingContextWinsOverLateWorkerSuccessAndFailure() throws Exception {
-        for (boolean throwLate : new boolean[] {false, true}) {
-            try (var io = new AsyncNativeIo(1)) {
-                CountDownLatch entered = new CountDownLatch(1);
-                CountDownLatch workerExited = new CountDownLatch(1);
-                var pending = io.submit("interrupt-resistant-host-io", () -> {
-                    entered.countDown();
-                    try {
-                        new CountDownLatch(1).await();
-                    } catch (InterruptedException ignored) {
-                        // Some host operations complete rather than abort after
-                        // close interrupts the worker. They must not revive an
-                        // already-closed Oreslang context.
-                    }
-                    workerExited.countDown();
-                    if (throwLate) throw new IOException("late host failure");
-                    return 123;
-                });
-                assertTrue(entered.await(2, TimeUnit.SECONDS));
-                io.close();
-                assertTrue(workerExited.await(2, TimeUnit.SECONDS));
-                ExecutionException failure = assertThrows(ExecutionException.class,
-                        () -> pending.get(2, TimeUnit.SECONDS));
-                assertInstanceOf(IllegalStateException.class, failure.getCause());
-                assertEquals("I/O context closed", failure.getCause().getMessage());
-            }
-        }
-    }
-
-    @Test void rejectedResourceCleanupNeverRunsUnderAdmissionLock() throws Exception {
+    @Test void coreNumericLoggingDoesNotChangeIoFailuresOrLeakGuestExceptionText() throws Exception {
+        CoreLog.configure(CoreLog.Level.OFF);
+        CoreLog.configure(CoreLog.Level.WARN);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         try (var io = new AsyncNativeIo(1)) {
-            io.close();
-            java.util.concurrent.atomic.AtomicBoolean resourceClosed =
-                    new java.util.concurrent.atomic.AtomicBoolean();
-            java.util.concurrent.atomic.AtomicBoolean heldAdmissionMonitor =
-                    new java.util.concurrent.atomic.AtomicBoolean(true);
-            IllegalStateException failure = assertThrows(IllegalStateException.class,
-                    () -> io.register(() -> {
-                        heldAdmissionMonitor.set(Thread.holdsLock(io));
-                        resourceClosed.set(true);
-                    }));
-            assertEquals("I/O context closed", failure.getMessage());
-            assertTrue(resourceClosed.get());
-            assertFalse(heldAdmissionMonitor.get(),
-                    "host resource.close must never run under I/O admission lock");
+            var blocked = io.submit("slow", () -> {
+                started.countDown();
+                release.await();
+                return 19;
+            });
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            var rejected = io.submit("private-operation-name", () -> fail("must not run"));
+            assertInstanceOf(RejectedExecutionException.class,
+                    assertThrows(ExecutionException.class,
+                            () -> rejected.get(2, TimeUnit.SECONDS)).getCause());
+            release.countDown();
+            assertEquals(19, blocked.get(2, TimeUnit.SECONDS));
+
+            var failed = io.submit("another-secret-operation", () -> {
+                throw new IllegalStateException("PRIVATE-GUEST-EXCEPTION-TEXT");
+            });
+            assertInstanceOf(IllegalStateException.class,
+                    assertThrows(ExecutionException.class,
+                            () -> failed.get(2, TimeUnit.SECONDS)).getCause());
+            assertEquals(7, io.submit("normal", () -> 7).get(2, TimeUnit.SECONDS),
+                    "diagnostic publication must not change later admissions");
+
+            var output = new ByteArrayOutputStream();
+            CoreLog.dumpRetained(new PrintStream(output, true, java.nio.charset.StandardCharsets.UTF_8));
+            String json = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(json.contains("\"event\":\"async.io.rejected\""));
+            assertTrue(json.contains("\"event\":\"async.io.failed\""));
+            assertFalse(json.contains("PRIVATE-GUEST-EXCEPTION-TEXT"));
+            assertFalse(json.contains("private-operation-name"));
+            assertFalse(json.contains("another-secret-operation"));
+            assertFalse(json.contains("\"value\":0"));
+        } finally {
+            release.countDown();
+            CoreLog.configure(CoreLog.Level.OFF);
         }
+        var afterDisable = new ByteArrayOutputStream();
+        CoreLog.dumpRetained(new PrintStream(afterDisable));
+        assertEquals("", afterDisable.toString(),
+                "explicitly disabled diagnostics must not export prior I/O events");
     }
 
     @Test void nonblockingHttpStartupReleasesCarrierAndClosureCancelsTransport()

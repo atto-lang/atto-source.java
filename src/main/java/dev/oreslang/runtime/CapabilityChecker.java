@@ -216,8 +216,14 @@ public final class CapabilityChecker {
             Ast.ActorKind kind,
             IsolatePolicy parent) {
         return switch (kind) {
-            case NONE, SHARED -> parent;
+            case NONE -> parent;
+            // Process exit is root-only authority. It must never flow from a
+            // privileged parent process into any actor's static effect graph.
+            // The ProcessFacade also denies it dynamically for actor turns.
+            case SHARED -> parent.withoutCapabilities(
+                    IsolatePolicy.Capability.PROCESS_EXIT);
             case PRIVATE -> parent.withoutCapabilities(
+                    IsolatePolicy.Capability.PROCESS_EXIT,
                     IsolatePolicy.Capability.SHARED_MEMORY,
                     IsolatePolicy.Capability.ACTOR_SHARE_READONLY,
                     IsolatePolicy.Capability.JAVA_INTEROP,
@@ -305,6 +311,7 @@ public final class CapabilityChecker {
             else if (stmt instanceof Ast.ExprStmt s) checkExpr(s.expression(), policy);
             else if (stmt instanceof Ast.DeferStmt s) checkExpr(s.expression(), policy);
             else if (stmt instanceof Ast.BlockStmt s) checkStatements(s.body(), policy);
+            else if (stmt instanceof Ast.TaskScopeStmt s) checkStatements(s.body(), policy);
             else if (stmt instanceof Ast.LoopStmt s) checkStatements(s.body(), policy);
             else if (stmt instanceof Ast.IfStmt s) {
                 for (Ast.IfBranch b : s.branches()) {
@@ -397,7 +404,7 @@ public final class CapabilityChecker {
                 }
                 return;
             }
-            if (!Set.of("copy", "take", "borrow", "share", "cooperate").contains(runtime.operation())) {
+            if (!Set.of("copy", "take", "borrow", "share", "cooperate", "fail").contains(runtime.operation())) {
                 throw new SecurityException(
                         "runtime intrinsic 'rt " + runtime.operation() + "' is not admitted on this compiler head");
             }
@@ -488,6 +495,9 @@ public final class CapabilityChecker {
             for (Ast.Expr a : e.arguments()) checkExpr(a, policy);
         }
         else if (expr instanceof Ast.AwaitExpr e) checkExpr(e.expression(), policy);
+        else if (expr instanceof Ast.TaskExpr e) {
+            checkStatements(e.body(), policy);
+        }
         else if (expr instanceof Ast.ChannelOpExpr e) {
             checkExpr(e.channel(), policy);
             if (e.value() != null) checkExpr(e.value(), policy);
