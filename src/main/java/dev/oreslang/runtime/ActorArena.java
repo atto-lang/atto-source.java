@@ -119,9 +119,9 @@ public final class ActorArena implements AutoCloseable {
         }
 
         @Override public synchronized void close() {
-            // A native-region close may fail after logical pin release. Keep
-            // this token retryable and charged until BOTH physical regions
-            // and the enclosing actor lease counter settle successfully.
+            // Preserve the actor-level lifetime charge until both regions
+            // finish their physical cleanup. LifetimePin.close() is itself
+            // idempotent and retries failed native release.
             Throwable failure = null;
             try { scratchPin.close(); }
             catch (RuntimeException | Error error) { failure = error; }
@@ -134,9 +134,9 @@ public final class ActorArena implements AutoCloseable {
             if (failure instanceof Error error) throw error;
             synchronized (ActorArena.this) {
                 if (!accounted.get()) {
-                    if (externalLeases <= 0) {
-                        throw new IllegalStateException("actor arena external lease accounting underflow");
-                    }
+                    if (externalLeases <= 0)
+                        throw new IllegalStateException(
+                                "actor arena external lease accounting underflow");
                     externalLeases--;
                     accounted.set(true);
                 }
