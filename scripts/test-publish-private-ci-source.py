@@ -3,6 +3,8 @@
 import importlib.util
 import base64
 import hashlib
+import re
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,8 +32,30 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.approval = self.root / ".github" / "private-ci-approved-repositories.txt"
         self.approval.write_text("trusted/ci 246810\n")
         (self.source / "hello.ores").write_text("pub fnc main(): int { return 42; }\n")
+        self.protected_policy = b"trusted/ci\n"
+        self.main_protected = True
+        self.protection_rules = {
+            "required_pull_request_reviews": {
+                "require_code_owner_reviews": True,
+                "dismiss_stale_reviews": True,
+                "required_approving_review_count": 1},
+            "required_status_checks": {"strict": True,
+                                       "contexts": ["preflight-regressions"],
+                                       "checks": [{"context": "preflight-regressions",
+                                                   "app_id": pub.REQUIRED_PRIVATE_CI_APP_ID}]},
+            "enforce_admins": {"enabled": True},
+            "allow_force_pushes": {"enabled": False},
+            "allow_deletions": {"enabled": False}}
         self.route_calls = []
-        self.visibility = ["private"] * 100
+        self.visibility = ["private"] * 200
+        self.destination_ids = [123456789] * 200
+        self.source_ids = [pub.SOURCE_REPOSITORY_ID] * 200
+        # Unit-test-only identity. The production pinned destination list is
+        # unchanged and cannot authorize this synthetic trusted/ci carrier.
+        pinned = patch.dict(pub.PINNED_DESTINATION_IDS, {"trusted/ci": 123456789})
+        pinned.start()
+        self.addCleanup(pinned.stop)
+        self.real_preflight = pub.require_preflight
         self.preflight = patch.object(pub, "require_preflight")
         self.preflight.start()
         self.addCleanup(self.preflight.stop)
@@ -328,6 +352,22 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
     def fake_api(self, route, method="GET", payload=None):
         self.route_calls.append((method, route, payload))
+        if route == "repos/" + pub.SOURCE_REPOSITORY + "/git/commits/" + A:
+            return dict(sha=A, tree={"sha": D})
+        if route == "repos/" + pub.SOURCE_REPOSITORY:
+            return dict(id=self.source_ids.pop(0),
+                        full_name=pub.SOURCE_REPOSITORY, visibility="private",
+                        private=True, archived=False, disabled=False)
+        if route == "repos/" + pub.SOURCE_REPOSITORY + "/branches/main":
+            return {"protected": self.main_protected}
+        if route == "repos/" + pub.SOURCE_REPOSITORY + "/branches/main/protection":
+            return self.protection_rules
+        if route == pub.PROTECTED_POLICY_ROUTE:
+            raw = self.protected_policy
+            return dict(type="file", encoding="base64", size=len(raw),
+                        content=base64.b64encode(raw).decode("ascii"),
+                        sha=hashlib.sha1(b"blob " + str(len(raw)).encode("ascii")
+                                         + bytes([0]) + raw).hexdigest())
         if route == "repos/trusted/ci":
             return dict(id=246810, full_name="trusted/ci", visibility=self.visibility.pop(0),
                         private=True, default_branch="main")
@@ -338,11 +378,27 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         if route == "repos/trusted/ci/git/trees":
             # A fresh file tree and its parent root tree must be distinct.
             return {"sha": E if "base_tree" in payload else D}
+        if route == "repos/trusted/ci/git/trees/" + B:
+            return {"sha": B, "truncated": False, "tree": [
+                {"path": ".github", "mode": "040000", "type": "tree", "sha": C},
+                {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": A}]}
+        if route == "repos/trusted/ci/git/trees/" + E:
+            return {"sha": E, "truncated": False, "tree": [
+                {"path": ".github", "mode": "040000", "type": "tree", "sha": C},
+                {"path": pub.PREFIX, "mode": "040000",
+                 "type": "tree", "sha": D}]}
+        if route == "repos/trusted/ci/git/commits/" + F:
+            return {"sha": F, "tree": {"sha": E}, "parents": [{"sha": A}]}
+        if route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test":
+            return {"ref": "refs/heads/ci/oreslang-test",
+                    "object": {"type": "commit", "sha": F}}
         mapping = {
             "repos/trusted/ci/git/ref/heads/main": {"object": {"sha": A}},
             "repos/trusted/ci/git/commits/"+A: {"tree": {"sha": B}},
-            "repos/trusted/ci/git/commits": {"sha": A},
-            "repos/trusted/ci/git/refs": {"ref": "refs/heads/ci/oreslang-test"},
+            "repos/trusted/ci/git/commits": {"sha": F},
+            "repos/trusted/ci/git/refs": {
+                "ref": "refs/heads/ci/oreslang-test",
+                "object": {"type": "commit", "sha": F}},
         }
         if route not in mapping:
             raise AssertionError("unexpected or cross-repository GitHub API route " + route)
@@ -792,7 +848,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
 
     def test_only_exact_private_repo_write_routes_and_new_ref(self):
         sha, count = self.publish()
-        self.assertEqual((sha, count), (A, 1))
+        self.assertEqual((sha, count), (F, 1))
         writes = [(m, r, p) for m, r, p in self.route_calls if m == "POST"]
         self.assertEqual([r for _, r, _ in writes], [
             "repos/trusted/ci/git/blobs", "repos/trusted/ci/git/trees",
@@ -806,7 +862,168 @@ class DestinationBoundPublisherTests(unittest.TestCase):
              "type": "tree", "sha": D}])
         self.assertEqual(writes[2][2]["base_tree"], B)
         self.assertEqual(writes[3][2]["tree"], E)
+        self.assertIn("Source-Commit: " + A, writes[3][2]["message"])
+        self.assertIn("Source-Tree: " + D, writes[3][2]["message"])
         self.assertTrue(all(r.startswith("repos/trusted/ci") for _, r, _ in writes))
+
+
+    def test_destination_root_tree_readback_rejects_mismatch_before_commit(self):
+        original = self.fake_api
+        for tamper in [
+            {"sha": E, "truncated": True, "tree": [
+                {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": D}]},
+            {"sha": E, "truncated": False, "tree": [
+                {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": B}]},
+            {"sha": E, "truncated": False, "tree": []},
+            {"sha": E, "truncated": False, "tree": [
+                {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": D},
+                {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": D}]},
+            {"sha": B, "truncated": False, "tree": [
+                {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": D}]},
+        ]:
+            with self.subTest(tree=tamper):
+                self.route_calls.clear()
+                def mutate(route, method="GET", payload=None):
+                    if route == "repos/trusted/ci/git/trees/" + E:
+                        return tamper
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=mutate):
+                    with self.assertRaisesRegex(pub.Denied, "destination root"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A, D)
+                self.assertFalse(any(r in (
+                    "repos/trusted/ci/git/commits", "repos/trusted/ci/git/refs")
+                    for method, r, _ in self.route_calls if method == "POST"))
+
+    def test_destination_cannot_rewrite_unrelated_ci_workflows(self):
+        original = self.fake_api
+        for changed in [
+            # A malicious or stale root tree silently rewrites CI workflows.
+            [{"path": ".github", "mode": "040000", "type": "tree", "sha": A}],
+            # GitHub returns the new subtree but omits existing workflows.
+            [],
+            # Even a new root-level file is outside the authorized operation.
+            [{"path": ".github", "mode": "040000", "type": "tree", "sha": C},
+             {"path": "README.md", "mode": "100644", "type": "blob", "sha": A}],
+        ]:
+            with self.subTest(changed=changed):
+                self.route_calls.clear()
+                replacement = {"sha": E, "truncated": False, "tree": changed + [
+                    {"path": pub.PREFIX, "mode": "040000",
+                     "type": "tree", "sha": D}]}
+                def mutate(route, method="GET", payload=None):
+                    if route == "repos/trusted/ci/git/trees/" + E:
+                        return replacement
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=mutate):
+                    with self.assertRaisesRegex(pub.Denied, "unrelated CI files"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A, D)
+                self.assertFalse(any(
+                    method == "POST" and route == "repos/trusted/ci/git/commits"
+                    for method, route, _ in self.route_calls))
+
+    def test_destination_base_tree_readback_rejects_malformed_entries(self):
+        original = self.fake_api
+        for corrupted in [
+            {"sha": B, "truncated": True, "tree": []},
+            {"sha": B, "truncated": False, "tree": [
+                {"path": ".github", "mode": "040000", "type": "tree", "sha": C},
+                {"path": ".github", "mode": "040000", "type": "tree", "sha": C}]},
+            {"sha": B, "truncated": False, "tree": [
+                {"path": "../escape", "mode": "100644", "type": "blob", "sha": C}]},
+            {"sha": B, "truncated": False, "tree": [
+                {"path": "null\x00name", "mode": "100644",
+                 "type": "blob", "sha": C}]},
+        ]:
+            with self.subTest(corrupted=corrupted):
+                self.route_calls.clear()
+                def mutate(route, method="GET", payload=None):
+                    if route == "repos/trusted/ci/git/trees/" + B:
+                        return corrupted
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=mutate):
+                    with self.assertRaisesRegex(pub.Denied, "destination root"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A, D)
+                self.assertFalse(any(
+                    method == "POST" and route == "repos/trusted/ci/git/commits"
+                    for method, route, _ in self.route_calls))
+
+    def test_destination_commit_readback_rejects_mismatch_before_ref(self):
+        original = self.fake_api
+        for tamper in [
+            {"sha": F, "tree": {"sha": B}, "parents": [{"sha": A}]},
+            {"sha": F, "tree": {"sha": E}, "parents": [{"sha": B}]},
+            {"sha": F, "tree": {"sha": E}, "parents": []},
+            {"sha": A, "tree": {"sha": E}, "parents": [{"sha": A}]},
+        ]:
+            with self.subTest(commit=tamper):
+                self.route_calls.clear()
+                def mutate(route, method="GET", payload=None):
+                    if route == "repos/trusted/ci/git/commits/" + F:
+                        return tamper
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=mutate):
+                    with self.assertRaisesRegex(pub.Denied, "destination commit"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A, D)
+                self.assertFalse(any(
+                    method == "POST" and route == "repos/trusted/ci/git/refs"
+                    for method, route, _ in self.route_calls))
+
+    def test_create_ref_receipt_must_match_exact_commit_before_readback(self):
+        original = self.fake_api
+        for receipt in [
+            {"ref": "refs/heads/ci/oreslang-test",
+             "object": {"type": "commit", "sha": A}},
+            {"ref": "refs/heads/main",
+             "object": {"type": "commit", "sha": F}},
+            {"ref": "refs/heads/ci/oreslang-test",
+             "object": {"type": "tag", "sha": F}},
+            {"ref": "refs/heads/ci/oreslang-test"},
+        ]:
+            with self.subTest(receipt=receipt):
+                self.route_calls.clear()
+                def mutate(route, method="GET", payload=None):
+                    if route == "repos/trusted/ci/git/refs" and method == "POST":
+                        self.route_calls.append((method, route, payload))
+                        return receipt
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=mutate):
+                    with self.assertRaisesRegex(pub.Denied, "exact isolated CI"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A, D)
+                self.assertFalse(any(
+                    method == "GET"
+                    and route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test"
+                    for method, route, _ in self.route_calls))
+
+    def test_ref_readback_rejects_mismatched_new_branch_target(self):
+        original = self.fake_api
+        for tamper in [
+            {"ref": "refs/heads/ci/oreslang-test",
+             "object": {"type": "commit", "sha": A}},
+            {"ref": "refs/heads/main",
+             "object": {"type": "commit", "sha": F}},
+            {"ref": "refs/heads/ci/oreslang-test",
+             "object": {"type": "tag", "sha": F}},
+        ]:
+            with self.subTest(ref=tamper):
+                self.route_calls.clear()
+                def mutate(route, method="GET", payload=None):
+                    if route == "repos/trusted/ci/git/ref/heads/ci/oreslang-test":
+                        return tamper
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=mutate):
+                    with self.assertRaisesRegex(pub.Denied, "created private CI branch"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A, D)
+                self.assertTrue(any(
+                    method == "POST" and route == "repos/trusted/ci/git/refs"
+                    for method, route, _ in self.route_calls))
+                # A post-create mismatch may leave a ref requiring an
+                # independent cleanup; do not report successful publication.
 
     def test_existing_stale_files_cannot_survive_clean_source_snapshot(self):
         # Assume base_tree contains a stale private-oreslang-source/secret.ores.
@@ -823,6 +1040,245 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             {"path": pub.PREFIX, "mode": "040000", "type": "tree", "sha": D}])
         self.assertEqual(tree_writes[1]["base_tree"], B)
 
+    def test_publish_calls_source_identity_function_before_source_walk(self):
+        # A local path variable named checked_source previously shadowed the
+        # identity-check function, making every authorized publish fail with
+        # UnboundLocalError before any GitHub upload.
+        original = pub.checked_source
+        with patch.object(pub, "checked_source", wraps=original) as verify:
+            self.publish()
+        self.assertGreaterEqual(verify.call_count, 2)
+
+    def test_unrecognized_source_commit_fails_before_upload(self):
+        original = self.fake_api
+        def source_commit_missing(route, method="GET", payload=None):
+            if route == "repos/" + pub.SOURCE_REPOSITORY + "/git/commits/" + A:
+                raise pub.Denied("source commit missing")
+            return original(route, method, payload)
+        with patch.object(pub, "gh_api", side_effect=source_commit_missing):
+            with self.assertRaisesRegex(pub.Denied, "source commit missing"):
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
+        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_source_commit_tree_mismatch_fails_before_upload(self):
+        original = self.fake_api
+        for response in ({"sha": A, "tree": {"sha": C}},
+                         {"sha": C, "tree": {"sha": D}},
+                         {"sha": A, "tree": None},
+                         {"sha": A}):
+            with self.subTest(response=response):
+                self.route_calls.clear()
+                def spoofed(route, method="GET", payload=None):
+                    if route == "repos/" + pub.SOURCE_REPOSITORY + "/git/commits/" + A:
+                        return response
+                    return original(route, method, payload)
+                with patch.object(pub, "gh_api", side_effect=spoofed):
+                    with self.assertRaisesRegex(pub.Denied, "source commit"):
+                        pub.publish("trusted/ci", self.source,
+                                    "ci/oreslang-test", self.root, A, D)
+                self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_missing_archived_or_disabled_metadata_fails_closed(self):
+        for route_to_break in ("source", "destination"):
+            for missing in ("archived", "disabled"):
+                with self.subTest(repo=route_to_break, field=missing):
+                    self.route_calls.clear()
+                    original = self.fake_api
+
+                    def incomplete(route, method="GET", payload=None):
+                        response = original(route, method, payload)
+                        target = (route == "repos/" + pub.SOURCE_REPOSITORY
+                                  if route_to_break == "source"
+                                  else route == "repos/trusted/ci")
+                        if target:
+                            response.pop(missing)
+                        return response
+
+                    with patch.object(pub, "gh_api", side_effect=incomplete):
+                        with self.assertRaisesRegex(pub.Denied, "identity"):
+                            pub.publish("trusted/ci", self.source,
+                                        "ci/oreslang-test", self.root, A, D)
+                    self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_security_sensitive_mirror_files_require_codeowner_review(self):
+        rules = MODULE.parent.parent / ".github" / "CODEOWNERS"
+        entries = {
+            line.split()[0]: line.split()[1:]
+            for line in rules.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+        paths = {
+            "/.github/CODEOWNERS",
+            "/.github/private-ci-approved-repositories.txt",
+            "/.github/workflows/private-ci-mirror-preflight.yml",
+            "/scripts/publish-private-ci-source.py",
+            "/scripts/test-publish-private-ci-source.py",
+            "/scripts/check-private-ci-destination.sh",
+            "/scripts/run-in-private-ci-destination.sh",
+            "/scripts/test-private-ci-destination.sh",
+            "/scripts/ci_private_mirror_preflight.py",
+            "/tests/test_ci_private_mirror_preflight.py",
+            "/docs/security/CI_PRIVATE_SOURCE_MIRRORING.md",
+            "/docs/PRIVATE_CI_MIRRORS.md",
+        }
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIn("@ORESoftware", entries.get(path, []),
+                              "private source export controls need codeowner review")
+
+    def test_shell_preflight_pins_match_reviewed_python_publisher(self):
+        # A second caller may trust the Bash preflight without invoking the
+        # Python publisher. Their immutable destination pins must stay equal.
+        script = MODULE.with_name("check-private-ci-destination.sh").read_text()
+        listed = re.findall(
+            r"^  ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)[)] expected_id=([0-9]+) ;;$",
+            script, flags=re.MULTILINE)
+        self.assertEqual({name: int(repo_id) for name, repo_id in listed},
+                         pub.PINNED_DESTINATION_IDS)
+
+    def test_same_slug_but_different_destination_id_aborts_before_upload(self):
+        self.destination_ids = [987654321]
+        with self.assertRaisesRegex(pub.Denied, "numeric identity"):
+            self.publish()
+        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_destination_id_flip_aborts_before_later_writes(self):
+        self.destination_ids = [123456789, 123456789, 123456789, 987654321]
+        with self.assertRaisesRegex(pub.Denied, "numeric identity"):
+            self.publish()
+        self.assertEqual([r for m, r, _ in self.route_calls if m == "POST"],
+                         ["repos/trusted/ci/git/blobs"])
+
+    def test_unknown_or_malformed_destination_id_denied(self):
+        for identity in (None, "123456789", False):
+            with self.subTest(identity=identity):
+                self.route_calls.clear()
+                self.destination_ids = [identity]
+                with self.assertRaisesRegex(pub.Denied, "numeric identity"):
+                    self.publish()
+                self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_source_repo_id_mismatch_refuses_private_export(self):
+        self.source_ids = [987654321]
+        with self.assertRaisesRegex(pub.Denied, "numeric identity"):
+            self.publish()
+        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_source_repo_identity_change_stops_before_next_write(self):
+        self.source_ids = [pub.SOURCE_REPOSITORY_ID,
+                           pub.SOURCE_REPOSITORY_ID, 987654321]
+        with self.assertRaisesRegex(pub.Denied, "numeric identity"):
+            self.publish()
+        self.assertEqual([r for m, r, _ in self.route_calls if m == "POST"],
+                         ["repos/trusted/ci/git/blobs"])
+
+    def test_unlisted_destination_id_denied_even_if_policy_mentions_slug(self):
+        with patch.dict(pub.PINNED_DESTINATION_IDS, {}, clear=True):
+            with self.assertRaisesRegex(pub.Denied, "not approved"):
+                self.publish()
+        self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_destination_subtree_mismatch_cannot_publish_ci_ref(self):
+        original = self.fake_api
+
+        def wrong_tree(route, method="GET", payload=None):
+            if (route == "repos/trusted/ci/git/trees"
+                    and method == "POST" and "base_tree" not in payload):
+                self.route_calls.append((method, route, payload))
+                return {"sha": C}
+            return original(route, method, payload)
+
+        with patch.object(pub, "gh_api", side_effect=wrong_tree):
+            with self.assertRaisesRegex(pub.Denied, "subtree differs"):
+                pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A, D)
+        writes = [r for m, r, _ in self.route_calls if m == "POST"]
+        self.assertEqual(writes, ["repos/trusted/ci/git/blobs",
+                                  "repos/trusted/ci/git/trees"])
+        self.assertFalse(any(r.endswith("/git/refs") for r in writes))
+
+    def test_git_provenance_does_not_use_replacement_objects_or_global_config(self):
+        files = pub.collect_source(self.source, self.source,
+                                   omit_checkout_metadata=True)
+        tree = pub.snapshot_git_tree_sha(files)
+        captured = []
+
+        def simulated_git(args, **kwargs):
+            captured.append((args, kwargs))
+            response = str(self.source.resolve()) + "\n" + A + "\n" + tree + "\n"
+            return subprocess.CompletedProcess(args, 0, stdout=response, stderr="")
+
+        with patch.dict("os.environ", {
+                "GIT_DIR": "/tmp/malicious-git-dir",
+                "GIT_NO_REPLACE_OBJECTS": "0",
+                "GIT_CONFIG_GLOBAL": "/tmp/malicious-git-config"}):
+            with patch.object(pub.subprocess, "run",
+                              side_effect=simulated_git):
+                self.assertEqual(pub.require_source_tree_match(
+                    self.source, self.source, files), (A, tree))
+        self.assertEqual(len(captured), 1)
+        env = captured[0][1]["env"]
+        self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], pub.os.devnull)
+        self.assertNotIn("GIT_DIR", env)
+
+    def test_actual_git_tree_matches_committed_nested_snapshot(self):
+        # Independent fixture: do not fake Git's HEAD^{tree}, proving the
+        # in-memory snapshot uses Git's directory, mode and blob hashing.
+        with tempfile.TemporaryDirectory() as root_text:
+            root = Path(root_text)
+            (root / "nested").mkdir()
+            (root / "nested" / "data.ores").write_bytes(b"nested\n")
+            (root / "run.sh").write_bytes(b"#!/bin/sh\nexit 0\n")
+            (root / "run.sh").chmod(0o755)
+            subprocess.run(["git", "init", "-q", str(root)],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "add", "--all"],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root),
+                            "-c", "user.name=CI",
+                            "-c", "user.email=ci@example.invalid",
+                            "commit", "-qm", "fixture"],
+                           check=True, capture_output=True)
+            files = pub.collect_source(root, root, omit_checkout_metadata=True)
+            source_commit, actual = self.real_tree_gate(root, root, files)
+            expected_commit = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(source_commit, expected_commit)
+            expected = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD^{tree}"],
+                check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(actual, expected)
+
+            # GIT_DIR and GIT_WORK_TREE are caller-controlled. They must not
+            # redirect provenance to a different repository's HEAD.
+            with tempfile.TemporaryDirectory() as fake_root:
+                bogus = Path(fake_root)
+                subprocess.run(["git", "init", "-q", str(bogus)],
+                               check=True, capture_output=True)
+                with patch.dict("os.environ", {
+                        "GIT_DIR": str(bogus / ".git"),
+                        "GIT_WORK_TREE": str(bogus)}):
+                    self.assertEqual(self.real_tree_gate(root, root, files),
+                                     (source_commit, expected))
+
+            (root / "nested" / "data.ores").write_bytes(b"changed\n")
+            dirty = pub.collect_source(root, root, omit_checkout_metadata=True)
+            with self.assertRaisesRegex(pub.Denied, "differs"):
+                self.real_tree_gate(root, root, dirty)
+
+            # Restoring the tracked file but adding an untracked file is
+            # likewise rejected instead of exporting unrelated private bytes.
+            (root / "nested" / "data.ores").write_bytes(b"nested\n")
+            (root / "extra-secret.txt").write_text("untracked")
+            dirty = pub.collect_source(root, root, omit_checkout_metadata=True)
+            with self.assertRaisesRegex(pub.Denied, "differs"):
+                self.real_tree_gate(root, root, dirty)
+
+            with self.assertRaisesRegex(pub.Denied, "checkout root"):
+                self.real_tree_gate(root / "nested", root, files)
+
     def test_public_visibility_aborts_before_any_write(self):
         self.visibility = ["public"]
         with self.assertRaises(pub.Denied):
@@ -830,7 +1286,9 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 
     def test_visibility_flip_aborts_before_next_write(self):
-        self.visibility = ["private", "private", "public"]
+        # Initial admission, base metadata and first blob must be private.
+        # The fourth identity recheck rejects before constructing a root tree.
+        self.visibility = ["private", "private", "private", "public"]
         with self.assertRaises(pub.Denied):
             self.publish()
         self.assertEqual([r for m, r, _ in self.route_calls if m == "POST"],
@@ -1123,11 +1581,13 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                 pub.publish("trusted/ci", self.source, "ci/oreslang-test", self.root, A)
         self.assertFalse(any(r.endswith("/git/refs") for _, r, _ in self.route_calls))
 
-    def test_source_must_be_under_trusted_checkout(self):
-        outside = self.root.parent / ("unsafe-" + self.root.name)
-        outside.mkdir()
-        try:
-            (outside / "outside.ores").write_text("private data")
+    def test_candidate_checkout_can_be_separate_from_trusted_publisher(self):
+        # Publisher code/policy live under self.root, candidate source in a
+        # different checkout. Unit test substitutes the exact remote HEAD
+        # proof, which is separately exercised against real Git above.
+        with tempfile.TemporaryDirectory() as external:
+            candidate = Path(external)
+            (candidate / "outside.ores").write_text("private data")
             with patch.object(pub, "gh_api", side_effect=self.fake_api):
                 with self.assertRaisesRegex(pub.Denied, "trusted checkout"):
                     pub.publish("trusted/ci", outside, "ci/oreslang-test", self.root, A)
@@ -1135,6 +1595,37 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             (outside / "outside.ores").unlink()
             outside.rmdir()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
+
+    def test_python_preflight_never_executes_checkout_controlled_bash(self):
+        guard = self.root / "scripts" / "check-private-ci-destination.sh"
+        guard.parent.mkdir(exist_ok=True)
+        guard.write_text("#!/bin/bash\nexit 99\n")
+        with patch.object(pub, "gh_api", side_effect=self.fake_api):
+            with patch.object(pub.subprocess, "run",
+                              side_effect=AssertionError("checkout code executed")) as run:
+                self.real_preflight("trusted/ci", self.root)
+                run.assert_not_called()
+        self.assertEqual([(method, route) for method, route, _ in self.route_calls],
+                         [("GET", "repos/trusted/ci")])
+
+    def test_python_preflight_denies_unapproved_without_running_shell(self):
+        self.approval.write_text("# approval revoked\n")
+        with patch.object(pub, "gh_api", side_effect=self.fake_api):
+            with patch.object(pub.subprocess, "run",
+                              side_effect=AssertionError("checkout code executed")) as run:
+                with self.assertRaisesRegex(pub.Denied, "revoked or absent"):
+                    self.real_preflight("trusted/ci", self.root)
+                run.assert_not_called()
+        self.assertEqual(self.route_calls, [])
+
+    def test_python_preflight_denies_replaced_destination_without_shell(self):
+        self.destination_ids = [987654321]
+        with patch.object(pub, "gh_api", side_effect=self.fake_api):
+            with patch.object(pub.subprocess, "run",
+                              side_effect=AssertionError("checkout code executed")) as run:
+                with self.assertRaisesRegex(pub.Denied, "numeric identity"):
+                    self.real_preflight("trusted/ci", self.root)
+                run.assert_not_called()
 
     def test_denied_preflight_halts_before_api(self):
         with patch.object(pub, "require_preflight", side_effect=pub.Denied("not approved")):
@@ -1148,9 +1639,54 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             self.publish()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 
-    def test_git_metadata_directory_rejected(self):
+    def test_exact_checkout_skips_only_real_root_git_metadata(self):
+        # Normal Git checkouts contain a .git directory. Without a narrowly
+        # scoped exception the exact-tree proof cannot run on real checkouts.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata = root / ".git"
+            metadata.mkdir()
+            (metadata / "config").write_text("do not export\n")
+            (root / "hello.ores").write_text("source\n")
+            with self.assertRaisesRegex(pub.Denied, "unsupported name"):
+                pub.collect_source(root, root)
+            collected = pub.collect_source(root, root, omit_checkout_metadata=True)
+            self.assertEqual([(p, data) for p, data, _ in collected],
+                             [("hello.ores", b"source\n")])
+            self.assertFalse(any(".git" in p for p, _, _ in collected))
+            nested = root / "nested"
+            nested.mkdir()
+            (nested / ".git").mkdir()
+            with self.assertRaisesRegex(pub.Denied, "unsupported name"):
+                pub.collect_source(root, root, omit_checkout_metadata=True)
+
+            (nested / ".git").rmdir()
+            (metadata / "config").unlink()
+            metadata.rmdir()
+            metadata.symlink_to(nested, target_is_directory=True)
+            with self.assertRaisesRegex(pub.Denied, "Git metadata"):
+                pub.collect_source(root, root, omit_checkout_metadata=True)
+
+    def test_subdirectory_cannot_enable_checkout_metadata_exception(self):
         (self.source / ".git").mkdir()
-        with self.assertRaises(pub.Denied):
+        with self.assertRaisesRegex(pub.Denied, "unsupported name"):
+            pub.collect_source(self.source, self.root, omit_checkout_metadata=True)
+
+    def test_checkout_git_metadata_directory_is_omitted(self):
+        (self.source / ".git").mkdir()
+        (self.source / ".git" / "config").write_text("not source content")
+        sha, count = self.publish()
+        self.assertEqual((sha, count), (F, 1))
+        source_paths = [
+            entry["path"] for method, route, payload in self.route_calls
+            if method == "POST" and route.endswith("/git/trees")
+            and isinstance(payload, dict) and "base_tree" not in payload
+            for entry in payload["tree"]]
+        self.assertEqual(source_paths, ["hello.ores"])
+
+    def test_checkout_git_metadata_symlink_is_rejected(self):
+        (self.source / ".git").symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(pub.Denied, "Git metadata"):
             self.publish()
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 

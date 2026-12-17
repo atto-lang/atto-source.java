@@ -6,6 +6,7 @@ writes target the exact repository checked by the private-source policy.
 """
 import argparse
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -128,7 +129,9 @@ def gh_api(route, method="GET", payload=None):
 
 def checked_repo(repository, expected_repository_id=None):
     result = gh_api("repos/" + repository)
-    if (not isinstance(result.get("full_name"), str)
+    if (type(result.get("id")) is not int
+            or result["id"] != expected_id
+            or not isinstance(result.get("full_name"), str)
             or result["full_name"].casefold() != repository.casefold()
             or result.get("visibility") != "private"
             or result.get("private") is not True):
@@ -402,7 +405,93 @@ def verify_protected_origin(repository, expected_policy_digest, expected_reposit
     return commit_sha
 
 
-def collect_source(root, trusted_root):
+def checked_source_main_protection():
+    """Require independently enforced source-main reviews before export.
+
+    A policy on an unprotected main branch is not an authorization boundary.
+    If the GitHub App lacks permission to inspect these rules, the API call
+    fails and publishing must stop rather than assuming protection.
+    """
+    branch = gh_api(f"repos/{SOURCE_REPOSITORY}/branches/main")
+    if branch.get("protected") is not True:
+        raise Denied("source main branch is not protected")
+    rules = gh_api(f"repos/{SOURCE_REPOSITORY}/branches/main/protection")
+    reviews = rules.get("required_pull_request_reviews")
+    checks = rules.get("required_status_checks")
+    admins = rules.get("enforce_admins")
+    if (not isinstance(reviews, dict) or not isinstance(checks, dict)
+            or not isinstance(admins, dict)
+            or reviews.get("require_code_owner_reviews") is not True
+            or reviews.get("dismiss_stale_reviews") is not True
+            or type(reviews.get("required_approving_review_count")) is not int
+            or reviews["required_approving_review_count"] < 1
+            or admins.get("enabled") is not True
+            or checks.get("strict") is not True
+            or not (isinstance(checks.get("contexts"), list) and checks["contexts"]
+                    or isinstance(checks.get("checks"), list) and checks["checks"])):
+        raise Denied("source main lacks mandatory independent security review and CI")
+    # A legacy contexts-only requirement matches the *name*, not its author.
+    # Require the GitHub Actions App ID in checks[] instead. Any second
+    # source for this security context would dilute branch protection.
+    app_checks = checks.get("checks")
+    if not isinstance(app_checks, list):
+        raise Denied("source main security CI check must be app-bound")
+    relevant = [entry for entry in app_checks
+                if isinstance(entry, dict)
+                and entry.get("context") == REQUIRED_PRIVATE_CI_CONTEXT]
+    if (not relevant or any(
+            type(entry.get("app_id")) is not int
+            or entry["app_id"] != REQUIRED_PRIVATE_CI_APP_ID
+            for entry in relevant)):
+        raise Denied("source main security CI check is not bound to trusted GitHub Actions app")
+    # Explicit bypass allowances negate the code-owner review guarantee.
+    bypass = reviews.get("bypass_pull_request_allowances")
+    if bypass is not None:
+        if (not isinstance(bypass, dict)
+                or any(not isinstance(bypass.get(kind, []), list)
+                       or bypass.get(kind, [])
+                       for kind in ("users", "teams", "apps"))):
+            raise Denied("source main permits unreviewed pull request bypass")
+    for setting in ("allow_force_pushes", "allow_deletions"):
+        entry = rules.get(setting)
+        if not isinstance(entry, dict) or entry.get("enabled") is not False:
+            raise Denied("source main permits unsafe history or deletion changes")
+
+
+def checked_protected_main_policy(local_fingerprint):
+    """Deny approvals present only in an unreviewed local working tree/PR.
+
+    GitHub's source-repository protected main is independently authoritative;
+    no checkout-controlled ref, environment variable, or destination response
+    is permitted to replace it. This must be rechecked before every write.
+    """
+    metadata = gh_api(PROTECTED_POLICY_ROUTE)
+    encoded = metadata.get("content")
+    length = metadata.get("size")
+    if (metadata.get("type") != "file"
+            or metadata.get("encoding") != "base64"
+            or not isinstance(encoded, str)
+            or not isinstance(length, int)
+            or isinstance(length, bool)
+            or not 0 <= length <= 16 * 1024
+            or len(encoded) > 24 * 1024):
+        raise Denied("protected main private CI policy unavailable or invalid")
+    try:
+        remote = base64.b64decode("".join(encoded.splitlines()), validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise Denied("protected main private CI policy encoding invalid") from exc
+    if len(remote) != length or hashlib.sha256(remote).digest() != local_fingerprint:
+        raise Denied("local private CI approval differs from protected main")
+    # Verify GitHub's reported blob identifier, guarding malformed responses.
+    reported_sha = valid_sha(metadata.get("sha"))
+    actual_sha = hashlib.sha1(
+        b"blob " + str(length).encode("ascii") + bytes([0]) + remote
+    ).hexdigest()
+    if reported_sha != actual_sha:
+        raise Denied("protected main policy blob integrity mismatch")
+
+
+def collect_source(root, trusted_root, *, omit_checkout_metadata=False):
     """Snapshot regular files using descriptor-relative, no-follow traversal.
 
     O_NOFOLLOW on the final file is insufficient when a parent directory can
@@ -420,6 +509,10 @@ def collect_source(root, trusted_root):
         relative = source.relative_to(trusted)
     except (OSError, RuntimeError, ValueError) as exc:
         raise Denied("source directory escapes trusted checkout") from exc
+    # Synthetic/unit-test snapshots may use a subdirectory. They never gain
+    # the Git metadata exception; the real provenance gate separately refuses
+    # subdirectory exports. Retain strict no-follow traversal for those tests.
+    omit_checkout_metadata = omit_checkout_metadata and not relative.parts
 
     directories = []
     entries = []
@@ -449,7 +542,20 @@ def collect_source(root, trusted_root):
             raise Denied("source directory cannot be listed safely") from exc
         names.sort()
         for name in names:
-            if (name in (".", "..", ".git")
+            if name == ".git":
+                # Git metadata is not part of HEAD^{tree}. Omit it only at
+                # the exact checkout root; nested .git entries stay forbidden.
+                if not (omit_checkout_metadata and depth == 0):
+                    raise Denied("source path contains unsupported name")
+                try:
+                    metadata = os.stat(name, dir_fd=directory_fd,
+                                       follow_symlinks=False)
+                except OSError as exc:
+                    raise Denied("source Git metadata cannot be inspected") from exc
+                if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
+                    raise Denied("source Git metadata must not be a symlink or special file")
+                continue
+            if (name in (".", "..")
                     or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
                     or "\\" in name):
                 raise Denied("source path contains unsupported name")
@@ -630,19 +736,32 @@ def publish(repository, source, branch, trusted_root, source_commit):
                           {"path": PREFIX, "mode": "040000", "type": "tree",
                            "sha": isolated_sha}]})
     new_tree_sha = valid_sha(new_tree.get("sha"))
+    # Re-fetch the root tree: a valid SHA returned from POST is insufficient.
+    checked_repo(repository)
+    verify_published_root_tree(repository, new_tree_sha, isolated_sha, base_tree)
     authorize_write()
     commit = gh_api(f"repos/{repository}/git/commits", method="POST", payload={
-        "message": "ci: source snapshot from approved private Oreslang checkout",
+        "message": ("ci: source snapshot from approved private Oreslang checkout\n\n"
+                    f"Source-Commit: {source_commit}\nSource-Tree: {exact_source_tree}"),
         "tree": new_tree_sha, "parents": [base_sha]
     })
     commit_sha = valid_sha(commit.get("sha"))
+    checked_repo(repository)
+    verify_published_commit(repository, commit_sha, new_tree_sha, base_sha)
     authorize_write()
     # CREATE a new CI ref, never UPDATE an existing branch, tag, or main.
     created = gh_api(f"repos/{repository}/git/refs", method="POST", payload={
         "ref": "refs/heads/" + branch, "sha": commit_sha
     })
-    if created.get("ref") != "refs/heads/" + branch:
-        raise Denied("GitHub did not confirm creation of requested isolated CI branch")
+    created_object = created.get("object")
+    if (created.get("ref") != "refs/heads/" + branch
+            or not isinstance(created_object, dict)
+            or created_object.get("type") != "commit"
+            or created_object.get("sha") != commit_sha):
+        raise Denied("GitHub did not confirm creation of exact isolated CI commit ref")
+    # A valid create-ref acknowledgement alone is not confirmed GitHub state.
+    checked_repo(repository)
+    verify_created_snapshot_ref(repository, branch, commit_sha)
     return commit_sha, len(files)
 
 
