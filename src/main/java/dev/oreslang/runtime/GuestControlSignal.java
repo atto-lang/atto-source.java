@@ -7,18 +7,9 @@ import java.lang.StackWalker;
  * Guest-language exceptional control channels.
  *
  * <p>Throw is an ordinary guest error and may be handled by try/catch or
- * converted to TrapResult at a trap boundary. Raise may be handled only
- * by an eligible recovery boundary. Panic is never locally consumable and
- * must escape to the applicable supervisor/termination boundary.
- * Cancellation and forced termination use separate runtime signals.
- *
- * <p>The constructor stamps the actual issuing Java class. Only source
- * execution code nested inside the exact VM evaluator class is marked
- * compiler-issued. Foreign/FFI code can construct diagnostic host signals,
- * but cannot make them eligible for guest trap/recover admission merely by
- * choosing one of these public Java types. This is a temporary synchronous
- * provenance fence, not yet task-/actor-incarnation-bound authorization.
- * Reflective access to VM internals must remain denied to untrusted callers.
+ * returned in Err at a trap boundary. Raise and Panic are deliberate
+ * non-trappable control signals. The draft recovery block accepts explicit raises only.
+ * Runtime-enforced cancellation and termination use separate runtime signals.
  */
 public abstract sealed class GuestControlSignal extends RuntimeException
         permits GuestControlSignal.Throw, GuestControlSignal.Raise, GuestControlSignal.Panic {
@@ -59,6 +50,53 @@ public abstract sealed class GuestControlSignal extends RuntimeException
 
     public final String kind() {
         return kind;
+    }
+
+    private static final int MAX_RECOVERY_NODES = 64;
+
+    /** Return a primary raise only if every related failure permits recovery. */
+    public static Raise recoverableRaise(Throwable failure) {
+        Throwable primary = failure;
+        for (int depth = 0; isAsyncWrapper(primary); depth++) {
+            if (depth == MAX_RECOVERY_NODES) return null;
+            primary = primary.getCause();
+        }
+        if (!(primary instanceof Raise raised)) return null;
+
+        var pending = new java.util.ArrayDeque<Throwable>();
+        var seen = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<Throwable, Boolean>());
+        pending.add(failure);
+        int queued = 1;
+        while (!pending.isEmpty()) {
+            Throwable current = pending.removeFirst();
+            if (!seen.add(current)
+                    || !(current instanceof Raise || current instanceof Throw || isAsyncWrapper(current))) {
+                return null;
+            }
+            if (current.getCause() != null) {
+                if (++queued > MAX_RECOVERY_NODES) return null;
+                pending.addLast(current.getCause());
+            }
+            for (Throwable suppressed : current.getSuppressed()) {
+                // Runtime-created source locations are inert, final leaf
+                // diagnostics. They are attached as suppressed exceptions
+                // when a raise crosses a function or an await boundary.
+                if (suppressed instanceof SourceBoundaryTrace) continue;
+                if (++queued > MAX_RECOVERY_NODES) return null;
+                pending.addLast(suppressed);
+            }
+        }
+        return raised;
+    }
+
+    private static boolean isAsyncWrapper(Throwable failure) {
+        if (failure == null) return false;
+        // Subclasses can override getCause() and present different failures
+        // during classification, or execute host code on the recovery path.
+        Class<?> type = failure.getClass();
+        return type == java.util.concurrent.CompletionException.class
+                || type == java.util.concurrent.ExecutionException.class;
     }
 
     public static final class Throw extends GuestControlSignal {
