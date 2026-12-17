@@ -106,6 +106,133 @@ final class ScopedTaskTest {
                         """));
     }
 
+
+    @Test
+    void scopedTaskMayInvokeSuspendsCallableFromSynchronousParent() throws Exception {
+        String source = """
+                suspends fnc operation(): int {
+                    return 40;
+                }
+
+                pub routine main(): void {
+                    nb scope {
+                        let worker = nb {
+                            stdio.stdout.write(operation() + 2);
+                        };
+                    }
+                    return;
+                }
+                """;
+
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        assertEquals("42", run(source));
+    }
+
+    @Test
+    void suspendingHelperChildFailureCannotEscapeCallingScope() {
+        String source = """
+                suspends fnc spawn_child(): void {
+                    do nb {
+                        rt fail "helper-child-failed";
+                    };
+                    return;
+                }
+
+                pub routine main(): void {
+                    nb scope {
+                        spawn_child();
+                    }
+                    stdio.stdout.write("MUST_NOT_PRINT");
+                    return;
+                }
+                """;
+
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        RuntimeException failure =
+                assertThrows(RuntimeException.class, () -> run(source));
+        assertTrue(
+                failure.toString().contains("helper-child-failed")
+                        || (failure.getCause() != null
+                                && failure.getCause().toString()
+                                        .contains("helper-child-failed")));
+    }
+
+    @Test
+    void nestedSuspendingHelpersRetainLiveScopeParentPermit() {
+        String source = """
+                suspends fnc inner(): void {
+                    do nb {
+                        rt fail "nested-helper-child-failed";
+                    };
+                    return;
+                }
+
+                suspends fnc outer(): void {
+                    inner();
+                    return;
+                }
+
+                pub routine main(): void {
+                    task scope {
+                        outer();
+                    }
+                    stdio.stdout.write("MUST_NOT_PRINT");
+                    return;
+                }
+                """;
+
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
+        RuntimeException failure =
+                assertThrows(RuntimeException.class, () -> run(source));
+        assertTrue(
+                failure.toString().contains("nested-helper-child-failed")
+                        || (failure.getCause() != null
+                                && failure.getCause().toString()
+                                        .contains("nested-helper-child-failed")));
+    }
+
+
+    @Test
+    void actorScopeIsRejectedStaticallyUntilActorIntegrationIsProven() {
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck("""
+                        actor fnc worker(): void {
+                            nb scope {
+                                let child = nb {
+                                    return;
+                                };
+                            }
+                            return;
+                        }
+                        """));
+        String message = failure.getMessage().toLowerCase();
+        assertTrue(message.contains("scope"));
+        assertTrue(message.contains("actor"));
+    }
+
+
+    @Test
+    void outerMutableLoanCannotCrossImplicitScopeDrain() {
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck("""
+                        pub routine main(): void {
+                            let int value = 8;
+                            val ref = rt borrow mut value;
+                            nb scope {
+                                let worker = nb {
+                                    stdio.stdout.write(1);
+                                };
+                            }
+                            stdio.stdout.write(ref);
+                            return;
+                        }
+                        """));
+        String message = failure.getMessage().toLowerCase();
+        assertTrue(message.contains("scope") || message.contains("borrow"));
+    }
+
     private static String run(String code) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Source source = Source.newBuilder(OresLanguage.ID, code, "scoped-task.ores")
