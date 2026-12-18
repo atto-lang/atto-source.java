@@ -5671,8 +5671,39 @@ public final class OresEvalRootNode extends RootNode {
                         return;
                     }
 
-                    // Integer ^^ (like & and |) is eager and takes the generic
-                    // left-then-right suspendable path below.
+                    // Unlike && and ||, integer XOR is eager. The two operands
+                    // can each suspend, so preserve actor-task continuation
+                    // order and complete the continuation exactly once.
+                    if (binary.operator().equals("^^")) {
+                        evalSuspendableExpr(
+                                task, binary.left(), env,
+                                (t, left, failure) -> {
+                                    if (failure != null) {
+                                        continuation.accept(t, null, failure);
+                                        return;
+                                    }
+                                    evalSuspendableExpr(
+                                            t, binary.right(), env,
+                                            (t2, right, failure2) -> {
+                                                if (failure2 != null) {
+                                                    continuation.accept(t2, null, failure2);
+                                                    return;
+                                                }
+                                                final long result;
+                                                try {
+                                                    result = integralLong(left) ^ integralLong(right);
+                                                } catch (RuntimeException | Error evaluationFailure) {
+                                                    continuation.accept(t2, null, evaluationFailure);
+                                                    return;
+                                                }
+                                                // Do not catch an exception raised by a downstream
+                                                // continuation and then call it a second time.
+                                                continuation.accept(t2, result, null);
+                                            });
+                                });
+                        return;
+                    }
+
                     evalSuspendableExpr(
                             task,
                             binary.left(),
@@ -14766,7 +14797,7 @@ public final class OresEvalRootNode extends RootNode {
                 case "<", "<=", ">", ">=" -> orderedCompare(left, right, op);
                 case "&" -> integralLong(left) & integralLong(right);
                 case "|" -> integralLong(left) | integralLong(right);
-                case "^", "^^" -> integralLong(left) ^ integralLong(right);
+                case "^^" -> integralLong(left) ^ integralLong(right);
                 case "<<<" -> integralLong(left) << shiftDistance(right);
                 case ">>>" -> integralLong(left) >>> shiftDistance(right);
                 case "ashr" -> integralLong(left) >> shiftDistance(right);

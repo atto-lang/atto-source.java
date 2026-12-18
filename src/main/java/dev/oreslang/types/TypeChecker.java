@@ -5025,6 +5025,7 @@ public final class TypeChecker {
             Type right = typeOf(binary.right(), env, generics, self);
             requireRuntimeValue(right, "binary right operand");
             return switch (binary.operator()) {
+                case "^" -> throw new IllegalArgumentException("E_OPERATOR_CARET: use ^^ for integer XOR");
                 case "^^" -> {
                     // Owner decision 2026-11-20: ^^ is integer XOR only.
                     if (left == Primitive.BOOL || right == Primitive.BOOL) {
@@ -5035,7 +5036,7 @@ public final class TypeChecker {
                     requireInteger(right, "integer XOR right operand");
                     yield Primitive.INT;
                 }
-                case "&", "|", "^", "<<<", ">>>", "ashr" -> {
+                case "&", "|", "<<<", ">>>", "ashr" -> {
                     requireInteger(left, "bitwise left operand");
                     requireInteger(right, "bitwise right operand");
                     yield Primitive.INT;

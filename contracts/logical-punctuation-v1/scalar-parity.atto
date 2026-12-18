@@ -11,6 +11,12 @@ pub fnc main(): int {
     (false || true) == true &&
     (true || false) == true &&
     (true || true) == true &&
+    (0 ^^ 0) == 0 &&
+    (0 ^^ 1) == 1 &&
+    (1 ^^ 0) == 1 &&
+    (1 ^^ 1) == 0 &&
+    (1 ^^ 1 ^^ 1) == 1 &&
+    ((false || true) && ((1 ^^ 0) == 1)) == true &&
     Xor(false, false) == false &&
     Xor(false, true) == true &&
     Xor(true, false) == true &&
