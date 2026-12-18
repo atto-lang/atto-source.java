@@ -121,7 +121,6 @@ final class GuestClassGraphLeaseTest {
         var d = new GuestClassSlots.Domain();
         var child = store(d, Map.of("n", 10));
         var original = store(d, Map.of("data", child, "count", 1));
-        var fresh = store(d, Map.of("n", 20));
         var snapshot = original.shallowSnapshot(1,3);
         assertSame(child, snapshot.get("data"));
         assertEquals(1, snapshot.protectedCount());
@@ -130,14 +129,13 @@ final class GuestClassGraphLeaseTest {
         assertEquals(2,snapshot.get("count"));
         assertEquals(3,original.get("count"));
         deny("E_COPY_READONLY",()->child.replace("n",11));
-        snapshot.replace("data",fresh);
+        var fresh = snapshot.replaceWithFresh("data", Map.of("n",20));
         fresh.replace("n",21);
         assertSame(child,original.get("data"));
         assertSame(fresh,snapshot.get("data"));
-        // Conservative scope lease: per-edge detachment is a separate gate.
-        deny("E_COPY_READONLY",()->child.replace("n",12));
-        snapshot.close();
+        assertEquals(0,snapshot.protectedCount());
         child.replace("n",12);
+        snapshot.close();
         assertEquals(12,child.get("n"));
         assertThrows(IllegalStateException.class,()->snapshot.get("data"));
         assertThrows(IllegalStateException.class,()->snapshot.replace("count",4));
@@ -761,16 +759,19 @@ final class GuestClassGraphLeaseTest {
                 });
                 var update=pool.submit(()->{
                     barrier.await(5,TimeUnit.SECONDS);
-                    original.replace("data",fresh);
-                    return true;
+                    try { original.replace("data",fresh); return true; }
+                    catch(IllegalArgumentException e){
+                        if(!e.getMessage().startsWith("E_COPY_UNPROVEN"))throw e;
+                        return false;
+                    }
                 });
                 try(var snapshot=copy.get(10,TimeUnit.SECONDS)){
-                    assertTrue(update.get(10,TimeUnit.SECONDS));
+                    boolean wrote=update.get(10,TimeUnit.SECONDS);
                     Object held=snapshot.get("data");
                     assertTrue(held==old||held==fresh);
                     assertEquals(held==old,old.isReadOnly());
                     assertEquals(held==fresh,fresh.isReadOnly());
-                    assertSame(fresh,original.get("data"));
+                    assertSame(wrote?fresh:old,original.get("data"));
                 }
                 assertFalse(old.isReadOnly());
                 assertFalse(fresh.isReadOnly());

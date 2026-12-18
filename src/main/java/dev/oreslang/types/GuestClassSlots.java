@@ -139,7 +139,7 @@ public final class GuestClassSlots {
      * caller proves no escaping read handles or untracked aliases.
      */
     public static final class ShallowSnapshot implements AutoCloseable {
-        private final GuestClassSlots copy;
+        private final GuestClassSlots original, copy;
         private final GraphLease lease;
         private final GuestClassSlots source;
         private IdentityHashMap<GuestClassSlots, Boolean> retained;
@@ -449,6 +449,9 @@ public final class GuestClassSlots {
         synchronized (domain) {
             if (readOnlyLoans != 0) throw new IllegalArgumentException("E_COPY_READONLY: shared class referent");
             if (!slots.containsKey(key)) throw new IllegalArgumentException("E_COPY_LAYOUT: unknown class slot " + key);
+            Object old = slots.get(key);
+            if (activeSnapshots != 0 && old != value && value instanceof GuestClassSlots)
+                throw new IllegalArgumentException("E_COPY_UNPROVEN: use checked fresh replacement while snapshots live");
             slots.put(key, value);
         }
     }
