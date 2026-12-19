@@ -1701,6 +1701,7 @@ public final class ActorRuntime implements AutoCloseable {
         // Separate actor messages cannot defeat this rule while a source task
         // is still suspended.
         UntrustedLogicalQuota inheritedQuota = CURRENT_UNTRUSTED_QUOTA.get();
+        try {
         synchronized (cell.lifecycleLock) {
             // Unlike the physical-cohort count, this remains charged while a
             // terminal Future subscriber is blocked AFTER guest quiescence.
@@ -1743,6 +1744,10 @@ public final class ActorRuntime implements AutoCloseable {
             cell.activeUntrustedSourceTaskCount++;
             cell.activeUntrustedTimedAdmissions++;
         }
+        } catch (RuntimeException | Error admissionFailure) {
+            actorRetirement.run();
+            throw admissionFailure;
+        }
 
         UntrustedLogicalQuota quota = inheritedQuota;
         AtomicBoolean physicalQuiescenceConfirmed = new AtomicBoolean();
@@ -1783,7 +1788,9 @@ public final class ActorRuntime implements AutoCloseable {
         };
         OresFuture<T> future;
         try {
-            future = cell.sourceScheduler().startWithWallDeadline(resume -> {
+            future = cell.sourceScheduler().startWithWallDeadline(new OresScheduler.Task<T>() {
+                @Override
+                public OresScheduler.Step<T> resume(OresScheduler.Resume resume) throws Exception {
                 UntrustedLogicalQuota previous = CURRENT_UNTRUSTED_QUOTA.get();
                 CURRENT_UNTRUSTED_QUOTA.set(quota);
                 boolean entered = false;
@@ -1802,6 +1809,16 @@ public final class ActorRuntime implements AutoCloseable {
                         else CURRENT_UNTRUSTED_QUOTA.set(previous);
                     }
                 }
+                }
+
+                @Override
+                public void afterCarrierQuiescent(Runnable retire) {
+                    // Propagate the structured-Task retirement barrier through
+                    // UNTRUSTED quota enforcement. Otherwise its wrapping Task
+                    // would quiesce immediately and release actor memory while
+                    // descendants are still physically executing.
+                    task.afterCarrierQuiescent(retire);
+                }
             }, retireOnce, quota.remainingWallNanos(),
                     new UntrustedActorQuotaExceededException(
                             UntrustedActorQuotaExceededException.Resource.WALL_TIME,
@@ -1818,6 +1835,10 @@ public final class ActorRuntime implements AutoCloseable {
             }
             throw failure;
         }
+        // All actor-scoped Tasks are automatically cancelled on actor stop.
+        // Requiring each caller to remember ownCurrentActorFuture() can leave
+        // an abandoned suspended child holding an actor memory lifetime lease.
+        ownFuture(cell, future);
         // A caller may cancel the Future while the source turn is still
         // executing. The scheduler invokes retireOnce ONLY after guest
         // carrier quiescence, not merely when the Future settles.
@@ -1866,7 +1887,11 @@ public final class ActorRuntime implements AutoCloseable {
             return false;
         }
 
-        cell.pendingOperations.add(future);
+        if (!cell.pendingOperations.add(future)) {
+            // Idempotent for existing callers that additionally invoke
+            // ownCurrentActorFuture() on an already actor-owned source Task.
+            return true;
+        }
         if (cell.stopped.get() || cell.finalized || closed.get()) {
             cell.pendingOperations.remove(future);
             future.cancel(false);
@@ -6850,6 +6875,9 @@ public final class ActorRuntime implements AutoCloseable {
         private int activeUntrustedSourceTaskCount;
         /** Timed admission persists until both guest quiescence and terminal drain. */
         private int activeUntrustedTimedAdmissions;
+        /** Includes Tasks whose Futures have settled but whose guest carrier,
+         * descendants or runtime quiescence callback have not yet retired. */
+        private int activeSourceTaskLeases;
         private Behavior<M> behavior;
 
         private ActorCell(
@@ -7125,6 +7153,36 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
+        private Runnable sourceTaskLifetime(Runnable onQuiescent) {
+            Objects.requireNonNull(onQuiescent, "onQuiescent");
+            synchronized (lifecycleLock) {
+                if (stopped.get() || finalized || closed.get()) {
+                    throw new RejectedExecutionException(
+                            "actor " + ref.id() + " cannot admit a source Task during shutdown");
+                }
+                if (activeSourceTaskLeases == Integer.MAX_VALUE) {
+                    throw new RejectedExecutionException("actor source Task lease capacity exceeded");
+                }
+                activeSourceTaskLeases++;
+            }
+            AtomicBoolean released = new AtomicBoolean();
+            return () -> {
+                if (!released.compareAndSet(false, true)) return;
+                try {
+                    onQuiescent.run();
+                } finally {
+                    synchronized (lifecycleLock) {
+                        if (activeSourceTaskLeases <= 0) {
+                            throw new IllegalStateException("actor source Task lease underflow");
+                        }
+                        activeSourceTaskLeases--;
+                        if (stopped.get()) finalizeStopLocked();
+                        lifecycleLock.notifyAll();
+                    }
+                }
+            };
+        }
+
         private void finalizeStopLocked() {
             // External termination is not observable until the dispatcher has
             // fully crossed back out of the TurnExecutor boundary. For
@@ -7133,6 +7191,7 @@ public final class ActorRuntime implements AutoCloseable {
                     || activeTurns != 0
                     || scheduled.get()
                     || carrierActive
+                    || activeSourceTaskLeases != 0
                     || !children.isEmpty()) return;
             finalized = true;
             OresScheduler scheduler = sourceScheduler;
