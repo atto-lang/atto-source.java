@@ -1034,7 +1034,7 @@ public final class OresEvalRootNode extends RootNode {
             }
             env.define(
                     "arguments",
-                    java.util.Collections.unmodifiableList(tuple),
+                    new OresTuple(tuple),
                     Ast.BindingKind.CONST);
         }
 
@@ -4500,7 +4500,7 @@ public final class OresEvalRootNode extends RootNode {
                                 continuation.accept(
                                         t,
                                         failure == null
-                                                ? List.copyOf(values)
+                                                ? new OresTuple(values)
                                                 : null,
                                         failure));
                 return;
@@ -4963,6 +4963,9 @@ public final class OresEvalRootNode extends RootNode {
                             "explicit struct field '" + key + "' is read before initialization");
                 }
                 return value;
+            }
+            if (receiver instanceof OresTuple tuple) {
+                return tuple.get(checkedSequenceIndex(index, tuple.size()));
             }
             if (receiver instanceof List<?> list) {
                 return list.get(checkedSequenceIndex(index, list.size()));
@@ -6394,7 +6397,7 @@ public final class OresEvalRootNode extends RootNode {
                     && env.lookup("tuple") == Env.MISSING
                     && !hasFunctionFamily("tuple")) {
                 List<Object> args = evaluateArguments(call.arguments(), env);
-                return invokableInvocation(values -> List.copyOf(values), args);
+                return invokableInvocation(OresTuple::new, args);
             }
 
             if (call.callee() instanceof Ast.MemberExpr methodCall) {
@@ -6613,6 +6616,7 @@ public final class OresEvalRootNode extends RootNode {
 
             if (arguments.size() == 1) {
                 Object aggregate = eval(arguments.getFirst(), env);
+                if (aggregate instanceof OresTuple tuple) return foldBooleanValues(name, tuple.elements());
                 if (aggregate instanceof List<?> list) return foldBooleanValues(name, list);
                 if (aggregate instanceof Object[] array) {
                     return foldBooleanValues(name, java.util.Arrays.asList(array));
@@ -8680,6 +8684,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Iterable<?> iterableValues(Object value, Env env) {
+            if (value instanceof OresTuple tuple) return tuple;
             if (value instanceof List<?> list) return list;
             if (value instanceof Object[] array) return List.of(array);
             if (value instanceof GeneratorRuntime.Generator<?> generator) return generator;
@@ -9307,6 +9312,7 @@ public final class OresEvalRootNode extends RootNode {
             if (value instanceof GeneratorRuntime.Generator<?>) return "Iterator";
             if (value instanceof GeneratorRuntime.AsyncGenerator<?>) return "AsyncIterator";
             if (value instanceof GeneratorRuntime.Step<?>) return "IteratorResult";
+            if (value instanceof OresTuple) return "Tuple";
             if (value instanceof List<?>) return "List";
             if (value instanceof String) return "string";
             if (value instanceof Boolean) return "bool";
@@ -9572,12 +9578,14 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private int sequenceSize(Object value) {
+            if (value instanceof OresTuple tuple) return tuple.size();
             if (value instanceof List<?> list) return list.size();
             if (value instanceof Object[] array) return array.length;
             return -1;
         }
 
         private Object sequenceElement(Object value, int index) {
+            if (value instanceof OresTuple tuple) return tuple.get(index);
             if (value instanceof List<?> list) return list.get(index);
             return ((Object[]) value)[index];
         }
@@ -9679,7 +9687,9 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             if (declared.isTupleType()) {
-                List<?> items = asSequence(value);
+                if (!(value instanceof OresTuple items)) {
+                    throw returnTypeMismatch(callable, declared, value);
+                }
                 if (items.size() != declared.arguments().size()) {
                     throw new IllegalArgumentException(callable + " returned " + items.size()
                             + " tuple element(s), expected " + declared.arguments().size());
@@ -9774,7 +9784,12 @@ public final class OresEvalRootNode extends RootNode {
                     + " but declared " + declared);
         }
 
-        private List<?> asSequence(Object value) { if (value instanceof List<?> l) return l; if (value instanceof Object[] a) return List.of(a); throw new IllegalArgumentException("value is not sequence-destructurable"); }
+        private List<?> asSequence(Object value) {
+            if (value instanceof OresTuple tuple) return tuple.elements();
+            if (value instanceof List<?> list) return list;
+            if (value instanceof Object[] array) return List.of(array);
+            throw new IllegalArgumentException("value is not sequence-destructurable");
+        }
 
         private void bindSequenceDestructure(
                 Iterable<?> values,
@@ -10048,6 +10063,14 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 return false;
             }
+            if (value instanceof OresEntry entry) {
+                return containsLiveMutexGuard(entry.key(), seen)
+                        || containsLiveMutexGuard(entry.value(), seen);
+            }
+            if (value instanceof OresTuple tuple) {
+                for (Object item : tuple) if (containsLiveMutexGuard(item, seen)) return true;
+                return false;
+            }
             if (value instanceof List<?> list) {
                 for (Object item : list) if (containsLiveMutexGuard(item, seen)) return true;
                 return false;
@@ -10111,6 +10134,15 @@ public final class OresEvalRootNode extends RootNode {
                 for (Object field : object.fields.values()) {
                     releaseMutexGuardsInValue(field, failed, seen);
                 }
+                return;
+            }
+            if (value instanceof OresEntry entry) {
+                releaseMutexGuardsInValue(entry.key(), failed, seen);
+                releaseMutexGuardsInValue(entry.value(), failed, seen);
+                return;
+            }
+            if (value instanceof OresTuple tuple) {
+                for (Object item : tuple) releaseMutexGuardsInValue(item, failed, seen);
                 return;
             }
             if (value instanceof List<?> list) {
@@ -10276,6 +10308,7 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (!(value instanceof OresObject
                         || value instanceof OresEntry
+                        || value instanceof OresTuple
                         || value instanceof ReadonlyRecordValue
                         || value instanceof OptionValue
                         || value instanceof ResultValue
@@ -10526,6 +10559,10 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 return true;
             }
+            if (value instanceof OresTuple tuple) {
+                for (Object item : tuple) if (!runtimeSharedSafe(item, seen)) return false;
+                return true;
+            }
             if (value instanceof List<?> list) {
                 for (Object item : list) if (!runtimeSharedSafe(item, seen)) return false;
                 return true;
@@ -10742,6 +10779,7 @@ public final class OresEvalRootNode extends RootNode {
         private Map<String,Object> gc(List<Object> args){requireZero(args,"actor.gc");return context.garbageCollector().collectCurrentActor().asMap();}
     }
     private static List<Object> expandArgumentSequence(Object value,String name){
+        if(value instanceof OresTuple tuple)return new ArrayList<>(tuple.elements());
         if(value instanceof List<?> list)return new ArrayList<>(list);
         if(value instanceof Object[] array)return new ArrayList<>(java.util.Arrays.asList(array));
         throw new IllegalArgumentException(name+" requires an array/list/tuple value");
