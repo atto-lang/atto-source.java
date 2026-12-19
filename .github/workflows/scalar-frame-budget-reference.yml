@@ -1,0 +1,37 @@
+name: Historical scalar frame byte budget reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarFrameBudgetReference.js'
+      - '.github/workflows/scalar-frame-budget-reference.yml'
+      - 'src/main/java/dev/oreslang/runtime/ActorScalarCallMachine.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorFrameArena.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorReceiveInvocation.java'
+      - 'src/main/java/dev/oreslang/runtime/GuestScalarFrameCodec.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source assumptions and run finite reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorScalarCallMachine.java)" = 9f6e9d45b14c4a39670ad631fcf54eb9416fbb46
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = 36a7a4e7933c5dc11eaf99fd3d023a0e0b1e79ca
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorReceiveInvocation.java)" = a734923cd7fe58ce3c3f84e1a6ec1bc049353cf6
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/GuestScalarFrameCodec.java)" = 1000a015b1f4a3884cc8c3e4b705270f6121a498
+          actual="$(timeout 60s node formal/ScalarFrameBudgetReference.js)"
+          test "$actual" = 'SCALAR_FRAME_BUDGET_REFERENCE_PASS {"cases":239328,"accepted":129312,"rejected":110016,"mutants":{"pushBeforePop":55584,"leakOnFailure":110016,"skipQuota":110016,"loseOtherOwner":73344}}'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
