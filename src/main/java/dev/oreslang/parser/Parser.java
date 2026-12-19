@@ -22,9 +22,14 @@ public final class Parser {
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private int current;
     private boolean suppressRefinementOperators;
-    /** Lexical names recognized as local aggregate constructors; never runtime type factories. */
-    private final java.util.ArrayDeque<java.util.Set<String>> localTypeScopes =
-            new java.util.ArrayDeque<>();
+    // Transparent record types local to the current function/routine prologue.
+    // Erased to structural TypeRefs during parsing: they never create runtime
+    // declarations, imported names, or synthetic nominal type identities.
+    private java.util.Map<String, Ast.TypeRef> callableRecordAliases;
+    // Local aliases are erased from callable ASTs. Keep names until the whole
+    // compilation unit has been parsed so later module/forward definitions and
+    // import aliases cannot silently change a public callable's type ABI.
+    private final java.util.Set<String> allCallableRecordAliasNames = new java.util.HashSet<>();
     // A match guard's outer '->' delimits an arm, not a lambda that happens
     // to follow a parenthesized guard expression.
     private int matchGuardStartToken = -1;
@@ -298,7 +303,47 @@ public final class Parser {
             modules.add(new Ast.ModuleDecl(ROOT_MODULE, List.of(), List.of(), rootDeclarations));
         }
         if (modules.isEmpty()) throw error(peek(), "a source file must define at least one module or top-level declaration");
+        validateLocalRecordAliasNameCollisions(imports, modules);
         return new Ast.Program(namespace, imports, modules);
+    }
+
+
+    /**
+     * A parser-level local alias is erased before TypeChecker sees any AST
+     * declaration. Fail closed against every source-visible type or namespace
+     * name, including declarations appearing after the callable and imported
+     * aliases. This is intentionally conservative across modules until scoped
+     * declaration provenance is represented in the checked AST.
+     */
+    private void validateLocalRecordAliasNameCollisions(
+            List<Ast.ImportDecl> imports, List<Ast.ModuleDecl> modules) {
+        if (allCallableRecordAliasNames.isEmpty()) return;
+        java.util.Set<String> externalNames = new java.util.HashSet<>();
+        for (Ast.ImportDecl imported : imports) {
+            if (imported.namespace() != null) {
+                externalNames.add(imported.namespace());
+            } else {
+                externalNames.addAll(imported.names());
+            }
+        }
+        for (Ast.ModuleDecl module : modules) {
+            externalNames.add(module.name());
+            for (Ast.Decl declaration : module.declarations()) {
+                if (declaration instanceof Ast.TypeAliasDecl alias) {
+                    externalNames.add(alias.name());
+                } else if (declaration instanceof Ast.ClassDecl klass) {
+                    externalNames.add(klass.name());
+                } else if (declaration instanceof Ast.InterfaceDecl iface) {
+                    externalNames.add(iface.name());
+                }
+            }
+        }
+        for (String localName : allCallableRecordAliasNames) {
+            if (externalNames.contains(localName)) {
+                throw error(peek(), "local record alias '" + localName
+                        + "' conflicts with an existing imported, module, or nominal type name");
+            }
+        }
     }
 
     private Ast.ImportDecl parseImport() {
@@ -697,9 +742,11 @@ public final class Parser {
                     ? Ast.TypeRef.simple("void")
                     : parseTypeRef();
             Ast.EffectSpec effects = parseCheckedEffects();
-            List<Ast.Stmt> body = parseBlock();
+            LocalRecordBody localBody = actorKind == Ast.ActorKind.NONE
+                    ? parseLocalRecordBody(returnType, params, specs, effects)
+                    : new LocalRecordBody(parseBlock(), returnType, params);
             return new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind,
-                    generics, params, returnType, annotations, body, specs, effects);
+                    generics, localBody.parameters(), localBody.returnType(), annotations, localBody.body(), specs, effects);
         }
 
         consume(LPAREN, "expected '(' after callable name or '=' for lambda-style declaration");
@@ -709,9 +756,11 @@ public final class Parser {
         boolean arrowReturn = check(ARROW);
         Ast.TypeRef returnType = parseReturnType(annotations);
         Ast.EffectSpec effects = parseCheckedEffects();
-        List<Ast.Stmt> body = parseFreeCallableBody(arrowReturn && actorKind == Ast.ActorKind.NONE);
-        return new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, params,
-                returnType, annotations, body, specs, effects);
+        LocalRecordBody localBody = actorKind == Ast.ActorKind.NONE
+                ? parseLocalRecordBody(returnType, params, specs, effects)
+                : new LocalRecordBody(parseBlock(), returnType, params);
+        return new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, localBody.parameters(),
+                localBody.returnType(), annotations, localBody.body(), specs, effects);
     }
 
     /** Free/module functions may use '-> Type' then newline/end or '::' body/end. */
@@ -2450,15 +2499,23 @@ public final class Parser {
         if (match(BANG)) return Ast.TypeRef.complement(parseTypeAtom());
         if (match(TRUE)) return Ast.TypeRef.boolLiteral(true);
         if (match(FALSE)) return Ast.TypeRef.boolLiteral(false);
-        if ((check(STRUCT) || isContextualIdentifier("record"))
-                && checkNext(LBRACE)) {
-            boolean struct = check(STRUCT);
-            advance();
-            return parseClosedAggregateType(struct);
+        if (check(STRUCT) && checkNext(LBRACE)) {
+            advance(); // Preserve exact-shape struct metadata in type position.
+            Ast.TypeRef fields = parseTypeAtom();
+            return Ast.TypeRef.structType(fields.recordMembers());
+        }
+        if (check(IDENT) && peek().lexeme().equals("record") && checkNext(LBRACE)) {
+            advance(); // Readonly structural record shape in type position.
+            return parseTypeAtom();
         }
         if (match(TYPE)) {
+            // A local record alias was lexically named even though we erase it
+            // immediately to a structural TypeRef. Preserve the ordinary
+            // 'type T' explicit alias marker on that named source spelling.
+            boolean namedLocalAlias = callableRecordAliases != null
+                    && check(IDENT) && callableRecordAliases.containsKey(peek().lexeme());
             Ast.TypeRef marked = parseTypeAtom();
-            if (marked.name().startsWith("$")) {
+            if (marked.name().startsWith("$") && !namedLocalAlias) {
                 throw error(previous(), "'type' alias marker must prefix a named type");
             }
             return marked;
@@ -2617,20 +2674,11 @@ public final class Parser {
             args.add(parseSequenceShapeDimension());
             consume(RBRACKET, "expected ']' after sequence type shape");
         }
-
-        // Explicit ~tuple<T1,T2,...> resolves directly to the existing
-        // Tuple[T1,T2,...] shape. Preserve *unprefixed* Tuple<A,B> ASTs:
-        // a user-declared nominal Tuple<A,B> must still resolve as a class.
-        // The builtin unprefixed Tuple<T...> compatibility path is handled
-        // only by TypeChecker after lexical class resolution.
-        if (explicitTildeType && name.equals("Tuple") && !infer
-                && args.stream().noneMatch(Ast.TypeRef::isSequenceShape)) {
-            List<Ast.TypeRef> slots = args.stream()
-                    .filter(arg -> !arg.isNamedParameter()).toList();
-            if (!slots.isEmpty()) {
-                args.removeIf(arg -> !arg.isNamedParameter());
-                args.add(Ast.TypeRef.sequenceShape(slots));
+        if (callableRecordAliases != null && callableRecordAliases.containsKey(name)) {
+            if (infer || !args.isEmpty()) {
+                throw error(previous(), "local record alias '" + name + "' is not generic");
             }
+            return callableRecordAliases.get(name);
         }
         return new Ast.TypeRef(name, args, infer);
     }
@@ -2764,6 +2812,157 @@ public final class Parser {
         StringBuilder name = new StringBuilder(consume(IDENT, "expected name").lexeme());
         while (match(DOT)) name.append('.').append(consume(IDENT, "expected name after '.'").lexeme());
         return name.toString();
+    }
+
+    /** A function-local record alias is type-only, never a runtime statement. */
+    private record LocalRecordBody(
+            List<Ast.Stmt> body, Ast.TypeRef returnType, List<Ast.Param> parameters) { }
+
+    private LocalRecordBody parseLocalRecordBody(
+            Ast.TypeRef declaredReturn, List<Ast.Param> params,
+            List<Ast.GenericParameter> specs, Ast.EffectSpec effects) {
+        consume(LBRACE, "expected '{' after callable signature");
+        java.util.Map<String, Ast.TypeRef> previousAliases = callableRecordAliases;
+        callableRecordAliases = new java.util.LinkedHashMap<>();
+        try {
+            List<Ast.Stmt> body = new ArrayList<>();
+            boolean inTypePrologue = true;
+            while (!check(RBRACE) && !check(EOF)) {
+                if (check(TYPE)) {
+                    if (!inTypePrologue) {
+                        throw error(peek(),
+                                "local type declarations must precede executable statements in fnc/routine");
+                    }
+                    advance(); // 'type': a compile-time declaration, not a const binding
+                    String aliasName = consume(IDENT, "expected local record alias name").lexeme();
+                    if (check(LT)) {
+                        throw error(peek(),
+                                "generic local record aliases require specialized signature lowering");
+                    }
+                    consume(EQUAL, "expected '=' after local record alias name");
+                    boolean exactStruct = match(STRUCT);
+                    if (!exactStruct) {
+                        consumeContextualIdentifier("record",
+                                "local type declaration requires record { ... } or struct { ... }");
+                    }
+                    if (!check(LBRACE)) {
+                        throw error(peek(), "local type alias requires a closed aggregate field shape");
+                    }
+                    Ast.TypeRef parsedFields = parseTypeRef();
+                    Ast.TypeRef aliasTarget = exactStruct
+                            ? Ast.TypeRef.structType(parsedFields.recordMembers())
+                            : parsedFields;
+                    consumeStatementTerminator("expected ';' after local record alias");
+                    if (specs.stream().anyMatch(spec -> spec.name().equals(aliasName))
+                            || java.util.Set.of(
+                                    "int", "i8", "i16", "i32", "i64",
+                                    "u8", "u16", "u32", "u64", "uint", "bigint",
+                                    "float", "f32", "f64", "decimal", "complex",
+                                    "complex64", "complex128", "bool", "Bool",
+                                    "string", "String", "any", "unknown",
+                                    "void", "self", "Object", "Error",
+                                    "Symbol", "Type", "Option", "Result", "Array",
+                                    "List", "Map", "Ref", "WeakRef", "Future",
+                                    "FixedArray", "FixedList", "Vector", "Slice",
+                                    "Tuple", "Generator", "Iterator", "AsyncIterator",
+                                    "AsyncGenerator", "record", "tuple", "infer",
+                                    "using", "DynamicStruct").contains(aliasName)) {
+                        throw error(previous(), "local record alias conflicts with reserved or generic type '"
+                                + aliasName + "'");
+                    }
+                    if (callableRecordAliases.containsKey(aliasName)) {
+                        throw error(previous(),
+                                "duplicate local record type alias '" + aliasName + "'");
+                    }
+                    if (containsNamedType(aliasTarget, aliasName)) {
+                        throw error(previous(),
+                                "recursive local record alias '" + aliasName
+                                        + "' needs a separately checked recursive-type contract");
+                    }
+                    callableRecordAliases.put(aliasName, aliasTarget);
+                    allCallableRecordAliasNames.add(aliasName);
+                } else {
+                    inTypePrologue = false;
+                    body.add(parseStatement());
+                }
+            }
+            consume(RBRACE, "expected '}' after callable body");
+            // A local alias may only depend on earlier, already-expanded local
+            // aliases. Without this check a forward local name could survive
+            // as an unrelated nominal type in the published structural ABI.
+            java.util.Set<String> earlierAliases = new java.util.HashSet<>();
+            for (java.util.Map.Entry<String, Ast.TypeRef> declared : callableRecordAliases.entrySet()) {
+                for (String other : callableRecordAliases.keySet()) {
+                    if (!earlierAliases.contains(other)
+                            && !other.equals(declared.getKey())
+                            && containsNamedType(declared.getValue(), other)) {
+                        throw error(previous(), "forward local record alias reference '"
+                                + other + "' requires checked two-phase type resolution");
+                    }
+                }
+                earlierAliases.add(declared.getKey());
+            }
+            for (Ast.GenericParameter spec : specs) {
+                if (spec.defaultType() != null) {
+                    for (String name : callableRecordAliases.keySet()) {
+                        if (containsNamedType(spec.defaultType(), name)) {
+                            throw error(previous(),
+                                    "local record alias '" + name
+                                            + "' cannot appear in generic parameter defaults");
+                        }
+                    }
+                }
+            }
+            for (Ast.TypeRef effect : effects.throwsTypes()) {
+                rejectLocalRecordEffectAlias(effect);
+            }
+            for (Ast.TypeRef effect : effects.raisesTypes()) {
+                rejectLocalRecordEffectAlias(effect);
+            }
+            for (Ast.TypeRef effect : effects.panicsTypes()) {
+                rejectLocalRecordEffectAlias(effect);
+            }
+            List<Ast.Param> resolvedParams = params.stream().map(param ->
+                    new Ast.Param(expandLocalRecordReturn(param.type()), param.name(),
+                            param.structural(), param.mutable())).toList();
+            return new LocalRecordBody(
+                    List.copyOf(body), expandLocalRecordReturn(declaredReturn), resolvedParams);
+        } finally {
+            callableRecordAliases = previousAliases;
+        }
+    }
+
+    private void rejectLocalRecordEffectAlias(Ast.TypeRef effect) {
+        for (String name : callableRecordAliases.keySet()) {
+            if (containsNamedType(effect, name)) {
+                throw error(previous(),
+                        "local record alias '" + name
+                                + "' cannot appear in declared effect signatures");
+            }
+        }
+    }
+
+    private boolean containsNamedType(Ast.TypeRef ref, String name) {
+        if (ref.name().equals(name)) return true;
+        return ref.arguments().stream().anyMatch(argument -> containsNamedType(argument, name));
+    }
+
+    private Ast.TypeRef expandLocalRecordReturn(Ast.TypeRef type) {
+        if (type == null || callableRecordAliases == null || callableRecordAliases.isEmpty()) {
+            return type;
+        }
+        Ast.TypeRef alias = callableRecordAliases.get(type.name());
+        if (alias != null) {
+            if (!type.arguments().isEmpty() || type.inferArguments()) {
+                throw error(previous(),
+                        "local record return alias '" + type.name() + "' does not accept type arguments");
+            }
+            return alias;
+        }
+        if (type.arguments().isEmpty()) return type;
+        List<Ast.TypeRef> args = type.arguments().stream()
+                .map(this::expandLocalRecordReturn).toList();
+        return new Ast.TypeRef(type.name(), args, type.inferArguments());
     }
 
     private List<Ast.Stmt> parseBlock() {
@@ -5662,6 +5861,15 @@ public final class Parser {
             consume(RPAREN, "expected ')' after explicit tuple");
             return new Ast.TupleExpr(items);
         }
+        // A lexical transparent alias to a closed exact struct shape may be
+        // constructed with a checked initializer. This reuses the existing
+        // explicit-struct AST; it does not invent nominal type identity.
+        if (check(IDENT) && checkNext(LBRACE)
+                && callableRecordAliases != null
+                && callableRecordAliases.containsKey(peek().lexeme())
+                && callableRecordAliases.get(peek().lexeme()).isStructType()) {
+            return parseLocalStructAliasConstructor();
+        }
         if (match(IDENT, SHARED, UNTRUSTED)) {
             return new Ast.NameExpr(previous().lexeme());
         }
@@ -5737,94 +5945,48 @@ public final class Parser {
         throw error(peek(), "expected expression");
     }
 
-    /**
-     * This guard never accepts map literals. It prevents a computed key on the
-     * left of '=>' from being misdiagnosed as a unary/grouped expression.
-     * Track nested delimiters so an inner expression's tokens cannot turn a
-     * plain ~(expression) into a map literal.
-     */
-    private boolean tildeHasTopLevelMapSeparator() {
-        if (!check(LPAREN)) return false;
-        int parens = 0;
-        int brackets = 0;
-        int braces = 0;
-        for (int i = current; i < tokens.size(); i++) {
-            Token.Type type = tokens.get(i).type();
-            if (type == LPAREN) parens++;
-            else if (type == RPAREN) {
-                parens--;
-                if (parens == 0) return false;
-            } else if (type == LBRACKET) brackets++;
-            else if (type == RBRACKET) brackets--;
-            else if (type == LBRACE) braces++;
-            else if (type == RBRACE) braces--;
-            else if (type == FAT_ARROW && parens == 1 && brackets == 0 && braces == 0) {
-                return true;
-            }
-        }
-        return false;
-    }
 
-    /**
-     * First runnable slice of the tilde aggregate contract. Reuse the
-     * compiler's existing closed readonly record AST; do not create a
-     * Java Map, dynamic object shape or unchecked runtime conversion.
-     * Map literals have a separate typed guest runtime promotion gate.
-     */
-    /**
-     * All entries are owned by one Map literal. The parser never inserts into
-     * storage; type/ownership preflight and atomic commit occur before a guest
-     * Map value becomes visible. Mixed record ':' syntax is not accepted.
-     * The '=>' token is consumed outside parseExpression's pipeline grammar.
-     */
-    private Ast.MapLiteralExpr parseTildeMapEntries(Ast.TypeRef mapType) {
-        List<Ast.MapLiteralEntry> entries = new ArrayList<>();
-        do {
-            if (check(ELLIPSIS)) {
-                throw error(peek(), "map spreads require explicit source-ownership "
-                        + "and transactional batch proofs");
-            }
-            Ast.Expr key = parseExpression();
-            consume(FAT_ARROW, "map literals require '=>' between key and value");
-            Ast.Expr value = parseExpression();
-            entries.add(new Ast.MapLiteralEntry(key, value));
-            if (entries.size() > 4096) {
-                throw error(peek(), "map literal exceeds 4096 entries");
-            }
-            if (!match(COMMA)) break;
-        } while (!check(RPAREN));
-        consume(RPAREN, "expected ')' to close map literal");
-        return new Ast.MapLiteralExpr(mapType, entries);
-    }
-
-    private Ast.ObjectExpr parseTildeRecordLiteral(boolean explicit) {
-        consume(LPAREN, "expected '(' after tilde record prefix");
-        if (!explicit && check(RPAREN)) {
-            throw error(peek(), "empty '~()' is ambiguous; use '~record()'");
-        }
+    private Ast.ObjectExpr parseLocalStructAliasConstructor() {
+        String name = consume(IDENT, "expected local struct alias name").lexeme();
+        Ast.TypeRef shape = callableRecordAliases.get(name);
+        java.util.Map<String, Ast.TypeRef> members = shape.structMembers();
+        consume(LBRACE, "expected '{' after local struct alias");
         List<Ast.ObjectField> fields = new ArrayList<>();
-        java.util.Set<String> names = new java.util.LinkedHashSet<>();
-        while (!check(RPAREN)) {
-            if (match(ELLIPSIS)) {
-                // The existing type/ownership checker rejects spreads until
-                // their lifetime and partial-move proof is implemented.
-                fields.add(Ast.ObjectField.spreading(parseExpression()));
-            } else {
-                String name = consumeStaticObjectKeyName("expected static tilde record field name");
-                if (!names.add(name)) {
-                    throw error(previous(), "duplicate named field in tilde record: '" + name + "'");
-                }
-                if (check(FAT_ARROW)) {
-                    throw error(peek(), "mixed record ':' and map '=>' entries are forbidden");
-                }
-                consume(COLON, "tilde records use ':' after a static field name; maps use '=>'");
-                fields.add(Ast.ObjectField.named(name, parseExpression()));
-            }
-            if (!match(COMMA)) break;
-            if (check(RPAREN)) break; // an optional trailing comma
+        List<Ast.StructFieldSpec> declared = new ArrayList<>();
+        for (java.util.Map.Entry<String, Ast.TypeRef> member : members.entrySet()) {
+            declared.add(new Ast.StructFieldSpec(member.getKey(), member.getValue()));
         }
-        consume(RPAREN, "expected ')' after tilde record literal");
-        return new Ast.ObjectExpr(fields, Ast.ObjectKind.RECORD, List.of());
+        if (!check(RBRACE)) {
+            boolean named = (isMemberNameToken(peek().type()) || check(STRING))
+                    && checkNext(COLON);
+            if (!named) {
+                // Aggregate TypeRef canonicalizes field names; declaration
+                // order is not preserved. Positional initialization is safe
+                // only for a genuinely single-field shape.
+                if (members.size() != 1) {
+                    throw error(peek(),
+                            "multi-field local struct constructors require named initializers");
+                }
+                String onlyField = members.keySet().iterator().next();
+                fields.add(Ast.ObjectField.named(onlyField, parseExpression()));
+                if (check(COMMA)) {
+                    throw error(peek(),
+                            "single-field local struct constructor accepts only one value");
+                }
+            } else {
+                do {
+                    String field = consumeStaticObjectKeyName(
+                            "expected named local struct initializer field");
+                    consume(COLON, "expected ':' after named struct initializer field");
+                    if (!members.containsKey(field)) {
+                        throw error(previous(), "unknown local struct field '" + field + "'");
+                    }
+                    fields.add(Ast.ObjectField.named(field, parseExpression()));
+                } while (match(COMMA));
+            }
+        }
+        consume(RBRACE, "expected '}' after local struct alias initializer");
+        return new Ast.ObjectExpr(fields, Ast.ObjectKind.EXPLICIT_STRUCT, declared);
     }
 
     private Ast.ObjectExpr parseExplicitStructLiteral() {
