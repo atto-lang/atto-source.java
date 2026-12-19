@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -426,36 +427,98 @@ public final class OresContext implements AutoCloseable {
         return Map.copyOf(descriptor);
     }
 
+    /**
+     * Two host-I/O subsystems are siblings: always attempt to seal/retire both
+     * before deciding whether context teardown may advance to guest runtimes.
+     */
+    private static boolean isVmFatalCloseFailure(Throwable failure) {
+        return CleanupFailurePrecedence.isVmFatal(failure);
+    }
+
+    static Throwable mergeCloseFailure(Throwable current, Throwable next) {
+        return CleanupFailurePrecedence.merge(current, next);
+    }
+
+    private static void rethrowCloseFailure(Throwable failure) {
+        if (failure == null) return;
+        if (failure instanceof RuntimeException error) throw error;
+        if (failure instanceof Error error) throw error;
+        throw new IllegalStateException("unexpected checked context close failure", failure);
+    }
+
+    static void closeIndependentHostServices(Runnable first, Runnable second) {
+        Objects.requireNonNull(first);
+        Objects.requireNonNull(second);
+        Throwable failure = null;
+        try {
+            first.run();
+        } catch (RuntimeException | Error error) {
+            failure = error;
+        }
+        try {
+            second.run();
+        } catch (RuntimeException | Error error) {
+            failure = mergeCloseFailure(failure, error);
+        }
+        rethrowCloseFailure(failure);
+    }
+
+    /**
+     * Dependency-ordered shutdown. A failed predecessor may still own or call
+     * into every successor, so later phases must remain intact for retry.
+     */
+    static void runDependentClosePhases(
+            Runnable asyncClose,
+            Runnable actorClose,
+            Runnable vmClose,
+            Runnable finalRelease) {
+        Objects.requireNonNull(asyncClose).run();
+        Objects.requireNonNull(actorClose).run();
+        Objects.requireNonNull(vmClose).run();
+        Objects.requireNonNull(finalRelease).run();
+    }
+
+    private void releaseRetiredContextResources() {
+        synchronized (this) {
+            // Close immutable code-image storage before dropping the lookup
+            // tables, but only after VM physical retirement succeeded.
+            sharedCodeImages.close();
+            linkedCodeUnits.clear();
+            linkedImportResolutions.clear();
+        }
+        garbageCollector.close();
+    }
+
+    /**
+     * Output flushing is unconditional but must not overwrite a prior
+     * physical-shutdown failure. A fatal JVM failure takes precedence even
+     * when raised by the final flush after an ordinary close error.
+     */
+    static void closeWithUnconditionalFlush(Runnable closePhases, Runnable flush) {
+        Objects.requireNonNull(closePhases);
+        Objects.requireNonNull(flush);
+        Throwable failure = null;
+        try { closePhases.run(); }
+        catch (RuntimeException | Error error) { failure = error; }
+        try { flush.run(); }
+        catch (RuntimeException | Error error) { failure = mergeCloseFailure(failure, error); }
+        rethrowCloseFailure(failure);
+    }
+
     @Override
     public void close() {
-        nativeIo.close();
-        http.close();
-        RuntimeException failure = null;
-        try {
-            asyncRuntime.close();
-        } catch (RuntimeException asyncFailure) {
-            failure = asyncFailure;
-        }
-        try {
-            actors.close();
-        } catch (RuntimeException actorFailure) {
-            if (failure == null) failure = actorFailure;
-            else failure.addSuppressed(actorFailure);
-        }
-        try {
-            vm.close();
-        } catch (RuntimeException vmFailure) {
-            if (failure == null) failure = vmFailure;
-            else failure.addSuppressed(vmFailure);
-        } finally {
-            synchronized (this) {
-                linkedCodeUnits.clear();
-                linkedImportResolutions.clear();
-                sharedCodeImages.close();
-            }
-            garbageCollector.close();
-            output.flush();
-        }
-        if (failure != null) throw failure;
+        closeWithUnconditionalFlush(() -> {
+            // Host I/O may still call into async/actor/VM state. Prove both
+            // physical host domains retired before revoking deeper runtimes.
+            closeIndependentHostServices(nativeIo::close, http::close);
+
+            // A failed predecessor may still own successor memory. Retain
+            // all downstream VM/code-image resources for subsequent retries.
+            runDependentClosePhases(
+                    asyncRuntime::close,
+                    actors::close,
+                    vm::close,
+                    this::releaseRetiredContextResources);
+        }, output::flush);
     }
 }
