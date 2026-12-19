@@ -1,0 +1,33 @@
+name: Java reliable admission unwind exact helper
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ReliableAdmissionUnwind.java'
+      - 'verification/java/ReliableAdmissionUnwindCheck.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorEventBus.java'
+      - '.github/workflows/java-reliable-admission-unwind.yml'
+permissions:
+  contents: read
+jobs:
+  host-helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Execute production helper (not full runtime)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/unwind"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/unwind" src/main/java/dev/oreslang/runtime/ReliableAdmissionUnwind.java verification/java/ReliableAdmissionUnwindCheck.java
+          java -cp "$RUNNER_TEMP/unwind" dev.oreslang.runtime.ReliableAdmissionUnwindCheck

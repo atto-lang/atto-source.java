@@ -1,0 +1,25 @@
+name: Bounded lifetime regions host proof
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/atto/compiler/lifetime/LifetimeRegionsV1.java'
+      - 'verification/LifetimeRegionsV1Proof.java'
+      - '.github/workflows/lifetime-regions-v1.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/atto/compiler/lifetime/LifetimeRegionsV1.java)" = '08d0265b73ae56750aaab71dbcc353832373d641'
+          test "$(git hash-object verification/LifetimeRegionsV1Proof.java)" = 'cca6d9fb8c76058144e4c5f43e7a56e782ac480a'
+          mkdir -p "$RUNNER_TEMP/lt-classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/lt-classes" src/main/java/dev/atto/compiler/lifetime/LifetimeRegionsV1.java verification/LifetimeRegionsV1Proof.java
+          java -cp "$RUNNER_TEMP/lt-classes" LifetimeRegionsV1Proof

@@ -1,0 +1,30 @@
+name: Closed callable conversion reference
+on:
+  pull_request:
+    paths:
+      - 'formal/CallableConversionReference.mjs'
+      - 'src/main/java/dev/oreslang/**'
+      - 'src/test/java/dev/oreslang/ParenthesizedCallableConversionTest.java'
+      - '.github/workflows/callable-conversion-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact closed reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD^{tree}
+          node formal/CallableConversionReference.mjs
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"

@@ -1,0 +1,24 @@
+name: JVM scalar regex DFA (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - verification/RegexScalarDfaV1.java
+      - .github/workflows/regex-scalar-dfa-v1.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Compile and execute standalone kernel
+        run: |
+          set -euo pipefail
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" verification/RegexScalarDfaV1.java
+          java -cp "$RUNNER_TEMP" RegexScalarDfaV1

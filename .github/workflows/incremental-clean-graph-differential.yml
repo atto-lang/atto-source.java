@@ -1,0 +1,45 @@
+name: Incremental clean graph differential
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'src/test/java/dev/oreslang/IncrementalCleanGraphDifferentialTest.java'
+      - '.github/workflows/incremental-clean-graph-differential.yml'
+  push:
+    branches: ['test/2611-clean-incremental-differential-20261203']
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Actual warm versus cold compiler and cache history regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/test/java/dev/oreslang/IncrementalCleanGraphDifferentialTest.java)" = 6eed96d2592ec0c40fb977c02f98564205546059
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=IncrementalCleanGraphDifferentialTest,IncrementalCompilerHistoryTest,IncrementalCacheClearRaceTest,IncrementalCacheResetTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest,StrictAttoLinkedGraphTest' test | tee "$RUNNER_TEMP/differential.log"
+          grep -F 'Tests run: 30, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/differential.log"
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

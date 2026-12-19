@@ -1,0 +1,41 @@
+name: Actor I/O allocation transaction (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/actor-io-allocation-v1.yml'
+      - 'tests/ActorIoAllocationV1Smoke.java'
+      - 'tests/ActorIoTwoWorkerV1Smoke.java'
+      - 'tests/ActorRetirementDebtV1Smoke.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorIoExecutionV1.java'
+      - 'tests/ActorRetirementLedgerV1Smoke.java'
+      - 'tests/ActorRetirementCancelV1Smoke.java'
+      - 'tests/ActorIoExecutionV1Smoke.java'
+      - 'tests/ActorIoSubmissionV1Smoke.java'
+      - 'tests/ActorIoBudgetV1Smoke.java'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  allocation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          mkdir -p "$RUNNER_TEMP/worker"
+          javac -d "$RUNNER_TEMP/worker" src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java src/main/java/dev/oreslang/runtime/ActorIoExecutionV1.java tests/ActorRetirementLedgerV1Smoke.java tests/ActorRetirementCancelV1Smoke.java tests/ActorIoExecutionV1Smoke.java tests/ActorIoSubmissionV1Smoke.java tests/ActorIoBudgetV1Smoke.java tests/ActorIoAllocationV1Smoke.java tests/ActorRetirementDebtV1Smoke.java tests/ActorIoTwoWorkerV1Smoke.java
+          for t in ActorRetirementLedgerV1Smoke ActorRetirementCancelV1Smoke ActorIoExecutionV1Smoke ActorIoSubmissionV1Smoke ActorIoBudgetV1Smoke ActorIoAllocationV1Smoke ActorRetirementDebtV1Smoke ActorIoTwoWorkerV1Smoke; do
+            timeout 30 java -cp "$RUNNER_TEMP/worker" dev.oreslang.runtime."$t"
+          done
+          timeout 30 java -Xint -cp "$RUNNER_TEMP/worker" dev.oreslang.runtime.ActorIoTwoWorkerV1Smoke

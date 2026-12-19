@@ -15,58 +15,62 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ActorRollingGenerationRouteTest {
     @Test void alreadyAdmittedOldPhysicalActorCompletesWhileNewOneServes() throws Exception {
         CountDownLatch oldEntered = new CountDownLatch(1);
-        CountDownLatch finishOld = new CountDownLatch(1);
+        OresFuture<Void> finishOld = new OresFuture<>();
         CountDownLatch oldCompleted = new CountDownLatch(1);
         CountDownLatch newCompleted = new CountDownLatch(1);
         try (var runtime = new ActorRuntime()) {
-            var oldActor = runtime.<byte[]>spawnShared(() -> (payload, context) -> {
-                oldEntered.countDown();
-                try {
-                    if (!finishOld.await(5, TimeUnit.SECONDS))
-                        throw new AssertionError("old handler timed out");
+            // Use transport-supported immutable messages, not raw Java arrays.
+            // Model a suspended logical receive without parking a shared carrier.
+            var oldActor = runtime.<String>spawnShared(() -> (payload, context) -> {
+                if ("hold".equals(payload)) {
+                    context.runtime().suspendCurrentUserMailboxUntil(finishOld);
+                    oldEntered.countDown();
+                } else if ("after".equals(payload)) {
                     oldCompleted.countDown();
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw interrupted;
+                } else {
+                    fail("unexpected old-generation payload: " + payload);
                 }
             });
-            var newActor = runtime.<byte[]>spawnShared(() -> (payload, context) -> {
-                assertArrayEquals(new byte[] {2}, payload);
+            var newActor = runtime.<String>spawnShared(() -> (payload, context) -> {
+                assertEquals("new", payload);
                 newCompleted.countDown();
             });
-            oldActor.getReady().get(5, TimeUnit.SECONDS);
-            newActor.getReady().get(5, TimeUnit.SECONDS);
-            try (var route = new ActorRollingGenerationRoute<>(11L, oldActor, 2)) {
-                var acceptedOld = route.acquire();
-                acceptedOld.target().send(new byte[] {1});
-                assertTrue(oldEntered.await(5, TimeUnit.SECONDS));
-                assertTrue(route.publishReady(1L, newActor));
-                assertFalse(route.admissionsDrained(1L), "old must remain physically pinned");
-                try (var acceptedNew = route.acquire()) {
-                    assertEquals(2, acceptedNew.epoch());
-                    assertSame(newActor, acceptedNew.target());
-                    acceptedNew.target().send(new byte[] {2});
-                    assertTrue(newCompleted.await(5, TimeUnit.SECONDS),
-                            "new actor cannot depend on old completion");
+            try {
+                oldActor.getReady().get(5, TimeUnit.SECONDS);
+                newActor.getReady().get(5, TimeUnit.SECONDS);
+                try (var route = new ActorRollingGenerationRoute<>(11L, oldActor, 2);
+                     var acceptedOld = route.acquire()) {
+                    acceptedOld.target().send("hold");
+                    assertTrue(oldEntered.await(5, TimeUnit.SECONDS));
+                    acceptedOld.target().send("after");
+                    assertTrue(route.publishReady(1L, newActor));
+                    assertFalse(route.admissionsDrained(1L));
+                    try (var acceptedNew = route.acquire()) {
+                        assertEquals(2, acceptedNew.epoch());
+                        assertSame(newActor, acceptedNew.target());
+                        acceptedNew.target().send("new");
+                        assertTrue(newCompleted.await(5, TimeUnit.SECONDS),
+                                "new actor cannot depend on old completion");
+                    }
+                    assertEquals(1L, oldCompleted.getCount(),
+                            "queued old work must not overtake the suspended logical receive");
+                    assertEquals(2, route.snapshot().liveGenerations());
+                    assertTrue(finishOld.completeFromRuntime(null));
+                    assertTrue(oldCompleted.await(5, TimeUnit.SECONDS));
+                    oldActor.stop();
+                    oldActor.getDone().get(5, TimeUnit.SECONDS);
+                    acceptedOld.close();
+                    assertTrue(route.admissionsDrained(1L));
+                    assertThrows(IllegalStateException.class,
+                            () -> route.acknowledgePhysicallyRetired(1L),
+                            "traffic and actor terminal state do not prove physical quiescence");
+                    assertEquals(2, route.snapshot().liveGenerations());
+                    newActor.stop();
+                    newActor.getDone().get(5, TimeUnit.SECONDS);
                 }
-                assertEquals(2, route.snapshot().liveGenerations());
-                finishOld.countDown();
-                assertTrue(oldCompleted.await(5, TimeUnit.SECONDS));
-                oldActor.stop();
-                oldActor.getDone().get(5, TimeUnit.SECONDS);
-                // Transport also must join any I/O callbacks before this CONTROL receipt.
-                acceptedOld.close();
-                assertTrue(route.admissionsDrained(1L));
-                assertThrows(IllegalStateException.class,
-                        () -> route.acknowledgePhysicallyRetired(1L),
-                        "traffic and actor terminal state do not prove physical quiescence");
-                assertEquals(2, route.snapshot().liveGenerations(),
-                        "old generation remains quarantined");
-                newActor.stop();
-                newActor.getDone().get(5, TimeUnit.SECONDS);
+            } finally {
+                finishOld.completeFromRuntime(null);
             }
-        } finally {
-            finishOld.countDown();
         }
     }
 

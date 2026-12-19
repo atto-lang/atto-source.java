@@ -1,0 +1,32 @@
+name: Theatre Java quorum journal (HOST MODEL ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/theatre-quorum-journal/**'
+      - '.github/workflows/theatre-quorum-journal-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay exact Java host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cd verification/theatre-quorum-journal
+          test "$(git hash-object QuorumJournalReference.java)" = ad4385466454dd1e931cb1851b65fca9a3523178
+          test "$(git hash-object QuorumJournalTest.java)" = 75018365f6c40a9cfd246eea2740ed9fafd70f10
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" QuorumJournalReference.java QuorumJournalTest.java
+          expected='commits=8192 denials=41664 transfers=1024 retries=8192 races=128 overflow=1'
+          test "$(java -ea -cp "$RUNNER_TEMP" QuorumJournalTest)" = "$expected"
+          test "$(java -Xint -ea -cp "$RUNNER_TEMP" QuorumJournalTest)" = "$expected"
+          printf '%s\n' "$expected"

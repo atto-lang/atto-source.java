@@ -1,0 +1,31 @@
+name: Inspection grant reuse receipt isolation
+on:
+  pull_request:
+    paths: ['formal/inspection-grant-reuse-receipt-isolation.mjs', '.github/workflows/inspection-grant-reuse-receipt-isolation.yml']
+  push:
+    branches: [main]
+    paths: ['formal/inspection-grant-reuse-receipt-isolation.mjs', '.github/workflows/inspection-grant-reuse-receipt-isolation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact bounded state exploration
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/inspection-grant-reuse-receipt-isolation.mjs)" = 'ad470743c565369a43cb715dd45a41d6dd1d8fce'
+          timeout 60s node formal/inspection-grant-reuse-receipt-isolation.mjs > "$RUNNER_TEMP/result.json" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          cat "$RUNNER_TEMP/result.json"
+          node -e 'const x=require(process.argv[1]);if(x.baseline.states!==876||x.baseline.accepted!==2063||x.baseline.denied!==87289||Object.keys(x.baseline.covers).length!==8||!Object.values(x.baseline.covers).every(Boolean)||Object.keys(x.mutants).length!==6||!Object.values(x.mutants).every(m=>m.error&&m.trace.length))process.exit(1)' "$RUNNER_TEMP/result.json"
+          git diff --exit-code HEAD --

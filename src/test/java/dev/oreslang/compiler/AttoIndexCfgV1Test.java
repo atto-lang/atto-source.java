@@ -29,14 +29,49 @@ class AttoIndexCfgV1Test {
         assertTrue(text.contains("\"op\":\"return\",\"value\":3"),text);
     }
 
+    @Test void sharedCanonicalLogicalUnitIdentity() {
+        for (String unit : new String[]{"logical","main.ores","src/日本😀","src/é","src/e\u0301",
+                "x".repeat(4096),"é".repeat(600)}) {
+            String cfg=AttoIndexCfgV1.emit(CHAIN,unit);
+            assertTrue(cfg.contains("\"unit\":\""+unit+"\""),unit);
+            assertEquals(cfg,AttoIndexCfgV1.emit(CHAIN,unit));
+        }
+        for (String unit : new String[]{"","/a","a/","a//b","a/./b","a/../b","a:b","a\\b","a\u0085b","a\uD800b"})
+            assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(CHAIN,unit),unit);
+        assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(CHAIN,"x".repeat(1048576)));
+    }
+
+    @Test void exactReceiptBudgetAndQuotedIdentity() {
+        final int limit = 1_048_576;
+        var utf8 = java.nio.charset.StandardCharsets.UTF_8;
+        int fixed = AttoIndexCfgV1.emit(CHAIN,"x").getBytes(utf8).length - 1;
+        assertTrue(fixed > 0 && fixed < limit);
+        int payload = limit - fixed;
+        String ascii = "x".repeat(payload);
+        String escaped = "\"".repeat(payload / 2) + "x".repeat(payload % 2);
+        for (String key : new String[]{ascii, escaped}) {
+            assertTrue(AttoIndexFactsV1.validUnitPath(key));
+            String receipt = AttoIndexCfgV1.emit(CHAIN,key);
+            assertEquals(limit, receipt.getBytes(utf8).length);
+            assertTrue(receipt.contains("\"unit\":\"" + key.replace("\"","\\\"") + "\""));
+            assertEquals(receipt,AttoIndexCfgV1.emit(CHAIN,key));
+            assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(CHAIN,key+"x"));
+        }
+        for (String key : new String[]{"x".repeat(limit+1),"é".repeat(limit/2+1),"\"".repeat(limit/2)}) {
+            assertTrue(AttoIndexFactsV1.validUnitPath(key));
+            assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(CHAIN,key));
+        }
+        System.out.println("JAVA_CFG_RECEIPT_BOUNDARY_PASS exact=2 one_over=2 preflight=3");
+    }
+
     @Test void unsupportedOrMalformedInputsReject() {
         for(String source: new String[]{
             "fnc main(): int { return missing; }",
-            "fnc main(): int { return 1 + 2; }",
+            "fnc main(): int { return 1.0 + 2.0; }",
             "fnc main(): int { return true; }",
             "fnc main(): int { val x = 42; return x; }"})
             assertThrows(RuntimeException.class,()->AttoIndexCfgV1.emit(source,"main.atto"),source);
-        for(String unit: new String[]{"../main.atto","a//main.atto","main.ores","a:b.atto","a\uD800.atto"})
+        for(String unit: new String[]{"../main.atto","a//main.atto","a:b.atto","a\uD800.atto"})
             assertThrows(IllegalArgumentException.class,()->AttoIndexCfgV1.emit(CHAIN,unit),unit);
     }
 }

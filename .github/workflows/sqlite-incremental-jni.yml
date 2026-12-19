@@ -1,0 +1,39 @@
+name: Java SQLite incremental JNI witness
+on:
+  pull_request:
+    paths:
+      - 'verification/sqlite-incremental-jni/**'
+      - '.github/workflows/sqlite-incremental-jni.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-db
+          ref: 2f3aca7a2c4f9f1a54195df8f58ffe688bff4af1
+          path: .sqlite-provider
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Execute pinned JNI host witness
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git -C .sqlite-provider rev-parse HEAD)" = "2f3aca7a2c4f9f1a54195df8f58ffe688bff4af1"
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          javac -Xlint:all -Werror -d "$d" -h "$d" verification/sqlite-incremental-jni/SqliteIncrementalSnapshotV1Check.java
+          cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared -I"$d" -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I.sqlite-provider/native .sqlite-provider/native/sqlite_local_store.c .sqlite-provider/native/sqlite_scheduled_snapshot.c verification/sqlite-incremental-jni/sqlite_incremental_jni.c -lsqlite3 -o "$d/libatto_sqlite_incremental_jni.so"
+          java -Xcheck:jni -Djava.library.path="$d" -cp "$d" SqliteIncrementalSnapshotV1Check

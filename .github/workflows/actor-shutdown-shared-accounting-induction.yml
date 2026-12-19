@@ -1,0 +1,39 @@
+name: Actor shutdown shared accounting phase induction
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorShutdownSharedAccounting.smt2'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - '.github/workflows/actor-shutdown-shared-accounting-induction.yml'
+  push:
+    branches: [main, 'formal/shutdown-shared-accounting-phase-induction-20261203']
+    paths:
+      - 'formal/ActorShutdownSharedAccounting.smt2'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - '.github/workflows/actor-shutdown-shared-accounting-induction.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  phase-induction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Execute nine obligations and seven controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 --version
+          z3 formal/ActorShutdownSharedAccounting.smt2 | tee "$RUNNER_TEMP/shutdown-phase.actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat > "$RUNNER_TEMP/shutdown-phase.expected"
+          diff -u "$RUNNER_TEMP/shutdown-phase.expected" "$RUNNER_TEMP/shutdown-phase.actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

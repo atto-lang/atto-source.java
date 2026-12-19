@@ -1,11 +1,11 @@
 # Namespace actors with out-of-line methods — admission v1
 
-## Proposed source shape
+## Canonical static-only source shape
 
 ```atto
 namespace foo;
 
-define actor Foo implements ActorXYZ;
+declare actor Foo implements ActorXYZ;
 
 pub mtd (Foo f) init(): f {
     return f;
@@ -19,11 +19,12 @@ pub mtd (Foo f) bar(): void {
 This **parses as source metadata**, but does **not** compile into an executable
 actor or prove `ActorXYZ` conformance. The exact example also declares
 `Foo` privately while exposing public methods. Public API binding on a
-private actor intentionally fails; use `pub define actor Foo ...;` only if
+private actor intentionally fails; use `declare pub actor Foo ...;` only if
 the actor type is meant to be exposed.
 
-### Implemented in this patch
+### Parser and static metadata boundary
 
+- Reject bodyless `define actor Foo;` with `ACTOR_BODY_FREE_USE_DECLARE`; use `declare actor Foo;` instead. Inline `define actor Foo as ... end` remains distinct. The earlier `define actor Foo as receiver;` receiver-alias lane remains supported.
 - Preserve a semicolon-terminated nominal actor header and explicit
   `implements` reference list in `Ast.StandaloneActorDecl`; no hidden
   actor instance or synthetic receiver alias is created.
