@@ -2,6 +2,7 @@ package dev.oreslang.types;
 
 import dev.oreslang.ast.AnnotationExpander;
 import dev.oreslang.ast.Ast;
+import dev.oreslang.imports.ImportRules;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,21 +45,49 @@ public final class OwnershipChecker {
     private final Set<String> ambiguousClasses = new HashSet<>();
     /** Only bindings admitted as new short aliases by the type checker. */
     private final Map<Ast.BindingStmt, String> validatedShortAliases;
+    /**
+     * Commit-edge analysis is always enabled in the ownership pass. The public
+     * TypeChecker still gates recursive move-only Map value domains, so this
+     * changes no currently legal source program while making the ownership
+     * contract ready before alloc/json widens the type surface.
+     */
+    private final boolean commitAwareMapWrites;
     private int mutexCriticalSectionDepth;
     private int loopDepth;
     private boolean currentAsyncGenerator;
-    /** Every active try records outer roots transferred anywhere inside its body. */
+    /** Every active try records roots that may already be moved on its catch edge. */
     private final List<Set<VarState>> tryMoveObservers = new ArrayList<>();
+    /** Exact compiler-owned alloc/json JsonValue type import for this unit. */
+    private final boolean compilerJsonValueImported;
+    /** Exact compiler-owned alloc/json Json construction namespace import. */
+    private final boolean compilerJsonFactoryImported;
+    /**
+     * One narrowly proven terminal Map insertion may move normally while
+     * excluding only that exact transfer from the enclosing catch observer.
+     * The runtime returns the exact candidate on admission rejection.
+     */
+    private RecoverableOwnedMapMove recoverableOwnedMapMove;
 
     private OwnershipChecker(Ast.Program program) {
-        this(program, Map.of());
+        this(program, Map.of(), true);
     }
 
     private OwnershipChecker(
             Ast.Program program, Map<Ast.BindingStmt, String> validatedShortAliases) {
+        this(program, validatedShortAliases, true);
+    }
+
+    private OwnershipChecker(
+            Ast.Program program,
+            Map<Ast.BindingStmt, String> validatedShortAliases,
+            boolean commitAwareMapWrites) {
         // Preserve AST declaration identity: equality-based maps can merge
         // separate bindings with identical syntax in different scopes.
         this.validatedShortAliases = new IdentityHashMap<>(validatedShortAliases);
+        this.compilerJsonValueImported = program.imports().stream()
+                .anyMatch(ImportRules::isAllocJsonValueImport);
+        this.compilerJsonFactoryImported = program.imports().stream()
+                .anyMatch(ImportRules::isAllocJsonFactoryImport);
         index(program);
     }
 
@@ -88,21 +117,26 @@ public final class OwnershipChecker {
         }
         OwnershipChecker checker = new OwnershipChecker(program, validatedShortAliases);
         for (Map.Entry<String, Ast.ClassDecl> entry : linkedClasses.entrySet()) {
-            String name = entry.getKey();
+            String localName = entry.getKey();
             Ast.ClassDecl declaration = entry.getValue();
-            if (name == null || declaration == null || !name.equals(declaration.name())
+            if (localName == null || declaration == null
                     || declaration.visibility() != Ast.Visibility.PUBLIC) {
-                throw new IllegalArgumentException("invalid linked ownership class: " + name);
+                throw new IllegalArgumentException(
+                        "invalid linked ownership class: " + localName);
             }
             boolean imported = program.imports().stream().anyMatch(use ->
-                    use.kind() == Ast.ImportKind.CLASS && !use.wildcard()
-                            && use.names().contains(name));
-            if (!imported || checker.classes.containsKey(name)
-                    || checker.ambiguousClasses.contains(name)) {
+                    use.kind() == Ast.ImportKind.CLASS
+                            && !use.wildcard()
+                            && use.names().contains(declaration.name())
+                            && ImportRules.localName(
+                                    use, declaration.name()).equals(localName));
+            if (!imported || checker.classes.containsKey(localName)
+                    || checker.ambiguousClasses.contains(localName)) {
                 throw new IllegalArgumentException(
-                        "linked ownership class was not uniquely imported: " + name);
+                        "linked ownership class was not uniquely imported as: "
+                                + localName);
             }
-            checker.classes.put(name, declaration);
+            checker.classes.put(localName, declaration);
         }
         checker.validate(program);
         return program;
@@ -361,6 +395,15 @@ public final class OwnershipChecker {
     private boolean discardingSelectReturn;
 
     private void checkStatement(Ast.Stmt stmt, Scope scope, Ast.TypeRef returnType) {
+        CommitAwareMapWrite commitAwareWrite =
+                commitAwareMapWrites && stmt instanceof Ast.ExprStmt expression
+                        ? commitAwareMapWrite(expression.expression(), scope)
+                        : null;
+        if (commitAwareWrite != null) {
+            checkCommitAwareMapWrite(commitAwareWrite, scope);
+            return;
+        }
+
         if (stmt instanceof Ast.BindingStmt binding) {
             checkBinding(binding, scope);
             return;
@@ -556,11 +599,42 @@ public final class OwnershipChecker {
             // Catch can run after any throwing operation, including one after
             // a move in a nested branch or in an expression. Tracking moves
             // directly is safer than looking only at the try's final state.
-            Set<VarState> movedDuringTry = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<VarState> movedDuringTry =
+                    java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+            boolean topLevelDefer = attempted.body().stream()
+                    .anyMatch(Ast.DeferStmt.class::isInstance);
             tryMoveObservers.add(movedDuringTry);
+            Scope tryScope = new Scope(scope);
             try {
-                checkBlock(attempted.body(), scope, returnType);
+                for (int i = 0; i < attempted.body().size(); i++) {
+                    Ast.Stmt bodyStatement = attempted.body().get(i);
+                    boolean terminal = i == attempted.body().size() - 1;
+                    RecoverableOwnedMapMove candidate =
+                            terminal && !topLevelDefer && !tryScope.hasLiveMutexGuard()
+                                    ? recoverableOwnedMapMove(bodyStatement, tryScope, entry)
+                                    : null;
+                    if (candidate == null) {
+                        checkStatement(bodyStatement, tryScope, returnType);
+                        continue;
+                    }
+
+                    if (recoverableOwnedMapMove != null) {
+                        throw new IllegalStateException(
+                                "nested recoverable Map ownership proof is unsupported");
+                    }
+                    recoverableOwnedMapMove = candidate;
+                    try {
+                        checkStatement(bodyStatement, tryScope, returnType);
+                        if (!candidate.consumed) {
+                            throw new IllegalStateException(
+                                    "recoverable Map ownership proof did not consume its candidate");
+                        }
+                    } finally {
+                        recoverableOwnedMapMove = null;
+                    }
+                }
             } finally {
+                tryScope.close();
                 tryMoveObservers.removeLast();
             }
             Map<VarState, StateSnapshot> normal = stateSnapshot(scope);
@@ -569,7 +643,13 @@ public final class OwnershipChecker {
                 if (entry.containsKey(moved)) moved.moved = true;
             }
             Scope caught = new Scope(scope);
-            caught.define(attempted.errorName(), new VarState(Ast.TypeRef.inferred(), false, ValueKind.MOVE_ONLY, Origin.LOCAL));
+            caught.define(
+                    attempted.errorName(),
+                    new VarState(
+                            Ast.TypeRef.inferred(),
+                            false,
+                            ValueKind.MOVE_ONLY,
+                            Origin.LOCAL));
             checkBlock(attempted.catchBody(), caught, returnType);
             caught.close();
             Map<VarState, StateSnapshot> exceptional = stateSnapshot(scope);
@@ -822,8 +902,18 @@ public final class OwnershipChecker {
             scope.define(binding.name(), placeholder);
         }
 
+        CommitAwareMapWrite bindingCommit =
+                commitAwareMapWrite(binding.initializer(), scope);
+
         ValueInfo value;
-        if (binding.initializer() instanceof Ast.RuntimeCallExpr runtime
+        if (bindingCommit != null) {
+            if (bindingCommit.indexed()) {
+                throw error(
+                        "move-only Map indexed insertion cannot initialize a binding; "
+                                + "the transferred RHS cannot also become the assignment result");
+            }
+            value = checkCommitAwareMapWrite(bindingCommit, scope);
+        } else if (binding.initializer() instanceof Ast.RuntimeCallExpr runtime
                 && runtime.operation().equals("borrow")) {
             if (runtime.arguments().size() != 1) {
                 throw error("rt borrow expects exactly one argument");
@@ -1140,6 +1230,12 @@ public final class OwnershipChecker {
             };
         }
         if (expr instanceof Ast.AssignExpr assignment) {
+            if (commitAwareMapWrites
+                    && commitAwareMapWrite(assignment, scope) != null) {
+                throw error(
+                        "move-only Map indexed insertion is statement-only until "
+                                + "linear assignment-result ownership is defined");
+            }
             boolean directRebind = assignment.target() instanceof Ast.NameExpr;
             // Runtime assignment is RHS-first. A projection target therefore
             // must be validated after the RHS: the RHS may move or borrow the
@@ -1150,7 +1246,8 @@ public final class OwnershipChecker {
             if (directRebind) {
                 checkAssignmentTarget(assignment.target(), scope);
             }
-            ValueInfo assigned = checkExpr(assignment.value(), scope, true);
+            ValueInfo assigned =
+                    checkOwnedMapInsertionValue(assignment.value(), scope);
             if (containsTypedMapType(assigned.type)) {
                 throw error("Map<K,V> cannot be assigned into another storage location in the closed v1 surface");
             }
@@ -1224,6 +1321,12 @@ public final class OwnershipChecker {
             return checkCall(call, scope);
         }
         if (expr instanceof Ast.MemberExpr member) {
+            if (isCompilerJsonNullMember(member, scope)) {
+                return new ValueInfo(
+                        Ast.TypeRef.simple("JsonValue"),
+                        ValueKind.MOVE_ONLY,
+                        null);
+            }
             if (member.receiver() instanceof Ast.NameExpr receiverName) {
                 VarState receiverState = scope.lookup(receiverName.name());
                 if (receiverState != null && isScopedMutexReceiver(receiverState)) {
@@ -1473,6 +1576,13 @@ public final class OwnershipChecker {
     }
 
     private ValueInfo checkCall(Ast.CallExpr call, Scope scope) {
+        if (commitAwareMapWrites
+                && commitAwareMapWrite(call, scope) != null) {
+            throw error(
+                    "move-only Map.put is direct-statement-only until "
+                            + "linear previous-value result lowering is enabled");
+        }
+
         // A constructor owns an unpublished, incompletely initialized object.
         // Calling any instance method on self can transitively read absent
         // fields, publish the receiver or invoke suspension. No transitive
@@ -1506,6 +1616,9 @@ public final class OwnershipChecker {
                 }
             }
         }
+        ValueInfo jsonFactory = checkCompilerJsonFactoryCall(call, scope);
+        if (jsonFactory != null) return jsonFactory;
+
         if (isBooleanIntrinsicCall(call, scope)) {
             for (Ast.Expr argument : call.arguments()) {
                 checkExpr(argument, scope, false);
@@ -1642,6 +1755,10 @@ public final class OwnershipChecker {
                             "Map." + member.member());
                 }
             }
+
+            ValueInfo typedMapCall =
+                    checkTypedMapCall(member, call.arguments(), scope);
+            if (typedMapCall != null) return typedMapCall;
 
             if (member.receiver() instanceof Ast.NameExpr receiverName
                     && receiverName.name().equals("self")
@@ -1923,6 +2040,250 @@ public final class OwnershipChecker {
             }
         }
         return new ValueInfo(Ast.TypeRef.inferred(), ValueKind.MOVE_ONLY, null);
+    }
+
+    private ValueInfo checkTypedMapCall(
+            Ast.MemberExpr member,
+            List<Ast.Expr> arguments,
+            Scope scope) {
+        Ast.TypeRef receiver = receiverType(member.receiver(), scope);
+        if (!isTypedMapType(receiver)) return null;
+        if (!(member.receiver() instanceof Ast.NameExpr)) {
+            throw error("typed Map methods require a directly owned local Map binding");
+        }
+
+        Ast.TypeRef keyType = receiver.arguments().get(0);
+        Ast.TypeRef valueType = receiver.arguments().get(1);
+        switch (member.member()) {
+            case "put" -> {
+                if (arguments.size() != 2) {
+                    throw error("Map.put expects 2 arguments, got " + arguments.size());
+                }
+                checkExpr(member.receiver(), scope, false);
+                checkExpr(arguments.get(0), scope, false);
+                ValueInfo value =
+                        checkOwnedMapInsertionValue(arguments.get(1), scope);
+                if (containsMutexGuardType(value.type) || isBorrowValue(value)) {
+                    throw error("Map.put requires an owned storable value");
+                }
+                Ast.TypeRef result =
+                        new Ast.TypeRef("Option", List.of(valueType), false);
+                return new ValueInfo(result, kindOfType(result), null);
+            }
+            case "take" -> {
+                if (arguments.size() != 1) {
+                    throw error("Map.take expects 1 argument, got " + arguments.size());
+                }
+                checkExpr(member.receiver(), scope, false);
+                checkExpr(arguments.getFirst(), scope, false);
+                Ast.TypeRef result =
+                        new Ast.TypeRef("Option", List.of(valueType), false);
+                return new ValueInfo(result, kindOfType(result), null);
+            }
+            case "remove" -> {
+                if (arguments.size() != 1) {
+                    throw error("Map.remove expects 1 argument, got " + arguments.size());
+                }
+                checkExpr(member.receiver(), scope, false);
+                checkExpr(arguments.getFirst(), scope, false);
+                return new ValueInfo(
+                        Ast.TypeRef.simple("bool"),
+                        ValueKind.COPY,
+                        null);
+            }
+            default -> {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Consume the exact value expression selected by the terminal recoverable
+     * Map proof without publishing that move to the enclosing try/catch
+     * observer. The normal path is still moved. All unrelated moves remain
+     * visible to catch analysis.
+     */
+    private ValueInfo checkOwnedMapInsertionValue(
+            Ast.Expr expression,
+            Scope scope) {
+        RecoverableOwnedMapMove proof = recoverableOwnedMapMove;
+        if (proof == null || proof.valueExpression != expression) {
+            return checkExpr(expression, scope, true);
+        }
+        if (!(expression instanceof Ast.NameExpr name)) {
+            throw new IllegalStateException(
+                    "recoverable Map ownership proof requires a named candidate");
+        }
+        VarState state = requireState(scope, name.name());
+        VarState root = ownershipRoot(state);
+        if (root != proof.root || root.kind != ValueKind.MOVE_ONLY
+                || !root.aggregateSources.isEmpty()) {
+            throw new IllegalStateException(
+                    "recoverable Map ownership proof lost candidate identity");
+        }
+        ValueInfo value = checkExpr(expression, scope, false);
+        moveInternal(state, name.name(), false);
+        proof.consumed = true;
+        return value;
+    }
+
+    private RecoverableOwnedMapMove recoverableOwnedMapMove(
+            Ast.Stmt statement,
+            Scope scope,
+            Map<VarState, StateSnapshot> tryEntry) {
+        Ast.Expr receiver = null;
+        Ast.Expr value = null;
+
+        if (statement instanceof Ast.ExprStmt exprStatement) {
+            Ast.Expr expression = exprStatement.expression();
+            if (expression instanceof Ast.AssignExpr assignment
+                    && assignment.target() instanceof Ast.IndexExpr indexed) {
+                receiver = indexed.receiver();
+                value = assignment.value();
+            } else if (expression instanceof Ast.CallExpr call
+                    && call.callee() instanceof Ast.MemberExpr member
+                    && member.member().equals("put")
+                    && call.arguments().size() == 2) {
+                receiver = member.receiver();
+                value = call.arguments().get(1);
+            }
+        } else if (statement instanceof Ast.BindingStmt binding
+                && binding.initializer() instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr member
+                && member.member().equals("put")
+                && call.arguments().size() == 2) {
+            receiver = member.receiver();
+            value = call.arguments().get(1);
+        }
+
+        if (!(receiver instanceof Ast.NameExpr mapName)
+                || !(value instanceof Ast.NameExpr valueName)) {
+            return null;
+        }
+        VarState mapState = scope.lookup(mapName.name());
+        VarState sourceState = scope.lookup(valueName.name());
+        if (mapState == null || sourceState == null) return null;
+
+        Ast.TypeRef mapType = mapState.type.isBorrow()
+                ? mapState.type.borrowedTarget() : mapState.type;
+        if (!isTypedMapType(mapType)) return null;
+        Ast.TypeRef mapValueType = mapType.arguments().get(1);
+        if (isCopyType(mapValueType)
+                || !isCommitAwareOwnedMapValueType(mapValueType)) {
+            return null;
+        }
+
+        VarState sourceRoot = ownershipRoot(sourceState);
+        VarState mapRoot = ownershipRoot(mapState);
+        if (sourceRoot == mapRoot
+                || sourceState != sourceRoot
+                || mapState != mapRoot
+                || sourceState.aliasSource != null
+                || sourceState.borrowSource != null
+                || mapState.aliasSource != null
+                || mapState.borrowSource != null
+                || sourceRoot.kind != ValueKind.MOVE_ONLY
+                || sourceRoot.origin != Origin.LOCAL
+                || mapRoot.origin != Origin.LOCAL
+                || !sourceRoot.aggregateSources.isEmpty()
+                || !mapRoot.aggregateSources.isEmpty()
+                || !sourceRoot.type.equals(mapValueType)
+                || !tryEntry.containsKey(sourceRoot)
+                || !tryEntry.containsKey(mapRoot)) {
+            return null;
+        }
+        return new RecoverableOwnedMapMove(value, sourceRoot);
+    }
+
+    private boolean isCompilerJsonFactoryName(
+            Ast.Expr receiver,
+            Scope scope) {
+        return compilerJsonFactoryImported
+                && compilerJsonValueImported
+                && receiver instanceof Ast.NameExpr name
+                && name.name().equals("Json")
+                && scope.lookup("Json") == null;
+    }
+
+    private boolean isCompilerJsonNullMember(
+            Ast.MemberExpr member,
+            Scope scope) {
+        return member.member().equals("null")
+                && isCompilerJsonFactoryName(member.receiver(), scope);
+    }
+
+    private ValueInfo checkCompilerJsonFactoryCall(
+            Ast.CallExpr call,
+            Scope scope) {
+        if (!(call.callee() instanceof Ast.MemberExpr member)
+                || !isCompilerJsonFactoryName(member.receiver(), scope)) {
+            return null;
+        }
+        if (call.typeArgumentsPresent() && !member.member().equals("decode")) {
+            throw error("only Json.decode<T> accepts compiler-owned Json type arguments");
+        }
+
+        Ast.TypeRef jsonValue = Ast.TypeRef.simple("JsonValue");
+        switch (member.member()) {
+            case "of" -> {
+                if (call.arguments().size() != 1) {
+                    throw error("Json.of expects exactly one scalar argument");
+                }
+                // TypeChecker proves the scalar domain. Scalars are copy-safe,
+                // so constructing a JsonValue never consumes the source scalar.
+                checkExpr(call.arguments().getFirst(), scope, false);
+                return new ValueInfo(jsonValue, ValueKind.MOVE_ONLY, null);
+            }
+            case "array", "object" -> {
+                if (call.arguments().size() != 1) {
+                    throw error("Json." + member.member()
+                            + " expects exactly one owned container argument");
+                }
+                ValueInfo container =
+                        checkExpr(call.arguments().getFirst(), scope, true);
+                if (container.type != null && container.type.isBorrow()) {
+                    throw error("Json." + member.member()
+                            + " requires an owned container, not a borrow");
+                }
+                if (containsMutexGuardType(container.type)) {
+                    throw error("Json." + member.member()
+                            + " cannot capture guard-bearing state");
+                }
+                return new ValueInfo(jsonValue, ValueKind.MOVE_ONLY, null);
+            }
+            case "parse" -> {
+                if (call.arguments().size() != 1) {
+                    throw error("Json.parse expects exactly one String argument");
+                }
+                checkExpr(call.arguments().getFirst(), scope, false);
+                return new ValueInfo(jsonValue, ValueKind.MOVE_ONLY, null);
+            }
+            case "decode" -> {
+                if (!call.typeArgumentsPresent()
+                        || call.typeArguments().size() != 1) {
+                    throw error("Json.decode<T> requires exactly one explicit target type");
+                }
+                if (call.arguments().size() != 1) {
+                    throw error("Json.decode<T> expects exactly one String argument");
+                }
+                checkExpr(call.arguments().getFirst(), scope, false);
+                Ast.TypeRef target = call.typeArguments().getFirst();
+                return new ValueInfo(target, kindOfType(target), null);
+            }
+            case "stringify" -> {
+                if (call.arguments().size() != 1) {
+                    throw error("Json.stringify expects exactly one argument");
+                }
+                // Synchronous compiler intrinsic: this is a scoped read, not a
+                // transfer. TypeChecker proves JsonValue or Map<String, JsonValue>.
+                checkExpr(call.arguments().getFirst(), scope, false);
+                return new ValueInfo(
+                        Ast.TypeRef.simple("String"), ValueKind.COPY, null);
+            }
+            case "null" -> throw error("Json.null is a value, not a function");
+            default -> throw error(
+                    "unknown compiler-owned Json factory '" + member.member() + "'");
+        }
     }
 
     private boolean isBooleanIntrinsicCall(Ast.CallExpr call, Scope scope) {
@@ -3496,6 +3857,13 @@ public final class OwnershipChecker {
     }
 
     private void move(VarState state, String name) {
+        moveInternal(state, name, true);
+    }
+
+    private void moveInternal(
+            VarState state,
+            String name,
+            boolean notifyTryObservers) {
         VarState root = ownershipRoot(state);
         requireUsable(root, name, false);
         if (root.immutableBorrows > 0 || root.mutableBorrowed) {
@@ -3523,13 +3891,213 @@ public final class OwnershipChecker {
             for (VarState source : root.aggregateSources) {
                 VarState sourceRoot = ownershipRoot(source);
                 if (sourceRoot.kind == ValueKind.MOVE_ONLY) {
-                    move(sourceRoot, source.debugName);
+                    moveInternal(
+                            sourceRoot,
+                            source.debugName,
+                            notifyTryObservers);
                 }
             }
         }
 
-        for (Set<VarState> observer : tryMoveObservers) observer.add(root);
+        if (notifyTryObservers) {
+            for (Set<VarState> observer : tryMoveObservers) {
+                observer.add(root);
+            }
+        } else {
+            // Only the innermost catch is allowed to recover this exact
+            // admission-time candidate. Any enclosing try can observe a later
+            // throw after the inner try completed normally, so outer catches
+            // must conservatively retain the committed move.
+            for (int i = 0; i + 1 < tryMoveObservers.size(); i++) {
+                tryMoveObservers.get(i).add(root);
+            }
+        }
         root.moved = true;
+    }
+
+    private record CommitAwareMapWrite(
+            Ast.Expr mapReceiver,
+            Ast.Expr key,
+            Ast.NameExpr candidateExpression,
+            VarState candidate,
+            Ast.TypeRef valueType,
+            boolean indexed) { }
+
+    private CommitAwareMapWrite commitAwareMapWrite(
+            Ast.Expr expression,
+            Scope scope) {
+        if (!commitAwareMapWrites) return null;
+
+        Ast.Expr receiver;
+        Ast.Expr key;
+        Ast.Expr candidateExpression;
+        boolean indexed;
+
+        if (expression instanceof Ast.AssignExpr assignment
+                && assignment.target() instanceof Ast.IndexExpr target) {
+            receiver = target.receiver();
+            key = target.index();
+            candidateExpression = assignment.value();
+            indexed = true;
+        } else if (expression instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr member
+                && member.member().equals("put")
+                && call.arguments().size() == 2) {
+            receiver = member.receiver();
+            key = call.arguments().get(0);
+            candidateExpression = call.arguments().get(1);
+            indexed = false;
+        } else {
+            return null;
+        }
+
+        if (!(receiver instanceof Ast.NameExpr mapName)
+                || !(candidateExpression instanceof Ast.NameExpr candidateName)) {
+            return null;
+        }
+
+        VarState map = scope.lookup(mapName.name());
+        VarState candidate = scope.lookup(candidateName.name());
+        if (map == null || candidate == null) return null;
+
+        Ast.TypeRef mapType = map.type.isBorrow()
+                ? map.type.borrowedTarget()
+                : map.type;
+        if (!isTypedMapType(mapType)
+                || mapType.arguments().size() != 2) {
+            return null;
+        }
+        Ast.TypeRef valueType = mapType.arguments().get(1);
+        if (isCopyType(valueType)
+                || candidate.kind != ValueKind.MOVE_ONLY
+                || !candidate.type.equals(valueType)) {
+            return null;
+        }
+        return new CommitAwareMapWrite(
+                receiver,
+                key,
+                candidateName,
+                candidate,
+                valueType,
+                indexed);
+    }
+
+    private ValueInfo checkCommitAwareMapWrite(
+            CommitAwareMapWrite write,
+            Scope scope) {
+        Ast.NameExpr mapName = (Ast.NameExpr) write.mapReceiver();
+        VarState map = requireState(scope, mapName.name());
+        requireUsable(map, mapName.name(), true);
+        ensureMutableReceiver(
+                write.mapReceiver(),
+                scope,
+                write.indexed()
+                        ? "Map indexed insertion"
+                        : "Map.put");
+
+        // Runtime ordering differs by syntax, but the candidate is a stable
+        // named owner in this staged slice. No ownership transfer happens
+        // during preflight; key evaluation may fail with the candidate live.
+        if (write.indexed()) {
+            VarState candidate =
+                    requireState(scope, write.candidateExpression().name());
+            requireUsable(
+                    candidate,
+                    write.candidateExpression().name(),
+                    false);
+            checkExpr(write.key(), scope, false);
+        } else {
+            checkExpr(write.key(), scope, false);
+            VarState candidate =
+                    requireState(scope, write.candidateExpression().name());
+            requireUsable(
+                    candidate,
+                    write.candidateExpression().name(),
+                    false);
+        }
+
+        moveAfterFallibleMapCommit(
+                write.candidate(),
+                write.candidateExpression().name());
+
+        if (write.indexed()) {
+            // Indexed assignment of a move-only value is statement-only: the
+            // candidate has transferred into the Map and cannot also be
+            // returned as an aliasing assignment-expression value.
+            return new ValueInfo(
+                    Ast.TypeRef.simple("void"),
+                    ValueKind.COPY,
+                    null);
+        }
+
+        Ast.TypeRef previous =
+                new Ast.TypeRef(
+                        "Option",
+                        List.of(write.valueType()),
+                        false);
+        return new ValueInfo(
+                previous,
+                kindOfType(previous),
+                null);
+    }
+
+    /**
+     * Check one lexical try body and grant catch-side ownership recovery only
+     * to a direct final commit-aware Map write. Top-level defer registrations
+     * and live MutexGuards disable the proof because their cleanup executes
+     * after the write while still inside the try's catch boundary.
+     */
+    private void checkTryBodyWithTerminalCommitProof(
+            List<Ast.Stmt> body,
+            Scope parent,
+            Ast.TypeRef returnType) {
+        Scope local = new Scope(parent);
+        boolean hasTopLevelDefer =
+                body.stream().anyMatch(Ast.DeferStmt.class::isInstance);
+        try {
+            for (int i = 0; i < body.size(); i++) {
+                Ast.Stmt statement = body.get(i);
+                boolean terminalCandidate =
+                        commitAwareMapWrites
+                                && !hasTopLevelDefer
+                                && !local.hasLiveMutexGuard()
+                                && i == body.size() - 1
+                                && isDirectCommitAwareMapWriteStatement(statement);
+                if (terminalCandidate) terminalCommitAwareTryWriteDepth++;
+                try {
+                    checkStatement(statement, local, returnType);
+                } finally {
+                    if (terminalCandidate) terminalCommitAwareTryWriteDepth--;
+                }
+            }
+        } finally {
+            local.close();
+        }
+    }
+
+    private static boolean isDirectCommitAwareMapWriteStatement(
+            Ast.Stmt statement) {
+        if (statement instanceof Ast.ExprStmt expression) {
+            Ast.Expr value = expression.expression();
+            if (value instanceof Ast.AssignExpr assignment) {
+                return assignment.target() instanceof Ast.IndexExpr;
+            }
+            return isPutCall(value);
+        }
+        if (statement instanceof Ast.BindingStmt binding) {
+            // A named put may transfer its linear Option<previous> into the
+            // final local binding. Indexed assignment is intentionally not a
+            // binding-valued move-only operation.
+            return isPutCall(binding.initializer());
+        }
+        return false;
+    }
+
+    private static boolean isPutCall(Ast.Expr expression) {
+        return expression instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr member
+                && member.member().equals("put")
+                && call.arguments().size() == 2;
     }
 
     private VarState requireState(Scope scope, String name) {
@@ -3999,6 +4567,19 @@ public final class OwnershipChecker {
         return Ast.TypeRef.union(List.of(left, right));
     }
 
+    /**
+     * Keep the recoverable move proof coupled to the one runtime domain that
+     * currently guarantees one-shot rollback. A user-declared class named
+     * JsonValue is not that compiler-owned descriptor.
+     */
+    private boolean isCommitAwareOwnedMapValueType(Ast.TypeRef type) {
+        if (type == null || type.isBorrow() || !type.arguments().isEmpty()) {
+            return false;
+        }
+        return compilerJsonValueImported
+                && type.name().equals("JsonValue");
+    }
+
     private static boolean isTypedMapType(Ast.TypeRef type) {
         if (type == null) return false;
         Ast.TypeRef concrete = type.isBorrow() ? type.borrowedTarget() : type;
@@ -4132,6 +4713,25 @@ public final class OwnershipChecker {
 
     private enum ValueKind { COPY, MOVE_ONLY, IMM_BORROW, MUT_BORROW }
     private enum Origin { PARAM, LOCAL, CAPTURE }
+
+    private static final class RecoverableOwnedMapMove {
+        private final Ast.Expr valueExpression;
+        private final VarState root;
+        private boolean consumed;
+
+        private RecoverableOwnedMapMove(
+                Ast.Expr valueExpression,
+                VarState root) {
+            this.valueExpression =
+                    java.util.Objects.requireNonNull(
+                            valueExpression,
+                            "recoverable Map value expression");
+            this.root =
+                    java.util.Objects.requireNonNull(
+                            root,
+                            "recoverable Map ownership root");
+        }
+    }
 
     private static final class ValueInfo {
         private final Ast.TypeRef type;
