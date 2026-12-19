@@ -80,7 +80,9 @@ final class ActorReliabilityKernel {
             long droppedObserverEvents,
             long clockRegressions,
             List<Event> recentEvents,
-            Map<EventKind, Long> counters) {
+            Map<EventKind, Long> counters,
+            long clockRegressions,
+            long saturatedSequenceDrops) {
         Snapshot {
             recentEvents = List.copyOf(recentEvents);
             counters = Map.copyOf(counters);
@@ -150,7 +152,7 @@ final class ActorReliabilityKernel {
                 recent.removeFirst();
                 overwritten = saturatingIncrement(overwritten);
             }
-            recent.addLast(new Event(sequence, now, kind, actor, fault, value));
+            recent.addLast(new Event(sequence, monotonicElapsed, kind, actor, fault, value));
         }
     }
 
@@ -165,8 +167,19 @@ final class ActorReliabilityKernel {
                     droppedObserverEvents,
                     clockRegressions,
                     new ArrayList<>(recent),
-                    counts);
+                    counts,
+                    clockRegressions,
+                    saturatedSequenceDrops);
         }
+    }
+
+    private static long saturatingIncrement(long value) {
+        return value == Long.MAX_VALUE ? Long.MAX_VALUE : value + 1L;
+    }
+
+    private static long saturatingAdd(long left, long right) {
+        if (right < 0) throw new IllegalArgumentException("negative elapsed time");
+        return Long.MAX_VALUE - left < right ? Long.MAX_VALUE : left + right;
     }
 
     /**
@@ -189,7 +202,9 @@ final class ActorReliabilityKernel {
         private int start;
         private int size;
         private long blockedUntil;
-        private long lastNow = -1L;
+        private boolean clockInitialized;
+        private long lastRawClock;
+        private long elapsedNanos;
 
         RestartBudget(
                 int maxRestarts,
@@ -233,19 +248,36 @@ final class ActorReliabilityKernel {
         }
 
         synchronized void resetAfterHealthyPeriod() {
-            checkedNow();
+            long now = checkedNow();
+            evictExpired(now);
+            // A premature external "healthy" callback must not bypass the
+            // crash-loop breaker. Full window without an admitted restart
+            // AND a completed quarantine are required.
+            if (now < blockedUntil || size != 0) {
+                throw new IllegalStateException(
+                        "restart budget cannot reset before a healthy window and quarantine");
+            }
             start = 0;
-            size = 0;
             blockedUntil = 0L;
         }
 
         private long checkedNow() {
-            long now = clock.getAsLong();
-            if (now < 0) throw new IllegalStateException("monotonic clock returned a negative value");
-            if (lastNow >= 0 && now < lastNow)
-                throw new IllegalStateException("monotonic clock regressed");
-            lastNow = now;
-            return now;
+            long sample = clock.getAsLong();
+            if (!clockInitialized) {
+                clockInitialized = true;
+                lastRawClock = sample;
+                return 0L;
+            }
+            long delta = sample - lastRawClock;
+            if (delta < 0) {
+                // Unlike observability this controls actor execution.
+                // Fail closed instead of allowing restart storms or
+                // manufacturing a negative retry delay.
+                throw new IllegalStateException("restart monotonic clock regressed");
+            }
+            lastRawClock = sample;
+            elapsedNanos = Math.addExact(elapsedNanos, delta);
+            return elapsedNanos;
         }
 
         private void evictExpired(long now) {
