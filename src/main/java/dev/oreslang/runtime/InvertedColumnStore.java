@@ -323,6 +323,22 @@ public final class InvertedColumnStore implements AutoCloseable {
         if (!valid) throw new IllegalArgumentException("invalid value for column " + spec.kind());
     }
 
+    // The caller owns the Object[] and any RECORD byte[] payloads. Capture
+    // references first, then validate and copy records before any publication.
+    // Concurrent caller mutation can affect which snapshot is captured, but
+    // cannot substitute an unvalidated type or mutate committed backing bytes.
+    private Object[] checkedSnapshot(Object[] values) {
+        if (values == null || values.length != kinds.length)
+            throw new IllegalArgumentException("row width must equal inverted column count");
+        Object[] captured = values.clone();
+        for (int i = 0; i < captured.length; i++) {
+            Object value = captured[i];
+            validateValue(specs[i], value);
+            if (specs[i].kind() == Kind.RECORD) captured[i] = ((byte[]) value).clone();
+        }
+        return captured;
+    }
+
     private int resolve(Handle handle) {
         open();
         if (handle == null || handle.authority != capability
@@ -368,10 +384,7 @@ public final class InvertedColumnStore implements AutoCloseable {
     public synchronized Handle push(Object... values) {
         open();
         unborrowed();
-        if (values == null || values.length != kinds.length) {
-            throw new IllegalArgumentException("row width must equal inverted column count");
-        }
-        for (int i = 0; i < kinds.length; i++) validateValue(specs[i], values[i]);
+        Object[] captured = checkedSnapshot(values);
         if (length == Integer.MAX_VALUE) throw new IllegalStateException("row capacity exhausted");
         invalidateLayout();
         // A retired generation-MAX slot is not reusable. Slot metadata can
@@ -383,7 +396,7 @@ public final class InvertedColumnStore implements AutoCloseable {
         int row = length;
         int slot = freeCount != 0 ? reusable[--freeCount] : slotCount++;
         if (generations[slot] == 0) generations[slot] = 1;
-        for (int i = 0; i < kinds.length; i++) store(i, row, values[i]);
+        for (int i = 0; i < kinds.length; i++) store(i, row, captured[i]);
         rowSlots[row] = slot;
         slotRows[slot] = row;
         live[slot] = true;
@@ -452,12 +465,9 @@ public final class InvertedColumnStore implements AutoCloseable {
 
     public synchronized void updateRow(Handle handle, Object... values) {
         int row = resolve(handle);
-        if (values == null || values.length != kinds.length) {
-            throw new IllegalArgumentException("row width mismatch");
-        }
         unborrowed();
-        for (int i = 0; i < kinds.length; i++) validateValue(specs[i], values[i]);
-        for (int i = 0; i < kinds.length; i++) store(i, row, values[i]);
+        Object[] captured = checkedSnapshot(values);
+        for (int i = 0; i < kinds.length; i++) store(i, row, captured[i]);
     }
 
     /**
@@ -496,8 +506,8 @@ public final class InvertedColumnStore implements AutoCloseable {
         if (updated == null || updated.length != kinds.length) {
             throw new IllegalStateException("invalid compiler row transform result");
         }
-        for (int i = 0; i < kinds.length; i++) validateValue(specs[i], updated[i]);
-        for (int i = 0; i < kinds.length; i++) store(i, row, updated[i]);
+        Object[] captured = checkedSnapshot(updated);
+        for (int i = 0; i < kinds.length; i++) store(i, row, captured[i]);
     }
 
     public synchronized ColumnLoan borrowRead(int field) {

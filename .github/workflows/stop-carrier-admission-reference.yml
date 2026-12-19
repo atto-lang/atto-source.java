@@ -1,0 +1,32 @@
+name: STOP carrier admission reference
+on:
+  pull_request:
+    paths:
+      - 'formal/StopCarrierAdmissionReference.mjs'
+      - '.github/workflows/stop-carrier-admission-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute bounded admission reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/StopCarrierAdmissionReference.mjs)" = 4d74f3735ba78c210d162287efb18a4ce304ff63
+          node formal/StopCarrierAdmissionReference.mjs | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' '{"cases":2504,"blocked":426,"rootParkingDeadlocks":142,"mutants":{"ignoreBusy":279,"ignoreAffinity":328,"releaseParkedRoot":142,"retainSuspendedRoot":142,"ignoreIndependentLane":426}}' > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

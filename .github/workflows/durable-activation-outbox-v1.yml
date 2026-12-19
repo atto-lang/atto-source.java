@@ -1,0 +1,100 @@
+name: Durable actor activation outbox v1 — PostgreSQL host gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/DurableActorStore.java'
+      - 'src/main/java/dev/oreslang/runtime/PostgresDurableActorStore.java'
+      - 'src/test/java/dev/oreslang/runtime/DurableActorStoreContractTest.java'
+      - 'docs/runtime/sql/durable_actor_v0.sql'
+      - 'tools/durable-actor-test/PostgresActivationWakeSmoke.java'
+      - 'docs/runtime/DURABLE_ACTOR_POSTGRES_V0.md'
+      - '.github/workflows/durable-activation-outbox-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-activation-wake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify immutable source revision and relevant Git blobs
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse 'HEAD^{tree}'
+          for file in \
+            src/main/java/dev/oreslang/runtime/DurableActorStore.java \
+            src/main/java/dev/oreslang/runtime/PostgresDurableActorStore.java \
+            src/test/java/dev/oreslang/runtime/DurableActorStoreContractTest.java \
+            docs/runtime/sql/durable_actor_v0.sql \
+            tools/durable-actor-test/PostgresActivationWakeSmoke.java; do
+            test -f "$file" && test ! -L "$file"
+            expected="$(git rev-parse "HEAD:$file")"
+            actual="$(git hash-object --no-filters -- "$file")"
+            test "$actual" = "$expected"
+          done
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Start disposable PostgreSQL with a generated runner-local password
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$pg_password"
+          echo "ORES_TEST_PG_PASSWORD=$pg_password" >> "$GITHUB_ENV"
+          docker run -d --name ores-wake-test-db \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_DB=ores_wake_test \
+            -e POSTGRES_USER=ores_wake_test \
+            -e POSTGRES_PASSWORD="$pg_password" \
+            -e POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256" \
+            postgres:17 >/dev/null
+          ready=0
+          for attempt in {1..90}; do
+            if PGPASSWORD="$pg_password" psql -h 127.0.0.1 -U ores_wake_test -d ores_wake_test -tAc 'SELECT 1' >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+          echo "EPHEMERAL_POSTGRES_READY"
+      - name: Install PostgreSQL JDBC client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpostgresql-jdbc-java
+      - name: Run immutable wake-claim DTO contract tests
+        run: mvn -B -ntp -Dtest=DurableActorStoreContractTest -DfailIfNoTests=true test
+      - name: Compile PostgreSQL adapter smoke test
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DskipTests test-compile
+          mkdir -p target/durable-actor-test
+          javac -Xlint:all -Werror \
+            -cp "target/classes:/usr/share/java/postgresql.jar" \
+            -d target/durable-actor-test \
+            tools/durable-actor-test/PostgresActivationWakeSmoke.java
+      - name: Run real PostgreSQL activation wake claim, retry and concurrency tests
+        env:
+          ORES_TEST_PG_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/ores_wake_test
+          ORES_TEST_PG_USER: ores_wake_test
+          ORES_TEST_PG_SCHEMA: docs/runtime/sql/durable_actor_v0.sql
+        run: |
+          set -euo pipefail
+          java -cp "target/classes:target/durable-actor-test:/usr/share/java/postgresql.jar" \
+            dev.oreslang.runtime.PostgresActivationWakeSmoke
+      - name: Destroy disposable PostgreSQL database
+        if: always()
+        run: docker rm -f ores-wake-test-db >/dev/null 2>&1 || true

@@ -1,0 +1,71 @@
+; Abstract logical receive admission; Java ActorSpawnReservation host substrate.
+; Phase 0 initializing, 1 ready, 2 retiring, 3 released.
+; Physical quiescence, lease identity, scheduler and guest lowering are external.
+(set-logic QF_LIA)
+(declare-const phase Int)
+(declare-const count Int)
+(declare-const cap Int)
+(declare-const serial Bool)
+(declare-const init Bool)
+(declare-const op Int)
+(define-fun inv ((p Int) (n Int) (i Bool)) Bool
+  (and (<= 0 p) (<= p 3) (<= 0 n) (<= n cap)
+       (=> serial (= cap 1))
+       (=> (or (= p 0) (= p 3)) (= n 0))
+       (=> (or (= p 1) (= p 3)) (not i))))
+(assert (> cap 0))
+(assert (inv phase count init))
+; 0 enter, 1 leave live lease, 2 retire, 3 settle successful init,
+; 4 settle failed init, 5 release, 6 begin init, 7 observe/suspend.
+(define-fun enter () Bool (and (= op 0) (= phase 1) (< count cap)))
+(define-fun leave () Bool (and (= op 1) (> count 0)))
+(define-fun retire () Bool (and (= op 2) (< phase 3)))
+(define-fun settle () Bool (and (or (= op 3) (= op 4)) init))
+(define-fun release () Bool (and (= op 5) (= phase 2) (= count 0) (not init)))
+(define-fun begin () Bool (and (= op 6) (= phase 0) (not init)))
+(define-fun nextP () Int (ite release 3 (ite retire 2 (ite settle (ite (and (= op 3) (= phase 0)) 1 2) phase))))
+(define-fun nextN () Int (ite enter (+ count 1) (ite leave (- count 1) count)))
+(define-fun nextI () Bool (ite settle false (ite begin true init)))
+; Inductive invariant for every abstract operation and cap.
+(push)
+(assert (not (inv nextP nextN nextI)))
+(check-sat)
+(pop)
+; Serial policy never admits two live logical receive slots.
+(push)
+(assert (and serial (> nextN 1)))
+(check-sat)
+(pop)
+; Suspension/observation and failed admission retain count.
+(push)
+(assert (and (or (= op 7) (and (= op 0) (not enter))) (distinct nextN count)))
+(check-sat)
+(pop)
+; Retiring and released never become ready again.
+(push)
+(assert (and (>= phase 2) (< nextP 2)))
+(check-sat)
+(pop)
+; Release cannot occur while an initializer or receive remains live.
+(push)
+(assert (and release (or init (> count 0))))
+(check-sat)
+(pop)
+; A successful enter cannot cross a non-ready phase or saturated limit.
+(push)
+(assert (and enter (or (distinct phase 1) (>= count cap))))
+(check-sat)
+(pop)
+; Negative controls: unbounded entry, early release, suspension freeing a slot.
+(push)
+(assert (and serial (= phase 1) (= count cap) (= op 0) (> (+ count 1) cap)))
+(check-sat)
+(pop)
+(push)
+(assert (and (= phase 2) (= op 5) (or init (> count 0)) (not release)))
+(check-sat)
+(pop)
+(push)
+(assert (and (= phase 1) (> count 0) (= op 7) (distinct (- count 1) nextN)))
+(check-sat)
+(pop)

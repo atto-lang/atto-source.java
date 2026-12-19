@@ -1,0 +1,52 @@
+name: Portable abstract budget, conditional and string policy regression
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarMirBudgetCutoffReference.mjs'
+      - 'formal/ConditionalEffectTrace1698.mjs'
+      - 'formal/ZordeStringPolicyEntailment.smt2'
+      - '.github/workflows/portable-abstract-regression-gate.yml'
+  push:
+    branches: ['main', 'formal/qualify-existing-budget-conditional-zorde-20261203']
+    paths:
+      - 'formal/ScalarMirBudgetCutoffReference.mjs'
+      - 'formal/ConditionalEffectTrace1698.mjs'
+      - 'formal/ZordeStringPolicyEntailment.smt2'
+      - '.github/workflows/portable-abstract-regression-gate.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Exact abstract reference and mutation transcripts (not compiler execution)
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ScalarMirBudgetCutoffReference.mjs)" = 346c20e7e5317df80c77b573f1a84f39d4d44232
+          test "$(git hash-object formal/ConditionalEffectTrace1698.mjs)" = 43bb398b6fa05292d9f3362c4771a716877e3a88
+          test "$(git hash-object formal/ZordeStringPolicyEntailment.smt2)" = 4ab9d040b7966bd43c07b656e43dda8c640786f5
+          actual="$(timeout 60 node formal/ScalarMirBudgetCutoffReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"addition":531205,"branch":143577,"depth":4913,"mutants":{"strictCutoff":65861,"omitBranch":4942,"sumArms":12672,"minArms":43900,"omitCallDepth":528}}'
+          actual="$(timeout 60 node formal/ConditionalEffectTrace1698.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'CONDITIONAL_EFFECT_TRACE_REFERENCE {"total":288,"accepted":60,"rejected":228,"detected":{"double-predicate":60,"eager-other":54,"wrong-return-scope":27,"skip-dead-type":27,"drop-cleanup":54,"reverse-cleanup":54}}'
+          actual="$(timeout 60 z3 formal/ZordeStringPolicyEntailment.smt2 | paste -sd ' ' -)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'unsat unsat unsat unsat sat sat sat'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

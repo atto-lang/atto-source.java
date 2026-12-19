@@ -1,0 +1,44 @@
+name: Actor receive lease reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorReceiveLeaseReference.smt2'
+      - '.github/workflows/actor-receive-lease-reference.yml'
+      - 'src/main/java/dev/oreslang/runtime/ActorSpawnReservation.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorSpawnAdmission.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify head and run model and host smoke
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/ActorReceiveLeaseReference.smt2)" = e7668e78e06470d144f4b27122dc39161bd781d9
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSpawnReservation.java)" = 553755771392a0b544407e7e7add4a63e7ca8b56
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSpawnAdmission.java)" = 6bff8596accd6f57486394a867ce3511438b99a9
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3 openjdk-21-jdk-headless
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
+          z3 --version
+          timeout 60s z3 -smt2 formal/ActorReceiveLeaseReference.smt2 | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          mkdir -p "$RUNNER_TEMP/spawn"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/spawn" src/main/java/dev/oreslang/runtime/ActorSpawnAdmission.java src/main/java/dev/oreslang/runtime/ActorSpawnChargePlan.java src/main/java/dev/oreslang/runtime/ActorSpawnReservation.java src/main/java/dev/oreslang/runtime/ActorStartupSchema.java src/test/java/dev/oreslang/runtime/ActorSpawnLiveReceiveSmoke.java
+          timeout 120s java -cp "$RUNNER_TEMP/spawn" dev.oreslang.runtime.ActorSpawnLiveReceiveSmoke
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'ACTOR_RECEIVE_REFERENCE_PASS unsat=6 sat=3 host_only=true'

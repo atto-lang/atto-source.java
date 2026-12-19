@@ -1,0 +1,42 @@
+name: Mixed actor carrier TCP and CONTROL progress
+on:
+  pull_request:
+    paths: ['src/**','pom.xml','.github/workflows/mixed-carrier-progress.yml']
+permissions:
+  contents: read
+jobs:
+  progress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          version: '25.3'
+          distribution: graalvm
+      - name: Execute exact source and no-skip receipt
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mvn -B -ntp -Dtest=MixedCarrierProgressTest,SourceLoopSoftPreemptionTest,NioReadinessGroupTest,OresVMTest,OresSchedulerTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as E
+          p=pathlib.Path('target/surefire-reports')
+          names=['MixedCarrierProgressTest','SourceLoopSoftPreemptionTest','NioReadinessGroupTest','OresVMTest','OresSchedulerTest']
+          for name in names:
+              f=list(p.glob('TEST-*.'+name+'.xml'))
+              assert len(f)==1
+              r=E.parse(f[0]).getroot()
+              assert int(r.attrib['tests'])>0
+              assert all(int(r.attrib[k])==0 for k in ['errors','failures','skipped'])
+          print('MIXED_CARRIER_SUITE_PASS')
+          PY
+          git diff --exit-code HEAD --

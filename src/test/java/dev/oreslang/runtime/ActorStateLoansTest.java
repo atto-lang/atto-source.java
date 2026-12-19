@@ -191,7 +191,7 @@ final class ActorStateLoansTest {
         }
     }
 
-    @Test void epochExhaustionFailsQueuedWaitersWithoutLeakingOwners() throws Exception {
+    @Test void finalEpochRejectsLaterRequestsWithoutQueuingOrLeakingOwners() throws Exception {
         try (var loans = new ActorStateLoans(3)) {
             // Deterministic near-overflow fault injection. No loops over
             // 2^63 grants, and no hidden production API for setting epochs.
@@ -206,7 +206,14 @@ final class ActorStateLoansTest {
             assertEquals(Long.MAX_VALUE, first.epoch());
             var second = loans.acquireAsync(nextOwner);
             var third = loans.acquireAsync(lastOwner);
-            assertEquals(2, loans.pendingCount());
+            // Exhaustion is terminal as soon as the final epoch is issued.
+            // Later requests must fail without entering the owner or pending ledger.
+            assertTrue(loans.epochExhausted());
+            assertTrue(second.isCompletedExceptionally());
+            assertTrue(third.isCompletedExceptionally());
+            assertEquals(0, loans.pendingCount());
+            assertEquals(1, loans.activeCount());
+            assertTrue(first.heldBy(firstOwner), "final epoch remains authorized until close");
 
             assertDoesNotThrow(first::close, "epoch overflow cannot break close()");
             assertTrue(second.isCompletedExceptionally());
@@ -214,7 +221,7 @@ final class ActorStateLoansTest {
             assertEquals(0, loans.activeCount());
             assertEquals(0, loans.pendingCount());
 
-            // Owners of failed waiters are released from the identity ledger.
+            // Subsequent requests remain denied after the final loan is released.
             assertTrue(loans.acquireAsync(nextOwner).isCompletedExceptionally());
             assertTrue(loans.acquireAsync(lastOwner).isCompletedExceptionally());
         }

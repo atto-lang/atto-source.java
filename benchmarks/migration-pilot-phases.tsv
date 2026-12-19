@@ -1,0 +1,11 @@
+# atto-migration-phase-plan-v1; proposed instrumentation only
+# No command binding or execution evidence; all rows not_executed.
+mode	phase	boundary	status
+java-jvm	cold_start	compiler_process	not_executed
+java-jvm	parse	compiler_frontend	not_executed
+java-jvm	semantic_check	compiler_frontend	not_executed
+java-jvm	lower	compiler_frontend	not_executed
+java-jvm	incremental_edit	persistent_session	not_executed
+java-native-image	cold_start	compiler_process	not_executed
+java-native-image	semantic_check	compiler_frontend	not_executed
+java-native-image	guest_execute	guest_process	not_executed

@@ -1,0 +1,43 @@
+name: Java task cancellation publication exact-head
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/TaskCancellation*.java'
+      - 'tests/native/TaskCancellation*Litmus.java'
+      - '.github/workflows/task-cancellation-publication.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publication:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source and exercise actual Java runtime
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for path in src/main/java/dev/oreslang/runtime/TaskCancellation.java src/main/java/dev/oreslang/runtime/TaskCancellationBatch.java tests/native/TaskCancellationBatchLitmus.java tests/native/TaskCancellationRuntimeLitmus.java src/main/java/dev/oreslang/runtime/TaskCancellationDispatch.java tests/native/TaskCancellationDispatchLitmus.java; do
+            test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
+          done
+          test -n "${JAVA_HOME_21_X64:-}"
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          java -version
+          javac --release 21 -Xlint:all,-removal -Werror -d "$RUNNER_TEMP/task-publication" src/main/java/dev/oreslang/runtime/TaskCancellation.java src/main/java/dev/oreslang/runtime/TaskCancellationBatch.java tests/native/TaskCancellationBatchLitmus.java tests/native/TaskCancellationRuntimeLitmus.java src/main/java/dev/oreslang/runtime/TaskCancellationDispatch.java tests/native/TaskCancellationDispatchLitmus.java
+          for mode in normal interpreter; do
+            args=()
+            if [[ "$mode" == interpreter ]]; then args=(-Xint); fi
+            timeout 45s java "${args[@]}" -cp "$RUNNER_TEMP/task-publication" dev.oreslang.runtime.TaskCancellationBatchLitmus
+            timeout 45s java "${args[@]}" -cp "$RUNNER_TEMP/task-publication" dev.oreslang.runtime.TaskCancellationRuntimeLitmus
+            timeout 45s java "${args[@]}" -cp "$RUNNER_TEMP/task-publication" dev.oreslang.runtime.TaskCancellationDispatchLitmus
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo EXACT_JAVA_TASK_PUBLICATION_PASS

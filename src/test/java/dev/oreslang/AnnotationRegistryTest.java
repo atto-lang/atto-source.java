@@ -31,6 +31,7 @@ final class AnnotationRegistryTest {
     void refusesUnregisteredIdentityAndUnimplementedAuthority() {
         assertNull(AnnotationRegistry.resolveImplemented("GrantPermission"));
         assertNull(AnnotationRegistry.resolveImplemented("derive"));
+        assertNull(AnnotationRegistry.resolveImplemented("Effects"));
         assertNull(AnnotationRegistry.resolveImplemented("doc"));
         for (String name : List.of("GrantPermission", "derive", "doc", "Ret")) {
             Ast.Annotation annotation = new Ast.Annotation(name, List.of());

@@ -1,0 +1,32 @@
+name: Async trace finite snapshot reference
+on:
+  pull_request:
+    paths:
+      - 'formal/AsyncTraceSnapshotReference.mjs'
+      - 'src/main/java/dev/oreslang/runtime/OresAsyncTrace.java'
+      - '.github/workflows/async-trace-snapshot-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/AsyncTraceSnapshotReference.mjs)" = c6d9b28c303ce43b0362adcc722620d137c73b6d
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresAsyncTrace.java)" = 3fc15062c854ee0d6cf24b6e1f2957ac4d0d645f
+          node --version
+          timeout 30s node formal/AsyncTraceSnapshotReference.mjs | tee "$RUNNER_TEMP/trace-model.txt"
+          grep -Fx 'ATTO_ASYNC_TRACE_REFERENCE_PASS mutants=6' "$RUNNER_TEMP/trace-model.txt"
+          git diff --exit-code

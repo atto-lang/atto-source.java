@@ -1,0 +1,34 @@
+name: Conditional effect trace reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ConditionalEffectTrace1698.mjs'
+      - '.github/workflows/conditional-effect-trace-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/ConditionalEffectTrace1698.mjs'
+      - '.github/workflows/conditional-effect-trace-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact reference transcript (abstract model only)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          timeout 60s node formal/ConditionalEffectTrace1698.mjs | tee "$RUNNER_TEMP/reference-output"
+          node --input-type=module -e 'import assert from "node:assert/strict"; import fs from "node:fs"; const s=fs.readFileSync(process.argv[1],"utf8").trim(); const prefix="CONDITIONAL_EFFECT_TRACE_REFERENCE "; assert(s.startsWith(prefix)); assert.deepEqual(JSON.parse(s.slice(prefix.length)),{total:288,accepted:60,rejected:228,detected:{"double-predicate":60,"eager-other":54,"wrong-return-scope":27,"skip-dead-type":27,"drop-cleanup":54,"reverse-cleanup":54}})' "$RUNNER_TEMP/reference-output"
+          git diff --exit-code HEAD --

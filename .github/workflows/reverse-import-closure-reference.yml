@@ -1,0 +1,34 @@
+name: Reverse import closure reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ReverseImportClosureReference.mjs'
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+      - '.github/workflows/reverse-import-closure-reference.yml'
+  push:
+    branches: ['formal/2513-reverse-import-closure-20261203']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact reference with exhaustive oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/ReverseImportClosureReference.mjs)" = b178923bfea9435d3064236e6cedc8f04906acd5
+          actual="$(timeout 30s node formal/ReverseImportClosureReference.mjs)"
+          test "$actual" = 'REVERSE_IMPORT_CLOSURE_PASS {"graphs":512,"cases":13824,"monotonicity":41472,"idempotence":13824,"bodyOnly":4096,"mutants":{"propagateBody":2688,"ignoreDirty":5888,"rebuildAll":5888,"forwardEdges":2976,"directOnly":768}}'
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
