@@ -40,6 +40,9 @@ final class StoredPairStrictGuestTest {
     }
     @Test void rejectUnsupportedOrUnsafeBeforeGuestExecution() {
         for (String body : new String[]{
+                "const x:=42; const Pair<\"int\"> p=x; return p.value;",
+                "const x:=42; const \"Pair\"<int> p=x; return p.value;",
+                "const x:=42; const p=Pair.\"of\"(\"x\",42); return p.value;",
                 "const x:=1; const x:=2; return 0;",
                 "const x:=x; return 0;",
                 "const x=x:=x; return 0;",
