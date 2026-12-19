@@ -20,7 +20,9 @@ public final class GuestErrorValue {
         DIVISION_BY_ZERO("DivisionByZeroError", 0x0001_0002, "ORES_I64_DIVISION_BY_ZERO"),
         // Compatibility runtime only; these codes are not a cross-backend ABI claim.
         OPTION_UNWRAP("OptionUnwrapError", 0x0001_0003, "ORES_OPTION_UNWRAP"),
-        RESULT_UNWRAP("ResultUnwrapError", 0x0001_0004, "ORES_RESULT_UNWRAP");
+        RESULT_UNWRAP("ResultUnwrapError", 0x0001_0004, "ORES_RESULT_UNWRAP"),
+        // Proposed guest-value ABI, not the std/error v1 serialization catalog.
+        NONE("NoneError", 0x0002_0001, "ATTO_TRAP_NONE");
 
         private final String nominalType;
         private final int abiCode;
@@ -46,6 +48,14 @@ public final class GuestErrorValue {
 
     /** Guest-local payload; no transport or host authority is implied. */
     public Object payload() { return payload; }
+
+    /** Normal trap absence is returned Err data, not an exceptional signal.
+     * Fresh identity, no payload or implicit trace; no host failure is caught here.
+     * Candidate ABI: atto-common-source#209, pending shared review.
+     */
+    public static GuestErrorValue noneError() {
+        return new GuestErrorValue(Kind.NONE, "optional success is absent");
+    }
 
     public static GuestErrorValue optionUnwrap() {
         return new GuestErrorValue(Kind.OPTION_UNWRAP, "called Option::unwrap() on a None value");
