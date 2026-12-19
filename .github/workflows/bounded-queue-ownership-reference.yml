@@ -1,0 +1,25 @@
+name: Bounded queue ownership reference
+on:
+  pull_request:
+    paths:
+      - 'formal/BoundedQueueOwnershipReference.mjs'
+      - '.github/workflows/bounded-queue-ownership-reference.yml'
+      - 'src/main/java/dev/oreslang/runtime/BoundedQueueRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/ChannelRuntime.java'
+  push:
+    branches: ['formal/bounded-queue-1322-conservation-20261205']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exhaust finite-state reference and replay mutation traces
+        run: |
+          node --version
+          node formal/BoundedQueueOwnershipReference.mjs
