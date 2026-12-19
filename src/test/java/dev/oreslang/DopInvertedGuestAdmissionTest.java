@@ -124,6 +124,31 @@ final class DopInvertedGuestAdmissionTest {
     }
 
     @Test
+    void perColumnMutabilitySurvivesParsingWithoutAuthorizingGuestExecution() {
+        var allImmutable = parsedSchema("define inverted struct R as "
+                + "x: int; y: int; end");
+        assertEquals(List.of(false, false),
+                allImmutable.columns().stream().map(Ast.InvertedColumnDecl::mutableField).toList());
+        var bothMutable = parsedSchema("define inverted struct R as "
+                + "let x: int; let y: int; end");
+        assertEquals(List.of(true, true),
+                bothMutable.columns().stream().map(Ast.InvertedColumnDecl::mutableField).toList());
+        var mixed = parsedSchema("define inverted struct R as "
+                + "x: int; let y: int; end");
+        assertEquals(List.of(false, true),
+                mixed.columns().stream().map(Ast.InvertedColumnDecl::mutableField).toList());
+        for (var schema : List.of(allImmutable, bothMutable, mixed)) {
+            assertTrue(assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(
+                            "define inverted struct R as "
+                                    + (schema.columns().getFirst().mutableField() ? "let " : "")
+                                    + "x: int; "
+                                    + (schema.columns().get(1).mutableField() ? "let " : "")
+                                    + "y: int; end")).getMessage().contains(MISSING_BACKEND));
+        }
+    }
+
+    @Test
     void moduleAndPublicModifiersKeepNominalSchemaButStillRejectTypecheck() {
         String text = "define module M\n"
                 + "  define inverted struct Row as let value: int; token: int; end\n"
