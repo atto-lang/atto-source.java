@@ -2875,24 +2875,29 @@ public final class TypeChecker {
                                         + " does not accept call-site type arguments");
                     }
                     return switch (member.member()) {
-                        case "send" -> {
+                        case "send", "send_async" -> {
                             if (call.arguments().size() != 1) {
                                 throw new IllegalArgumentException(
-                                        "ActorRef.send expects exactly one mailbox value");
+                                        "ActorRef." + member.member()
+                                                + " expects exactly one mailbox value");
                             }
                             Type payload = typeOf(
                                     call.arguments().getFirst(), env, generics, self);
+                            String boundary =
+                                    "ActorRef." + member.member() + " mailbox value";
                             validateActorCallableBoundaryType(
                                     payload,
                                     actorClass.actorKind(),
                                     false,
-                                    "ActorRef.send mailbox value");
+                                    boundary);
                             Type expectedPayload = actorMailboxPayloadType(actorRef);
                             requireAssignable(
                                     payload,
                                     expectedPayload,
-                                    "ActorRef.send mailbox value for actor '" + actorClass.name() + "'");
-                            yield Primitive.VOID;
+                                    boundary + " for actor '" + actorClass.name() + "'");
+                            yield member.member().equals("send_async")
+                                    ? new Named("Future", List.of(Primitive.VOID))
+                                    : Primitive.VOID;
                         }
                         case "stop" -> {
                             if (!call.arguments().isEmpty()) {
@@ -5216,9 +5221,12 @@ public final class TypeChecker {
 
         if (named.name().equals("TcpConnection") || named.name().equals("HttpExchange") || named.name().equals("HttpServer") || named.name().equals("HttpHandler")
                 || named.name().equals("Mutex") || named.name().equals("MutexGuard") || named.name().equals("Future")
-                || named.name().equals("Channel") || named.name().equals("SelectCase")
-                || named.name().equals("SelectSet") || named.name().equals("SelectResult")
-                || named.name().equals("Iterator") || named.name().equals("AsyncIterator")) {
+                || named.name().equals("Task") || named.name().equals("Channel")
+                || named.name().equals("SelectCase") || named.name().equals("SelectSet")
+                || named.name().equals("SelectResult") || named.name().equals("Iterator")
+                || named.name().equals("AsyncIterator") || named.name().equals("RawPointer")
+                || named.name().equals("NativePointer") || named.name().equals("Pointer")
+                || named.name().equals("Ptr") || named.name().equals("ThreadLocal")) {
             throw new IllegalArgumentException(
                     where + " cannot use " + named.name()
                             + " across an actor boundary; actor communication uses ActorRef/mailbox transport");
