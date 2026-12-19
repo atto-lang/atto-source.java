@@ -1,0 +1,41 @@
+name: CBC unified exit MIR (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Cbc*MirV1.java'
+      - 'src/test/java/dev/oreslang/compiler/Cbc*MirV1Probe.java'
+      - 'formal/CbcUnifiedExitV1.smt2'
+      - '.github/workflows/cbc-unified-exit-mir-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and run all three probes at exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-unified" src/main/java/dev/oreslang/compiler/Cbc*MirV1.java src/test/java/dev/oreslang/compiler/CbcOrderedExitMirV1Probe.java src/test/java/dev/oreslang/compiler/CbcNominalExitMirV1Probe.java src/test/java/dev/oreslang/compiler/CbcUnifiedExitMirV1Probe.java
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-unified" dev.oreslang.compiler.CbcUnifiedExitMirV1Probe | grep -Fx 'CBC_UNIFIED_EXIT_PASS cases=5112 positive=120 negative=4992'
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-unified" dev.oreslang.compiler.CbcOrderedExitMirV1Probe | grep -Fx 'CBC_ORDER_PASS cases=153816 positive=2073 negative=151743 loop_controls=2'
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-unified" dev.oreslang.compiler.CbcNominalExitMirV1Probe | grep -Fx 'CBC_NOMINAL_EXIT_PASS cases=6300 positive=8 negative=6292 controls=3'
+          git diff --exit-code HEAD --
+      - name: Replay abstract preservation queries
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcUnifiedExitV1.smt2 > "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --

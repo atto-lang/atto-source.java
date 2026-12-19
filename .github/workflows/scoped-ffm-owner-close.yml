@@ -1,0 +1,66 @@
+name: Scoped FFM owner and close verification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/atto/runtime/memory/MultiPool*V1.java'
+      - 'verification/scoped-multi-pool/**'
+      - 'formal/ScopedFFMClose.smt2'
+      - '.github/workflows/scoped-ffm-owner-close.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head owner regression and close induction
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          d=src/main/java/dev/atto/runtime/memory
+          t=verification/scoped-multi-pool/ScopedAllocationOwnerCheck.java
+          test "$(git hash-object "$d/MultiPoolReservationLedgerV1.java")" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object "$d/MultiPoolScopedAllocationV1.java")" = 5dc8f513ec1bfff83cafecd74d692140fc8ac628
+          test "$(git hash-object "$t")" = 73bde3574f12c2a28b250824382c7ca1d5182a52
+          test "$(git hash-object formal/ScopedFFMClose.smt2)" = 0ef8f566f0a3dbe7861ca94978ef9d3bcc1534bc
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless z3
+          j=/usr/lib/jvm/java-21-openjdk-amd64/bin
+          "$j/javac" --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP/classes" "$d"/MultiPool{ReservationLedger,ScopedAllocation}V1.java "$t"
+          for mode in tiered interpreted; do
+            flags=()
+            if [ "$mode" = interpreted ]; then flags=(-Xint); fi
+            timeout 45 "$j/java" --enable-preview "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.atto.runtime.memory.ScopedAllocationOwnerCheck | tee "$RUNNER_TEMP/$mode.log"
+            grep -Fx 'JAVA_FFM_OWNER_PASS rounds=128 foreign_denials=512' "$RUNNER_TEMP/$mode.log"
+          done
+          mkdir "$RUNNER_TEMP/mutant"
+          cp "$d"/MultiPool{ReservationLedger,ScopedAllocation}V1.java "$t" "$RUNNER_TEMP/mutant/"
+          node --input-type=module - "$RUNNER_TEMP/mutant/MultiPoolScopedAllocationV1.java" <<'JS'
+          import fs from 'node:fs';import assert from 'node:assert/strict';
+          const p=process.argv[2],s=fs.readFileSync(p,'utf8'),a='if (Thread.currentThread() != owner) throw new IllegalStateException("foreign thread");';
+          assert.equal(s.split(a).length,2);fs.writeFileSync(p,s.replace(a,'if (false) throw new IllegalStateException("foreign thread");'));
+          JS
+          "$j/javac" --enable-preview --release 21 -Xlint:all,-preview -Werror -d "$RUNNER_TEMP/mutant/classes" "$RUNNER_TEMP/mutant/"*.java
+          set +e
+          timeout 45 "$j/java" --enable-preview -cp "$RUNNER_TEMP/mutant/classes" dev.atto.runtime.memory.ScopedAllocationOwnerCheck > "$RUNNER_TEMP/mutant.log" 2>&1
+          rc=$?
+          set -e
+          test "$rc" -ne 0 && test "$rc" -ne 124
+          grep -F 'owner or debt mismatch' "$RUNNER_TEMP/mutant.log"
+          node --input-type=module - <<'JS'
+          import fs from 'node:fs';import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
+          const s=fs.readFileSync('formal/ScopedFFMClose.smt2','utf8');
+          const solve=t=>execFileSync('z3',['-in'],{input:t,encoding:'utf8',timeout:60000}).trim().split(/\r?\n/);
+          assert.deepEqual(solve(s),[...Array(9).fill('unsat'),...Array(5).fill('sat')]);
+          for(const [old,replacement,q] of [['and owner close_call (not closed) close_ok','and close_call (not closed) close_ok',2],['and owner close_call (not closed) close_ok','and owner close_call (not closed)',3],['charged next_closed ack_ok','charged ack_ok',4],['charged next_closed ack_ok','charged next_closed',5]]){
+            assert(s.includes(old));const r=solve(s.replace(old,replacement));assert.equal(r.length,14);assert.equal(r[q-1],'sat');console.log('DETECTED',q);
+          }
+          console.log('FFM_CLOSE_PROOF_PASS unsat=9 sat=5 mutations=4');
+          JS

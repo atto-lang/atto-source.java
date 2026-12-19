@@ -1,0 +1,40 @@
+name: Actor effect bound entry reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/ActorEffectBoundEntryV1.java'
+      - 'src/main/java/dev/oreslang/compiler/ActorExecutionEffectsMirV1.java'
+      - 'src/test/java/dev/oreslang/compiler/ActorEffectBoundEntryV1Check.java'
+      - '.github/workflows/actor-effect-bound-entry-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and run exact source
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          main=src/main/java/dev/oreslang/compiler
+          testsrc=src/test/java/dev/oreslang/compiler
+          for f in "$main/ActorExecutionEffectsMirV1.java" "$main/ActorEffectBoundEntryV1.java" "$testsrc/ActorEffectBoundEntryV1Check.java"; do
+            test "$(git hash-object --no-filters -- "$f")" = "$(git rev-parse "HEAD:$f")"
+            git rev-parse "HEAD:$f"
+          done
+          javac -version
+          mkdir -p "$RUNNER_TEMP/actor-effect-classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/actor-effect-classes" "$main/ActorExecutionEffectsMirV1.java" "$main/ActorEffectBoundEntryV1.java" "$testsrc/ActorEffectBoundEntryV1Check.java"
+          java -cp "$RUNNER_TEMP/actor-effect-classes" dev.oreslang.compiler.ActorEffectBoundEntryV1Check
+          java -Xint -cp "$RUNNER_TEMP/actor-effect-classes" dev.oreslang.compiler.ActorEffectBoundEntryV1Check
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"

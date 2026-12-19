@@ -1,0 +1,29 @@
+name: JVM owner completion pump host qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java'
+      - 'verification/java/dev/oreslang/runtime/OwnerCompletionPumpHostTest.java'
+      - '.github/workflows/owner-completion-pump.yml'
+permissions:
+  contents: read
+jobs:
+  pump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head Java host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          mkdir -p /tmp/atto-pump-classes
+          javac -Xlint:all -Werror -d /tmp/atto-pump-classes src/main/java/dev/oreslang/runtime/OwnerCompletionPump.java verification/java/dev/oreslang/runtime/OwnerCompletionPumpHostTest.java
+          timeout 40 java -cp /tmp/atto-pump-classes dev.oreslang.runtime.OwnerCompletionPumpHostTest
+          timeout 40 java -Xint -cp /tmp/atto-pump-classes dev.oreslang.runtime.OwnerCompletionPumpHostTest

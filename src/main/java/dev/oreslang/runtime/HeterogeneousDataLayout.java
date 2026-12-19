@@ -16,7 +16,7 @@ import java.util.Objects;
  * <p>SoAoS stores one compact AoS sub-record per field group, each group in its
  * own segment; unlike AoSoA it never uses lane tiles. All segments live in ONE
  * owner allocation, so {@link Plan#physicalBytes()} charges the alignment holes
- * between segment bases and is what quotas are checked against.</p>
+ * between segment bases and is the default quota charge.</p>
  *
  * <p>This is a host-side descriptor, not an allocator, guest type or lowering of
  * {@code define inverted class}. All arithmetic is checked signed 64-bit
@@ -30,6 +30,7 @@ public final class HeterogeneousDataLayout {
     public static final int MAX_ALIGNMENT = 4096;
 
     public enum Kind { AOS, SOA, AOSOA, SOAOS }
+    public enum QuotaProfile { OCCUPIED, ALIGNED_RESERVATION }
 
     public record Field(int bytes, int alignment) {
         public Field {
@@ -57,6 +58,9 @@ public final class HeterogeneousDataLayout {
         private final Locator[] locators;
         private final long totalBytes;
         private final long physicalBytes;
+        private final int allocationAlignment;
+        private final QuotaProfile quotaProfile;
+        private final long chargedBytes;
 
         public Plan(Kind kind, long rows, List<Field> fields) {
             this(kind, rows, fields, 1, List.of(), Long.MAX_VALUE, Long.MAX_VALUE);
@@ -64,6 +68,12 @@ public final class HeterogeneousDataLayout {
 
         public Plan(Kind kind, long rows, List<Field> fields, int lanes,
                     List<List<Integer>> groups, long maxSegmentBytes, long maxTotalBytes) {
+            this(kind, rows, fields, lanes, groups, maxSegmentBytes, maxTotalBytes, QuotaProfile.OCCUPIED);
+        }
+
+        public Plan(Kind kind, long rows, List<Field> fields, int lanes,
+                    List<List<Integer>> groups, long maxSegmentBytes, long maxTotalBytes, QuotaProfile quotaProfile) {
+            this.quotaProfile = Objects.requireNonNull(quotaProfile, "quota profile");
             this.kind = Objects.requireNonNull(kind, "layout kind");
             Objects.requireNonNull(fields, "fields");
             Objects.requireNonNull(groups, "groups");
@@ -81,7 +91,7 @@ public final class HeterogeneousDataLayout {
             if (kind != Kind.SOAOS && !groups.isEmpty()) {
                 throw new IllegalArgumentException("field groups are exclusive to SoAoS");
             }
-            if (kind == Kind.SOAOS && groups.isEmpty()) {
+            if (kind == Kind.SOAOS && (groups.isEmpty() || groups.size() > this.fields.size())) {
                 throw new IllegalArgumentException("SoAoS requires an explicit nonempty partition");
             }
             this.rows = rows;
@@ -125,8 +135,10 @@ public final class HeterogeneousDataLayout {
                     int accounted = 0;
                     for (List<Integer> group : groups) {
                         Objects.requireNonNull(group, "SoAoS field group");
-                        if (group.isEmpty()) throw new IllegalArgumentException("SoAoS field group is empty");
-                        int[] indices = new int[group.size()];
+                        int count = group.size();
+                        if (count <= 0 || count > seen.length - accounted)
+                            throw new IllegalArgumentException("SoAoS field group exceeds remaining fields");
+                        int[] indices = new int[count];
                         for (int i = 0; i < indices.length; i++) {
                             Integer index = Objects.requireNonNull(group.get(i), "SoAoS field index");
                             if (index < 0 || index >= seen.length || seen[index]) {
@@ -152,11 +164,13 @@ public final class HeterogeneousDataLayout {
 
             long payload = 0;
             long physical = 0;
+            int maxAlignment = 1;
             List<Segment> placed = new ArrayList<>(unplaced.size());
             for (Segment segment : unplaced) {
                 if (segment.bytes() > maxSegmentBytes) {
                     throw new IllegalStateException("heterogeneous segment exceeds physical quota");
                 }
+                maxAlignment = Math.max(maxAlignment, segment.alignment());
                 physical = align(physical, segment.alignment());
                 placed.add(new Segment(segment.alignment(), segment.bytes(), segment.stride(), physical));
                 physical = Math.addExact(physical, segment.bytes());
@@ -168,6 +182,13 @@ public final class HeterogeneousDataLayout {
             this.segments = List.copyOf(placed);
             this.totalBytes = payload;
             this.physicalBytes = physical;
+            this.allocationAlignment = maxAlignment;
+            // Round the budget down before rounding the extent up.
+            if (quotaProfile == QuotaProfile.ALIGNED_RESERVATION &&
+                    physical > maxTotalBytes - maxTotalBytes % maxAlignment) {
+                throw new IllegalStateException("heterogeneous aligned reservation exceeds owner quota");
+            }
+            this.chargedBytes = quotaProfile == QuotaProfile.OCCUPIED ? physical : alignedReservationBytes();
         }
 
         public Kind kind() { return kind; }
@@ -179,6 +200,13 @@ public final class HeterogeneousDataLayout {
         public long totalBytes() { return totalBytes; }
         /** Extent of the single owner allocation, including alignment holes. */
         public long physicalBytes() { return physicalBytes; }
+        /** Maximum alignment of all physical segments. */
+        public int allocationAlignment() { return allocationAlignment; }
+        public QuotaProfile quotaProfile() { return quotaProfile; }
+        public long chargedBytes() { return chargedBytes; }
+        /** Aligned reservation geometry, not necessarily the actual allocation.
+         * Throws if the rounded reservation cannot be represented in signed long. */
+        public long alignedReservationBytes() { return align(physicalBytes, allocationAlignment); }
 
         public CellAddress address(long row, int field) {
             if (row < 0 || row >= rows || field < 0 || field >= locators.length) {

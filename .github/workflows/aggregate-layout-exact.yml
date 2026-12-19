@@ -1,0 +1,56 @@
+name: Aggregate layout formal and actual component gate
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Aggregate*.java'
+      - 'tools/formal-standalone/Aggregate*.java'
+      - 'formal/AggregateStackLayout.smt2'
+      - '.github/workflows/aggregate-layout-exact.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source component and proof gate
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/AggregateStackLayout.smt2)" = b7252e7b0d14e8db5e44b8f9fdfc1efdc6fd8447
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AggregateStackLayout.java)" = 7e0608f86b08c331e851c75ef8c194950b118000
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java)" = aa5bca530d84aa7a463f8d24637567e101c55e90
+          test "$(git hash-object tools/formal-standalone/AggregateStackLayoutHarness.java)" = d1dcffd2c41877ee7e08d6895442c9824a78e0c3
+          test "$(git hash-object tools/formal-standalone/AggregateLifetimePlacementHarness.java)" = afd817f2f12318382288d5ef12393ee06ede235e
+          test "$(git hash-object tools/formal-standalone/AggregateAdmissionLimitsHarness.java)" = c0a9b4b5b20e007b100fb3f0096008f8beab8c89
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
+          out="$(mktemp -d)"
+          trap 'rm -rf -- "$out"' EXIT
+          javac --release 21 -Xlint:all -Werror -d "$out" src/main/java/dev/oreslang/compiler/{AggregateStackLayout,AggregateLifetimePlacement}.java tools/formal-standalone/{AggregateStackLayoutHarness,AggregateLifetimePlacementHarness,AggregateAdmissionLimitsHarness}.java
+          timeout 120s java -cp "$out" dev.oreslang.compiler.AggregateStackLayoutHarness | tee "$out/layout.log"
+          grep -Ex 'AGGREGATE_STACK_LAYOUT_PASS cases=629856 accepted=[0-9]+ rejected=[0-9]+ negatives=8' "$out/layout.log"
+          timeout 120s java -cp "$out" dev.oreslang.compiler.AggregateLifetimePlacementHarness | tee "$out/lifetime.log"
+          grep -Ex 'AGGREGATE_LIFETIME_PLACEMENT_PASS cases=274514 rejected=[0-9]+ stack=[0-9]+ continuation=[0-9]+ heap=[0-9]+ negatives=4' "$out/lifetime.log"
+          timeout 30s java -cp "$out" dev.oreslang.compiler.AggregateAdmissionLimitsHarness | tee "$out/limits.log"
+          grep -Fx 'AGGREGATE_ADMISSION_LIMITS_PASS denials=12 valid=2' "$out/limits.log"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 60s z3 formal/AggregateStackLayout.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

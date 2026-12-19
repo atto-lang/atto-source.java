@@ -1,0 +1,33 @@
+name: Match arm cleanup count inductive reference
+on:
+  pull_request:
+    paths:
+      - 'formal/MatchArmCleanupCount.smt2'
+      - '.github/workflows/match-arm-cleanup-count-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact solver transcript
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/MatchArmCleanupCount.smt2)" = 54cd5d6822f37dfa7841da38a437a19fc381b648
+          sudo apt-get update -q
+          sudo apt-get install -y z3
+          z3 --version
+          result="$(z3 formal/MatchArmCleanupCount.smt2)"
+          printf '%s\n' "$result"
+          test "$result" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat')"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --

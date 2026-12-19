@@ -1,0 +1,43 @@
+name: Java concurrent vector ledger oracle
+on:
+  pull_request:
+    paths: ['verification/CrossPoolConcurrentOracle.java','.github/workflows/cross-pool-concurrent-oracle.yml','src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head concurrent history checker
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          h=src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java
+          test "$(git hash-object --no-filters "$h")" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object --no-filters verification/CrossPoolConcurrentOracle.java)" = 5b4d545bb8bdf2abeeccf23934b58a21eee927e5
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" "$h" verification/CrossPoolConcurrentOracle.java
+          java -cp "$RUNNER_TEMP" CrossPoolConcurrentOracle | tee "$RUNNER_TEMP/default.log"
+          java -Xint -cp "$RUNNER_TEMP" CrossPoolConcurrentOracle | tee "$RUNNER_TEMP/interpreted.log"
+          python3 - "$RUNNER_TEMP/default.log" "$RUNNER_TEMP/interpreted.log" <<'PY'
+          import re, sys
+          from pathlib import Path
+          for p in sys.argv[1:]:
+              m=re.fullmatch(r'JAVA_VECTOR_HISTORY_PASS histories=256 events=6144 overlaps=(\d+) admits=(\d+) refunds=(\d+) denials=(\d+) reads=1536 distinct_tokens=(\d+) oracle_controls=512\n',Path(p).read_text())
+              assert m,p
+              o,a,f,d,t=map(int,m.groups())
+              assert a==f and a>0 and a+f+d+1536==6144 and t==a+256
+          print('JAVA_VECTOR_HISTORY_MATRIX_PASS modes=2 histories=512 controls=1024')
+          PY
+          git diff --exit-code HEAD --
