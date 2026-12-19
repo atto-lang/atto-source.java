@@ -3,6 +3,7 @@ package dev.oreslang.runtime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -88,6 +89,46 @@ final class ActorReadinessLifecycleTest {
             ref.ready().get(5, TimeUnit.SECONDS);
             ref.stop();
             ref.done().get(5, TimeUnit.SECONDS);
+        }
+    }
+    @Test
+    void incompletePhysicalClosePreservesActorUntilCarrierExitAndRetry() throws Exception {
+        ActorRuntime runtime = new ActorRuntime();
+        CountDownLatch executing = new CountDownLatch(1);
+        CountDownLatch releaseCarrier = new CountDownLatch(1);
+        try {
+            ActorRuntime.ActorRef<String> actor = runtime.spawnShared(
+                    () -> (message, context) -> {
+                        executing.countDown();
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+                        while (releaseCarrier.getCount() != 0) {
+                            long remaining = deadline - System.nanoTime();
+                            if (remaining <= 0) {
+                                throw new AssertionError("test carrier release timed out");
+                            }
+                            try {
+                                releaseCarrier.await(remaining, TimeUnit.NANOSECONDS);
+                            } catch (InterruptedException ignored) {
+                                // Model a noncooperative turn, bounded by the test deadline.
+                            }
+                        }
+                    });
+            actor.send("block");
+            assertTrue(executing.await(5, TimeUnit.SECONDS));
+
+            IllegalStateException incomplete =
+                    assertThrows(IllegalStateException.class, runtime::close);
+            assertTrue(incomplete.getMessage().contains("full actor termination/carrier exit"),
+                    incomplete::getMessage);
+            assertFalse(actor.done().isDone(),
+                    "logical STOP cannot publish done before physical guest exit");
+
+            releaseCarrier.countDown();
+            assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
+            assertDoesNotThrow(runtime::close);
+        } finally {
+            releaseCarrier.countDown();
+            runtime.close();
         }
     }
 }

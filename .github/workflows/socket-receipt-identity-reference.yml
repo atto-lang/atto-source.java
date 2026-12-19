@@ -1,0 +1,30 @@
+name: Socket receipt identity reference
+on:
+  pull_request:
+    paths:
+      - 'formal/SocketReceiptIdentityReference.mjs'
+      - '.github/workflows/socket-receipt-identity-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact reference and four negative controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/SocketReceiptIdentityReference.mjs)" = 8ad4e4e240b1b9a3716f7a2910c5bbc35469088e
+          node --version
+          timeout 20s node formal/SocketReceiptIdentityReference.mjs | tee "$RUNNER_TEMP/receipt-model"
+          grep -Fx 'ATTO_SOCKET_RECEIPT_IDENTITY_PASS mutants=4' "$RUNNER_TEMP/receipt-model"
+          git diff --exit-code

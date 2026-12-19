@@ -165,7 +165,7 @@ final class SealedActorStateRegionTest {
                   state { let int count = 100; }
                 end
                 define actor AcceptanceCounter as
-                  state { let int count = 0; }
+                  state { let int count = 0; val bool ready = true; val int seed = 7; }
                 end
                 """);
         var decoySchema = (dev.oreslang.ast.Ast.ClassDecl)
@@ -196,7 +196,7 @@ final class SealedActorStateRegionTest {
                     // image admitted for this actor may allocate state.
                     var forged = Parser.parse("""
                             define actor AcceptanceCounter as
-                              state { let int count = 0; }
+                              state { let int count = 0; val bool ready = true; val int seed = 7; }
                             end
                             """);
                     var forgedSchema = (dev.oreslang.ast.Ast.ClassDecl)
@@ -225,6 +225,12 @@ final class SealedActorStateRegionTest {
                         long before = region.read(view -> view.readInt("count"));
                         long next = (Long) mail.value();
                         region.write(view -> {
+                            assertEquals(7L, view.readInt("seed"));
+                            assertTrue(view.readBool("ready"));
+                            assertThrows(SecurityException.class, () -> view.writeInt("seed", 8));
+                            assertThrows(SecurityException.class, () -> view.writeBool("ready", false));
+                            assertEquals(7L, view.readInt("seed"));
+                            assertTrue(view.readBool("ready"));
                             view.writeInt("count", next);
                             return null;
                         });

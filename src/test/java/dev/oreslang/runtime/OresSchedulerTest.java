@@ -16,6 +16,57 @@ import static org.junit.jupiter.api.Assertions.*;
 final class OresSchedulerTest {
 
     @Test
+    @org.junit.jupiter.api.Timeout(15)
+    void deferredCancellationAfterPublisherSampleCannotLoseTerminalReceipt() throws Exception {
+        try (OresScheduler scheduler = new OresScheduler(1)) {
+            CountDownLatch enter = new CountDownLatch(1), finish = new CountDownLatch(1);
+            AtomicReference<Thread> carrier = new AtomicReference<>();
+            AtomicInteger releases = new AtomicInteger(), notifications = new AtomicInteger();
+            OresScheduler.CleanupAwareTask<Integer> task = resume -> {
+                carrier.set(Thread.currentThread());
+                enter.countDown();
+                if (!finish.await(5, TimeUnit.SECONDS)) throw new AssertionError("finish gate");
+                return OresScheduler.done(42);
+            };
+            OresFuture<Integer> result = scheduler.start(task, releases::incrementAndGet);
+            result.whenNotificationsDrainedRuntime(notifications::incrementAndGet);
+            assertTrue(enter.await(5, TimeUnit.SECONDS));
+            // Hold the actual Future admission monitor to stop the normal
+            // publisher precisely between its cause sample and settlement CAS.
+            var field = OresFuture.class.getDeclaredField("deferredAdmissionLock");
+            field.setAccessible(true);
+            Object admission = field.get(result);
+            synchronized (admission) {
+                finish.countDown();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                boolean publisherBlocked = false;
+                while (System.nanoTime() < deadline) {
+                    Thread worker = carrier.get();
+                    if (worker.getState() == Thread.State.BLOCKED &&
+                            java.util.Arrays.stream(worker.getStackTrace()).anyMatch(frame ->
+                                    frame.getClassName().equals(OresFuture.class.getName())
+                                            && frame.getMethodName().equals("settle"))) {
+                        publisherBlocked = true;
+                        break;
+                    }
+                    Thread.sleep(1);
+                }
+                assertTrue(publisherBlocked, "did not reach the real settlement gate");
+                assertEquals(1, releases.get(), "physical retirement must precede result");
+                assertFalse(result.isDone());
+                assertTrue(result.cancel(false));
+            }
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> result.get(2, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (notifications.get() == 0 && System.nanoTime() < deadline) Thread.sleep(1);
+            assertEquals(1, notifications.get());
+            assertEquals(1, releases.get());
+            assertTrue(scheduler.actorStopPhysicallyQuiescent());
+        }
+    }
+
+    @Test
     void rejectedGuestContextAdmissionSettlesTheOwningTask() throws Exception {
         IllegalStateException failure = new IllegalStateException("guest context entry rejected");
         try (OresScheduler scheduler = OresScheduler.managed(1, runnable -> { throw failure; })) {

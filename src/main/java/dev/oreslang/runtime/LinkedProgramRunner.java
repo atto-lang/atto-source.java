@@ -325,6 +325,47 @@ public final class LinkedProgramRunner {
                 environment, out, err, null, java.util.Objects.requireNonNull(input), false);
     }
 
+    /**
+     * Explicit compiler-host qualification only. The normal linked and strict
+     * standalone compiler admission paths remain unchanged. No implicit
+     * fallback, host imports, source cache or ambient guest environment.
+     */
+    public static int qualifyClosedBufferedStdio(
+            Path entryFile, String sourceText, IsolatePolicy policy,
+            RuntimePermissions permissions, PermissionCheckMode permissionCheckMode,
+            ExecutionProfile profile, OutputStream out, OutputStream err) throws IOException {
+        Path entry = entryFile.toAbsolutePath().normalize();
+        if (!entry.toString().endsWith(".atto") || !Files.isRegularFile(entry)
+                || sourceText == null) {
+            throw new IllegalArgumentException("closed buffered stdio requires explicit .atto source");
+        }
+        PinnedNamespaceFilePlan.rejectForStrictStandalone(entryFile);
+        policy.require(IsolatePolicy.Capability.STDOUT, "closed buffered stdio qualification");
+        // This host-only lane uses a thread-confined proof. Do not presume
+        // the lease crosses an adversarial isolate/process boundary.
+        if (policy.adversarial()) {
+            throw new IllegalArgumentException("closed buffered stdio qualification does not support adversarial isolates");
+        }
+        String id = unitId(entry);
+        Source source = Source.newBuilder(OresLanguage.ID, sourceText, id)
+                .mimeType(OresLanguage.MIME_TYPE).cached(false).buildLiteral();
+        Context.Builder builder = policy.restrictedContextBuilder(
+                profile, Set.of(), permissions, permissionCheckMode)
+                .out(forwardingStream(java.util.Objects.requireNonNull(out)))
+                .err(forwardingStream(java.util.Objects.requireNonNull(err)));
+        // This explicit host qualification can intentionally use the no-JIT
+        // native interpreter. Build-info still reports that distinction.
+        // Do not suppress other engine diagnostics or guest failures.
+        if (!profile.guestJitAllowed()) builder.option("engine.WarnInterpreterOnly", "false");
+        int result;
+        try (Context context = builder.build();
+             OresLanguage.PrecheckedProgramScope ignored = OresLanguage.openClosedBufferedStdio(id, sourceText)) {
+            result = requireExitStatus(context.eval(source));
+        }
+        // Context.close drains accepted records before status reaches OresMain.
+        return result;
+    }
+
     /** Explicit strict standalone source profile; the existing policy and execution path are unchanged. */
     public static RunResult runStrictStandaloneAtto(
             Path entryFile, IsolatePolicy policy, RuntimePermissions permissions,
@@ -383,6 +424,11 @@ public final class LinkedProgramRunner {
                 ? compiler.compileStrictAtto(sources, importResolutions, layout)
                 : compiler.compile(sources, importResolutions, layout);
         Map<String, Ast.Program> programs = parsePrograms(sources, strictStandaloneAtto);
+        Map<String, CheckedLinkedImportAdmission> checkedAdmissions = new LinkedHashMap<>();
+        for (var unit : build.units().values()) {
+            var admission = CheckedLinkedImportAdmission.forUnit(unit, build, units, importResolutions);
+            if (admission != null) checkedAdmissions.put(unit.unitId(), admission);
+        }
         int exitStatus = 0;
         String entryId = unitId(entry);
         MixedSourceUnit entryUnit = units.get(entryId);
@@ -406,7 +452,14 @@ public final class LinkedProgramRunner {
                 // map, never inherit the JVM's ambient process environment.
                 builder.environment(admittedGuestEnvironment(policy, permissions, environment));
                 if (out != null) builder.out(forwardingStream(out));
-                if (err != null) builder.err(forwardingStream(err));
+                if (err != null) {
+                    builder.err(forwardingStream(err));
+                    // Engine diagnostics are host messages, not guest stderr.
+                    // Preserve them on the host's non-closing diagnostic stream
+                    // for the developer profile. Do not broaden adversarial
+                    // output authority or suppress interpreter-fallback warnings.
+                    if (!policy.adversarial()) builder.logHandler(forwardingStream(System.err));
+                }
                 if (input != null) builder.in(new FilterInputStream(input) {
                     @Override public void close() { /* host retains ownership */ }
                 });
@@ -427,12 +480,14 @@ public final class LinkedProgramRunner {
 
                     for (String id : ids) {
                         IncrementalCompiler.CompiledUnit unit = build.units().get(id);
+                        CheckedLinkedImportAdmission admission = checkedAdmissions.get(id);
                         Source source = Source.newBuilder(OresLanguage.ID, unit.sourceText(), id)
                                 .mimeType(OresLanguage.MIME_TYPE)
+                                .cached(admission == null)
                                 .buildLiteral();
-                        try (OresLanguage.PrecheckedProgramScope ignored =
-                                OresLanguage.openPrecheckedProgram(
-                                        id, unit.sourceText(), unit.program())) {
+                        try (OresLanguage.PrecheckedProgramScope ignored = admission == null
+                                ? OresLanguage.openPrecheckedProgram(id, unit.sourceText(), unit.program())
+                                : OresLanguage.openCheckedLinkedProgram(admission)) {
                             parsedUnits.put(id, context.parse(source));
                         }
                     }

@@ -1,0 +1,63 @@
+; Host reference only: counts partition a well-formed Unicode scalar string.
+; No parser, guest, resource, fingerprint, or native refinement claim.
+(set-logic QF_LIA)
+(declare-const u Int)
+(declare-const l Int)
+(declare-const o Int)
+(declare-const a Int)
+(declare-const b Int)
+(declare-const c Int)
+(declare-const d Int)
+(declare-const p Int)
+(declare-const q Int)
+(define-fun n () Int (+ u l o))
+(define-fun policy ((k Int)) Bool
+  (or (= k 0) (and (= k 1) (= o 0))
+      (and (= k 2) (= l 0) (= o 0))
+      (and (= k 3) (= u 0) (= o 0))))
+(define-fun subset () Bool
+  (or (= q 0) (= p q) (and (= q 1) (or (= p 2) (= p 3)))))
+(define-fun source () Bool (and (<= a n) (<= n b) (policy p)))
+(define-fun target () Bool (and (<= c n) (<= n d) (policy q)))
+(assert (and (>= u 0) (>= l 0) (>= o 0)
+             (<= 0 a b 9223372036854775807)
+             (<= 0 c d 9223372036854775807)
+             (<= 0 p 3) (<= 0 q 3)))
+; Sound conservative entailment, including the empty string.
+(push)
+(assert (and (>= a c) (<= b d) subset source (not target)))
+(check-sat)
+(pop)
+; Character-policy implication independently of length.
+(push)
+(assert (and subset (policy p) (not (policy q))))
+(check-sat)
+(pop)
+; Every admitted stronger length lies within the weaker interval.
+(push)
+(assert (and (>= a c) (<= b d) (<= a n b) (not (<= c n d))))
+(check-sat)
+(pop)
+; Zero length entails every character policy vacuously.
+(push)
+(assert (and (= n 0) (not (policy p))))
+(check-sat)
+(pop)
+; Positive controls: proper subset can have a nonempty accepted witness.
+(push)
+(assert (and (= p 2) (= q 1) (= u 1) (= l 0) (= o 0)
+             (>= a c) (<= b d) source target))
+(check-sat)
+(pop)
+; A policy-only distinction is observable on a nonempty string.
+(push)
+(assert (and (= p 1) (= q 2) (= l 1) (= u 0) (= o 0)
+             (>= a c) (<= b d) source (not target)))
+(check-sat)
+(pop)
+; Conservative entailment is not complete for empty-only intervals.
+(push)
+(assert (and (= a 0) (= b 0) (= c 0) (= d 0)
+             (= p 0) (= q 2) source target (not subset)))
+(check-sat)
+(pop)

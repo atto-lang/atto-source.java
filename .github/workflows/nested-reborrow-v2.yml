@@ -1,0 +1,31 @@
+name: Generation-bound nested reborrow reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/NestedReborrowLedgerV2.java'
+      - 'tools/formal-standalone/NestedReborrowLedgerV2Harness.java'
+      - '.github/workflows/nested-reborrow-v2.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/NestedReborrowLedgerV2.java'
+      - 'tools/formal-standalone/NestedReborrowLedgerV2Harness.java'
+      - '.github/workflows/nested-reborrow-v2.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Strict Java implementation and independent oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/classes"
+          "${JAVA_HOME_21_X64:?}/bin/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/compiler/NestedReborrowLedgerV2.java tools/formal-standalone/NestedReborrowLedgerV2Harness.java
+          "${JAVA_HOME_21_X64}/bin/java" -Xmx256m -cp "$RUNNER_TEMP/classes" dev.oreslang.compiler.NestedReborrowLedgerV2Harness | tee "$RUNNER_TEMP/reborrow.log"
+          grep -E '^NESTED_REBORROW_V2_PASS histories=537824 steps=2689120 accepted=[0-9]+ denied=[0-9]+ directed=27$' "$RUNNER_TEMP/reborrow.log"

@@ -1,0 +1,38 @@
+name: Finite graph reverse-import induction
+on:
+  pull_request:
+    paths:
+      - 'formal/ReverseImportClosureInduction.smt2'
+      - 'formal/ReverseImportClosureInduction.md'
+      - '.github/workflows/reverse-import-closure-induction.yml'
+      - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Execute induction obligations and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          z3 -version
+          git hash-object formal/ReverseImportClosureInduction.smt2
+          actual="$(timeout 60s z3 -smt2 formal/ReverseImportClosureInduction.smt2)"
+          expected="$(printf 'unsat\n%.0s' {1..9}; printf 'sat\n%.0s' {1..4})"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

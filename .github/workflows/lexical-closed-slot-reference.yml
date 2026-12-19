@@ -1,0 +1,34 @@
+name: Lexical closed slot reference
+on:
+  pull_request:
+    paths:
+      - 'formal/LexicalDispatchClosedSlotReference.mjs'
+      - '.github/workflows/lexical-closed-slot-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact-head bounded reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/LexicalDispatchClosedSlotReference.mjs)" = 9ded28e3335095ebbcdf30a76344341343938fb0
+          node --version
+          node formal/LexicalDispatchClosedSlotReference.mjs > "$RUNNER_TEMP/actual"
+          printf '%s\n' '{"cases":24576,"mutants":{"dynamicAdmission":3648,"staticFamily":3648,"wrongArityFallback":4608,"wrongKindOverride":1536,"wrongArityOverride":2304,"ignoreOverride":3072}}' > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'LEXICAL_CLOSED_SLOT_REFERENCE_PASS implementation_refinement=false'

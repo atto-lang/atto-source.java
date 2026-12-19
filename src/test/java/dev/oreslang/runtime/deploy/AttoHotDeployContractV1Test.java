@@ -1,0 +1,176 @@
+package dev.oreslang.runtime.deploy;
+
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.BUSY;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.INCOMPATIBLE;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.INVALID_ARGUMENT;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.NO_CANDIDATE;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.OK;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.RESOURCE_LIMIT;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Java host conformance for atto-common-source contracts/v1/hot-deploy:
+ * normative bucket vectors, code-image lease vectors, and the CohortRouting
+ * decisions of std/deployment.atto (scenario from tests/hot-deploy-route.test.mjs).
+ */
+final class AttoHotDeployContractV1Test {
+    private static byte[] resource(String name) throws IOException {
+        try (InputStream in = AttoHotDeployContractV1Test.class.getResourceAsStream("/atto-hot-deploy-v1/" + name)) {
+            if (in == null) throw new IOException("missing vendored contract file " + name);
+            return in.readAllBytes();
+        }
+    }
+
+    private static String text(String name) throws IOException {
+        return new String(resource(name), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void vendoredContractFilesMatchTheirPinnedHashes() throws Exception {
+        int checked = 0;
+        for (String line : text("PROVENANCE.txt").split("\n")) {
+            Matcher m = Pattern.compile("^([0-9a-f]{64})  (\\S+)$").matcher(line);
+            if (!m.matches()) continue;
+            String actual = HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(resource(m.group(2))));
+            assertEquals(m.group(1), actual, m.group(2) + " was edited; re-vendor from atto-common-source");
+            checked++;
+        }
+        assertEquals(2, checked);
+    }
+
+    @Test
+    void bucketMatchesNormativeVectors() throws Exception {
+        int rows = 0;
+        for (String line : text("bucket-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] f = line.trim().split("\\s+");
+            long salt = Long.parseUnsignedLong(f[0], 16);
+            long key = Long.parseUnsignedLong(f[1], 16);
+            assertEquals(Integer.parseInt(f[2]), AttoDeployRouteV1.bucket(salt, key), line);
+            rows++;
+        }
+        assertEquals(32, rows);
+    }
+
+    private static final Pattern CASE = Pattern.compile(
+            "\\{\"name\":\"([^\"]+)\",\"id\":(-?\\d+),\"steps\":\\[(.*?)\\]\\}(?=,\\s*\\{\"name\"|\\s*\\])", Pattern.DOTALL);
+    private static final Pattern STEP = Pattern.compile(
+            "\\[\"(\\w+)\",(-?\\d+),(\\d+),(\\d+),(true|false)\\]");
+
+    @Test
+    void ledgerMatchesLeaseVectors() throws Exception {
+        String json = text("lease-vectors-v1.json");
+        assertTrue(json.contains("\"schema\": \"atto.hot-deploy.code-lease-v1\""), "schema id");
+        int cases = 0, steps = 0;
+        Matcher c = CASE.matcher(json);
+        while (c.find()) {
+            String name = c.group(1);
+            AttoCodeImageLedgerV1 ledger = AttoCodeImageLedgerV1.open(Long.parseLong(c.group(2)));
+            Matcher s = STEP.matcher(c.group(3));
+            int caseSteps = 0;
+            while (s.find()) {
+                long got = switch (s.group(1)) {
+                    case "acquire_lease" -> ledger.acquireLease();
+                    case "release_lease" -> ledger.releaseLease();
+                    case "add_reference" -> ledger.addReference();
+                    case "drop_reference" -> ledger.dropReference();
+                    case "retire" -> ledger.retire();
+                    default -> throw new AssertionError("unknown op " + s.group(1));
+                };
+                String at = name + " step " + caseSteps + " " + s.group();
+                assertEquals(Long.parseLong(s.group(2)), got, at);
+                assertEquals(Long.parseLong(s.group(3)), ledger.leaseCount(), at);
+                assertEquals(Long.parseLong(s.group(4)), ledger.referenceCount(), at);
+                assertEquals(Boolean.parseBoolean(s.group(5)), ledger.isRetired(), at);
+                caseSteps++;
+            }
+            assertTrue(caseSteps > 0, name + " has no steps");
+            steps += caseSteps;
+            cases++;
+        }
+        assertEquals(7, cases, "case count in lease-vectors-v1.json");
+        assertEquals(42, steps, "step count in lease-vectors-v1.json");
+    }
+
+    @Test
+    void cohortDecisionsMatchSharedHostScenario() {
+        AttoCohortRoutingV1 c = AttoCohortRoutingV1.open(1);
+        assertEquals(NO_CANDIDATE, c.setTraffic(100, 1));
+        assertEquals(INCOMPATIBLE, c.stage(2, false));
+        assertEquals(OK, c.stage(2, true));
+        assertEquals(BUSY, c.stage(3, true), "one candidate at a time");
+        assertEquals(OK, c.setTraffic(100, 1), "1% canary");
+        assertEquals(STALE_EPOCH, c.setTraffic(5000, 1));
+        assertEquals(2, c.restartImage(99), "canary key restarts on candidate");
+        assertEquals(1, c.restartImage(100), "others on stable");
+        assertEquals(BUSY, c.promote(2), "not fully rolled out");
+        assertEquals(BUSY, c.abort(2), "traffic still on candidate");
+        assertEquals(OK, c.setTraffic(0, 2), "traffic rollback");
+        assertEquals(1, c.restartImage(99), "restart after rollback runs stable");
+        assertEquals(OK, c.abort(3));
+        assertEquals(OK, c.stage(2, true));
+        assertEquals(OK, c.setTraffic(10_000, 4));
+        assertEquals(OK, c.promote(5));
+        assertEquals(2, c.stable());
+        assertEquals(2, c.restartImage(9999));
+        assertEquals(6, c.routingEpoch());
+    }
+
+    @Test
+    void checkOrderAndFailClosedEdges() {
+        AttoCohortRoutingV1 c = AttoCohortRoutingV1.open(1);
+        // set_traffic validates bps before the epoch; promote/abort check the epoch first.
+        assertEquals(INVALID_ARGUMENT, c.setTraffic(10_001, 99));
+        assertEquals(INVALID_ARGUMENT, c.setTraffic(-1, 1));
+        assertEquals(STALE_EPOCH, c.promote(99));
+        assertEquals(STALE_EPOCH, c.abort(0));
+        assertEquals(NO_CANDIDATE, c.promote(1));
+        assertEquals(NO_CANDIDATE, c.abort(1));
+        assertEquals(OK, c.setTraffic(0, 1), "zero traffic without a candidate is allowed");
+        assertEquals(INCOMPATIBLE, c.stage(1, true), "candidate equal to stable");
+        assertEquals(INCOMPATIBLE, c.stage(0, true));
+        assertEquals(1, c.memberImage(0), "no candidate: everyone stable");
+
+        AttoCohortRoutingV1 exhausted = AttoCohortRoutingV1.openAtEpoch(1, AttoDeployRouteV1.GENERATION_LIMIT);
+        assertEquals(RESOURCE_LIMIT, exhausted.setTraffic(0, AttoDeployRouteV1.GENERATION_LIMIT));
+        assertEquals(AttoDeployRouteV1.GENERATION_LIMIT, exhausted.routingEpoch(), "refused mutation publishes nothing");
+
+        assertEquals(-1, AttoDeployRouteV1.generationNext(0));
+        assertEquals(-1, AttoDeployRouteV1.generationNext(AttoDeployRouteV1.GENERATION_LIMIT));
+        assertEquals(AttoDeployRouteV1.GENERATION_LIMIT, AttoDeployRouteV1.generationNext(AttoDeployRouteV1.GENERATION_LIMIT - 1));
+        assertFalse(AttoDeployRouteV1.epochAccepts(0, 0));
+        assertFalse(AttoDeployRouteV1.routesToCandidate(-1, 10_000));
+        assertFalse(AttoDeployRouteV1.routesToCandidate(10_000, 10_000));
+        assertFalse(AttoDeployRouteV1.routesToCandidate(5, 10_001));
+        assertTrue(AttoDeployRouteV1.routesToCandidate(9_999, 10_000));
+        assertFalse(AttoDeployRouteV1.routesToCandidate(100, 100), "bucket < bps, strictly");
+
+        assertTrue(AttoDeployRouteV1.codeAbiCompatible(3, 7, 9, 11, 0, 3, 7, 9, 11, 0));
+        assertFalse(AttoDeployRouteV1.codeAbiCompatible(3, 7, 9, 0, 0, 3, 7, 9, 0, 0), "CONTROL id 0");
+        assertFalse(AttoDeployRouteV1.codeAbiCompatible(3, 7, 9, 11, 0, 3, 7, 9, 12, 0), "parent CONTROL seam");
+        assertFalse(AttoDeployRouteV1.codeAbiCompatible(3, 7, 9, 11, 1, 3, 7, 9, 11, 0), "suspending profile");
+        assertFalse(AttoDeployRouteV1.codeAbiCompatible(0, 7, 9, 11, 0, 0, 7, 9, 11, 0), "no fields");
+        assertFalse(AttoDeployRouteV1.codeAbiCompatible(3, 7, 9, 11, 0, 4, 7, 9, 11, 0), "field count");
+    }
+
+    @Test
+    void onePercentIsAboutOnePercentOfSequentialKeys() {
+        int hits = 0;
+        for (long key = 0; key < 200_000; key++)
+            if (AttoDeployRouteV1.routesToCandidate(AttoDeployRouteV1.bucket(0x00a770de9107L, key), 100)) hits++;
+        assertTrue(Math.abs(hits - 2000) < 270, "1% cohort size " + hits);
+    }
+}
