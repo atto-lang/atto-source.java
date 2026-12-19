@@ -24,16 +24,17 @@ final class OresVMControlBudgetParityTest {
             throws Exception {
         assertEquals(2, OresVM.configuredControlParallelism(null),
                 "missing override must resolve to two CONTROL workers");
-        try (OresVM first = OresVM.createConfigured(Runnable::run, null, null);
-                OresVM sibling = OresVM.createConfigured(Runnable::run, null, null)) {
+        try (OresVM first = OresVM.createConfigured(Runnable::run, null, null, null);
+                OresVM sibling = OresVM.createConfigured(Runnable::run, null, null, null)) {
             assertTrue(first.started());
             assertTrue(sibling.started());
             assertEquals(2, first.controlCarrierCount(),
                     "default is two CONTROL workers, regardless of CPU count");
             assertEquals(2, sibling.controlCarrierCount());
-            assertEquals(1, sibling.rootScheduler().parallelism());
+            int defaultRoot = Math.min(2, Runtime.getRuntime().availableProcessors());
+            assertEquals(defaultRoot, sibling.rootScheduler().parallelism());
             assertEquals(2, sibling.controlParallelism());
-            assertEquals(1, sibling.rootCarrierCount());
+            assertEquals(defaultRoot, sibling.rootCarrierCount());
 
             first.close();
 
@@ -60,6 +61,28 @@ final class OresVMControlBudgetParityTest {
                     "closing one VM must not retire sibling CONTROL carriers");
             assertEquals(Integer.valueOf(43), sibling.rootScheduler()
                     .startSync(() -> 43).get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void rootConfigurationKeepsStrictCallerAdmissionAndControlSeparate() {
+        try (OresVM trusted = OresVM.createConfigured(Runnable::run, null, "1", "2");
+                OresVM strict = OresVM.createConfigured(Runnable::run, new java.util.ArrayDeque<>()::add,
+                        "1", "2")) {
+            assertEquals(2, trusted.rootCarrierCount());
+            assertEquals(2, trusted.rootScheduler().parallelism());
+            assertEquals(1, trusted.controlCarrierCount());
+            assertEquals(0, strict.rootCarrierCount());
+            assertEquals(1, strict.rootScheduler().parallelism());
+        }
+    }
+
+    @Test
+    void outOfRangeRootConfigurationFailsBeforeVmStarts() {
+        assertEquals(10, OresVM.configuredRootParallelism("10"));
+        for (String bad : new String[] { "0", "11", "", "abc" }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> OresVM.createConfigured(Runnable::run, null, null, bad), bad);
         }
     }
 

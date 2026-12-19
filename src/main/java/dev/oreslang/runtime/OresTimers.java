@@ -17,10 +17,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Expiration settles an OresFuture; it NEVER executes guest code. An
  * OresScheduler await resumes on the original scheduler's next dispatch.
- * Owners must explicitly close this helper until OresVM lifecycle wiring
- * exists. Close revokes registrations but is NOT a barrier for already-running
- * clock callbacks or guest-frame quiescence. Actor heap reclamation requires a
- * separate scheduler/continuation retirement acknowledgement.</p>
+ * The VM closes its timer owner during retirement. Standalone hosts close
+ * their owners explicitly. Close revokes registrations. Physical callback
+ * and guest-frame quiescence still require a separate retirement receipt.</p>
  */
 public final class OresTimers implements AutoCloseable {
     private static final int MAX_ACTIVE_PER_OWNER = 4096;
@@ -31,8 +30,6 @@ public final class OresTimers implements AutoCloseable {
     static final int MAX_GLOBAL_LIVE_INTERVALS = 16384;
     // Callback timers are queued as scheduler tasks only; actor mailbox
     // admission remains a separate, unimplemented source-level integration.
-    private static final ThreadLocal<Boolean> IN_CLOCK_THREAD =
-            ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final Semaphore GLOBAL_SLOTS =
             new Semaphore(MAX_GLOBAL_ACTIVE_TIMERS);
     private static final Semaphore GLOBAL_CALLBACK_SLOTS =
@@ -53,18 +50,21 @@ public final class OresTimers implements AutoCloseable {
     static int availableGlobalIntervalSlots() {
         return GLOBAL_INTERVAL_SLOTS.availablePermits();
     }
-    // One driver, one nearest-deadline wakeup; all owner admission limits remain unchanged.
-    // Do not resolve the shared driver from a class initializer: a native-image
-    // build must not start a process timer thread or capture its nanoTime origin.
-    private static MonotonicTimerDriver clock() {
-        return MonotonicTimerDriver.shared();
-    }
+    private final MonotonicTimerDriver vmClock;
 
     private final Object admission = new Object();
     private final Set<OresFuture<Void>> active = new HashSet<>();
     private final Set<Interval> intervals = new HashSet<>();
     private final Set<TimerHandle> callbackTimers = new HashSet<>();
     private volatile boolean closed;
+
+    public OresTimers() {
+        this(null);
+    }
+
+    OresTimers(MonotonicTimerDriver vmClock) {
+        this.vmClock = vmClock;
+    }
 
     /**
      * Complete after the duration measured on a monotonic clock.
@@ -75,10 +75,11 @@ public final class OresTimers implements AutoCloseable {
         // Measure from before registration. Never add delayNanos to an
         // arbitrary System.nanoTime() origin: signed overflow is legal there.
         final long startedNs = System.nanoTime();
+        MonotonicTimerDriver clock = vmClock == null ? MonotonicTimerDriver.shared() : vmClock;
         AtomicLong scheduled = new AtomicLong();
         OresFuture<Void> future = new OresFuture<>(() -> {
             long event = scheduled.getAndSet(0);
-            if (event != 0) clock().cancel(event);
+            if (event != 0) clock.cancel(event);
         });
         synchronized (admission) {
             if (closed) throw new RejectedExecutionException("timer owner closed");
@@ -103,41 +104,35 @@ public final class OresTimers implements AutoCloseable {
                 active.add(future);
                 // A scheduler or platform timer may fire before its nominal
                 // deadline. Recheck the same monotonic origin before settling.
-                // Rescheduling is only an implementation detail of the host
-                // timer; it never executes a guest continuation on the clock driver.
+                // Rearm internally until the original duration has elapsed.
                 Runnable expire = new Runnable() {
                     @Override public void run() {
-                        IN_CLOCK_THREAD.set(Boolean.TRUE);
-                        try {
-                            if (future.isDone()) return;
-                            long elapsedNs = System.nanoTime() - startedNs;
-                            if (elapsedNs < 0 || elapsedNs < delayNanos) {
-                                long remainingNs = elapsedNs < 0
-                                        ? delayNanos : delayNanos - elapsedNs;
-                                // Serialize initial arm and rearm publication.
-                                // A dequeued callback can run before armAfter()
-                                // returns, so it must not overwrite a newer handle.
-                                synchronized (admission) {
-                                    if (future.isDone()) return;
-                                    try {
-                                        long retry = clock().armAfter(remainingNs, this);
-                                        scheduled.set(retry);
-                                        if (future.isDone()) clock().cancel(retry);
-                                    } catch (RejectedExecutionException unavailable) {
-                                        future.failFromRuntime(unavailable);
-                                    }
+                        if (future.isDone()) return;
+                        long elapsedNs = System.nanoTime() - startedNs;
+                        if (elapsedNs < 0 || elapsedNs < delayNanos) {
+                            long remainingNs = elapsedNs < 0
+                                    ? delayNanos : delayNanos - elapsedNs;
+                            // Serialize initial arm and rearm publication.
+                            // A dequeued callback can run before armAfter()
+                            // returns, so it must not overwrite a newer handle.
+                            synchronized (admission) {
+                                if (future.isDone()) return;
+                                try {
+                                    long retry = clock.armAfter(remainingNs, this);
+                                    scheduled.set(retry);
+                                    if (future.isDone()) clock.cancel(retry);
+                                } catch (RejectedExecutionException unavailable) {
+                                    future.failFromRuntime(unavailable);
                                 }
-                                return;
                             }
-                            future.completeFromRuntime(null);
-                        } finally {
-                            IN_CLOCK_THREAD.remove();
+                            return;
                         }
+                        future.completeFromRuntime(null);
                     }
                 };
-                long first = clock().armAfter(delayNanos, expire);
+                long first = clock.armAfter(delayNanos, expire);
                 scheduled.set(first);
-                if (future.isDone()) clock().cancel(first);
+                if (future.isDone()) clock.cancel(first);
             } catch (RuntimeException | Error failure) {
                 // No Future escapes before this block exits. Settle it to
                 // run the same exact-once cleanup on failed admission.
@@ -344,7 +339,7 @@ public final class OresTimers implements AutoCloseable {
                     try {
                         // An inline executor must NEVER turn the monotonic
                         // clock thread into a guest execution thread.
-                        if (Boolean.TRUE.equals(IN_CLOCK_THREAD.get())) {
+                        if (MonotonicTimerDriver.settlingTimer()) {
                             throw new IllegalStateException(
                                 "clock thread cannot execute a timer callback");
                         }

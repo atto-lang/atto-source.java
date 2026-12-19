@@ -3,6 +3,7 @@ package dev.oreslang.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -75,6 +76,13 @@ final class ActorGroupMailmanTest {
                      ActorRuntime.TurnExecutor.direct(),
                      vm::executeControl)) {
 
+            var control = new AtomicReference<OresScheduler>();
+            vm.executeControl(() -> control.set(OresScheduler.current()))
+                    .get(5, TimeUnit.SECONDS);
+            OresScheduler controlScheduler = control.get();
+            assertNotNull(controlScheduler);
+            assertNotSame(vm.rootScheduler(), controlScheduler);
+
             ActorRuntime.ActorGroup group = runtime.createActorGroup();
             ActorRuntime.ActorGroupJoinCapability join = group.joinCapability();
 
@@ -100,10 +108,10 @@ final class ActorGroupMailmanTest {
                                 null,
                                 new AssertionError("Mailman execution marker is missing"));
                     }
-                    if (OresScheduler.current() != vm.rootScheduler()) {
+                    if (OresScheduler.current() != controlScheduler) {
                         callbackFailure.compareAndSet(
                                 null,
-                                new AssertionError("Mailman did not execute on VM root scheduler"));
+                                new AssertionError("Mailman escaped the VM CONTROL scheduler"));
                     }
                     carrierNames.add(Thread.currentThread().getName());
                     sequences.add(mail.sequence());

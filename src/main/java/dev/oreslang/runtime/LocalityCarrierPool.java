@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 
 /**
  * Fixed carrier pool with soft continuation locality
@@ -28,8 +29,8 @@ import java.util.concurrent.locks.LockSupport;
  * <p>The preference is bounded in time. An idle carrier may steal another
  * carrier's local entry once that entry has waited {@code graceNanos}, so an
  * awaiting task never reserves a busy carrier while another carrier sits
- * idle for longer than the grace. With a grace of zero, entries are stealable
- * immediately and the pool behaves as a plain work-stealing pool.</p>
+ * idle for longer than the grace. With a grace of zero, entries go directly
+ * to the shared FIFO and carrier placement hints are ignored.</p>
  *
  * <p>Producer and completion threads only enqueue. A task never runs inline
  * on the submitting thread. Queued work is bounded by {@code queueCapacity};
@@ -92,11 +93,12 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final Worker[] workers;
     private final ThreadFactory factory;
     private final ConcurrentLinkedQueue<Entry> shared = new ConcurrentLinkedQueue<>();
-    /** Global submission order across the shared queue and every local deque. */
-    private final java.util.concurrent.atomic.AtomicLong submissions = new java.util.concurrent.atomic.AtomicLong();
+    /** Global submission order across all queues, guarded by admissionLock. */
+    private long submissions;
     private final Semaphore queueSlots;
     private final long graceNanos;
     private final int localSlack;
+    private final NioReadinessGroup reactor;
     private final AtomicInteger runState = new AtomicInteger(RUNNING);
     private final AtomicInteger parkedCount = new AtomicInteger();
     private final AtomicInteger wakeCursor = new AtomicInteger();
@@ -123,11 +125,23 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final LongAdder steals = new LongAdder();
 
     LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory) {
-        this(carriers, queueCapacity, factory, DEFAULT_GRACE_NANOS, DEFAULT_LOCAL_SLACK);
+        this(carriers, queueCapacity, factory, DEFAULT_GRACE_NANOS, DEFAULT_LOCAL_SLACK, null);
+    }
+
+    LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory,
+                        NioReadinessGroup reactor, ReadyQueuePolicies.Algorithm algorithm) {
+        this(carriers, queueCapacity, factory,
+                algorithm == ReadyQueuePolicies.Algorithm.FIFO ? 0 : DEFAULT_GRACE_NANOS,
+                DEFAULT_LOCAL_SLACK, reactor);
     }
 
     LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory,
                         long graceNanos, int localSlack) {
+        this(carriers, queueCapacity, factory, graceNanos, localSlack, null);
+    }
+
+    private LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory,
+                                long graceNanos, int localSlack, NioReadinessGroup reactor) {
         if (carriers < 1) throw new IllegalArgumentException("carrier count must be positive");
         if (queueCapacity < 1) throw new IllegalArgumentException("queue capacity must be positive");
         if (graceNanos < 0) throw new IllegalArgumentException("grace must be non-negative");
@@ -136,6 +150,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         this.queueSlots = new Semaphore(queueCapacity);
         this.graceNanos = graceNanos;
         this.localSlack = localSlack;
+        this.reactor = reactor;
         this.workers = new Worker[carriers];
         for (int i = 0; i < carriers; i++) workers[i] = new Worker(i);
         this.terminated = new CountDownLatch(carriers);
@@ -209,6 +224,11 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         return graceNanos;
     }
 
+    String algorithmLabel() {
+        return (graceNanos == 0 ? ReadyQueuePolicies.Algorithm.FIFO
+                : ReadyQueuePolicies.Algorithm.LOCALITY).label();
+    }
+
     Stats stats() {
         return new Stats(preferredPlacements.sum(), sharedPlacements.sum(),
                 localRuns.sum(), sharedRuns.sum(), steals.sum());
@@ -237,7 +257,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             Worker home = preferred >= 0 && preferred < workers.length ? workers[preferred] : null;
             if (home != null && graceNanos > 0 && home.thread != null && !home.exited) {
                 if (home.localSize.incrementAndGet() <= localSlack) {
-                    home.local.offerLast(new Entry(task, System.nanoTime(), submissions.incrementAndGet()));
+                    home.local.offerLast(new Entry(task, System.nanoTime(), ++submissions));
                     preferredPlacements.increment();
                     placed = home;
                 } else {
@@ -245,13 +265,18 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 }
             }
             if (placed == null) {
-                shared.offer(new Entry(task, System.nanoTime(), submissions.incrementAndGet()));
+                shared.offer(new Entry(task, System.nanoTime(), ++submissions));
                 sharedPlacements.increment();
             }
         }
         // Wakes are intentionally outside the admission critical section.
         if (placed != null && placed.parked) LockSupport.unpark(placed.thread);
         wakeIdle(placed);
+        if (reactor != null) reactor.wakeShared();
+    }
+
+    void signalExternalWork() {
+        wakeIdle(null);
     }
 
     private void wakeIdle(Worker skip) {
@@ -269,6 +294,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     }
 
     private void wakeAll(boolean interrupt) {
+        if (reactor != null) reactor.wakeShared();
         for (Worker worker : workers) {
             Thread thread = worker.thread;
             if (thread == null) continue;
@@ -388,6 +414,8 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         volatile boolean parked;
         volatile boolean exited;
         private int tick;
+        private final BooleanSupplier stillIdle =
+                () -> runState.get() == RUNNING && readyIn() == 0;
 
         Worker(int slot) {
             this.slot = slot;
@@ -402,13 +430,22 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             CURRENT.set(this);
             try {
                 while (true) {
-                    if (runState.get() == STOP) break;
+                    int mode = runState.get();
+                    if (mode == STOP) break;
+                    if (reactor != null && mode == RUNNING) {
+                        if (tick == SHARED_CHECK_INTERVAL - 1) reactor.pollShared(null);
+                        else reactor.pollDueTimers();
+                    }
                     Runnable task = next();
                     if (task == null) {
                         if (runState.get() != RUNNING && !hasAnyQueued()) break;
                         idle();
                         continue;
                     }
+                    // An idle peer may have parked after losing the selector
+                    // lease to this worker. Hand it the reactor before entering
+                    // an application turn, which may keep this worker busy.
+                    if (reactor != null && reactor.needsPollingCarrier()) wakeIdle(this);
                     if (runState.get() != STOP) Thread.interrupted();
                     try {
                         task.run();
@@ -448,8 +485,9 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         }
 
         private Runnable next() {
-            if (++tick == SHARED_CHECK_INTERVAL) {
-                tick = 0;
+            if (++tick == SHARED_CHECK_INTERVAL) tick = 0;
+            if (graceNanos == 0) return pollShared();
+            if (tick == 0) {
                 Runnable fromShared = pollShared();
                 if (fromShared != null) return fromShared;
             }
@@ -509,6 +547,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
          */
         private long readyIn() {
             if (!local.isEmpty() || !shared.isEmpty()) return -1;
+            if (graceNanos == 0) return 0;
             long now = System.nanoTime();
             long soonest = 0;
             for (Worker other : workers) {
@@ -524,6 +563,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
 
         private boolean hasAnyQueued() {
             if (!shared.isEmpty()) return true;
+            if (graceNanos == 0) return false;
             for (Worker worker : workers) if (!worker.local.isEmpty()) return true;
             return false;
         }
@@ -538,6 +578,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 // A pending interrupt makes park return at once; while the
                 // pool runs, an interrupt left by a task must not cause a spin.
                 Thread.interrupted();
+                if (reactor != null && reactor.pollShared(wait == 0 ? stillIdle : null)) return;
                 if (wait == 0) LockSupport.park(this);
                 else LockSupport.parkNanos(this, wait);
             } finally {

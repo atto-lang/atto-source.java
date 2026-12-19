@@ -1,0 +1,16 @@
+pub suspends fnc first(SharedMutex<int> gate): int {
+  critical gate {
+    return 19;
+  }
+}
+
+pub suspends fnc main(): void {
+  val gate = SharedMutex.new(0);
+  stdio.println("before");
+  let int answer = first(gate);
+  critical gate {
+    answer = answer + 23;
+  }
+  stdio.println("answer:", answer);
+  return;
+}

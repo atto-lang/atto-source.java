@@ -14,6 +14,67 @@ import static org.junit.jupiter.api.Assertions.*;
 final class PointerlessFncOwnershipTest {
 
     @Test
+    void storedCallbacksBorrowTheirArgumentsWhenInvoked() throws Exception {
+        assertEquals("123", run("""
+                define class Request as
+                  pub val int id = 1;
+                end
+
+                define class Registry as
+                  val Array<Fnc<void(borrow Request)>> hooks;
+
+                  constructor(Array<Fnc<void(borrow Request)>> hooks) {
+                    self.hooks = hooks;
+                  }
+
+                  pub dispatch(borrow Request request): void {
+                    for (const hook of self.hooks) {
+                      hook(request);
+                    }
+                    return;
+                  }
+                end
+
+                define class Builder as
+                  val Array<Array<Fnc<void(borrow Request)>>> slot;
+                  let bool built = false;
+
+                  constructor() {
+                    let mut Array<Array<Fnc<void(borrow Request)>>> slot =
+                      new Array<Array<Fnc<void(borrow Request)>>>();
+                    slot.add(new Array<Fnc<void(borrow Request)>>());
+                    self.slot = slot;
+                  }
+
+                  pub use(mut self)(Fnc<void(borrow Request)> hook): void {
+                    self.slot.get(0).add(hook);
+                    return;
+                  }
+
+                  pub build(mut self)() -> Option<Registry> {
+                    if self.built; then return None; fi
+                    self.built = true;
+                    val hooks = self.slot.pop().unwrap();
+                    return Some(new Registry(hooks));
+                  }
+                end
+
+                pub routine main(): void {
+                  let mut Builder builder = new Builder();
+                  builder.use(|request| -> { stdio.stdout.write(request.id); return; });
+                  builder.use(|request| -> { stdio.stdout.write(request.id + 1); return; });
+                  val registry = builder.build().unwrap();
+                  val request = new Request();
+                  registry.dispatch(rt borrow request);
+                  if !builder.build().is_some(); then
+                    stdio.stdout.write(request.id + 2);
+                  fi
+                  return;
+                }
+                """));
+    }
+
+    @Test
     void firstClassFncCallsTemporarilyReadBorrowNonCopyArguments() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define class Box as
