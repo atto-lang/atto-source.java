@@ -2879,6 +2879,97 @@ public final class OresEvalRootNode extends RootNode {
                     : context.vm().rootScheduler()).start(task);
         }
 
+        /** A failure `trap` would not convert to Err is never settled into a value. */
+        private boolean escapesSettlement(Throwable failure) {
+            return !(failure instanceof RuntimeException runtime) || !isTrappableFailure(runtime);
+        }
+
+        /** Pure value view for Future.all_settled; never runs guest code. */
+        private Object settledResult(dev.oreslang.runtime.FutureCombinators.Outcome<Object> outcome) {
+            return switch (outcome.status()) {
+                case SUCCESS -> trapOk(outcome.value());
+                case CANCELLED -> new ResultValue(false,
+                        dev.oreslang.runtime.OresSymbol.process("cancelled"));
+                case FAILURE -> trapErr(outcome.failure());
+            };
+        }
+
+        /**
+         * std.async map_limit / parallel_limit. Each item becomes a LAZY child
+         * Task: the worker (or the zero-argument step itself when worker is
+         * null) is invoked on the child's first scheduler turn, never on the
+         * coordinator or a producer thread. A worker that returns a Future is
+         * awaited inside the child; if that Future is a source `task { }`
+         * handle the child owns it and cancels it when cancelled itself. Any
+         * other returned Future is borrowed and only observed.
+         */
+        private OresFuture<Object> startMapLimit(
+                String operation,
+                List<?> items,
+                Object rawLimit,
+                java.util.function.Function<Object, List<?>> argumentsFor,
+                Invokable worker) {
+            if (!(rawLimit instanceof Long limit)) {
+                throw new IllegalArgumentException(operation + " limit must be an int");
+            }
+            if (limit < 1) {
+                throw new IllegalArgumentException(
+                        operation + ": limit must be at least 1, got " + limit);
+            }
+            if (ActorRuntime.inActorExecution()) {
+                // Actor turns need actor-scheduler admission and quotas.
+                throw new IllegalStateException(
+                        operation + " is not yet admitted inside actor turns");
+            }
+            OresScheduler current = OresScheduler.current();
+            OresScheduler scheduler = current != null ? current : context.vm().rootScheduler();
+            return dev.oreslang.runtime.SourceOrchestration.mapLimit(
+                    scheduler, items, limit, item -> new OresScheduler.Task<>() {
+                        private int pc;
+                        private AutoCloseable ownedLink;
+
+                        @Override
+                        public OresScheduler.Step<Object> resume(OresScheduler.Resume resume) {
+                            if (pc == 0) {
+                                pc = 1;
+                                Invokable callee = worker != null ? worker : (Invokable) item;
+                                Object produced = invoke(invokableInvocation(
+                                        callee, argumentsFor.apply(item)));
+                                if (!(produced instanceof OresFuture<?> pending)) {
+                                    pc = 2;
+                                    return OresScheduler.done(produced);
+                                }
+                                dev.oreslang.runtime.TaskHandle<?> owned =
+                                        SourceTaskHandles.lookup(pending);
+                                if (owned != null) {
+                                    ownedLink = dev.oreslang.runtime.SourceOrchestration
+                                            .onCurrentTaskCancellation(
+                                                    () -> owned.cancel("map_limit sibling cancelled"));
+                                }
+                                return OresScheduler.await(pending);
+                            }
+                            if (pc == 1) {
+                                pc = 2;
+                                closeLink();
+                                if (resume.failure() != null) throw sourceFailure(resume.failure());
+                                return OresScheduler.done(resume.value());
+                            }
+                            throw new IllegalStateException(operation + " child resumed after completion");
+                        }
+
+                        private void closeLink() {
+                            AutoCloseable link = ownedLink;
+                            ownedLink = null;
+                            if (link == null) return;
+                            try {
+                                link.close();
+                            } catch (Exception ignored) {
+                                // Cancellation subscriptions do not throw.
+                            }
+                        }
+                    });
+        }
+
         private OresFuture<Object> chainFuture(
                 OresFuture<?> source,
                 Invokable callback,
@@ -12767,6 +12858,53 @@ public final class OresEvalRootNode extends RootNode {
                     case "first" -> (Invokable) args -> {
                         requireOne(args, "Future.first");
                         return SourceTaskHandles.first(asSequence(args.getFirst()));
+                    };
+                    // std.async: per-input `trap await`, in input order, never
+                    // stopping at a failure. Ok(v) | Err(Error) | Err(#cancelled)
+                    // (runtime-authenticated cancellation only). A panic or other
+                    // untrappable failure is never settled: it fails the aggregate.
+                    case "all_settled" -> (Invokable) args -> {
+                        requireOne(args, "Future.all_settled");
+                        return OresFutures.<Object, Object>settle(
+                                asSequence(args.getFirst()),
+                                this::escapesSettlement,
+                                this::settledResult);
+                    };
+                    // std.async: first success wins; ordinary failures are skipped.
+                    case "any" -> (Invokable) args -> {
+                        requireOne(args, "Future.any");
+                        return OresFutures.firstSuccess(
+                                asSequence(args.getFirst()), this::escapesSettlement);
+                    };
+                    // std.async: owned, bounded, input-ordered fan-out of LAZY work.
+                    case "map_limit" -> (Invokable) args -> {
+                        if (args.size() != 3) {
+                            throw new IllegalArgumentException(
+                                    "Future.map_limit expects (items, limit, worker)");
+                        }
+                        if (!(args.get(2) instanceof Invokable worker)) {
+                            throw new IllegalArgumentException(
+                                    "Future.map_limit worker must be callable");
+                        }
+                        return startMapLimit("Future.map_limit",
+                                asSequence(args.get(0)), args.get(1),
+                                item -> java.util.Collections.singletonList(item), worker);
+                    };
+                    case "parallel_limit" -> (Invokable) args -> {
+                        if (args.size() != 2) {
+                            throw new IllegalArgumentException(
+                                    "Future.parallel_limit expects (steps, limit)");
+                        }
+                        List<?> steps = asSequence(args.get(0));
+                        for (Object step : steps) {
+                            if (!(step instanceof Invokable)) {
+                                throw new IllegalArgumentException(
+                                        "Future.parallel_limit steps must be zero-argument callables;"
+                                                + " a started Future is already running (use Future.all)");
+                            }
+                        }
+                        return startMapLimit("Future.parallel_limit", steps, args.get(1),
+                                step -> List.of(), null);
                     };
                     default -> throw new IllegalArgumentException("unknown Future member " + name);
                 };

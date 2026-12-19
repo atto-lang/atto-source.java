@@ -1,0 +1,276 @@
+package dev.oreslang;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Guest-source tests for std.async composition on the Future namespace
+ * (atto-spec#905/#907, atto-platform-conformance#2328 A02-A05, A08, A17-A18):
+ *
+ * <ul>
+ *   <li>{@code Future.all_settled} / {@code Future.any} OBSERVE already
+ *       started Futures and never cancel them.</li>
+ *   <li>{@code Future.map_limit} / {@code Future.parallel_limit} OWN lazy
+ *       work: at most {@code limit} children are active, results keep input
+ *       order, the first failure stops admission and cancels siblings, and
+ *       {@code await} returns only after every admitted child retired.</li>
+ * </ul>
+ */
+@Timeout(20)
+final class StdAsyncCompositionTest {
+    private static final String STATS = """
+            define class Stats as
+              pub let int active = 0;
+              pub let int peak = 0;
+              pub let int started = 0;
+            end
+            """;
+
+    @Test
+    void allSettledReportsEveryInputInInputOrder() throws Exception {
+        assertEquals("[Ok(1), Err(Error{message=boom}), Err(#cancelled)]", run("""
+                async fnc ok(int x): int { rt cooperate; return x; }
+                async fnc bad(int x): int { rt cooperate; throw! Error("boom"); }
+                pub async fnc main(): void {
+                  let Future<int> spin = task { loop { rt cooperate; } return 0; };
+                  spin.cancel();
+                  stdio.stdout.write(await Future.all_settled([ok(1), bad(2), spin]));
+                }
+                """));
+    }
+
+    @Test
+    void allSettledOfNothingIsEmpty() throws Exception {
+        assertEquals("[]", run("""
+                pub async fnc main(): void {
+                  stdio.stdout.write(await Future.all_settled([]));
+                }
+                """));
+    }
+
+    @Test
+    void allSettledNeverConvertsAPanicIntoAValue() {
+        PolyglotException panic = assertThrows(PolyglotException.class, () -> run("""
+                async fnc ok(int x): int { rt cooperate; return x; }
+                async fnc bad(int x): int { rt cooperate; panic! Error("kaboom"); }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await Future.all_settled([ok(1), bad(2)]));
+                }
+                """));
+        assertTrue(panic.getMessage().contains("kaboom"), panic.getMessage());
+    }
+
+    @Test
+    void anyReturnsTheFirstSuccessAndSkipsOrdinaryFailures() throws Exception {
+        assertEquals("7", run("""
+                async fnc ok(int x): int { rt cooperate; rt cooperate; return x; }
+                async fnc bad(int x): int { throw! Error("boom"); }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await Future.any([bad(1), ok(7)]));
+                }
+                """));
+    }
+
+    @Test
+    void anyFailureWhenEverythingFailsIsAnOrdinarySettleableError() throws Exception {
+        String out = run("""
+                async fnc bad(int x): int { throw! Error("boom"); }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await Future.all_settled([Future.any([bad(1), bad(2)])]));
+                }
+                """);
+        assertTrue(out.startsWith("[Err("), out);
+        assertTrue(out.contains("none of 2 futures succeeded (2 failed, 0 cancelled)"), out);
+    }
+
+    @Test
+    void anyRejectsAnEmptyList() {
+        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+                pub async fnc main(): void {
+                  stdio.stdout.write(await Future.any([]));
+                }
+                """));
+        assertTrue(rejected.getMessage().contains("at least one"), rejected.getMessage());
+    }
+
+    @Test
+    void mapLimitPreservesInputOrderAndNeverExceedsTheLimit() throws Exception {
+        // Items finish out of order (spin length = x); output keeps input order.
+        assertEquals("[50, 10, 40, 20, 30, 10]|peak=2|started=6", run(STATS + """
+                pub async fnc main(): void {
+                  val stats = SharedMutex.new(new Stats());
+                  val work = |int x| -> {
+                    let Future<int> t = task {
+                      block {
+                        val g = stats.lock();
+                        g.active = g.active + 1;
+                        g.started = g.started + 1;
+                        if g.active > g.peak; do g.peak = g.active; fi
+                      }
+                      let mut int spins = 0;
+                      while spins < x * 3 {
+                        rt cooperate;
+                        spins = spins + 1;
+                      }
+                      block {
+                        val g = stats.lock();
+                        g.active = g.active - 1;
+                      }
+                      return x * 10;
+                    };
+                    return t;
+                  };
+                  stdio.stdout.write(await Future.map_limit([5, 1, 4, 2, 3, 1], 2, work));
+                  block {
+                    val g = stats.lock();
+                    stdio.stdout.write("|peak=");
+                    stdio.stdout.write(g.peak);
+                    stdio.stdout.write("|started=");
+                    stdio.stdout.write(g.started);
+                  }
+                }
+                """));
+    }
+
+    @Test
+    void mapLimitAcceptsAsyncFunctionsAndPlainLambdas() throws Exception {
+        assertEquals("[2, 4, 6, 8]|[11, 12, 13]|[]", run("""
+                async fnc dbl(int x): int { rt cooperate; return x * 2; }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await Future.map_limit([1, 2, 3, 4], 2, dbl));
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(await Future.map_limit([1, 2, 3], 8, |int x| -> x + 10));
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(await Future.map_limit([], 2, dbl));
+                }
+                """));
+    }
+
+    @Test
+    void mapLimitRejectsANonPositiveLimit() {
+        for (String limit : new String[] {"0", "-1"}) {
+            PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+                    async fnc dbl(int x): int { return x * 2; }
+                    pub async fnc main(): void {
+                      stdio.stdout.write(await Future.map_limit([1], %s, dbl));
+                    }
+                    """.formatted(limit)));
+            assertTrue(rejected.getMessage().contains("limit must be at least 1"),
+                    rejected.getMessage());
+        }
+    }
+
+    @Test
+    void mapLimitFailFastStopsAdmissionAndRetiresSiblingsBeforeAwaitReturns() throws Exception {
+        // Item 0 never finishes on its own; item 1 fails. Items 2..4 must
+        // never start, and item 0's defer must run BEFORE await returns.
+        assertEquals("cleanup|[Err(Error{message=bad item})]|started=2", run(STATS + """
+                pub async fnc main(): void {
+                  val stats = SharedMutex.new(new Stats());
+                  val work = |int x| -> {
+                    let Future<int> t = task {
+                      block {
+                        val g = stats.lock();
+                        g.started = g.started + 1;
+                      }
+                      if x == 0; do
+                        defer stdio.stdout.write("cleanup|");
+                        loop { rt cooperate; }
+                      fi
+                      rt cooperate;
+                      throw! Error("bad item");
+                    };
+                    return t;
+                  };
+                  val settled = await Future.all_settled(
+                      [Future.map_limit([0, 1, 2, 3, 4], 2, work)]);
+                  stdio.stdout.write(settled);
+                  block {
+                    val g = stats.lock();
+                    stdio.stdout.write("|started=");
+                    stdio.stdout.write(g.started);
+                  }
+                }
+                """));
+    }
+
+    @Test
+    void cancellingTheParentTaskUnwindsEveryAdmittedChild() throws Exception {
+        assertEquals("cc#cancelled|end", run("""
+                fnc spin(int x): Future<int> {
+                  let Future<int> t = task {
+                    defer stdio.stdout.write("c");
+                    loop { rt cooperate; }
+                    return x;
+                  };
+                  return t;
+                }
+                pub async fnc main(): void {
+                  let Future<void> parent = task {
+                    val r = await Future.map_limit([1, 2, 3], 2, spin);
+                    stdio.stdout.write("never");
+                    return;
+                  };
+                  let mut int i = 0;
+                  while i < 20 {
+                    rt cooperate;
+                    i = i + 1;
+                  }
+                  parent.cancel();
+                  stdio.stdout.write(await parent.get_done());
+                  stdio.stdout.write("|end");
+                }
+                """));
+    }
+
+    @Test
+    void parallelLimitRunsLazyStepsOneAtATime() throws Exception {
+        assertEquals("ab[1, 2]", run("""
+                pub async fnc main(): void {
+                  val a = || -> {
+                    stdio.stdout.write("a");
+                    return 1;
+                  };
+                  val b = || -> {
+                    stdio.stdout.write("b");
+                    return 2;
+                  };
+                  stdio.stdout.write(await Future.parallel_limit([a, b], 1));
+                }
+                """));
+    }
+
+    @Test
+    void parallelLimitRejectsAlreadyStartedFutures() {
+        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+                async fnc one(): int { return 1; }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await Future.parallel_limit([one()], 1));
+                }
+                """));
+        assertTrue(rejected.getMessage().contains("zero-argument callables"),
+                rejected.getMessage());
+    }
+
+    private static String run(String sourceText) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        Source source = Source.newBuilder(
+                        OresLanguage.ID, sourceText, "std-async-composition.ores")
+                .mimeType(OresLanguage.MIME_TYPE)
+                .build();
+        try (Context context = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false)
+                .out(output)
+                .build()) {
+            context.eval(source);
+        }
+        return output.toString(StandardCharsets.UTF_8);
+    }
+}
