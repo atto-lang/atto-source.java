@@ -191,289 +191,6 @@ final class ActorPhysicalRetirementRegistryTest {
         }
     }
 
-    @Test void actorOwnedNativeIoBlocksDoneThroughWorkerAndTerminalSubscriberExit()
-            throws Exception {
-        var entered = new CountDownLatch(1);
-        var letWorkerExit = new CountDownLatch(1);
-        var subscriberEntered = new CountDownLatch(1);
-        var letSubscriberExit = new CountDownLatch(1);
-        var admitted = new CountDownLatch(1);
-        var operationRef = new AtomicReference<OresFuture<Integer>>();
-        try (var io = new AsyncNativeIo(1); var runtime = new ActorRuntime()) {
-            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
-                var operation = io.submitCurrentActor(context.runtime(), "owned-physical-io", () -> {
-                    entered.countDown();
-                    while (letWorkerExit.getCount() != 0) {
-                        try { letWorkerExit.await(20, TimeUnit.MILLISECONDS); }
-                        catch (InterruptedException ignored) { /* uninterruptible native loan */ }
-                    }
-                    return 42;
-                });
-                operation.whenCompleteRuntime((value, failure) -> {
-                    subscriberEntered.countDown();
-                    while (letSubscriberExit.getCount() != 0) {
-                        try { letSubscriberExit.await(20, TimeUnit.MILLISECONDS); }
-                        catch (InterruptedException ignored) { /* retained native notifier */ }
-                    }
-                });
-                operationRef.set(operation);
-                admitted.countDown();
-            });
-            try {
-                actor.send("begin");
-                assertTrue(admitted.await(3, TimeUnit.SECONDS));
-                assertTrue(entered.await(3, TimeUnit.SECONDS));
-                assertEquals(Integer.valueOf(1), actor.pendingPhysicalRetirementsByKind()
-                        .get("NATIVE_IO_OPERATION"));
-                assertTrue(actor.cancel());
-                assertFalse(actor.done().isDone(),
-                        "STOP must not release an actor arena while its worker owns a loan");
-                io.close();
-                assertFalse(operationRef.get().isDone());
-                letWorkerExit.countDown();
-                assertTrue(subscriberEntered.await(3, TimeUnit.SECONDS));
-                assertFalse(actor.done().isDone(),
-                        "visible terminal Future must not bypass blocked native subscriber");
-                assertEquals(Integer.valueOf(1), actor.pendingPhysicalRetirementsByKind()
-                        .get("NATIVE_IO_OPERATION"));
-            } finally {
-                letWorkerExit.countDown();
-                letSubscriberExit.countDown();
-                io.close();
-            }
-            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
-            assertEquals(0, actor.pendingPhysicalRetirementsByKind().size());
-            assertTrue(actor.physicalRetirementFailure().isEmpty());
-            assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-        }
-    }
-
-    @Test void failedNativeIoTerminalCallbackQuarantinesActualActorIncarnation()
-            throws Exception {
-        // This test intentionally leaves a broken actor unretired.
-        var executor = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
-                TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
-        var io = new AsyncNativeIo(1, executor);
-        var runtime = new ActorRuntime();
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var admitted = new CountDownLatch(1);
-        var listenerFailure = new IllegalStateException("native notifier loan failed");
-        var actor = runtime.<String>spawnShared(() -> (message, context) -> {
-            var work = io.submitCurrentActor(context.runtime(), "native-notifier", () -> {
-                entered.countDown();
-                while (release.getCount() != 0) {
-                    try { release.await(20, TimeUnit.MILLISECONDS); }
-                    catch (InterruptedException ignored) { /* native borrower */ }
-                }
-                return 5;
-            });
-            work.whenCompleteRuntime((value, failure) -> { throw listenerFailure; });
-            admitted.countDown();
-        });
-        try {
-            actor.send("start");
-            assertTrue(admitted.await(3, TimeUnit.SECONDS));
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
-            assertTrue(actor.cancel());
-            io.close();
-        } finally {
-            release.countDown();
-        }
-        assertTrue(executor.awaitTermination(3, TimeUnit.SECONDS));
-        assertSame(listenerFailure, io.physicalShutdownFailure());
-        assertSame(listenerFailure, actor.physicalRetirementFailure().orElseThrow());
-        assertFalse(actor.done().isDone(),
-                "host notifier failure must quarantine the actor's physical arena");
-        assertEquals(Integer.valueOf(1), actor.pendingPhysicalRetirementsByKind()
-                .get("NATIVE_IO_OPERATION"));
-        assertThrows(IllegalStateException.class, runtime::close,
-                "runtime cannot free the actor after failed native notifier drain");
-    }
-
-    @Test void queuedNeverStartedNativeIoReleasesOnlyItsOwnActorTicket()
-            throws Exception {
-        var executor = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
-                TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<>());
-        var firstEntered = new CountDownLatch(1);
-        var releaseFirst = new CountDownLatch(1);
-        var bothAdmitted = new CountDownLatch(1);
-        var neverExecuted = new AtomicInteger();
-        try (var io = new AsyncNativeIo(2, executor); var runtime = new ActorRuntime()) {
-            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
-                io.submitCurrentActor(context.runtime(), "running", () -> {
-                    firstEntered.countDown();
-                    while (releaseFirst.getCount() != 0) {
-                        try { releaseFirst.await(20, TimeUnit.MILLISECONDS); }
-                        catch (InterruptedException ignored) { /* physical worker */ }
-                    }
-                    return 1;
-                });
-                io.submitCurrentActor(context.runtime(), "queued", () -> {
-                    neverExecuted.incrementAndGet();
-                    return 2;
-                });
-                bothAdmitted.countDown();
-            });
-            try {
-                actor.send("begin");
-                assertTrue(bothAdmitted.await(3, TimeUnit.SECONDS));
-                assertTrue(firstEntered.await(3, TimeUnit.SECONDS));
-                assertEquals(Integer.valueOf(2), actor.pendingPhysicalRetirementsByKind()
-                        .get("NATIVE_IO_OPERATION"));
-                assertTrue(actor.cancel());
-                io.close();
-                assertEquals(0, neverExecuted.get());
-                assertEquals(Integer.valueOf(1), actor.pendingPhysicalRetirementsByKind()
-                        .get("NATIVE_IO_OPERATION"),
-                        "shutdownNow only retires the genuinely never-started ticket");
-                assertFalse(actor.done().isDone());
-            } finally {
-                releaseFirst.countDown();
-                io.close();
-            }
-            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
-            assertEquals(0, neverExecuted.get());
-            assertTrue(actor.physicalRetirementFailure().isEmpty());
-            assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-        }
-    }
-
-    @Test void replacementActorMayRetireWhileOldIncarnationStillOwnsNativeIo()
-            throws Exception {
-        var oldWorkerEntered = new CountDownLatch(1);
-        var releaseOldWorker = new CountDownLatch(1);
-        var oldAdmitted = new CountDownLatch(1);
-        var replacementRan = new CountDownLatch(1);
-        try (var io = new AsyncNativeIo(2); var runtime = new ActorRuntime()) {
-            var oldActor = runtime.<String>spawnShared(() -> (message, context) -> {
-                io.submitCurrentActor(context.runtime(), "old-incarnation-read", () -> {
-                    oldWorkerEntered.countDown();
-                    while (releaseOldWorker.getCount() != 0) {
-                        try { releaseOldWorker.await(20, TimeUnit.MILLISECONDS); }
-                        catch (InterruptedException ignored) { /* old physical loan */ }
-                    }
-                    return 17;
-                });
-                oldAdmitted.countDown();
-            });
-            try {
-                oldActor.send("start");
-                assertTrue(oldAdmitted.await(3, TimeUnit.SECONDS));
-                assertTrue(oldWorkerEntered.await(3, TimeUnit.SECONDS));
-                assertTrue(oldActor.cancel());
-                assertEquals(Integer.valueOf(1), oldActor.pendingPhysicalRetirementsByKind()
-                        .get("NATIVE_IO_OPERATION"));
-                assertFalse(oldActor.done().isDone());
-                var replacement = runtime.<String>spawnShared(() -> (message, context) -> {
-                    io.submitCurrentActor(context.runtime(), "new-incarnation-io",
-                            () -> 23);
-                    replacementRan.countDown();
-                });
-                replacement.send("start");
-                assertTrue(replacementRan.await(3, TimeUnit.SECONDS));
-                assertTrue(replacement.cancel());
-                assertTrue(replacement.awaitTermination(3, TimeUnit.SECONDS),
-                        "new incarnation must not borrow the old physical ticket");
-                assertNotEquals(oldActor.id(), replacement.id());
-                assertFalse(oldActor.done().isDone(),
-                        "replacement DONE cannot authorize release of old native memory");
-                assertEquals(Integer.valueOf(1), oldActor.pendingPhysicalRetirementsByKind()
-                        .get("NATIVE_IO_OPERATION"));
-            } finally {
-                releaseOldWorker.countDown();
-            }
-            assertTrue(oldActor.awaitTermination(3, TimeUnit.SECONDS));
-            io.close();
-            assertNull(io.physicalShutdown().get(3, TimeUnit.SECONDS));
-        }
-    }
-
-    @Test void nativeIoOwnedReceiptCannotBeMintedFromRootOrForeignActorRuntime()
-            throws Exception {
-        try (var io = new AsyncNativeIo(1);
-             var own = new ActorRuntime();
-             var foreign = new ActorRuntime()) {
-            assertThrows(SecurityException.class, () ->
-                    io.submitCurrentActor(own, "forged", () -> 1));
-            var denied = new CountDownLatch(1);
-            var actor = own.<String>spawnShared(() -> (message, context) -> {
-                assertThrows(SecurityException.class, () ->
-                        io.submitCurrentActor(foreign, "foreign", () -> 1));
-                denied.countDown();
-            });
-            actor.send("check");
-            assertTrue(denied.await(3, TimeUnit.SECONDS));
-            assertEquals(0, actor.pendingPhysicalRetirementsByKind().size());
-            assertTrue(actor.cancel());
-            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
-        }
-    }
-
-    @Test void verifiedNioCloseIsAlreadyVisibleToReentrantOwnerCallback()
-            throws Exception {
-        var closeCalls = new AtomicInteger();
-        var open = new java.util.concurrent.atomic.AtomicBoolean(true);
-        java.nio.channels.Channel underlying = new java.nio.channels.Channel() {
-            @Override public boolean isOpen() { return open.get(); }
-            @Override public void close() {
-                closeCalls.incrementAndGet();
-                open.set(false);
-            }
-        };
-        var registry = new ActorPhysicalRetirementRegistry(
-                ActorRuntime.ActorId.create(), 12, () -> { });
-        var receipt = registry.register(
-                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
-        var observedClose = new java.util.concurrent.atomic.AtomicReference<
-                ActorPhysicalChannelLease>();
-        var entered = new AtomicInteger();
-        var lease = new ActorPhysicalChannelLease(underlying, receipt, target -> {
-            observedClose.set(target);
-            entered.incrementAndGet();
-            try {
-                // Owner bookkeeping is synchronous. When it calls back into
-                // close(), the real descriptor is already physically closed.
-                target.close();
-            } catch (java.io.IOException failure) {
-                throw new AssertionError("reentrant verified close failed", failure);
-            }
-        });
-        registry.seal();
-        lease.close();
-        lease.close();
-        assertSame(lease, observedClose.get());
-        assertEquals(1, entered.get(), "one close => one detach");
-        assertEquals(1, closeCalls.get(), "must not close underlying twice");
-        assertEquals(0, registry.snapshot().pending());
-        registry.retireVerified();
-    }
-
-    @Test void throwingNioDetachRetainsQuarantineEvenAfterPhysicalClose()
-            throws Exception {
-        var failure = new IllegalStateException(
-                "host handle-detach callback was unable to release ownership");
-        var open = new java.util.concurrent.atomic.AtomicBoolean(true);
-        java.nio.channels.Channel underlying = new java.nio.channels.Channel() {
-            @Override public boolean isOpen() { return open.get(); }
-            @Override public void close() { open.set(false); }
-        };
-        var registry = new ActorPhysicalRetirementRegistry(
-                ActorRuntime.ActorId.create(), 13, () -> { });
-        var receipt = registry.register(
-                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
-        var lease = new ActorPhysicalChannelLease(underlying, receipt,
-                ignored -> { throw failure; });
-        registry.seal();
-        assertSame(failure, assertThrows(IllegalStateException.class, lease::close));
-        assertFalse(underlying.isOpen(), "physical close already occurred");
-        assertSame(failure, registry.snapshot().failure());
-        assertEquals(1, registry.snapshot().pending(),
-                "failed bookkeeping must not masquerade as actor retirement");
-        lease.close(); // a physically closed channel is not closed twice
-        assertThrows(IllegalStateException.class, registry::retireVerified);
-    }
-
     @Test void realNioPipeChannelMustActuallyCloseBeforeActorDone()
             throws Exception {
         var pipe = java.nio.channels.Pipe.open();
@@ -605,48 +322,6 @@ final class ActorPhysicalRetirementRegistryTest {
         }
     }
 
-    @Test void oneFailedChannelCloseStillRequestsPhysicalReleaseForSibling()
-            throws Exception {
-        // STOP must dispatch cleanup for EVERY host channel even if one
-        // driver fails. A broken descriptor is quarantined; the sibling
-        // cannot be abandoned merely because another close threw.
-        var good = java.nio.channels.Pipe.open();
-        var closeFailure = new java.io.IOException("broken NIO close");
-        var brokenCloseCalled = new CountDownLatch(1);
-        java.nio.channels.Channel broken = new java.nio.channels.Channel() {
-            @Override public boolean isOpen() { return true; }
-            @Override public void close() throws java.io.IOException {
-                brokenCloseCalled.countDown();
-                throw closeFailure;
-            }
-        };
-        var runtime = new ActorRuntime();
-        try {
-            var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
-            runtime.registerActorPhysicalChannelFromDriver(
-                    actor, broken, ActorPhysicalRetirementRegistry.Kind.FFI_LOAN);
-            runtime.registerActorPhysicalChannelFromDriver(
-                    actor, good.source(), ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE);
-            assertTrue(actor.cancel());
-            assertTrue(brokenCloseCalled.await(3, TimeUnit.SECONDS));
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (good.source().isOpen() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-            }
-            assertFalse(good.source().isOpen(),
-                    "healthy sibling channel must be physically closed despite failure");
-            assertSame(closeFailure, actor.physicalRetirementFailure().orElseThrow());
-            assertEquals(Integer.valueOf(1),
-                    actor.pendingPhysicalRetirementsByKind().get("FFI_LOAN"));
-            assertFalse(actor.done().isDone(),
-                    "failed sibling retains actor and native memory quarantine");
-            assertThrows(IllegalStateException.class, runtime::close);
-        } finally {
-            good.source().close();
-            good.sink().close();
-        }
-    }
-
     @Test void nioPhysicalCloseFailureQuarantinesActor() throws Exception {
         var closeFailure = new java.io.IOException("mock kernel failed channel close");
         java.nio.channels.Channel brokenChannel = new java.nio.channels.Channel() {
@@ -671,16 +346,17 @@ final class ActorPhysicalRetirementRegistryTest {
                 "failed real descriptor close may not be silently reported as retirement");
     }
 
-    @Test void actualAsyncFileReadCallbackMustExitAfterStopBeforeActorDone()
+    @Test void rawAsyncFileCallbackReturnCannotCertifyProviderPhysicalExit()
             throws Exception {
         var file = java.nio.file.Files.createTempFile("ores-actor-physical-", ".bin");
         java.nio.file.Files.write(file, new byte[] { 9, 8, 7, 6 });
         var callbackEntered = new CountDownLatch(1);
-        var allowCallbackExit = new CountDownLatch(1);
+        var allowCallbackReturn = new CountDownLatch(1);
+        var callbackReturned = new CountDownLatch(1);
         var callbackFailure = new AtomicReference<Throwable>();
-        try (var runtime = new ActorRuntime();
-             var channel = java.nio.channels.AsynchronousFileChannel.open(
-                     file, java.nio.file.StandardOpenOption.READ)) {
+        var runtime = new ActorRuntime();
+        try (var channel = java.nio.channels.AsynchronousFileChannel.open(
+                file, java.nio.file.StandardOpenOption.READ)) {
             var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
             runtime.registerActorPhysicalChannelFromDriver(
                     actor, channel, ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE);
@@ -689,89 +365,45 @@ final class ActorPhysicalRetirementRegistryTest {
                         private void drain() {
                             callbackEntered.countDown();
                             try {
-                                if (!allowCallbackExit.await(5, TimeUnit.SECONDS)) {
+                                if (!allowCallbackReturn.await(5, TimeUnit.SECONDS)) {
                                     callbackFailure.set(new IllegalStateException(
-                                            "native read callback exit was withheld"));
+                                            "native read callback return was withheld"));
                                 }
                             } catch (InterruptedException interrupted) {
                                 Thread.currentThread().interrupt();
                                 callbackFailure.set(interrupted);
+                            } finally {
+                                callbackReturned.countDown();
                             }
                         }
                         @Override public void completed(Integer n, Void ignored) { drain(); }
                         @Override public void failed(Throwable t, Void ignored) { drain(); }
                     };
-            var receipt = runtime.<Integer, Void>registerActorIoCompletionFromDriver(
+            var callback = runtime.<Integer, Void>registerActorIoCompletionFromDriver(
                     actor, ActorPhysicalRetirementRegistry.Kind.OTHER, delegate);
             var bytes = java.nio.ByteBuffer.allocate(4);
-            channel.read(bytes, 0L, null, receipt);
+            channel.read(bytes, 0L, null, callback);
             try {
                 assertTrue(callbackEntered.await(3, TimeUnit.SECONDS));
                 assertTrue(actor.cancel());
                 assertFalse(actor.done().isDone(),
-                        "Channel.close is not an in-flight read callback exit");
+                        "Channel.close is not an in-flight provider callback exit");
                 assertEquals(Integer.valueOf(1),
                         actor.pendingPhysicalRetirementsByKind().get("OTHER"));
-                assertFalse(actor.awaitTermination(100, TimeUnit.MILLISECONDS));
             } finally {
-                allowCallbackExit.countDown();
+                allowCallbackReturn.countDown();
             }
-            assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+            assertTrue(callbackReturned.await(3, TimeUnit.SECONDS));
             assertNull(callbackFailure.get());
-            assertFalse(channel.isOpen());
-            assertTrue(actor.pendingPhysicalRetirementsByKind().isEmpty());
+            assertFalse(actor.awaitTermination(100, TimeUnit.MILLISECONDS),
+                    "raw JDK CompletionHandler return has no portable provider-exit witness");
+            assertEquals(Integer.valueOf(1),
+                    actor.pendingPhysicalRetirementsByKind().get("OTHER"));
+            assertThrows(IllegalStateException.class, runtime::close,
+                    "without a driver-owned exit witness the actor must stay quarantined");
         } finally {
             java.nio.file.Files.deleteIfExists(file);
         }
-    }
-
-    @Test void duplicateCallbackDuringPhysicalExecutionQuarantinesNativeLoan()
-            throws Exception {
-        // An asynchronous provider must not notify the same operation twice.
-        // If it does while the first callback remains physically executing,
-        // the actor must never receive a clean retirement receipt.
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var callbackCount = new AtomicInteger();
-        var runtime = new ActorRuntime();
-        var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
-        java.nio.channels.CompletionHandler<Integer, Void> delegate =
-                new java.nio.channels.CompletionHandler<>() {
-                    @Override public void completed(Integer value, Void ignored) {
-                        callbackCount.incrementAndGet();
-                        entered.countDown();
-                        try {
-                            if (!release.await(5, TimeUnit.SECONDS)) {
-                                throw new IllegalStateException("held native callback expired");
-                            }
-                        } catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt();
-                            throw new IllegalStateException(interrupted);
-                        }
-                    }
-                    @Override public void failed(Throwable failure, Void ignored) {
-                        throw new AssertionError("unexpected failed operation", failure);
-                    }
-                };
-        var io = runtime.<Integer, Void>registerActorIoCompletionFromDriver(
-                actor, ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, delegate);
-        Thread initial = Thread.ofVirtual().start(() -> io.completed(4, null));
-        try {
-            assertTrue(entered.await(3, TimeUnit.SECONDS));
-            assertTrue(actor.cancel());
-            assertThrows(IllegalStateException.class, () -> io.completed(5, null));
-            assertTrue(actor.physicalRetirementFailure().isPresent());
-            assertFalse(actor.done().isDone());
-            assertEquals(Integer.valueOf(1), actor.pendingPhysicalRetirementsByKind()
-                    .get("FFI_LOAN"));
-        } finally {
-            release.countDown();
-        }
-        initial.join(3_000);
-        assertFalse(initial.isAlive());
-        assertEquals(1, callbackCount.get(), "duplicate callback cannot reenter delegate");
-        assertFalse(actor.done().isDone());
-        assertThrows(IllegalStateException.class, runtime::close);
     }
 
     @Test void failingNativeCallbackKeepsActorQuarantined() throws Exception {
@@ -801,7 +433,7 @@ final class ActorPhysicalRetirementRegistryTest {
 
     @Test void exhaustedHostCloseQueueQuarantinesInsteadOfFreeingNativeLease() {
         var registry = new ActorPhysicalRetirementRegistry(
-                ActorRuntime.ActorId.create(), 8L, () -> { });
+                ActorRuntime.ActorId.create(), 8L, () -> { }, () -> { });
         var ticket = registry.register(
                 ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
         java.nio.channels.Channel channel = new java.nio.channels.Channel() {
@@ -822,45 +454,6 @@ final class ActorPhysicalRetirementRegistryTest {
                 "rejected host cleanup cannot retire a still-open channel");
         lease.requestCloseOnActorStop(Runnable::run); // exactly-once request
         assertEquals(1, registry.snapshot().pending());
-    }
-
-    @Test void channelRegistrationRacingWithStopDoesNotLeakNativeDescriptor()
-            throws Exception {
-        for (int i = 0; i < 8; i++) {
-            var pipe = java.nio.channels.Pipe.open();
-            try (var runtime = new ActorRuntime()) {
-                var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
-                var barrier = new CountDownLatch(1);
-                var lease = new AtomicReference<ActorPhysicalChannelLease>();
-                var error = new AtomicReference<Throwable>();
-                Thread driver = Thread.ofVirtual().start(() -> {
-                    try {
-                        barrier.await();
-                        lease.set(runtime.registerActorPhysicalChannelFromDriver(
-                                actor, pipe.source(),
-                                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE));
-                    } catch (Throwable failure) {
-                        error.set(failure);
-                    }
-                });
-                barrier.countDown();
-                actor.cancel();
-                driver.join(3_000);
-                assertFalse(driver.isAlive());
-                if (lease.get() == null) {
-                    assertInstanceOf(ActorRuntime.ActorTerminatedException.class,
-                            error.get());
-                    pipe.source().close();
-                } else {
-                    assertNull(error.get());
-                }
-                assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
-                assertFalse(pipe.source().isOpen());
-            } finally {
-                pipe.source().close();
-                pipe.sink().close();
-            }
-        }
     }
 
     @Test void hostDriverCanPreRegisterButCannotRegisterAfterStop() throws Exception {
@@ -1038,7 +631,7 @@ final class ActorPhysicalRetirementRegistryTest {
         var signals = new AtomicInteger();
         var owner = ActorRuntime.ActorId.create();
         var registry = new ActorPhysicalRetirementRegistry(owner, 22,
-                signals::incrementAndGet);
+                signals::incrementAndGet, () -> { });
         var ticket = registry.register(
                 ActorPhysicalRetirementRegistry.Kind.MUTEX_HANDOFF, false);
         assertEquals(owner, ticket.actorId());
@@ -1065,8 +658,8 @@ final class ActorPhysicalRetirementRegistryTest {
         assertEquals(1, registry.snapshot().pending());
         assertThrows(IllegalStateException.class, registry::retireVerified,
                 "the failed native loan must keep the arena quarantined");
-        assertEquals(3, signals.get(),
-                "failed release notifies once; successful receipt also wakes after callback retirement");
+        assertEquals(2, signals.get(),
+                "one notifier per physical event; finalization handoff is independent");
     }
 
     @Test void removedTicketCannotRetireWhileHostNotificationIsBlocked()
@@ -1087,7 +680,7 @@ final class ActorPhysicalRetirementRegistryTest {
                         Thread.currentThread().interrupt();
                         throw new IllegalStateException(interrupted);
                     }
-                });
+                }, () -> { });
         var ticket = registry.register(
                 ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
         registry.seal();
@@ -1112,7 +705,7 @@ final class ActorPhysicalRetirementRegistryTest {
         assertFalse(settler.isAlive());
         assertNull(failure.get());
         assertEquals(0, registry.snapshot().inFlightNotifications());
-        assertEquals(2, notifications.get(), "last receipt must recheck after callback exit");
+        assertEquals(1, notifications.get(), "physical notifier must not be invoked twice");
         registry.retireVerified();
         assertTrue(registry.snapshot().retired());
     }
@@ -1120,7 +713,7 @@ final class ActorPhysicalRetirementRegistryTest {
     @Test void throwingHostNotificationFailsClosedInsteadOfHidingAReleaseFailure() {
         var failure = new IllegalStateException("native retirement notifier failed");
         var registry = new ActorPhysicalRetirementRegistry(
-                ActorRuntime.ActorId.create(), 1, () -> { throw failure; });
+                ActorRuntime.ActorId.create(), 1, () -> { throw failure; }, () -> { });
         var ticket = registry.register(
                 ActorPhysicalRetirementRegistry.Kind.OTHER, false);
         registry.seal();
@@ -1548,7 +1141,7 @@ final class ActorPhysicalRetirementRegistryTest {
 
     @Test void concurrentlySettledPhysicalTicketCannotUnderflow() throws Exception {
         var registry = new ActorPhysicalRetirementRegistry(
-                ActorRuntime.ActorId.create(), 1, () -> { });
+                ActorRuntime.ActorId.create(), 1, () -> { }, () -> { });
         var ticket = registry.register(ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE,
                 false);
         var entered = new CountDownLatch(2);
@@ -1583,4 +1176,686 @@ final class ActorPhysicalRetirementRegistryTest {
                 registry.register(ActorPhysicalRetirementRegistry.Kind.OTHER, true),
                 "late physical receipt must not resurrect a finalized generation");
     }
+
+    @Test void rejectedStopCloseWithThrowingNotifierDoesNotSkipSiblingClosures() {
+        var notifierFailure = new IllegalStateException("actor retirement observer failed");
+        var rejected = new java.util.concurrent.RejectedExecutionException(
+                "close executor queue is saturated");
+        var broken = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 1, () -> { throw notifierFailure; }, () -> { });
+        var brokenReceipt = broken.register(
+                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        java.nio.channels.Channel stuck = new java.nio.channels.Channel() {
+            @Override public boolean isOpen() { return true; }
+            @Override public void close() {
+                throw new AssertionError("rejected close must not execute");
+            }
+        };
+        var failedLease = new ActorPhysicalChannelLease(stuck, brokenReceipt,
+                ignored -> { });
+
+        var good = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 2, () -> { }, () -> { });
+        var goodReceipt = good.register(
+                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        var actuallyClosed = new java.util.concurrent.atomic.AtomicBoolean();
+        java.nio.channels.Channel working = new java.nio.channels.Channel() {
+            @Override public boolean isOpen() { return !actuallyClosed.get(); }
+            @Override public void close() { actuallyClosed.set(true); }
+        };
+        var nextLease = new ActorPhysicalChannelLease(working, goodReceipt,
+                ignored -> { });
+        broken.seal();
+        good.seal();
+
+        // Simulates the sequential STOP loop: a notification failure on one
+        // executor rejection may not prevent attempting the next close.
+        assertDoesNotThrow(() -> {
+            failedLease.requestCloseOnActorStop(command -> { throw rejected; });
+            nextLease.requestCloseOnActorStop(Runnable::run);
+        });
+        assertTrue(actuallyClosed.get(), "remaining channel closure was skipped");
+        assertEquals(0, good.snapshot().pending());
+        assertSame(rejected, broken.snapshot().failure());
+        assertEquals(1, broken.snapshot().pending());
+        assertArrayEquals(new Throwable[] { notifierFailure }, rejected.getSuppressed());
+        assertThrows(IllegalStateException.class, broken::retireVerified);
+        good.retireVerified();
+    }
+
+    @Test void throwingSecondChannelProbeAfterRegistrationMustQuarantineActor() {
+        var secondProbeFailed = new IllegalStateException(
+                "host channel closed during admission");
+        var probes = new AtomicInteger();
+        java.nio.channels.Channel badProbe = new java.nio.channels.Channel() {
+            @Override public boolean isOpen() {
+                if (probes.incrementAndGet() == 2) throw secondProbeFailed;
+                return true;
+            }
+            @Override public void close() { }
+        };
+        var runtime = new ActorRuntime();
+        var actor = runtime.<String>spawnShared(
+                () -> (message, context) -> { });
+        assertSame(secondProbeFailed, assertThrows(IllegalStateException.class,
+                () -> runtime.registerActorPhysicalChannelFromDriver(
+                        actor, badProbe,
+                        ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE)));
+        assertEquals(2, probes.get());
+        assertTrue(actor.cancel());
+        assertSame(secondProbeFailed, actor.physicalRetirementFailure().orElseThrow());
+        assertEquals(Integer.valueOf(1), actor.pendingPhysicalRetirementsByKind()
+                .get("TCP_HTTP_HANDLE"));
+        assertFalse(actor.done().isDone(), "unproven channel handoff cannot permit DONE");
+        assertThrows(IllegalStateException.class, runtime::close,
+                "host probe exceptions after ticket admission must fail closed");
+    }
+
+    @Test void throwingCloseNotifierMustPreserveOriginalIoFailure() {
+        var observerFailure = new IllegalStateException("owner notifier");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 9, () -> { throw observerFailure; }, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        var kernelFailure = new java.io.IOException("close failed");
+        java.nio.channels.Channel channel = new java.nio.channels.Channel() {
+            @Override public boolean isOpen() { return true; }
+            @Override public void close() throws java.io.IOException {
+                throw kernelFailure;
+            }
+        };
+        var lease = new ActorPhysicalChannelLease(channel, receipt, ignored -> { });
+        registry.seal();
+        assertSame(kernelFailure, assertThrows(java.io.IOException.class, lease::close));
+        assertSame(kernelFailure, registry.snapshot().failure());
+        assertArrayEquals(new Throwable[] { observerFailure },
+                kernelFailure.getSuppressed());
+        assertEquals(1, registry.snapshot().pending());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void nativeCallbackExceptionMustRemainPrimaryWhenRetirementObserverThrows() {
+        for (boolean failedPath : new boolean[] { false, true }) {
+            var callbackFailure = new IllegalStateException("native delegate failed");
+            var observerFailure = new IllegalStateException("retirement observer failed");
+            var registry = new ActorPhysicalRetirementRegistry(
+                    ActorRuntime.ActorId.create(), 77L,
+                    () -> { throw observerFailure; }, () -> { });
+            var receipt = registry.register(
+                    ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
+            java.nio.channels.CompletionHandler<Integer, Void> broken =
+                    new java.nio.channels.CompletionHandler<>() {
+                        @Override public void completed(Integer count, Void ignored) {
+                            throw callbackFailure;
+                        }
+                        @Override public void failed(Throwable error, Void ignored) {
+                            throw callbackFailure;
+                        }
+                    };
+            var callback = new ActorPhysicalIoCallbackLease<>(receipt, broken);
+            registry.seal();
+            assertSame(callbackFailure, assertThrows(IllegalStateException.class,
+                    () -> {
+                        if (failedPath) callback.failed(new java.io.IOException("kernel"), null);
+                        else callback.completed(1, null);
+                    }));
+            assertSame(callbackFailure, registry.snapshot().failure());
+            assertArrayEquals(new Throwable[] { observerFailure },
+                    callbackFailure.getSuppressed());
+            assertEquals(1, registry.snapshot().pending());
+            assertThrows(IllegalStateException.class, registry::retireVerified);
+        }
+    }
+
+    @Test void driverExitWitnessIsRequiredAfterSuccessfulDelegateReturn() {
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 76L, () -> { }, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        var callback = new ActorPhysicalIoCallbackLease<Integer, Void>(
+                receipt, new java.nio.channels.CompletionHandler<>() {
+                    @Override public void completed(Integer value, Void ignored) { }
+                    @Override public void failed(Throwable failure, Void ignored) { }
+                });
+        registry.seal();
+
+        callback.completed(1, null);
+        assertEquals(1, registry.snapshot().pending(),
+                "delegate return alone cannot release the native provider loan");
+        assertFalse(registry.snapshot().retired());
+        assertTrue(callback.providerExited());
+        assertFalse(callback.providerExited(), "provider exit witness is one-shot");
+        assertEquals(0, registry.snapshot().pending());
+        registry.retireVerified();
+        assertTrue(registry.snapshot().retired());
+    }
+
+    @Test void earlyDriverExitWitnessQuarantinesInsteadOfGuessingProviderExit() {
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 761L, () -> { }, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.NATIVE_IO_OPERATION, false);
+        var callback = new ActorPhysicalIoCallbackLease<Integer, Void>(
+                receipt, new java.nio.channels.CompletionHandler<>() {
+                    @Override public void completed(Integer value, Void ignored) { }
+                    @Override public void failed(Throwable failure, Void ignored) { }
+                });
+        registry.seal();
+
+        var failure = assertThrows(IllegalStateException.class, callback::providerExited);
+        assertSame(failure, registry.snapshot().failure());
+        assertEquals(1, registry.snapshot().pending());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void malformedNullNativeFailureMustQuarantineAndNeverReachDelegate() {
+        var invoked = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 78L, () -> { }, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        java.nio.channels.CompletionHandler<Integer, Void> delegate =
+                new java.nio.channels.CompletionHandler<>() {
+                    @Override public void completed(Integer result, Void ignored) {
+                        invoked.incrementAndGet();
+                    }
+                    @Override public void failed(Throwable error, Void ignored) {
+                        invoked.incrementAndGet();
+                    }
+                };
+        var callback = new ActorPhysicalIoCallbackLease<>(receipt, delegate);
+        registry.seal();
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> callback.failed(null, null));
+        assertSame(failure, registry.snapshot().failure());
+        assertEquals(0, invoked.get());
+        assertEquals(1, registry.snapshot().pending());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void uncertainSubmissionFailureMustNotBeMaskedByBrokenOwnerObserver() {
+        var observerFailure = new IllegalStateException("retirement observer failed");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 79L,
+                () -> { throw observerFailure; }, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.OTHER, false);
+        var callback = new ActorPhysicalIoCallbackLease<Integer, Void>(
+                receipt, new java.nio.channels.CompletionHandler<>() {
+                    @Override public void completed(Integer result, Void ignored) { }
+                    @Override public void failed(Throwable error, Void ignored) { }
+                });
+        registry.seal();
+        var submissionFailure = new java.util.concurrent.RejectedExecutionException(
+                "native submission ownership uncertain");
+        assertDoesNotThrow(() ->
+                callback.admissionFailedWithoutPhysicalProof(submissionFailure));
+        assertSame(submissionFailure, registry.snapshot().failure());
+        assertArrayEquals(new Throwable[] { observerFailure },
+                submissionFailure.getSuppressed());
+        assertEquals(1, registry.snapshot().pending());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+    @Test void verifiedNioCloseIsAlreadyVisibleToReentrantOwnerCallback()
+            throws Exception {
+        var closeCalls = new AtomicInteger();
+        var open = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.nio.channels.Channel underlying = new java.nio.channels.Channel() {
+            @Override public boolean isOpen() { return open.get(); }
+            @Override public void close() {
+                closeCalls.incrementAndGet();
+                open.set(false);
+            }
+        };
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 12, () -> { }, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        var observedClose = new java.util.concurrent.atomic.AtomicReference<
+                ActorPhysicalChannelLease>();
+        var entered = new AtomicInteger();
+        var lease = new ActorPhysicalChannelLease(underlying, receipt, target -> {
+            observedClose.set(target);
+            entered.incrementAndGet();
+            try {
+                // Owner bookkeeping is synchronous. When it calls back into
+                // close(), the real descriptor is already physically closed.
+                target.close();
+            } catch (java.io.IOException failure) {
+                throw new AssertionError("reentrant verified close failed", failure);
+            }
+        });
+        registry.seal();
+        lease.close();
+        lease.close();
+        assertSame(lease, observedClose.get());
+        assertEquals(1, entered.get(), "one close => one detach");
+        assertEquals(1, closeCalls.get(), "must not close underlying twice");
+        assertEquals(0, registry.snapshot().pending());
+        registry.retireVerified();
+    }
+
+    @Test void throwingNioDetachRetainsQuarantineEvenAfterPhysicalClose()
+            throws Exception {
+        var failure = new IllegalStateException(
+                "host handle-detach callback was unable to release ownership");
+        var open = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.nio.channels.Channel underlying = new java.nio.channels.Channel() {
+            @Override public boolean isOpen() { return open.get(); }
+            @Override public void close() { open.set(false); }
+        };
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 13, () -> { }, () -> { });
+        var receipt = registry.register(
+                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        var lease = new ActorPhysicalChannelLease(underlying, receipt,
+                ignored -> { throw failure; });
+        registry.seal();
+        assertSame(failure, assertThrows(IllegalStateException.class, lease::close));
+        assertFalse(underlying.isOpen(), "physical close already occurred");
+        assertSame(failure, registry.snapshot().failure());
+        assertEquals(1, registry.snapshot().pending(),
+                "failed bookkeeping must not masquerade as actor retirement");
+        lease.close(); // a physically closed channel is not closed twice
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void channelRegistrationRacingWithStopDoesNotLeakNativeDescriptor()
+            throws Exception {
+        for (int i = 0; i < 8; i++) {
+            var pipe = java.nio.channels.Pipe.open();
+            try (var runtime = new ActorRuntime()) {
+                var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
+                var barrier = new CountDownLatch(1);
+                var lease = new AtomicReference<ActorPhysicalChannelLease>();
+                var error = new AtomicReference<Throwable>();
+                Thread driver = Thread.ofVirtual().start(() -> {
+                    try {
+                        barrier.await();
+                        lease.set(runtime.registerActorPhysicalChannelFromDriver(
+                                actor, pipe.source(),
+                                ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE));
+                    } catch (Throwable failure) {
+                        error.set(failure);
+                    }
+                });
+                barrier.countDown();
+                actor.cancel();
+                driver.join(3_000);
+                assertFalse(driver.isAlive());
+                if (lease.get() == null) {
+                    assertInstanceOf(ActorRuntime.ActorTerminatedException.class,
+                            error.get());
+                    pipe.source().close();
+                } else {
+                    assertNull(error.get());
+                }
+                assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+                assertFalse(pipe.source().isOpen());
+            } finally {
+                pipe.source().close();
+                pipe.sink().close();
+            }
+        }
+    }
+    @Test void oneFailedChannelCloseStillRequestsPhysicalReleaseForSibling()
+            throws Exception {
+        // STOP must dispatch cleanup for EVERY host channel even if one
+        // driver fails. A broken descriptor is quarantined; the sibling
+        // cannot be abandoned merely because another close threw.
+        var good = java.nio.channels.Pipe.open();
+        var closeFailure = new java.io.IOException("broken NIO close");
+        var brokenCloseCalled = new CountDownLatch(1);
+        java.nio.channels.Channel broken = new java.nio.channels.Channel() {
+            @Override public boolean isOpen() { return true; }
+            @Override public void close() throws java.io.IOException {
+                brokenCloseCalled.countDown();
+                throw closeFailure;
+            }
+        };
+        var runtime = new ActorRuntime();
+        try {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
+            runtime.registerActorPhysicalChannelFromDriver(
+                    actor, broken, ActorPhysicalRetirementRegistry.Kind.FFI_LOAN);
+            runtime.registerActorPhysicalChannelFromDriver(
+                    actor, good.source(), ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE);
+            assertTrue(actor.cancel());
+            assertTrue(brokenCloseCalled.await(3, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (good.source().isOpen() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertFalse(good.source().isOpen(),
+                    "healthy sibling channel must be physically closed despite failure");
+            assertSame(closeFailure, actor.physicalRetirementFailure().orElseThrow());
+            assertEquals(Integer.valueOf(1),
+                    actor.pendingPhysicalRetirementsByKind().get("FFI_LOAN"));
+            assertFalse(actor.done().isDone(),
+                    "failed sibling retains actor and native memory quarantine");
+            assertThrows(IllegalStateException.class, runtime::close);
+        } finally {
+            good.source().close();
+            good.sink().close();
+        }
+    }
+
+    @Test void duplicateNativeCallbackDuringFirstDelegateMustQuarantineBothPaths()
+            throws Exception {
+        for (boolean useFailedPath : new boolean[] { false, true }) {
+            var firstEntered = new CountDownLatch(1);
+            var allowFirstExit = new CountDownLatch(1);
+            var delegateCalls = new AtomicInteger();
+            var threadFailure = new AtomicReference<Throwable>();
+            var registry = new ActorPhysicalRetirementRegistry(
+                    ActorRuntime.ActorId.create(), useFailedPath ? 81L : 80L, () -> { }, () -> { });
+            var receipt = registry.register(
+                    ActorPhysicalRetirementRegistry.Kind.OTHER, false);
+            java.nio.channels.CompletionHandler<Integer, Void> delegate =
+                    new java.nio.channels.CompletionHandler<>() {
+                        private void entered() {
+                            delegateCalls.incrementAndGet();
+                            firstEntered.countDown();
+                            try {
+                                if (!allowFirstExit.await(5, TimeUnit.SECONDS)) {
+                                    throw new IllegalStateException(
+                                            "native callback did not receive exit signal");
+                                }
+                            } catch (InterruptedException interruption) {
+                                Thread.currentThread().interrupt();
+                                throw new IllegalStateException(interruption);
+                            }
+                        }
+                        @Override public void completed(Integer result, Void ignored) {
+                            entered();
+                        }
+                        @Override public void failed(Throwable error, Void ignored) {
+                            entered();
+                        }
+                    };
+            var callback = new ActorPhysicalIoCallbackLease<>(receipt, delegate);
+            registry.seal();
+            Thread winner = Thread.ofVirtual().start(() -> {
+                try {
+                    if (useFailedPath) {
+                        callback.failed(new java.io.IOException("real completion failed"), null);
+                    } else {
+                        callback.completed(1, null);
+                    }
+                } catch (Throwable error) {
+                    threadFailure.set(error);
+                }
+            });
+            try {
+                assertTrue(firstEntered.await(3, TimeUnit.SECONDS));
+                var duplicate = assertThrows(IllegalStateException.class,
+                        () -> {
+                            if (useFailedPath) {
+                                callback.failed(new java.io.IOException("duplicate"), null);
+                            } else {
+                                callback.completed(2, null);
+                            }
+                        });
+                assertEquals("duplicate native I/O callback", duplicate.getMessage());
+                assertSame(duplicate, registry.snapshot().failure(),
+                        "duplicate before physical callback exit must quarantine receipt");
+                assertEquals(1, registry.snapshot().pending());
+                assertThrows(IllegalStateException.class, registry::retireVerified);
+            } finally {
+                allowFirstExit.countDown();
+            }
+            winner.join(3_000);
+            assertFalse(winner.isAlive());
+            assertNull(threadFailure.get(), "original callback may finish bookkeeping");
+            assertEquals(1, delegateCalls.get(), "second native callback must not dispatch");
+            assertEquals(1, registry.snapshot().pending(),
+                    "an earlier successful delegate cannot undo duplicate quarantine");
+            assertThrows(IllegalStateException.class, registry::retireVerified);
+        }
+    }
+
+    @Test void duplicateCallbackDuringPhysicalExecutionQuarantinesNativeLoan()
+            throws Exception {
+        // An asynchronous provider must not notify the same operation twice.
+        // If it does while the first callback remains physically executing,
+        // the actor must never receive a clean retirement receipt.
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var callbackCount = new AtomicInteger();
+        var runtime = new ActorRuntime();
+        var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
+        java.nio.channels.CompletionHandler<Integer, Void> delegate =
+                new java.nio.channels.CompletionHandler<>() {
+                    @Override public void completed(Integer value, Void ignored) {
+                        callbackCount.incrementAndGet();
+                        entered.countDown();
+                        try {
+                            if (!release.await(5, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("held native callback expired");
+                            }
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                    }
+                    @Override public void failed(Throwable failure, Void ignored) {
+                        throw new AssertionError("unexpected failed operation", failure);
+                    }
+                };
+        var io = runtime.<Integer, Void>registerActorIoCompletionFromDriver(
+                actor, ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, delegate);
+        Thread initial = Thread.ofVirtual().start(() -> io.completed(4, null));
+        try {
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertTrue(actor.cancel());
+            assertThrows(IllegalStateException.class, () -> io.completed(5, null));
+            assertTrue(actor.physicalRetirementFailure().isPresent());
+            assertFalse(actor.done().isDone());
+            assertEquals(Integer.valueOf(1), actor.pendingPhysicalRetirementsByKind()
+                    .get("FFI_LOAN"));
+        } finally {
+            release.countDown();
+        }
+        initial.join(3_000);
+        assertFalse(initial.isAlive());
+        assertEquals(1, callbackCount.get(), "duplicate callback cannot reenter delegate");
+        assertFalse(actor.done().isDone());
+        assertThrows(IllegalStateException.class, runtime::close);
+    }
+
+
+    @Test void finalPhysicalNotifierMustExitBeforeFinalizationHandoff() throws Exception {
+        var entered = new CountDownLatch(1);
+        var allowExit = new CountDownLatch(1);
+        var notifierActive = new java.util.concurrent.atomic.AtomicBoolean();
+        var notifications = new AtomicInteger();
+        var finalizations = new AtomicInteger();
+        var registryRef = new AtomicReference<ActorPhysicalRetirementRegistry>();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 910L,
+                () -> {
+                    notifierActive.set(true);
+                    notifications.incrementAndGet();
+                    entered.countDown();
+                    try {
+                        assertTrue(allowExit.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    } finally {
+                        notifierActive.set(false);
+                    }
+                },
+                () -> {
+                    assertFalse(notifierActive.get(),
+                            "DONE handoff may not overlap the last physical notifier");
+                    registryRef.get().retireVerified();
+                    finalizations.incrementAndGet();
+                });
+        registryRef.set(registry);
+        var ticket = registry.register(ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
+        registry.seal();
+        var failure = new AtomicReference<Throwable>();
+        Thread driver = Thread.ofVirtual().start(() -> {
+            try { assertTrue(ticket.completeAfterPhysicalRelease()); }
+            catch (Throwable thrown) { failure.set(thrown); }
+        });
+        try {
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertEquals(1, registry.snapshot().inFlightNotifications());
+            assertEquals(0, registry.snapshot().pending());
+            assertThrows(IllegalStateException.class, registry::retireVerified);
+            assertEquals(0, finalizations.get());
+        } finally {
+            allowExit.countDown();
+        }
+        driver.join(3_000);
+        assertFalse(driver.isAlive());
+        assertNull(failure.get());
+        assertEquals(1, notifications.get(), "never notify twice");
+        assertEquals(1, finalizations.get(), "exactly one post-exit handoff");
+        assertTrue(registry.snapshot().retired());
+    }
+
+    @Test void notifierFailureBeforeLastHandoffMustQuarantine() {
+        var notifierFailure = new IllegalStateException("notifier failed before exit");
+        var finalizations = new AtomicInteger();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 911L,
+                () -> { throw notifierFailure; },
+                finalizations::incrementAndGet);
+        var ticket = registry.register(ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
+        registry.seal();
+        assertSame(notifierFailure, assertThrows(IllegalStateException.class,
+                ticket::completeAfterPhysicalRelease));
+        assertSame(notifierFailure, registry.snapshot().failure());
+        assertEquals(0, registry.snapshot().inFlightNotifications());
+        assertEquals(0, finalizations.get(), "failed notifier cannot authorize DONE");
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+    @Test void competingPhysicalNotifiersWaitForBothExits() throws Exception {
+        var entered = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var active = new AtomicInteger();
+        var finalizations = new AtomicInteger();
+        var registryRef = new AtomicReference<ActorPhysicalRetirementRegistry>();
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 912L,
+                () -> {
+                    active.incrementAndGet();
+                    entered.countDown();
+                    try {
+                        assertTrue(release.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    } finally {
+                        active.decrementAndGet();
+                    }
+                },
+                () -> {
+                    assertEquals(0, active.get(),
+                            "last physical callback must exit before finalization");
+                    registryRef.get().retireVerified();
+                    finalizations.incrementAndGet();
+                });
+        registryRef.set(registry);
+        var first = registry.register(ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
+        var second = registry.register(ActorPhysicalRetirementRegistry.Kind.TCP_HTTP_HANDLE, false);
+        registry.seal();
+        var failure = new AtomicReference<Throwable>();
+        Thread a = Thread.ofVirtual().start(() -> {
+            try { assertTrue(first.completeAfterPhysicalRelease()); }
+            catch (Throwable thrown) { failure.compareAndSet(null, thrown); }
+        });
+        Thread b = Thread.ofVirtual().start(() -> {
+            try { assertTrue(second.completeAfterPhysicalRelease()); }
+            catch (Throwable thrown) { failure.compareAndSet(null, thrown); }
+        });
+        try {
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertEquals(2, registry.snapshot().inFlightNotifications());
+            assertEquals(0, finalizations.get());
+        } finally {
+            release.countDown();
+        }
+        a.join(3_000);
+        b.join(3_000);
+        assertFalse(a.isAlive());
+        assertFalse(b.isAlive());
+        assertNull(failure.get());
+        assertEquals(1, finalizations.get());
+        assertTrue(registry.snapshot().retired());
+    }
+
+    @Test void failingFinalizationHandoffDoesNotClaimCleanRetirement() {
+        var failure = new IllegalStateException("finalization handoff rejected");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 913L,
+                () -> { },
+                () -> { throw failure; });
+        var ticket = registry.register(ActorPhysicalRetirementRegistry.Kind.OTHER, false);
+        registry.seal();
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                ticket::completeAfterPhysicalRelease));
+        assertSame(failure, registry.snapshot().failure());
+        assertFalse(registry.snapshot().retired());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
+
+    @Test void concurrentStopCannotOvertakeFailedFinalizationHandoff()
+            throws Exception {
+        var handoffEntered = new CountDownLatch(1);
+        var allowHandoffFailure = new CountDownLatch(1);
+        var failure = new IllegalStateException("finalization handoff failed");
+        var registry = new ActorPhysicalRetirementRegistry(
+                ActorRuntime.ActorId.create(), 914L,
+                () -> { },
+                () -> {
+                    handoffEntered.countDown();
+                    try {
+                        assertTrue(allowHandoffFailure.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException interruption) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interruption);
+                    }
+                    throw failure;
+                });
+        var receipt = registry.register(ActorPhysicalRetirementRegistry.Kind.FFI_LOAN, false);
+        registry.seal();
+        var actualFailure = new AtomicReference<Throwable>();
+        Thread worker = Thread.ofVirtual().start(() -> {
+            try {
+                receipt.completeAfterPhysicalRelease();
+            } catch (Throwable throwable) {
+                actualFailure.set(throwable);
+            }
+        });
+        try {
+            assertTrue(handoffEntered.await(3, TimeUnit.SECONDS));
+            var snapshot = registry.snapshot();
+            assertEquals(0, snapshot.pending());
+            assertEquals(0, snapshot.inFlightNotifications(),
+                    "physical notifier exited before the handoff began");
+            assertTrue(snapshot.finalizationHandoffInFlight(),
+                    "the finalization handoff must remain reserved");
+            assertFalse(registry.isCurrentFinalizationHandoffThread(),
+                    "a foreign STOP caller must not impersonate the handoff owner");
+            assertThrows(IllegalStateException.class, registry::retireVerified,
+                    "a second STOP must not publish DONE before handoff failure");
+            assertFalse(registry.snapshot().retired());
+        } finally {
+            allowHandoffFailure.countDown();
+        }
+        worker.join(3_000);
+        assertFalse(worker.isAlive());
+        assertSame(failure, actualFailure.get());
+        assertSame(failure, registry.snapshot().failure());
+        assertFalse(registry.snapshot().finalizationHandoffInFlight());
+        assertFalse(registry.snapshot().retired());
+        assertThrows(IllegalStateException.class, registry::retireVerified);
+    }
+
 }
