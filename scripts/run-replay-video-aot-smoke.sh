@@ -29,9 +29,10 @@ RECEIPTS
 # The warning is admissible only for the exact disclosed build mode and exact
 # known diagnostic bytes. Do not filter arbitrary stderr or claim guest AOT.
 ./target/ores-aot --build-info > "$tmpdir/build.out" 2> "$tmpdir/build.err"
-if [[ -s "$tmpdir/build.err" ]] ||
-   ! grep -Fxq '{"build_mode":"aot","default_execution_mode":"aot","managed_reference_mode":"compressed32","guest_execution":"interpreter-no-jit","full_guest_aot_proven":false,"zero_guest_tracing_gc_proven":false,"zero_process_gc_proven":false}' "$tmpdir/build.out" ||
-   [[ $(wc -l < "$tmpdir/build.out") -ne 1 ]]; then
+cat > "$tmpdir/expected-build" <<'BUILD_INFO'
+{"build_mode":"aot","default_execution_mode":"aot","managed_reference_mode":"compressed32","guest_execution":"interpreter-no-jit","full_guest_aot_proven":false,"zero_guest_tracing_gc_proven":false,"zero_process_gc_proven":false}
+BUILD_INFO
+if [[ -s "$tmpdir/build.err" ]] || ! cmp -s "$tmpdir/expected-build" "$tmpdir/build.out"; then
   cat "$tmpdir/build.out" "$tmpdir/build.err" >&2
   echo 'AOT_HOST_BUILD_METADATA_MISMATCH' >&2
   exit 1
@@ -73,6 +74,13 @@ if LC_ALL=C grep -Fq 'VIDEO-REPLAY-' "$tmpdir/check.out" ||
    LC_ALL=C grep -Fq 'VIDEO-REPLAY-' "$tmpdir/check.err"; then
   cat "$tmpdir/check.out" "$tmpdir/check.err" >&2
   echo 'AOT_GUEST_CHECK_EXECUTED_MAIN' >&2
+  exit 1
+fi
+# OresMain's successful --check path returns without writing stdout.
+# Treat even non-receipt or non-text bytes as a contract violation.
+if [[ -s "$tmpdir/check.out" ]]; then
+  cat "$tmpdir/check.out" >&2
+  echo 'AOT_GUEST_UNEXPECTED_CHECK_STDOUT' >&2
   exit 1
 fi
 ./target/ores-aot --mode=aot --platform=linux \

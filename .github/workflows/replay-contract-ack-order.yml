@@ -9,6 +9,8 @@ on:
       - 'scripts/test-replay-video-aot-runner.sh'
       - 'scripts/test-replay-video-aot-diagnostics.sh'
       - 'examples/replay-video-disconnect-smoke.atto'
+      - 'src/main/java/dev/oreslang/launcher/OresMain.java'
+      - 'src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java'
       - 'src/main/java/dev/oreslang/ast/Ast.java'
       - 'src/main/java/dev/oreslang/types/OwnershipChecker.java'
       - 'src/main/resources/META-INF/native-image/dev.oreslang/ast-record-ownership/reflect-config.json'
@@ -77,6 +79,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object scripts/run-replay-video-aot-smoke.sh)" = d41e8855c527e96d74a8811d949ff3e94b834476
+          test "$(git hash-object scripts/test-replay-video-aot-diagnostics.sh)" = e3231e1f735122d35fb7960ea14980e2a53486ba
+          test "$(git hash-object scripts/test-replay-video-aot-runner.sh)" = 98d28dd76b91f84177d99324a09dc6d0286ab96e
           native-image --version
           bash scripts/test-replay-video-aot-runner.sh
           bash scripts/test-replay-video-aot-diagnostics.sh
