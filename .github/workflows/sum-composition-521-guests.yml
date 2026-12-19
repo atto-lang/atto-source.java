@@ -2,6 +2,7 @@ name: Sum composition 521 actual guest qualification
 on:
   pull_request:
     paths:
+      - 'pom.xml'
       - 'src/test/java/dev/oreslang/SumComposition521GuestTest.java'
       - 'formal/SumCompositionTraceReference.js'
       - '.github/workflows/sum-composition-521-guests.yml'

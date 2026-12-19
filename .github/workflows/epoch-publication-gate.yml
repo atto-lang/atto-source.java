@@ -1,0 +1,31 @@
+name: Epoch publication gate host reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/persistence/EpochPublicationGate.java'
+      - 'src/test/java/dev/oreslang/runtime/persistence/EpochPublicationGateTest.java'
+      - '.github/workflows/epoch-publication-gate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile and execute exact host gate
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^{tree}
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          javac -d "$d" src/main/java/dev/oreslang/runtime/persistence/EpochPublicationGate.java src/test/java/dev/oreslang/runtime/persistence/EpochPublicationGateTest.java
+          java -ea -cp "$d" dev.oreslang.runtime.persistence.EpochPublicationGateTest

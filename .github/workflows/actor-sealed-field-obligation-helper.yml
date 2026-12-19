@@ -1,0 +1,31 @@
+name: Compiler sealed field obligation helper
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/types/ActorSealedFieldObligation.java'
+      - 'ci/formal/ActorSealedFieldObligationMain.java'
+      - '.github/workflows/actor-sealed-field-obligation-helper.yml'
+permissions:
+  contents: read
+jobs:
+  helper:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head compiler helper oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          "$JAVA_HOME_21_X64/bin/javac" --release 21 -Xlint:all -Werror -d "$out" src/main/java/dev/oreslang/types/ActorSealedFieldObligation.java ci/formal/ActorSealedFieldObligationMain.java
+          "$JAVA_HOME_21_X64/bin/java" -cp "$out" dev.oreslang.types.ActorSealedFieldObligationMain | tee "$out/actual"
+          printf '%s\n' 'ACTOR_SEALED_FIELD_HELPER cases=281670 accepted=9035 rejected=272635' > "$out/expected"
+          diff -u "$out/expected" "$out/actual"
+          test -z "$(git status --porcelain)"

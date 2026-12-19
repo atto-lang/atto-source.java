@@ -1,0 +1,32 @@
+name: Graph topology host component refinement
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/types/GraphTopology.java'
+      - 'tests/graph-topology-host/TopologyRefinement.java'
+      - '.github/workflows/graph-topology-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-host-component:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact Java host component
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          echo "HEAD=$EXPECTED TREE=$(git rev-parse 'HEAD^{tree}')"
+          java -version
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/topology" src/main/java/dev/oreslang/types/GraphTopology.java tests/graph-topology-host/TopologyRefinement.java
+          java -Xss256k -cp "$RUNNER_TEMP/topology" TopologyRefinement | tee "$RUNNER_TEMP/topology.out"
+          test "$(cat "$RUNNER_TEMP/topology.out")" = 'graphs=12454 rejected=7464 renamings=29560 budget_refusals=9980 negative=5'
+          echo GRAPH_TOPOLOGY_SCOPE=HOST_COMPONENT_ONLY

@@ -3,6 +3,8 @@ name: Current package scope reference
 on:
   pull_request:
     paths:
+      - 'pom.xml'
+      - 'src/main/java/dev/oreslang/compiler/**'
       - 'formal/PackageScopeV3Reference.mjs'
       - 'formal/NearestManifestReference.mjs'
       - 'formal/package-scope-v3-vectors.tsv'

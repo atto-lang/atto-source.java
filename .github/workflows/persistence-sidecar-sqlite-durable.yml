@@ -13,7 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact candidate
+        run: test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -30,8 +34,12 @@ jobs:
           javac -Xlint:all -Werror -d target/persistence-test \
             src/main/java/dev/oreslang/runtime/persistence/BatchPersistenceSidecar.java \
             src/main/java/dev/oreslang/runtime/persistence/SqlitePersistenceStore.java \
+            src/main/java/dev/oreslang/runtime/persistence/CommandReplayProof.java \
+            src/main/java/dev/oreslang/runtime/persistence/DeliveryReceiptProof.java \
             src/main/java/dev/oreslang/runtime/persistence/SqliteCommandPersistence.java \
             src/test/java/dev/oreslang/runtime/persistence/SqlitePersistenceStoreTestMain.java \
+            src/test/java/dev/oreslang/runtime/persistence/CommandReplayProofTestMain.java \
+            src/test/java/dev/oreslang/runtime/persistence/DeliveryReceiptProofTestMain.java \
             src/test/java/dev/oreslang/runtime/persistence/SqliteCommandIdentityTestMain.java \
             src/test/java/dev/oreslang/runtime/persistence/SqliteCommandPersistenceTestMain.java
       - name: Run 1000 actor commits, journal restore, epochs, abrupt halt
@@ -40,6 +48,8 @@ jobs:
           JDBC="$HOME/.m2/repository/org/xerial/sqlite-jdbc/3.53.4.0/sqlite-jdbc-3.53.4.0.jar"
           SLF4J="$HOME/.m2/repository/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar"
           sha256sum "$JDBC" "$SLF4J"
+          java -ea -cp target/persistence-test dev.oreslang.runtime.persistence.CommandReplayProofTestMain
+          java -ea -cp target/persistence-test dev.oreslang.runtime.persistence.DeliveryReceiptProofTestMain src/test/java/dev/oreslang/runtime/persistence/receipt-v1-vectors.tsv
           java -ea -cp "target/persistence-test:$JDBC:$SLF4J" \
             dev.oreslang.runtime.persistence.SqlitePersistenceStoreTestMain
           java -ea -cp "target/persistence-test:$JDBC:$SLF4J" \

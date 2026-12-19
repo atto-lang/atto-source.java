@@ -1,0 +1,33 @@
+name: Declaration-level typed invalidation reference
+on:
+  pull_request:
+    paths:
+      - 'formal/DeclarationInvalidationReference.mjs'
+      - 'formal/DeclarationInvalidationReference.md'
+      - '.github/workflows/declaration-invalidation-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute typed declaration dependency reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          node --version
+          git hash-object formal/DeclarationInvalidationReference.mjs
+          actual="$(timeout 120s node formal/DeclarationInvalidationReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'DECLARATION_INVALIDATION_PASS {"graphs":4096,"cases":262144,"bodyOnly":28672,"unchanged":4096,"mutants":{"ignoreBody":50688,"bodyAsAbi":71680,"directOnly":188928,"ignoreBinding":105472}}'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

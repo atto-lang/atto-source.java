@@ -6,6 +6,8 @@ on:
       - 'src/main/java/dev/oreslang/types/**'
       - 'src/test/java/dev/oreslang/OwnershipBang*Test.java'
       - 'src/test/resources/atto/ownership-bang-v1/**'
+      - 'src/test/java/dev/oreslang/CanonicalBorrowFormalForwardingTest.java'
+      - 'src/test/resources/atto/canonical-formal-forwarding/**'
       - '.github/workflows/ownership-bang-scalar-call.yml'
 permissions:
   contents: read
@@ -32,7 +34,7 @@ jobs:
           distribution: graalvm
           java-version: '25'
       - name: Execute parser and real guest regressions
-        run: mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=OwnershipBangAliasesTest,OwnershipBangGuestTest clean test
+        run: mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=OwnershipBangAliasesTest,OwnershipBangGuestTest,CanonicalBorrowFormalForwardingTest,CallArgumentBorrowExclusivityTest,BorrowParameterBindingDistinctionTest,PrimitiveBorrowCopyTest clean test
       - name: Require scalar guest receipts
         run: |
           set -euo pipefail

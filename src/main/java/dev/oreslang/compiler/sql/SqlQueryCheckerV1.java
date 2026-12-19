@@ -19,7 +19,7 @@ import java.util.Objects;
  * interpolation path in this checker. Execution/binding and dialect compatibility
  * must be qualified separately.
  *
- * <p>Supported subset: SELECT (columns or *, one optional INNER JOIN ... ON,
+ * <p>Supported subset: SELECT (columns or *, bounded chained equality joins,
  * WHERE, ORDER BY, LIMIT), INSERT ... VALUES, UPDATE ... SET ... WHERE and
  * DELETE ... WHERE. WHERE supports AND/OR/NOT, comparisons, IS [NOT] NULL,
  * LIKE (text only), IN (...) and parentheses. Anything else fails closed
@@ -52,6 +52,7 @@ public final class SqlQueryCheckerV1 {
     public record CheckedQuery(String sql, List<Param> params, List<ResultColumn> columns, boolean mutates) { }
 
     public static final class SqlCheckException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         private final String code;
         SqlCheckException(String code, String message) {
             super(code + ": " + message);
@@ -75,7 +76,29 @@ public final class SqlQueryCheckerV1 {
 
     public CheckedQuery check(String source) {
         if (source == null || source.isEmpty() || source.indexOf('\0') >= 0 || source.length() > 16 * 1024) throw err("E_SQL_SYNTAX", "query must be 1..16384 chars");
+        for (int i = 0; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (++i == source.length() || !Character.isLowSurrogate(source.charAt(i)))
+                    throw err("E_SQL_SYNTAX", "invalid UTF-16");
+            } else if (Character.isLowSurrogate(c)) throw err("E_SQL_SYNTAX", "invalid UTF-16");
+        }
         return new Checker(tokenize(source)).statement();
+    }
+
+    /** Check compiler-supplied decoded fragments; dynamic expressions never enter SQL text.
+     * Every generated marker must be a parameter token at its exact origin, and
+     * the checked parameter positions must retain lexical order. Explicit named
+     * parameters mixed into this restricted interpolation profile fail closed.
+     */
+    public CheckedQuery checkPipeParts(List<String> text) {
+        var plan = SqlPipeParameterPlanV1.build(text);
+        var checked = check(plan.sql());
+        var origins = tokenize(plan.sql()).stream().filter(t -> t.type() == T.PARAM)
+                .map(t -> new SqlPipeParameterPlanV1.Marker(t.text(), t.pos())).toList();
+        plan.verifyTokens(origins);
+        plan.verifyBindingOrder(checked.params().stream().map(Param::name).toList());
+        return checked;
     }
 
     private static SqlCheckException err(String code, String message) {
@@ -90,7 +113,11 @@ public final class SqlQueryCheckerV1 {
     private static final List<String> KEYWORDS = List.of(
             "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IS", "NULL", "LIKE", "IN", "ORDER", "BY", "ASC",
             "DESC", "LIMIT", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "JOIN", "INNER", "ON", "AS",
-            "TRUE", "FALSE");
+            "TRUE", "FALSE", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "NATURAL", "USING");
+
+    private static boolean letter(char c) { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'; }
+    private static boolean digit(char c) { return c >= '0' && c <= '9'; }
+    private static boolean part(char c) { return letter(c) || digit(c) || c == '_'; }
 
     private static List<Tok> tokenize(String s) {
         List<Tok> out = new ArrayList<>();
@@ -101,20 +128,28 @@ public final class SqlQueryCheckerV1 {
             if (c == '-' && i + 1 < s.length() && s.charAt(i + 1) == '-') throw err("E_SQL_SYNTAX", "comments are not allowed in embedded SQL");
             if (c == ';') throw err("E_SQL_SYNTAX", "exactly one statement; ';' is not allowed");
             int start = i;
-            if (Character.isLetter(c) || c == '_') {
-                while (i < s.length() && (Character.isLetterOrDigit(s.charAt(i)) || s.charAt(i) == '_')) i++;
+            if (letter(c) || c == '_') {
+                while (i < s.length() && part(s.charAt(i))) i++;
                 String w = s.substring(start, i);
                 String up = w.toUpperCase(Locale.ROOT);
                 out.add(KEYWORDS.contains(up) ? new Tok(T.KEYWORD, up, start) : new Tok(T.IDENT, w.toLowerCase(Locale.ROOT), start));
-            } else if (Character.isDigit(c)) {
-                while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+            } else if (digit(c)) {
+                while (i < s.length() && digit(s.charAt(i))) i++;
                 boolean isFloat = false;
                 if (i < s.length() && s.charAt(i) == '.') {
                     isFloat = true;
                     i++;
-                    while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+                    while (i < s.length() && digit(s.charAt(i))) i++;
                 }
-                out.add(new Tok(isFloat ? T.FLOAT : T.INT, s.substring(start, i), start));
+                String number = s.substring(start, i);
+                try {
+                    if (isFloat) {
+                        if (!Double.isFinite(Double.parseDouble(number))) throw new NumberFormatException();
+                    } else Long.parseLong(number);
+                } catch (NumberFormatException e) {
+                    throw err("E_SQL_TYPE", "numeric literal outside portable range at " + start);
+                }
+                out.add(new Tok(isFloat ? T.FLOAT : T.INT, number, start));
             } else if (c == '\'') {
                 StringBuilder b = new StringBuilder();
                 i++;
@@ -132,8 +167,8 @@ public final class SqlQueryCheckerV1 {
             } else if (c == ':') {
                 i++;
                 int ns = i;
-                while (i < s.length() && (Character.isLetterOrDigit(s.charAt(i)) || s.charAt(i) == '_')) i++;
-                if (ns == i || !Character.isLetter(s.charAt(ns))) throw err("E_SQL_SYNTAX", "invalid named parameter at " + start);
+                while (i < s.length() && part(s.charAt(i))) i++;
+                if (ns == i || !letter(s.charAt(ns))) throw err("E_SQL_SYNTAX", "invalid named parameter at " + start);
                 out.add(new Tok(T.PARAM, s.substring(ns, i), start));
             } else {
                 String two = i + 1 < s.length() ? s.substring(i, i + 2) : "";
@@ -194,13 +229,15 @@ public final class SqlQueryCheckerV1 {
             return t;
         }
 
-        private void bindTable() {
+        private void bindTable() { bindTable(false); }
+
+        private void bindTable(boolean mutation) {
             String name = ident();
             Table t = table(name);
             emit(name);
             String alias = name;
             if (isKw("AS")) { kw("AS"); alias = ident(); emit(alias); }
-            else if (peek().type() == T.IDENT) { alias = ident(); emit(alias); }
+            else if (peek().type() == T.IDENT) { alias = ident(); if (mutation) emit("AS"); emit(alias); }
             if (scope.put(alias, t) != null) throw err("E_SQL_SYNTAX", "duplicate table alias '" + alias + "'");
         }
 
@@ -351,6 +388,17 @@ public final class SqlQueryCheckerV1 {
             return new CheckedQuery(q.sql(), canonical, q.columns(), q.mutates());
         }
 
+        // Scope holds per-alias copies, never modify the declared schema or other aliases.
+        private Table nullExtend(Table table) {
+            return new Table(table.name(), table.columns().stream()
+                    .map(c -> new Column(c.name(), c.type(), true, c.hasDefault())).toList());
+        }
+
+        private boolean startsJoin() {
+            return isKw("JOIN") || isKw("INNER") || isKw("LEFT") || isKw("RIGHT")
+                    || isKw("FULL") || isKw("CROSS");
+        }
+
         private CheckedQuery select() {
             kw("SELECT");
             int listStart = p;
@@ -367,15 +415,32 @@ public final class SqlQueryCheckerV1 {
             sql.setLength(0);
             kw("FROM");
             bindTable();
-            if (isKw("INNER") || isKw("JOIN")) {
-                if (isKw("INNER")) kw("INNER");
+            int joins = 0;
+            while (startsJoin()) {
+                if (++joins > 32) throw err("E_SQL_SYNTAX", "join count exceeds 32");
+                boolean extendLeft = isKw("RIGHT") || isKw("FULL");
+                boolean extendRight = isKw("LEFT") || isKw("FULL");
+                boolean cross = isKw("CROSS");
+                if (!isKw("JOIN")) {
+                    kw(peek().text());
+                    if ((extendLeft || extendRight) && isKw("OUTER")) kw("OUTER");
+                }
                 kw("JOIN");
+                // Snapshot the entire left input; inherited nullability survives.
+                List<String> leftAliases = List.copyOf(scope.keySet());
                 bindTable();
-                kw("ON");
-                Column a = columnRef();
-                sym("=");
-                Column b = columnRef();
-                requireComparable(a, b);
+                String rightAlias = null;
+                for (String alias : scope.keySet()) rightAlias = alias;
+                if (!cross) {
+                    kw("ON");
+                    Column a = columnRef();
+                    sym("=");
+                    Column b = columnRef();
+                    requireComparable(a, b);
+                }
+                if (extendLeft) for (String alias : leftAliases)
+                    scope.put(alias, nullExtend(scope.get(alias)));
+                if (extendRight) scope.put(rightAlias, nullExtend(scope.get(rightAlias)));
             }
             String fromPart = sql.toString();
             sql.setLength(0);
@@ -462,11 +527,16 @@ public final class SqlQueryCheckerV1 {
 
         private CheckedQuery update() {
             kw("UPDATE");
-            bindTable();
+            bindTable(true);
             kw("SET");
             java.util.HashSet<String> assigned = new java.util.HashSet<>();
             while (true) {
-                Column c = columnRef();
+                // SQL UPDATE targets are unqualified column names in both
+                // SQLite and PostgreSQL, even when a table alias is present.
+                String target = ident();
+                Column c = scope.values().iterator().next().column(target);
+                if (c == null) throw err("E_SQL_UNKNOWN_COLUMN", "unknown update target '" + target + "'");
+                emit(target);
                 if (!assigned.add(c.name())) throw err("E_SQL_SYNTAX", "column assigned twice");
                 sym("=");
                 value(c.type(), c.nullable(), "column " + c.name());
@@ -479,7 +549,7 @@ public final class SqlQueryCheckerV1 {
 
         private CheckedQuery delete() {
             kw("DELETE"); kw("FROM");
-            bindTable();
+            bindTable(true);
             requireWhere("DELETE");
             return new CheckedQuery(sql.toString(), List.copyOf(params), List.of(), true);
         }

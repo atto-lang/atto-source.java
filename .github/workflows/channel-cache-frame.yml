@@ -1,0 +1,39 @@
+name: Channel corpus incremental history and frame proof
+on:
+  pull_request:
+    paths:
+      - 'formal/*Frame*'
+      - 'formal/ExecutionEpochMintInduction.smt2'
+      - 'src/main/java/dev/oreslang/**'
+      - 'src/test/java/dev/oreslang/**'
+      - 'tools/formal-standalone/verify-channel-cache-frame.sh'
+      - '.github/workflows/channel-cache-frame.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          bash tools/formal-standalone/verify-channel-cache-frame.sh
+          git diff --exit-code HEAD --
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

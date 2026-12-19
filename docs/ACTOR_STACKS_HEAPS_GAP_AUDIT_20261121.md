@@ -29,7 +29,7 @@ Audited heads:
 | atto-spec | `82ae5a323a` |
 | atto-source.java | `12ded133d8` |
 | atto-source.llvm | `fe4f253b59` |
-| atto-source.wasm | `16ba74ab9f` |
+| atto-runtime.wasm | `16ba74ab9f` |
 | atto-common-source | `3bdb4eda78` |
 
 ## 1. Summary
@@ -119,7 +119,7 @@ new heap, and hot-upgrade migration is in place (ch27 status table).
 | L-4 | Compiled source actors use 64-bit slot handles, not u32 offsets. | #816 (slab heap, merged), #742 | Route source actors onto the slab heap. |
 | L-5 | The scheduler `ActorLane.active` is a boolean, so it can't support concurrent-by-default actors. | none found | **New work**, after L-2. |
 
-## 4. Wasm (`atto-source.wasm`)
+## 4. Wasm (`atto-runtime.wasm`)
 
 | # | Gap | Covered by | Disposition |
 |---|---|---|---|

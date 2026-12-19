@@ -1,0 +1,34 @@
+name: Lexical dispatch family reference
+on:
+  pull_request:
+    paths:
+      - 'formal/LexicalDispatchFamilyReference.mjs'
+      - '.github/workflows/lexical-dispatch-family-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify bounded reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/LexicalDispatchFamilyReference.mjs)" = 376dea18e62d53b171c2c51e2f154e6e7aa5456d
+          node --version
+          node formal/LexicalDispatchFamilyReference.mjs > "$RUNNER_TEMP/actual"
+          printf '%s\n' '{"cases":288,"mutants":{"arityFallback":8,"dynamicHijack":8,"nonInstanceSelf":16,"ignoreLocal":192,"ignoreReserved":48}}' > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'LEXICAL_DISPATCH_REFERENCE_PASS implementation_refinement=false'

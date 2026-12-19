@@ -1,0 +1,53 @@
+name: Actual compiler cache history and nominal identity
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'src/test/java/dev/oreslang/IncrementalCompilerHistoryTest.java'
+      - 'src/test/java/dev/oreslang/ProjectManifestImportTest.java'
+      - '.github/workflows/actual-compiler-history.yml'
+  push:
+    branches: ['test/2581-actual-cache-history-and-nominal-identity-20261203']
+permissions:
+  contents: read
+jobs:
+  observed-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Actual history and cache lifecycle tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/test/java/dev/oreslang/IncrementalCompilerHistoryTest.java)" = 8b3e6d3bb163e7e6c55bea47fa049ad22acd2219
+          test "$(git hash-object src/test/java/dev/oreslang/ProjectManifestImportTest.java)" = a6b7a56c7b5d95fc81f99c8f2c5f7fd84aa34ed0
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=IncrementalCompilerHistoryTest,IncrementalCacheClearRaceTest,IncrementalCacheResetTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest,StrictAttoLinkedGraphTest' test | tee "$RUNNER_TEMP/history.log"
+          grep -F 'Tests run: 29, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/history.log"
+      - name: Complete manifest with no skipped cases
+        if: always()
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=ProjectManifestImportTest test | tee "$RUNNER_TEMP/manifest.log"
+          grep -F 'Tests run: 14, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/manifest.log"
+      - name: Verify unchanged source
+        if: always()
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

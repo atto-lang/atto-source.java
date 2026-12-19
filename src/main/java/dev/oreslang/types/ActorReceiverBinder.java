@@ -114,6 +114,19 @@ public final class ActorReceiverBinder {
 
     public static Map<SourceSlot, SourceBinding> bindSourceSet(
             String packageIdentity, Map<String, Ast.Program> sourceUnits) {
+        return bindSourceSetInternal(packageIdentity, sourceUnits, false);
+    }
+
+    // Only the static signature witness verifier uses this internal entry.
+    // Public binding and executable admission continue to reject claims.
+    static Map<SourceSlot, SourceBinding> bindForSignatureWitness(
+            String packageIdentity, Map<String, Ast.Program> sourceUnits) {
+        return bindSourceSetInternal(packageIdentity, sourceUnits, true);
+    }
+
+    private static Map<SourceSlot, SourceBinding> bindSourceSetInternal(
+            String packageIdentity, Map<String, Ast.Program> sourceUnits,
+            boolean signatureAudit) {
         if (packageIdentity == null || packageIdentity.isBlank()) {
             throw new IllegalArgumentException("cross-file receiver binding requires a package identity");
         }
@@ -153,6 +166,10 @@ public final class ActorReceiverBinder {
                 throw new IllegalArgumentException(
                         "cross-file actor methods require an explicit source namespace: " + sourceId);
             }
+            if (namespace.startsWith(Parser.DERIVED_NAMESPACE_PREFIX)) {
+                throw new IllegalArgumentException(
+                        "UNRESOLVED_RECEIVER_NAMESPACE: resolve source namespace before binding: " + sourceId);
+            }
             for (Ast.ModuleDecl module : program.modules()) {
                 if (!Parser.ROOT_MODULE.equals(module.name())) {
                     if (module.declarations().stream()
@@ -183,15 +200,34 @@ public final class ActorReceiverBinder {
             }
         }
 
+        // Package-local nominal owner index is diagnostic only. Include all
+        // nominal kinds handled by bindModule, even those not admissible as
+        // actor receivers. A local homonym takes precedence over foreign names.
+        Map<String, Set<String>> owners = new TreeMap<>();
+        for (Map.Entry<String, List<Ast.Decl>> group : grouped.entrySet()) {
+            for (Ast.Decl declaration : group.getValue()) {
+                String name = nominalName(declaration);
+                if (name != null) {
+                    owners.computeIfAbsent(name, ignored -> new LinkedHashSet<>())
+                            .add(group.getKey());
+                }
+            }
+        }
         Map<SourceSlot, SourceBinding> resolved = new LinkedHashMap<>();
         for (Map.Entry<String, List<Ast.Decl>> group : grouped.entrySet()) {
+            for (Ast.Decl declaration : group.getValue()) {
+                if (declaration instanceof Ast.ExternalActorMethodDecl method) {
+                    ReceiverNamespaceGate.requireLocalOwner(group.getKey(),
+                            method.actorName(), method.name(), owners);
+                }
+            }
             // Validate namespace-wide nominal type collisions even if there
             // are zero external methods. Otherwise adding an mtd later could
             // silently change the actor bound to an existing type identity.
             Ast.ModuleDecl syntheticRoot = new Ast.ModuleDecl(
                     Parser.ROOT_MODULE, List.of(), List.of(), group.getValue());
             Map<Slot, Binding> local = new LinkedHashMap<>();
-            bindModule(syntheticRoot, local);
+            bindModule(syntheticRoot, local, signatureAudit);
             for (Map.Entry<Slot, Binding> entry : local.entrySet()) {
                 Binding binding = entry.getValue();
                 String actorUnit = origins.get(binding.nominalActor());
@@ -218,6 +254,15 @@ public final class ActorReceiverBinder {
         return Collections.unmodifiableMap(new LinkedHashMap<>(resolved));
     }
 
+    private static String nominalName(Ast.Decl declaration) {
+        if (declaration instanceof Ast.StandaloneActorDecl actor) return actor.name();
+        if (declaration instanceof Ast.ClassDecl klass) return klass.name();
+        if (declaration instanceof Ast.InterfaceDecl iface) return iface.name();
+        if (declaration instanceof Ast.TypeAliasDecl alias) return alias.name();
+        if (declaration instanceof Ast.EnumDecl enumeration) return enumeration.name();
+        return null;
+    }
+
     /** Only normalized, package-relative slash-delimited source IDs are valid. */
     private static boolean validSourceUnitId(String sourceId) {
         if (sourceId == null || sourceId.isBlank()
@@ -238,6 +283,11 @@ public final class ActorReceiverBinder {
 
     private static void bindModule(
             Ast.ModuleDecl module, Map<Slot, Binding> bindings) {
+        bindModule(module, bindings, false);
+    }
+
+    private static void bindModule(
+            Ast.ModuleDecl module, Map<Slot, Binding> bindings, boolean signatureAudit) {
         Map<String, Ast.Decl> nominalActors = new LinkedHashMap<>();
         Map<String, Set<String>> embeddedInstanceSlots = new LinkedHashMap<>();
         Map<String, String> declaredTypes = new LinkedHashMap<>();
@@ -260,7 +310,7 @@ public final class ActorReceiverBinder {
                 // Contract references from a semicolon-only actor header must
                 // not be laundered into an implementation witness. The
                 // actor-targeted contract linker is not part of this binder.
-                if (!actor.implementedContracts().isEmpty()) {
+                if (!signatureAudit && !actor.implementedContracts().isEmpty()) {
                     throw new IllegalArgumentException(
                             "ACTOR_CONTRACT_WITNESS_UNSUPPORTED: nominal actor '"
                                     + module.name() + "." + actor.name()
@@ -290,6 +340,9 @@ public final class ActorReceiverBinder {
             } else if (declaration instanceof Ast.TypeAliasDecl alias) {
                 typeName = alias.name();
                 category = "type alias";
+            } else if (declaration instanceof Ast.EnumDecl enumeration) {
+                typeName = enumeration.name();
+                category = "enum";
             }
             if (typeName != null) {
                 if (typeName.equals("Symbol")) {

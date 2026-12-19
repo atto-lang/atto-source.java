@@ -1,0 +1,31 @@
+name: Enum case loan finite reference
+on:
+  pull_request:
+    paths:
+      - 'formal/EnumCaseLoanReference.mjs'
+      - '.github/workflows/enum-case-loan-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact model and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object formal/EnumCaseLoanReference.mjs)" = "df1061f2cc84106cae0a713f2bc7dd63f650aefb"
+          actual="$(timeout 30s node formal/EnumCaseLoanReference.mjs)"
+          test "$actual" = '{"states":13,"checks":182,"accepted":{"enter":4,"exit":9,"borrow0":3,"borrow1":3,"move0":5,"move1":5,"read0":3,"read1":3,"take0":0,"take1":0,"return0":0,"return1":0,"suspend":8,"borrowTemporary":0},"mutants":{"moveBorrowed":6,"suspendBorrowed":5,"returnBorrowed":6,"takeBorrowed":6,"retainOnExit":5,"temporaryRoot":9,"crossSubjectBlock":2,"readAfterExit":4}}'
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -1,0 +1,29 @@
+name: Actor bump offset admission Java (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - verification/ActorBumpU64Reference.java
+      - .github/workflows/actor-bump-u64-java.yml
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run exact-head unsigned admission oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/ActorBumpU64Reference.java)" = bedb1576bd03687ed63b686d0932df5a524d5e85
+          java -version
+          mkdir -p "$RUNNER_TEMP/arena"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/arena" verification/ActorBumpU64Reference.java
+          java -Xmx256m -cp "$RUNNER_TEMP/arena" ActorBumpU64Reference | grep -Fx 'PASS cases=1083521 accepted=396154 denied=687367'
+          java -Xint -Xmx256m -cp "$RUNNER_TEMP/arena" ActorBumpU64Reference | grep -Fx 'PASS cases=1083521 accepted=396154 denied=687367'

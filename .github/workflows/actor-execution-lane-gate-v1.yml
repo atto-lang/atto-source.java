@@ -1,0 +1,38 @@
+name: Actor execution lane gate reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorExecutionLaneGateV1.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorExecutionLaneGateV1Check.java'
+      - '.github/workflows/actor-execution-lane-gate-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-runtime-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head, compile and race
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          files=(src/main/java/dev/oreslang/compiler/ActorExecutionEffectsMirV1.java src/test/java/dev/oreslang/compiler/ActorExecutionEffectsMirV1Check.java src/main/java/dev/oreslang/runtime/ActorExecutionLaneGateV1.java src/test/java/dev/oreslang/runtime/ActorExecutionLaneGateV1Check.java)
+          for file in "${files[@]}"; do
+            test "$(git hash-object --no-filters -- "$file")" = "$(git rev-parse "HEAD:$file")"
+          done
+          mkdir -p "$RUNNER_TEMP/effects"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/effects" "${files[@]}"
+          java -cp "$RUNNER_TEMP/effects" dev.oreslang.compiler.ActorExecutionEffectsMirV1Check
+          java -Xint -cp "$RUNNER_TEMP/effects" dev.oreslang.compiler.ActorExecutionEffectsMirV1Check
+          java -cp "$RUNNER_TEMP/effects" dev.oreslang.runtime.ActorExecutionLaneGateV1Check
+          java -Xint -cp "$RUNNER_TEMP/effects" dev.oreslang.runtime.ActorExecutionLaneGateV1Check
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"

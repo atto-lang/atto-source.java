@@ -106,64 +106,36 @@ final class ActorEventBusTest {
     }
 
     @Test
-    void cousinsCanJoinOneGroupThroughAForwardedCapability() throws Exception {
+    void rawGroupJoinAuthorityCannotBeForwardedThroughDataMailboxes() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {
             ActorRuntime.ActorGroup group = runtime.createActorGroup();
             ActorRuntime.ActorGroupJoinCapability capability = group.joinCapability();
-            CountDownLatch cousinsJoined = new CountDownLatch(2);
+            CountDownLatch forwarded = new CountDownLatch(1);
+            AtomicReference<Throwable> forwardFailure = new AtomicReference<>();
 
-            ActorRuntime.ActorRef<Object> root = runtime.spawnShared(() -> (message, context) -> {
-                if ("joined".equals(message)) {
-                    cousinsJoined.countDown();
-                    return;
+            ActorRuntime.ActorRef<Object> child = runtime.spawnShared(() -> (message, context) -> {});
+            ActorRuntime.ActorRef<Object> parent = runtime.spawnShared(() -> (message, context) -> {
+                try {
+                    child.send(List.of("join", capability));
+                } catch (Throwable failure) {
+                    forwardFailure.set(failure);
+                } finally {
+                    forwarded.countDown();
                 }
-
-                List<?> start = (List<?>) message;
-                ActorRuntime.ActorGroupJoinCapability joinCapability =
-                        (ActorRuntime.ActorGroupJoinCapability) start.get(1);
-
-                ActorRuntime.ActorRef<Object> leftParent =
-                        context.runtime().spawnShared(factoryContext -> (parentMessage, parentContext) -> {
-                            ActorRuntime.ActorRef<Object> grandchild =
-                                    parentContext.runtime().spawnShared(
-                                            childFactoryContext -> (childMessage, childContext) -> {
-                                                List<?> args = (List<?>) childMessage;
-                                                ActorRuntime.ActorGroupJoinCapability childCapability =
-                                                        (ActorRuntime.ActorGroupJoinCapability) args.get(0);
-                                                @SuppressWarnings("unchecked")
-                                                ActorRuntime.ActorRef<Object> replyTo =
-                                                        (ActorRuntime.ActorRef<Object>) args.get(1);
-                                                childCapability.join();
-                                                replyTo.send("joined");
-                                            });
-                            grandchild.send(parentMessage);
-                        });
-
-                ActorRuntime.ActorRef<Object> rightParent =
-                        context.runtime().spawnShared(factoryContext -> (parentMessage, parentContext) -> {
-                            ActorRuntime.ActorRef<Object> grandchild =
-                                    parentContext.runtime().spawnShared(
-                                            childFactoryContext -> (childMessage, childContext) -> {
-                                                List<?> args = (List<?>) childMessage;
-                                                ActorRuntime.ActorGroupJoinCapability childCapability =
-                                                        (ActorRuntime.ActorGroupJoinCapability) args.get(0);
-                                                @SuppressWarnings("unchecked")
-                                                ActorRuntime.ActorRef<Object> replyTo =
-                                                        (ActorRuntime.ActorRef<Object>) args.get(1);
-                                                childCapability.join();
-                                                replyTo.send("joined");
-                                            });
-                            grandchild.send(parentMessage);
-                        });
-
-                List<Object> forwarded = List.of(joinCapability, context.self());
-                leftParent.send(forwarded);
-                rightParent.send(forwarded);
             });
 
-            root.send(List.of("start", capability));
+            assertThrows(IllegalArgumentException.class, () -> parent.send(capability));
+            assertThrows(IllegalArgumentException.class,
+                    () -> parent.send(List.of("start", capability)));
+            parent.send("attempt-forward");
+            assertTrue(forwarded.await(2, TimeUnit.SECONDS));
+            assertTrue(forwardFailure.get() instanceof IllegalArgumentException);
+            assertEquals(0, group.memberCount());
 
-            assertTrue(cousinsJoined.await(2, TimeUnit.SECONDS));
+            // Trusted host admission remains supported without transporting
+            // the raw manager capability as guest DATA.
+            group.join(parent, capability);
+            group.join(child, capability);
             assertEquals(2, group.memberCount());
         }
     }
@@ -179,19 +151,21 @@ final class ActorEventBusTest {
             AtomicReference<Throwable> staleFailure = new AtomicReference<>();
             AtomicReference<Boolean> joined = new AtomicReference<>(false);
 
-            ActorRuntime.ActorRef<List<ActorRuntime.ActorGroupJoinCapability>> actor =
-                    runtime.spawnShared(() -> (caps, context) -> {
-                        try {
-                            caps.get(0).join();
-                        } catch (Throwable failure) {
-                            staleFailure.set(failure);
-                        }
-                        caps.get(1).join();
-                        joined.set(true);
-                        done.countDown();
-                    });
+            ActorRuntime.ActorRef<Object> actor = runtime.spawnShared(() -> (message, context) -> {
+                try {
+                    stale.join();
+                } catch (Throwable failure) {
+                    staleFailure.set(failure);
+                }
+                current.join();
+                joined.set(true);
+                done.countDown();
+            });
 
-            actor.send(List.of(stale, current));
+            assertThrows(IllegalArgumentException.class, () -> actor.send(List.of(stale, current)));
+            assertThrows(SecurityException.class, () -> group.join(actor, stale));
+            assertEquals(0, group.memberCount());
+            actor.send("join");
 
             assertTrue(done.await(2, TimeUnit.SECONDS));
             assertTrue(staleFailure.get() instanceof SecurityException);
@@ -400,13 +374,14 @@ final class ActorEventBusTest {
             ActorRuntime.ActorGroupJoinCapability capability = group.joinCapability();
             group.events().defineTopic("bounds", ActorEventBus.DeliveryPolicy.LATEST, 1);
 
-            ActorRuntime.ActorRef<ActorRuntime.ActorGroupJoinCapability> privateActor =
-                    runtime.spawnPrivate(factoryContext -> (joinCapability, context) -> {
-                        ActorRuntime.ActorGroup joined = joinCapability.join();
-                        joined.events().subscribe("bounds");
+            ActorRuntime.ActorRef<Object> privateActor =
+                    runtime.spawnPrivate(factoryContext -> (message, context) -> {
+                        group.events().subscribe("bounds");
                     });
 
-            privateActor.send(capability);
+            assertThrows(IllegalArgumentException.class, () -> privateActor.send(capability));
+            group.join(privateActor, capability);
+            privateActor.send("subscribe");
 
             assertTrue(privateActor.awaitTermination(2, TimeUnit.SECONDS));
             Throwable failure = privateActor.failure().orElseThrow();

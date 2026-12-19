@@ -1,0 +1,38 @@
+name: Java vector ledger many-owner qualification
+on:
+  pull_request:
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','verification/MultiPoolManyOwner.java','.github/workflows/multi-pool-many-owner-java.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','verification/MultiPoolManyOwner.java','.github/workflows/multi-pool-many-owner-java.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute JVM profiles
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java')" = "$(git rev-parse HEAD:src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java)"
+          test "$(git hash-object --no-filters 'verification/MultiPoolManyOwner.java')" = f856544487ca612c7d60b675b103781330511e5e
+          git hash-object --no-filters 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java'
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 17 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java' 'verification/MultiPoolManyOwner.java'
+          for mode in default interpreted; do
+            flags=()
+            if test "$mode" = interpreted; then flags=(-Xint); fi
+            timeout 60 java "${flags[@]}" -cp "$RUNNER_TEMP/classes" MultiPoolManyOwner | tee "$RUNNER_TEMP/vector-$mode.log"
+            grep -Fx 'JAVA_VECTOR_MANY_PASS cases=64 attempts=960 grants=148 denied=812 stale=148 foreign=148 issuer_attempts=256 issuer_grants=127 issuer_denied=129' "$RUNNER_TEMP/vector-$mode.log"
+          done
+          git diff --exit-code HEAD --
