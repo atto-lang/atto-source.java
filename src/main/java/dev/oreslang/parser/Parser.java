@@ -707,7 +707,7 @@ public final class Parser {
                         + ": template interpolation requires profile-preserving typed lowering");
             }
         }
-        return new Parser(scanned, null, true, false).parseProgram();
+        return new Parser(LocalConstantPair.lower(scanned), null, true, false).parseProgram();
     }
 
 
@@ -6783,6 +6783,8 @@ public final class Parser {
         }
         if (functionShorthand) {
             name = consume(IDENT, "expected function binding name").lexeme();
+        } else if (canonicalAttoSource && check(IDENT) && checkNext(COLON_ASSIGN)) {
+            throw error(tokens.get(current + 1), "E_PAIR_STORAGE_UNSUPPORTED: stored Pair bindings require nominal typed lowering");
         } else if (check(IDENT) && nameIsFollowedByIoDeclarationRead()) {
             name = advance().lexeme(); // `val name << source;`
         } else if (looksLikeNamedCallableBindingSignature()) {
@@ -8655,6 +8657,9 @@ public final class Parser {
 
     private Ast.Expr parseAssignment() {
         Ast.Expr expr = parsePipeline();
+        if (canonicalAttoSource && check(COLON_ASSIGN)) {
+            throw error(peek(), "E_PAIR_STORAGE_UNSUPPORTED: standalone Pair values require nominal typed lowering");
+        }
         rejectUnsupportedActorPipeline();
         String compound = checkCompoundShift();
         if (compound != null) {
@@ -10873,6 +10878,17 @@ public final class Parser {
                 && tokens.get(current + 3).type() == LPAREN;
     }
 
+    // The atomic token must not be classified as named arguments or Record fields.
+    private boolean inlinePairLiteral() {
+        return canonicalAttoSource && (check(IDENT) || check(STRING)) && checkNext(COLON_ASSIGN);
+    }
+
+    private Token readInlinePairLiteralKey() {
+        Token key = advance();
+        consume(COLON_ASSIGN, "expected ':=' after literal Pair key");
+        return key;
+    }
+
     private String readInlinePairString() {
         Token key = consume(STRING, "Pair.of requires a string literal key in this bounded factory profile");
         return key.lexeme();
@@ -10916,7 +10932,12 @@ public final class Parser {
             Ast.Expr key;
             Ast.Expr value;
             int itemKind = 0; // legacy arrow entry
-            if (inlineProductFactory("Pair") || inlineProductFactory("Entry")) {
+            if (inlinePairLiteral()) {
+                if (entryOnly) throw error(peek(), "Map.of_entries accepts Entry items only, not Pair");
+                itemKind = 1;
+                key = new Ast.LiteralExpr(readInlinePairLiteralKey().lexeme());
+                value = parseExpression();
+            } else if (inlineProductFactory("Pair") || inlineProductFactory("Entry")) {
                 boolean pair = inlineProductFactory("Pair");
                 if (entryOnly && pair)
                     throw error(peek(), "Map.of_entries accepts Entry items only, not Pair");
@@ -10988,19 +11009,14 @@ public final class Parser {
                 // their lifetime and partial-move proof is implemented.
                 fields.add(Ast.ObjectField.spreading(parseExpression()));
             } else {
-                // An immediate := item is Pair syntax, not a named call argument.
-                // Reuse the canonical lexer token and the same key proof as Pair.of.
-                boolean literalPair = canonicalAttoSource
-                        && (check(IDENT) || check(STRING)) && checkNext(COLON_ASSIGN);
+                boolean literalPair = inlinePairLiteral();
                 boolean pair = literalPair || inlineProductFactory("Pair");
                 if (pairStyle != null && pairStyle != pair)
                     throw error(peek(), "Record.of cannot mix named fields and Pair items in this profile");
                 pairStyle = pair;
                 String name;
                 if (literalPair) {
-                    Token key = advance();
-                    consume(COLON_ASSIGN, "expected ':=' after inline Pair key");
-                    name = checkedInlineRecordPairName(key.lexeme());
+                    name = checkedInlineRecordPairName(readInlinePairLiteralKey().lexeme());
                 } else if (pair) {
                     openInlineProductFactory();
                     name = readInlineRecordPairName();
