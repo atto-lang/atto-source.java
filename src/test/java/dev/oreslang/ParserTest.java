@@ -138,7 +138,7 @@ final class ParserTest {
     }
 
     @Test
-    void actorReceiveAndSendFormTheMailboxSurface() {
+    void actorPublicMethodsFormTypedProtocolOverOneMailbox() {
         Ast.Program program = TypeChecker.check(Parser.parse("""
                 define actor Worker as
                   let int count = 0;
@@ -151,70 +151,78 @@ final class ParserTest {
                     return self.count;
                   }
 
-                  pub receive(value: int): void {
+                  pub add(value: int): void {
                     self.count = self.count + value;
                     val observed = self.helper();
                     stdio.println(observed);
                     return;
                   }
+
+                  pub current(): int {
+                    return self.helper();
+                  }
                 end
 
                 fnc exercise() -> void {
                   val worker = spawn Worker(1);
-                  worker.send(2);
+                  val add_pending = worker.add(2);
+                  val current_pending = worker.current();
                   return;
                 }
                 """));
 
         Ast.ClassDecl actor =
                 (Ast.ClassDecl) program.modules().getFirst().declarations().getFirst();
-        assertEquals(List.of("constructor", "helper", "receive"),
+        assertEquals(List.of("constructor", "helper", "add", "current"),
                 actor.methods().stream().map(Ast.MethodDecl::name).toList());
 
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define actor GenericEndpoint as
-                  pub receive<T>(value: T): void { return; }
+                  pub run<T>(value: T): void { return; }
                 end
                 """));
 
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define actor MutableEndpoint as
-                  pub receive(value: int mut): void { return; }
+                  pub run(value: int mut): void { return; }
                 end
                 """));
 
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define actor UnsafeBoundary as
-                  pub receive(state: SharedMutex<int>): void { return; }
+                  pub run(state: SharedMutex<int>): void { return; }
                 end
                 """)));
 
-        IllegalArgumentException directReceive = assertThrows(
+        IllegalArgumentException mailbox = assertThrows(
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
-                          pub receive(value: int): void { return; }
+                          pub run(value: int): void { return; }
                         end
 
                         fnc bad() -> void {
                           val worker = spawn Worker();
-                          worker.receive(1);
+                          worker.mailbox(1);
                           return;
                         }
                         """)));
-        assertTrue(directReceive.getMessage().contains("runtime-owned"),
-                directReceive.getMessage());
+        assertTrue(mailbox.getMessage().contains("mailbox"), mailbox.getMessage());
     }
 
     @Test
-    void classExtendingIntrinsicActorCarriesMessageReplyErrorContract() {
+    void classExtendingIntrinsicActorUsesPublicMethodsAsProtocol() {
         Ast.Program program = TypeChecker.check(Parser.parse("""
-                define class Worker extends Actor<int, void, String> as
+                define class Worker extends Actor as
                   let int count = 0;
 
-                  pub receive(value: int): void {
+                  pub add(value: int): void {
                     self.count = self.count + value;
                     return;
+                  }
+
+                  pub current() -> int {
+                    return self.count;
                   }
                 end
                 """));
@@ -224,24 +232,16 @@ final class ParserTest {
         assertEquals(Ast.ActorKind.SHARED, actor.actorKind());
         assertTrue(actor.parents().isEmpty(),
                 "compiler-intrinsic Actor base normalizes into actorKind");
-        assertEquals(3, actor.actorProtocolTypes().size());
-        assertEquals("int", actor.actorProtocolTypes().getFirst().name());
 
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
-                define class Bad extends Actor<String, void, String> as
-                  pub receive(value: int): void { return; }
-                end
-                """));
-
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
-                define class Bad extends Actor<int, void> as
-                  pub receive(value: int): void { return; }
+                define class Bad extends Actor<int, void, String> as
+                  pub run(value: int): void { return; }
                 end
                 """));
     }
 
     @Test
-    void actorClassSpawnTypesMailboxSend() {
+    void actorClassSpawnTypesProtocolCallsAsFutures() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define actor Worker as
                   let int count = 0;
@@ -250,15 +250,21 @@ final class ParserTest {
                     self.count = initial;
                   }
 
-                  pub receive(value: int): void {
+                  pub add(value: int): void {
                     self.count = self.count + value;
                     return;
                   }
+
+                  pub current(): int {
+                    return self.count;
+                  }
                 end
 
-                fnc exercise() -> void {
+                async fnc exercise() -> void {
                   val worker = spawn Worker(1);
-                  worker.send(2);
+                  await worker.add(2);
+                  val current = await worker.current();
+                  stdio.println(current);
                   return;
                 }
                 """)));
@@ -270,111 +276,158 @@ final class ParserTest {
                     await pending;
                   }
 
-                  pub receive(value: int): void { return; }
+                  pub run(value: int): void { return; }
                 end
                 """)));
     }
 
     @Test
-    void actorInheritancePreservesIsolationAndReceiveContract() {
+    void actorInheritancePreservesIsolationAndTypedProtocol() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define actor Parent as
                   let int total = 0;
-                  pub receive(value: int): void {
+                  pub add(value: int): void {
                     self.total = self.total + value;
                     return;
                   }
                 end
 
                 define actor Child extends Parent as
-                  pub receive(value: int): void {
-                    self.total = self.total + value;
-                    return;
-                  }
+                  private helper(): int { return self.total; }
                 end
 
-                fnc exercise() -> void {
+                async fnc exercise() -> void {
                   val child = spawn Child();
-                  child.send(7);
+                  await child.add(7);
                   return;
                 }
                 """)));
+
+        IllegalArgumentException narrowed = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define actor Parent as
+                          pub run(value: int): int { return value; }
+                        end
+
+                        define actor Child extends Parent as
+                          private run(value: int): int { return value + 1; }
+                          pub ping(): void { return; }
+                        end
+                        """)));
+        assertTrue(narrowed.getMessage().contains("cannot narrow inherited public protocol method"));
 
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 isoactor Parent {
-                  pub receive(value: int): void { return; }
+                  pub run(value: int): void { return; }
                 }
 
                 shared actor Child extends Parent {
-                  pub receive(value: int): void { return; }
+                  pub ping(): void { return; }
                 }
                 """)));
     }
 
     @Test
-    void actorMayImplementReceiveInterfaceButActorRefBehaviorStaysConcrete() {
+    void actorMayImplementProtocolInterfaceAndActorRefMayNarrowToIt() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                define interface WorkerInbox
-                  fnc receive(value: int): void;
+                define interface WorkerAPI
+                  fnc run(value: int): int;
+                  fnc stop(): void;
                 end
 
-                define actor Worker implements WorkerInbox as
-                  pub receive(value: int): void { return; }
+                define actor Worker implements WorkerAPI as
+                  pub run(value: int): int { return value + 1; }
+                  pub stop(): void { return; }
                 end
 
-                fnc exercise() -> void {
-                  val worker = spawn Worker();
-                  worker.send(41);
-                  return;
-                }
-                """)));
-
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                define interface WorkerInbox
-                  fnc receive(value: int): void;
-                end
-
-                define actor Worker implements WorkerInbox as
-                  pub receive(value: int): void { return; }
-                end
-
-                fnc bad() -> void {
+                async fnc exercise() -> void {
                   val concrete = spawn Worker();
-                  val ActorRef<WorkerInbox> narrowed = concrete;
-                  narrowed.send(41);
+                  val ActorRef<WorkerAPI> worker = concrete;
+                  val value = await worker.run(41);
+                  await worker.stop();
+                  stdio.println(value);
                   return;
                 }
                 """)));
     }
 
     @Test
-    void actorWithoutReceiveIsRejected() {
-        IllegalArgumentException failure = assertThrows(
+    void actorProtocolReplyCapabilitiesAreValidatedAgainstCallerDomain() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define interface SourceAPI
+                  fnc view(): RwLock<int>;
+                end
+
+                pub actor routine shared_consumer(ActorRef<SourceAPI> source) => void {
+                  val pending = source.view();
+                  return;
+                }
+                """)));
+
+        IllegalArgumentException privateFailure = assertThrows(
                 IllegalArgumentException.class,
-                () -> Parser.parse("""
-                        define actor Worker as
-                          private helper(): int { return 1; }
+                () -> TypeChecker.check(Parser.parse("""
+                        define interface SourceAPI
+                          fnc view(): RwLock<int>;
                         end
-                        """));
-        assertTrue(failure.getMessage().contains("receive"), failure.getMessage());
+
+                        pub isoactor routine private_consumer(ActorRef<SourceAPI> source) => void {
+                          val denied = source.view();
+                          return;
+                        }
+                        """)));
+        assertTrue(
+                privateFailure.getMessage().contains("RwLock")
+                        && privateFailure.getMessage().contains("shared actors"),
+                privateFailure.getMessage());
+
+        IllegalArgumentException untrustedFailure = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define interface SourceAPI
+                          fnc view(): RwLock<int>;
+                        end
+
+                        pub untrusted actor routine sandbox(ActorRef<SourceAPI> source) => void {
+                          val denied = source.view();
+                          return;
+                        }
+                        """)));
+        assertTrue(
+                untrustedFailure.getMessage().contains("RwLock")
+                        && untrustedFailure.getMessage().contains("shared actors"),
+                untrustedFailure.getMessage());
     }
 
     @Test
-    void actorReceiveIsNotAFirstClassBoundCallback() {
+    void actorWithoutLocalOrInheritedPublicProtocolIsRejected() {
         IllegalArgumentException failure = assertThrows(
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
-                          pub receive(value: int): void { return; }
+                          private helper(): int { return 1; }
+                        end
+                        """)));
+        assertTrue(failure.getMessage().contains("public protocol method"), failure.getMessage());
+    }
+
+    @Test
+    void actorProtocolMethodsAreNotFirstClassBoundCallbacks() {
+        IllegalArgumentException failure = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define actor Worker as
+                          pub run(value: int): int { return value; }
                         end
 
                         fnc bad() -> void {
                           val worker = spawn Worker();
-                          val callback = worker.receive;
+                          val callback = worker.run;
                           return;
                         }
                         """)));
-        assertTrue(failure.getMessage().contains("runtime-owned"),
+        assertTrue(failure.getMessage().contains("not first-class"),
                 failure.getMessage());
     }
 
@@ -389,7 +442,7 @@ final class ParserTest {
                         }
 
                         define actor Worker as
-                          pub receive(message: int): void {
+                          pub run(): void {
                             unsafe_helper();
                             return;
                           }
@@ -418,7 +471,7 @@ final class ParserTest {
                             return;
                           }
 
-                          pub receive(message: int): void { return; }
+                          pub run(): void { return; }
                         end
                         """)));
 
@@ -444,7 +497,7 @@ final class ParserTest {
                             }
 
                             define actor Worker as
-                              pub receive(box: Box): void {
+                              pub run(box: Box): void {
                                 mutate(box);
                                 return;
                               }
@@ -463,7 +516,7 @@ final class ParserTest {
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define actor Worker as
                   constructor(box: Box mut) { }
-                  pub receive(message: int): void { return; }
+                  pub run(): void { return; }
                 end
                 """));
     }
@@ -490,7 +543,7 @@ final class ParserTest {
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define actor Worker as
-                  pub receive(m: int): void { return; }
+                  pub run(m: int): void { return; }
                 end
 
                 export entry Worker;
@@ -498,7 +551,7 @@ final class ParserTest {
 
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define actor Worker as
-                  pub receive(m: int): void { return; }
+                  pub run(m: int): void { return; }
                 end
 
                 export default Worker;
@@ -528,9 +581,7 @@ final class ParserTest {
     void actorProtocolCannotReceiveOrAcquireWritableSharedMutexState() {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define actor Bad as
-                  pub run(SharedMutex<int> state): void {
-                    return;
-                  }
+                  pub run(SharedMutex<int> state): void { return; }
                 end
                 """)));
 
@@ -541,7 +592,7 @@ final class ParserTest {
                     return;
                   }
 
-                  pub run(int message): void { return; }
+                  pub run(message: int): void { return; }
                 end
                 """)));
 
@@ -552,9 +603,123 @@ final class ParserTest {
                     return;
                   }
 
-                  pub run(int message): void { return; }
+                  pub run(message: int): void { return; }
                 end
                 """)));
+    }
+
+    @Test
+    void actorProtocolRejectsActorRefControlNameCollisions() {
+        for (String reserved : List.of("id", "is_alive", "mailbox")) {
+            IllegalArgumentException failure = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> Parser.parse("""
+                            define actor Worker as
+                              pub %s(): int { return 1; }
+                            end
+                            """.formatted(reserved)));
+            assertTrue(
+                    failure.getMessage().contains("reserved ActorRef control namespace"),
+                    failure.getMessage());
+        }
+
+        assertDoesNotThrow(() -> Parser.parse("""
+                define actor Worker as
+                  pub send(value: int): int { return value; }
+                  pub receive(value: int): int { return value; }
+                end
+                """));
+    }
+
+    @Test
+    void actorRefInterfacesMustBeMethodOnlyClosedProtocols() {
+        IllegalArgumentException field = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define interface BadField
+                          int state;
+                        end
+
+                        fnc use(ActorRef<BadField> ref): void {
+                          return;
+                        }
+                        """)));
+        assertTrue(field.getMessage().contains("method-only"), field.getMessage());
+
+        IllegalArgumentException genericMethod = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define interface BadGeneric
+                          fnc run<T>(T value): void;
+                        end
+
+                        fnc use(ActorRef<BadGeneric> ref): void {
+                          return;
+                        }
+                        """)));
+        assertTrue(
+                genericMethod.getMessage().contains("method generic parameters"),
+                genericMethod.getMessage());
+
+        IllegalArgumentException mutableParameter = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define interface BadMutable
+                          fnc run(int mut value): void;
+                        end
+
+                        fnc use(ActorRef<BadMutable> ref): void {
+                          return;
+                        }
+                        """)));
+        assertTrue(
+                mutableParameter.getMessage().contains("cannot accept 'mut'"),
+                mutableParameter.getMessage());
+
+        IllegalArgumentException controlCollision = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define interface BadControl
+                          fnc id(): int;
+                        end
+
+                        fnc use(ActorRef<BadControl> ref): void {
+                          return;
+                        }
+                        """)));
+        assertTrue(
+                controlCollision.getMessage().contains("reserved ActorRef control namespace"),
+                controlCollision.getMessage());
+    }
+
+    @Test
+    void actorRefGenericInterfaceIsCheckedAfterSpecialization() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define interface Echo<T>
+                  fnc echo(T value): T;
+                end
+
+                fnc use(ActorRef<Echo<int>> ref): void {
+                  val pending = ref.echo(41);
+                  return;
+                }
+                """)));
+
+        IllegalArgumentException unsafe = assertThrows(
+                IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define interface Unsafe
+                          fnc mutate(SharedMutex<int> value): void;
+                        end
+
+                        fnc use(ActorRef<Unsafe> ref, SharedMutex<int> state): void {
+                          val pending = ref.mutate(state);
+                          return;
+                        }
+                        """)));
+        assertTrue(
+                unsafe.getMessage().contains("portable actor protocol interface"),
+                unsafe.getMessage());
     }
 
     @Test
@@ -621,7 +786,7 @@ final class ParserTest {
                 shared actor Account {
                   let int balance = 100;
 
-                  pub receive(int message): void {
+                  pub run(int message): void {
                     return;
                   }
                 }
@@ -694,7 +859,7 @@ final class ParserTest {
                         return self.balance;
                       }
 
-                      pub receive(delta: int): void {
+                      pub apply(delta: int): void {
                         val current = self.current();
                         self.balance = current + delta;
                         return;
@@ -718,7 +883,7 @@ final class ParserTest {
                         return;
                       }
 
-                      pub receive(delta: int): void {
+                      pub apply(delta: int): void {
                         self.inspect_self();
                         return;
                       }
@@ -733,11 +898,11 @@ final class ParserTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 shared actor Parent {
                   let int value = 1;
-                  pub receive(message: int): void { return; }
+                  pub run(message: int): void { return; }
                 }
 
                 shared actor Child extends Parent {
-                  pub receive(message: int): void {
+                  pub run(message: int): void {
                     self.value = self.value + message;
                     return;
                   }
@@ -747,18 +912,18 @@ final class ParserTest {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 isoactor Parent {
                   let int value = 1;
-                  pub receive(message: int): void { return; }
+                  pub run(message: int): void { return; }
                 }
 
                 shared actor Child extends Parent {
-                  pub receive(message: int): void { return; }
+                  pub run(message: int): void { return; }
                 }
                 """)));
 
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 shared actor Child extends Object {
                   let int value = 1;
-                  pub receive(message: int): void { return; }
+                  pub run(message: int): void { return; }
                 }
                 """)));
     }

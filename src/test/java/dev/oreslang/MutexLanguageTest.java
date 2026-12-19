@@ -30,23 +30,29 @@ final class MutexLanguageTest {
     }
 
     @Test
-    void sharedActorFunctionsRejectWritableSharedMutexAtBoundary() {
+    void sharedActorFunctionsRejectBlockingSharedMutexLock() {
         var program = Parser.parse("""
                 pub shared actor fnc worker(SharedMutex<int> mutex) => void {
+                  val guard = mutex.lock();
+                  guard.release();
                   return;
                 }
                 """);
 
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class, () -> TypeChecker.check(program));
-        assertTrue(error.getMessage().contains("SharedMutex"), error.getMessage());
+        assertTrue(error.getMessage().contains(
+                "actor code cannot acquire or mutate external SharedMutex"));
     }
 
     @Test
-    void sharedActorReceiveRejectsWritableSharedMutexAtBoundary() {
+    void sharedActorMethodsRejectBlockingSharedMutexWithLock() {
         var program = Parser.parse("""
                 shared actor Worker {
-                  pub receive(mutex: SharedMutex<int>): void {
+                  pub receive_message(SharedMutex<int> mutex) => void {
+                    mutex.with_lock(|value| -> {
+                      return;
+                    });
                     return;
                   }
                 }
@@ -54,27 +60,27 @@ final class MutexLanguageTest {
 
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class, () -> TypeChecker.check(program));
-        assertTrue(error.getMessage().contains("SharedMutex"), error.getMessage());
+        assertTrue(error.getMessage().contains(
+                "actor code cannot acquire or mutate external SharedMutex"));
     }
 
     @Test
-    void sharedActorsUseRwLockForExternalReadsInsteadOfSharedMutex() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                pub shared actor fnc read_worker(RwLock<int> state) => void {
-                  val reader = state.read_lock();
-                  val snapshot = reader.value();
-                  reader.release();
-                  stdio.println(snapshot);
-                  return;
-                }
-                """)));
-
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                pub shared actor fnc bad(SharedMutex<int> state) => void {
-                  val maybe_guard = state.try_lock();
-                  return;
-                }
-                """)));
+    void actorCodeRejectsNonblockingAndAsyncSharedMutexOperationsToo() {
+        for (String operation : java.util.List.of(
+                "mutex.try_lock()",
+                "mutex.lock_async()",
+                "mutex.is_poisoned()")) {
+            IllegalArgumentException error = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse("""
+                            pub shared actor fnc worker(SharedMutex<int> mutex) => void {
+                              val denied = %s;
+                              return;
+                            }
+                            """.formatted(operation))));
+            assertTrue(error.getMessage().contains(
+                    "actor code cannot acquire or mutate external SharedMutex"));
+        }
     }
 
     @Test
@@ -412,7 +418,7 @@ final class MutexLanguageTest {
                 """);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(program));
-        assertTrue(error.getMessage().contains("cannot await while holding a MutexGuard"));
+        assertTrue(error.getMessage().contains("cannot await while holding a lock guard"));
     }
 
     @Test
@@ -459,7 +465,7 @@ final class MutexLanguageTest {
                 """);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(program));
-        assertTrue(error.getMessage().contains("cannot await while holding a MutexGuard"));
+        assertTrue(error.getMessage().contains("cannot await while holding a lock guard"));
     }
 
     @Test
@@ -945,7 +951,7 @@ final class MutexLanguageTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(awaitProgram));
         assertTrue(awaitError.getMessage().contains(
-                "cannot await while holding a MutexGuard"));
+                "cannot await while holding a lock guard"));
 
         var returnProgram = Parser.parse("""
                 define module model

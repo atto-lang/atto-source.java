@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 /**
  * Scheduler affinity for ordinary Oreslang tasks.
@@ -35,8 +36,17 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class OresScheduler implements AutoCloseable {
     private static final AtomicLong NEXT_ID = new AtomicLong();
+    private static final AtomicLong NEXT_DISPATCH_ID = new AtomicLong();
     private static final ThreadLocal<OresScheduler> CURRENT = new ThreadLocal<>();
+    private static final ThreadLocal<Long> CURRENT_DISPATCH_ID = new ThreadLocal<>();
+    private static final ThreadLocal<Object> CURRENT_TASK_DOMAIN = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> SCHEDULER_CARRIER = new ThreadLocal<>();
     private static final int DEFAULT_QUEUE_CAPACITY = 65_536;
+
+    @FunctionalInterface
+    interface TurnExecutor {
+        void execute(Runnable turn);
+    }
 
     /** One compiler-generated async state-machine turn. */
     @FunctionalInterface
@@ -78,6 +88,7 @@ public final class OresScheduler implements AutoCloseable {
     private final int parallelism;
     private final Executor executor;
     private final ExecutorService ownedExecutor;
+    private final TurnExecutor turnExecutor;
     private final Set<TaskRunner<?>> tasks = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -86,10 +97,17 @@ public final class OresScheduler implements AutoCloseable {
      * threads and a bounded ready queue.
      */
     public OresScheduler(int parallelism) {
-        this(parallelism, DEFAULT_QUEUE_CAPACITY);
+        this(parallelism, DEFAULT_QUEUE_CAPACITY, Runnable::run);
     }
 
     public OresScheduler(int parallelism, int queueCapacity) {
+        this(parallelism, queueCapacity, Runnable::run);
+    }
+
+    private OresScheduler(
+            int parallelism,
+            int queueCapacity,
+            TurnExecutor turnExecutor) {
         if (parallelism <= 0) {
             throw new IllegalArgumentException("scheduler parallelism must be positive");
         }
@@ -99,11 +117,20 @@ public final class OresScheduler implements AutoCloseable {
 
         this.name = "ores-user-scheduler-" + NEXT_ID.incrementAndGet();
         this.parallelism = parallelism;
+        this.turnExecutor = Objects.requireNonNull(turnExecutor, "turnExecutor");
 
-        ThreadFactory factory = Thread.ofPlatform()
+        AtomicInteger carrierId = new AtomicInteger();
+        ThreadFactory factory = task -> Thread.ofPlatform()
                 .daemon(true)
-                .name(name + "-carrier-", 0)
-                .factory();
+                .name(name + "-carrier-" + carrierId.getAndIncrement())
+                .unstarted(() -> {
+                    SCHEDULER_CARRIER.set(Boolean.TRUE);
+                    try {
+                        task.run();
+                    } finally {
+                        SCHEDULER_CARRIER.remove();
+                    }
+                });
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
                 parallelism,
                 parallelism,
@@ -121,7 +148,8 @@ public final class OresScheduler implements AutoCloseable {
             String name,
             int parallelism,
             Executor executor,
-            ExecutorService ownedExecutor) {
+            ExecutorService ownedExecutor,
+            TurnExecutor turnExecutor) {
         this.name = Objects.requireNonNull(name, "name");
         if (parallelism <= 0) {
             throw new IllegalArgumentException("scheduler parallelism must be positive");
@@ -129,6 +157,7 @@ public final class OresScheduler implements AutoCloseable {
         this.parallelism = parallelism;
         this.executor = Objects.requireNonNull(executor, "executor");
         this.ownedExecutor = ownedExecutor;
+        this.turnExecutor = Objects.requireNonNull(turnExecutor, "turnExecutor");
     }
 
     /**
@@ -139,7 +168,48 @@ public final class OresScheduler implements AutoCloseable {
             String name,
             int parallelism,
             Executor executor) {
-        return new OresScheduler(name, parallelism, executor, null);
+        return runtimeOwned(name, parallelism, executor, Runnable::run);
+    }
+
+    /**
+     * Runtime-owned scheduler whose physical carrier dispatch is distinct from
+     * guest-turn admission. The carrier executor owns only where the task runs;
+     * the turn executor owns the entered language/context boundary.
+     *
+     * <p>This separation is critical for await completion publication:
+     * {@link TaskRunner#afterCarrierTurn()} runs after {@code turnExecutor}
+     * returns, so a terminal Future cannot become externally visible until the
+     * guest turn has completely left its Truffle context.</p>
+     */
+    static OresScheduler runtimeOwned(
+            String name,
+            int parallelism,
+            Executor executor,
+            TurnExecutor turnExecutor) {
+        return new OresScheduler(
+                name,
+                parallelism,
+                executor,
+                null,
+                turnExecutor);
+    }
+
+    /**
+     * Context-owned scheduler with private carriers. Each guest turn is wrapped
+     * by the owning language context before scheduler binding is installed.
+     */
+    static OresScheduler managed(
+            int parallelism,
+            TurnExecutor turnExecutor) {
+        return new OresScheduler(
+                parallelism,
+                DEFAULT_QUEUE_CAPACITY,
+                turnExecutor);
+    }
+
+    /** True only on private carriers owned by user-created OresSchedulers. */
+    public static boolean isSchedulerCarrierThread() {
+        return Boolean.TRUE.equals(SCHEDULER_CARRIER.get());
     }
 
     public String name() {
@@ -166,6 +236,28 @@ public final class OresScheduler implements AutoCloseable {
                     "operation requires an executing OresScheduler task");
         }
         return scheduler;
+    }
+
+    /**
+     * Stable logical execution-domain token for the currently running
+     * scheduler task, or {@code null} outside a scheduler task.
+     *
+     * <p>The token survives await/resume carrier migration and is intentionally
+     * distinct for concurrent tasks sharing the same OresScheduler.</p>
+     */
+    public static Object currentTaskDomain() {
+        return CURRENT_TASK_DOMAIN.get();
+    }
+
+    /**
+     * Identifier for the current scheduler dispatch turn, or {@code 0} outside
+     * an OresScheduler dispatch. A continuation resumed after {@code await}
+     * always observes a different dispatch id, even when the scheduler chooses
+     * the same physical carrier thread immediately.
+     */
+    public static long currentDispatchId() {
+        Long id = CURRENT_DISPATCH_ID.get();
+        return id == null ? 0L : id;
     }
 
     public static <T> Step<T> done(T value) {
@@ -221,10 +313,17 @@ public final class OresScheduler implements AutoCloseable {
         Objects.requireNonNull(turn, "turn");
         ensureOpen();
         OresScheduler prior = CURRENT.get();
+        Long priorDispatch = CURRENT_DISPATCH_ID.get();
         CURRENT.set(this);
+        CURRENT_DISPATCH_ID.set(NEXT_DISPATCH_ID.incrementAndGet());
         try {
             turn.run();
         } finally {
+            if (priorDispatch == null) {
+                CURRENT_DISPATCH_ID.remove();
+            } else {
+                CURRENT_DISPATCH_ID.set(priorDispatch);
+            }
             if (prior == null) {
                 CURRENT.remove();
             } else {
@@ -233,9 +332,17 @@ public final class OresScheduler implements AutoCloseable {
         }
     }
 
-    private void executeTurn(Runnable turn) {
+    private void executeTurn(Runnable turn, Runnable afterTurn) {
+        Objects.requireNonNull(turn, "turn");
+        Objects.requireNonNull(afterTurn, "afterTurn");
         ensureOpen();
-        executor.execute(() -> runBound(turn));
+        executor.execute(() -> {
+            try {
+                turnExecutor.execute(() -> runBound(turn));
+            } finally {
+                afterTurn.run();
+            }
+        });
     }
 
     private void ensureOpen() {
@@ -247,6 +354,11 @@ public final class OresScheduler implements AutoCloseable {
 
     @Override
     public void close() {
+        if (CURRENT.get() == this) {
+            throw new IllegalStateException(
+                    "OresScheduler cannot be closed from one of its own task turns; "
+                            + "close it from an outside/root scheduler task");
+        }
         if (!closed.compareAndSet(false, true)) return;
 
         for (TaskRunner<?> task : Set.copyOf(tasks)) {
@@ -256,10 +368,22 @@ public final class OresScheduler implements AutoCloseable {
 
         if (ownedExecutor != null) {
             ownedExecutor.shutdownNow();
+            if (CURRENT.get() != this) {
+                try {
+                    if (!ownedExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException(
+                                "OresScheduler " + name + " carriers did not terminate");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.util.concurrent.CancellationException(
+                            "interrupted while closing OresScheduler " + name);
+                }
+            }
         }
     }
 
-    private final class TaskRunner<T> {
+    private final class TaskRunner<T> implements BiConsumer<Object, Throwable> {
         private static final int NEW = 0;
         private static final int QUEUED = 1;
         private static final int RUNNING = 2;
@@ -271,6 +395,10 @@ public final class OresScheduler implements AutoCloseable {
         private final AtomicBoolean executing = new AtomicBoolean();
         private final AtomicReference<Resume> pendingResume =
                 new AtomicReference<>(Resume.initialResume());
+        private final AtomicReference<TerminalOutcome<T>> terminalOutcome =
+                new AtomicReference<>();
+        private final AtomicReference<OresFuture.RuntimeWaiterRegistration<?>>
+                activeAwaitRegistration = new AtomicReference<>();
         private final OresFuture<T> completion;
 
         private TaskRunner(Task<T> task) {
@@ -287,7 +415,7 @@ public final class OresScheduler implements AutoCloseable {
 
         private void enqueueTurn() {
             try {
-                executeTurn(this::runTurn);
+                executeTurn(this::runTurn, this::afterCarrierTurn);
             } catch (RuntimeException | Error rejected) {
                 failTerminal(rejected);
                 throw rejected;
@@ -302,7 +430,10 @@ public final class OresScheduler implements AutoCloseable {
                 return;
             }
 
+            Object priorTaskDomain = CURRENT_TASK_DOMAIN.get();
+            CURRENT_TASK_DOMAIN.set(this);
             try {
+                detachActiveAwaitRegistration();
                 Resume resume = pendingResume.getAndSet(null);
                 if (resume == null) {
                     failTerminal(new IllegalStateException(
@@ -338,9 +469,24 @@ public final class OresScheduler implements AutoCloseable {
                 failTerminal(new IllegalStateException(
                         "unknown OresScheduler task step " + step.getClass().getName()));
             } finally {
-                executing.set(false);
-                scheduleReadyResume();
+                if (priorTaskDomain == null) {
+                    CURRENT_TASK_DOMAIN.remove();
+                } else {
+                    CURRENT_TASK_DOMAIN.set(priorTaskDomain);
+                }
             }
+        }
+
+        /**
+         * Runs only after the scheduler binding has been removed and the
+         * carrier has completely unwound the logical guest turn. Publishing a
+         * task Future earlier can let a host close its Polyglot Context while
+         * this carrier is still executing guest continuation code.
+         */
+        private void afterCarrierTurn() {
+            executing.set(false);
+            publishTerminalIfReady();
+            scheduleReadyResume();
         }
 
         private void armAwait(OresFuture<?> awaited) {
@@ -349,20 +495,68 @@ public final class OresScheduler implements AutoCloseable {
             }
 
             try {
-                awaited.whenCompleteRuntime((value, failure) -> {
-                    Resume resume = Resume.completed(
-                            value,
-                            failure == null ? null : OresFuture.unwrap(failure));
-                    if (!pendingResume.compareAndSet(null, resume)) {
-                        failTerminal(new IllegalStateException(
-                                "await delivered more than one resume to the same task"));
-                        return;
-                    }
-                    scheduleReadyResume();
-                });
+                // Hot path: terminal Futures are immutable. Observe their
+                // already-published terminal state directly and enqueue the
+                // continuation for a fresh dispatch without allocating a
+                // waiter, queue node, registration, or capturing callback.
+                //
+                // This deliberately does NOT resume inline. executing is still
+                // true until afterCarrierTurn(), so deliverAwaitCompletion()
+                // can only make the task ready; the scheduler re-enters it
+                // through a later dispatch after the current stack unwinds.
+                Object terminal = awaited.runtimeTerminalStateOrNull();
+                if (terminal != null) {
+                    deliverAwaitCompletion(
+                            OresFuture.runtimeTerminalValue(terminal),
+                            OresFuture.runtimeTerminalFailure(terminal));
+                    return;
+                }
+
+                // Pending path: TaskRunner itself is the reusable callback
+                // target, avoiding a new captured lambda for every await. The
+                // detachable registration remains per suspension so scheduler
+                // close/task cancellation can sever retention safely.
+                OresFuture.RuntimeWaiterRegistration<?> registration =
+                        awaited.whenCompleteRuntimeCancellable(this);
+
+                OresFuture.RuntimeWaiterRegistration<?> previous =
+                        activeAwaitRegistration.getAndSet(registration);
+                if (previous != null) previous.detach();
+
+                // Settlement may race between the terminal observation above
+                // and waiter publication. whenCompleteRuntimeCancellable()
+                // handles that race and may call accept(...) synchronously.
+                // If it did, clear the already-claimed registration now.
+                if (phase.get() != WAITING || pendingResume.get() != null) {
+                    detachActiveAwaitRegistration();
+                }
             } catch (RuntimeException | Error registrationFailure) {
                 failTerminal(registrationFailure);
             }
+        }
+
+        @Override
+        public void accept(Object value, Throwable failure) {
+            deliverAwaitCompletion(value, failure);
+        }
+
+        private void deliverAwaitCompletion(Object value, Throwable failure) {
+            if (phase.get() == TERMINAL) return;
+
+            Resume resume = Resume.completed(
+                    value,
+                    failure == null ? null : OresFuture.unwrap(failure));
+            if (!pendingResume.compareAndSet(null, resume)) {
+                failTerminal(new IllegalStateException(
+                        "await delivered more than one resume to the same task"));
+                return;
+            }
+
+            if (phase.get() == TERMINAL) {
+                pendingResume.compareAndSet(resume, null);
+                return;
+            }
+            scheduleReadyResume();
         }
 
         /**
@@ -382,24 +576,49 @@ public final class OresScheduler implements AutoCloseable {
             }
         }
 
+        private void detachActiveAwaitRegistration() {
+            OresFuture.RuntimeWaiterRegistration<?> registration =
+                    activeAwaitRegistration.getAndSet(null);
+            if (registration != null) registration.detach();
+        }
+
         private void finish(T value) {
+            detachActiveAwaitRegistration();
             if (!phase.compareAndSet(RUNNING, TERMINAL)) {
                 return;
             }
+            terminalOutcome.set(new TerminalSuccess<>(value));
             tasks.remove(this);
-            completion.completeFromRuntime(value);
+            // afterCarrierTurn() publishes only after the carrier has fully
+            // unwound runBound(...).
         }
 
         private void failTerminal(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
+            detachActiveAwaitRegistration();
             int observed;
             do {
                 observed = phase.get();
                 if (observed == TERMINAL) return;
             } while (!phase.compareAndSet(observed, TERMINAL));
 
+            terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
             tasks.remove(this);
-            completion.failFromRuntime(failure);
+            if (!executing.get()) {
+                publishTerminalIfReady();
+            }
+        }
+
+        private void publishTerminalIfReady() {
+            if (phase.get() != TERMINAL || completion.isDone()) return;
+            TerminalOutcome<T> outcome = terminalOutcome.get();
+            if (outcome instanceof TerminalSuccess<?> success) {
+                @SuppressWarnings("unchecked")
+                T value = (T) success.value();
+                completion.completeFromRuntime(value);
+            } else if (outcome instanceof TerminalFailure<?> failure) {
+                completion.failFromRuntime(failure.failure());
+            }
         }
 
         private void failBeforeStart(Throwable failure) {
@@ -407,6 +626,7 @@ public final class OresScheduler implements AutoCloseable {
         }
 
         private void cancelFromFuture() {
+            detachActiveAwaitRegistration();
             int observed;
             do {
                 observed = phase.get();
@@ -418,6 +638,18 @@ public final class OresScheduler implements AutoCloseable {
 
         private void cancelFromSchedulerClose() {
             completion.cancel(false);
+        }
+    }
+
+    private sealed interface TerminalOutcome<T>
+            permits TerminalSuccess, TerminalFailure { }
+
+    private record TerminalSuccess<T>(T value) implements TerminalOutcome<T> { }
+
+    private record TerminalFailure<T>(Throwable failure)
+            implements TerminalOutcome<T> {
+        private TerminalFailure {
+            Objects.requireNonNull(failure, "failure");
         }
     }
 }

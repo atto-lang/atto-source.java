@@ -525,9 +525,42 @@ When an `ActorRef<Protocol>` interface form is supported, the interface must be
 receive-only: exactly one compatible `receive(Message): void` shape. A
 multi-method interface must never reopen arbitrary actor entrypoints.
 
-Actor inheritance preserves the execution domain. An override may keep the
-effective public receive contract but may not narrow it to private or introduce
-additional public actor methods.
+The actor reference does not expose the mutable actor object or a public
+mailbox handle. There is no ambient raw source-level `send`/`receive` API for
+actor classes. If an actor explicitly declares a public method named `send` or
+`receive`, that name is an ordinary typed protocol endpoint and dispatches
+through the same hidden mailbox as every other protocol method. `id`,
+`is_alive`, and `mailbox` are reserved ActorRef control-member names.
+
+Protocol methods are currently monomorphic at method level so the generated
+message ABI remains closed and AOT-safe. Generic actor classes remain allowed.
+Protocol parameters cannot be `mut`, and every parameter and return type must
+pass actor-boundary sendability checks.
+
+An actor must not invoke its own `ActorRef<...>` protocol. Such a request would
+queue behind the currently executing serialized turn and can deadlock if
+awaited. Inside the actor, call `self.method(...)` directly; use `next_tick`
+or the actor's internal channel/scheduling primitives when work must
+intentionally occur on a later turn.
+
+An actor may implement a multi-method interface and callers may narrow a
+concrete reference:
+
+```ores
+define interface WorkerAPI
+  fnc add(value: int): void;
+  fnc current(): int;
+end
+
+val ActorRef<WorkerAPI> worker = spawn Worker(0);
+```
+
+This is also the preferred hot-loading boundary: the implementation may remain
+opaque behind the declared interface/ABI.
+
+Actor inheritance preserves the execution domain and protocol visibility. A
+child may inherit its entire protocol or add endpoints, but it may not narrow an
+inherited public endpoint to private.
 
 Actor classes do not support static functions. Put reusable non-actor code in
 ordinary top-level/module `fnc` declarations with their own checked effects.

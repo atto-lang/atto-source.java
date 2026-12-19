@@ -31,12 +31,10 @@ final class ActorCallableKeywordTest {
 
                 actor SharedBox {
                   let int value = 1;
-                  pub receive(int message): void { return; }
                 }
 
                 isoactor PrivateBox {
                   let int value = 1;
-                  pub receive(int message): void { return; }
                 }
                 """);
 
@@ -79,20 +77,20 @@ final class ActorCallableKeywordTest {
                   return;
                 }
 
-                pub routine main() => void {
-                  val add = spawn add_one(41);
+                pub async routine main() => void {
+                  val add = await spawn add_one(41);
                   stdio.stdout.write(await add.result);
                   stdio.stdout.write(":");
 
-                  val shared = spawn shared_emit("shared");
+                  val shared = await spawn shared_emit("shared");
                   await shared.done;
                   stdio.stdout.write(":");
 
-                  val doubled = spawn double_it(21);
+                  val doubled = await spawn double_it(21);
                   stdio.stdout.write(await doubled.result);
                   stdio.stdout.write(":");
 
-                  val private_spawn = spawn private_emit("private");
+                  val private_spawn = await spawn private_emit("private");
                   await private_spawn.done;
                   return;
                 }
@@ -151,17 +149,8 @@ final class ActorCallableKeywordTest {
                 actor fnc invalid(&int value) => void { return; }
                 """)));
 
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                actor fnc invalid(SharedMutex<int> value) => void { return; }
-                """)));
-
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                actor fnc valid(RwLock<int> value) => void {
-                  val reader = value.read_lock();
-                  val snapshot = reader.value();
-                  reader.release();
-                  return;
-                }
+                actor fnc valid(SharedMutex<int> value) => void { return; }
                 """)));
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""

@@ -31,15 +31,25 @@ Observable<T>
 A `next()` call admits at most one item. This gives us real backpressure before
 we add a larger demand protocol.
 
-There may be only one outstanding `next()` per subscription.
+There may be only one outstanding `next()` per subscription. The demand slot
+is not released until the **exposed pull Future itself** reaches a terminal
+state; source completion alone is not enough to admit another pull.
 
-A pull settles with either:
+A pull settles with exactly one of:
 
 - `NEXT(value)`;
-- `COMPLETE`; or
-- a failed Future for the stream error path.
+- `COMPLETE`;
+- a failed Future for the stream error path; or
+- a cancelled Future for structured cancellation.
 
-Errors are not encoded as ordinary values.
+Errors are not encoded as ordinary values, and cancellation is not demoted into
+an ordinary failure. Cancellation identity comes from Future state, not merely
+from seeing a `CancellationException`: a domain failure whose error happens to
+be a `CancellationException` is still a failure unless that Future was
+actually cancelled.
+
+`NEXT(null)` is invalid. Oreslang absence is represented with `Option<T>`,
+not a null reactive payload.
 
 ## Scheduler invariant
 
@@ -59,28 +69,31 @@ producer
 
 This is the same invariant already used by actor `await`.
 
-## Why callback-style subscribe is not in the first patch
+## Scheduler-bound transform callbacks
 
-The familiar surface eventually wants forms such as:
+Push-style `subscribe(Consumer<T>)` is still intentionally absent. A producer
+thread must never run guest observer code directly.
 
-```ores
-val doubled = values.map(|int value| -> int {
-  return value * 2;
-});
+Scheduler-bound transform callbacks are now safe because every transform is
+executed as an `OresScheduler` task turn:
 
-val sub = doubled.subscribe(|int value| -> void {
-  consume(value);
-});
+```text
+upstream next() Future settles
+  -> operator task becomes runnable
+  -> owning OresScheduler dispatches task
+  -> map/filter guest transform executes
+  -> operator Future settles after the turn unwinds
 ```
 
-But exposing that before scheduler-bound guest callbacks exist would be wrong:
-a Future completion callback could accidentally execute guest code on an I/O or
-JNI completion thread.
+The native runtime therefore exposes scheduler-bound `map` and `filter`
+operators. Their callback surface always includes an explicit
+`OresScheduler`; there is no unscheduled public `Function`/`Predicate`
+variant.
 
-So the first runtime API deliberately exposes no public Java
-`Consumer`/`Function` observer surface. Native higher-order operators come
-after the compiler/runtime can bind the operator lambda to an Ores task or actor
-continuation.
+`filter` is deliberately implemented as a resumable pull state machine. A
+rejected item awaits another upstream pull, even when that source is already
+complete/immediate, so a long run of rejected cold values cannot recurse inline
+or execute on the producer stack.
 
 ## Core library, explicit linking, and executable size
 
@@ -134,7 +147,7 @@ Using the current callable direction, the target shape is approximately:
 ```ores
 pub interface Subscription<T> {
   fnc next(): Future<Notification<T>>;
-  fnc cancel(): void;
+  fnc cancel(): bool;
 }
 
 pub interface Observable<T> {
@@ -159,12 +172,53 @@ The exact source facade should be added only on top of the current callable,
 `rt` builtin, local-struct/interface, and AOT-safe declaration branches so this
 library does not freeze stale syntax from an older stack.
 
+
+## Collection / iterable interop
+
+rx-ores must depend on the iterable protocol, **not** on a concrete List,
+ArrayList, or Vector implementation.
+
+The runtime substrate therefore provides two finite-source bridges with
+different stability contracts:
+
+- `fromValues(List)` takes an immutable construction-time snapshot. Later
+  mutation of the supplied host list is invisible to every subscription.
+- `fromIterable(Iterable)` is lazy and cold. Each subscription obtains a fresh
+  iterator, and each `next()` demand consumes at most one iterator element.
+
+The intended Oreslang source bridge is `rx.from_iterable(value)`, where the
+value satisfies the ordinary `Symbol.iterator` contract. Native Oreslang
+`List<T>`, `ArrayList<T>`, and `Vector<T>` deliberately implement
+`Symbol.iterator` by returning a copied Array snapshot. The combined contract
+is therefore:
+
+```text
+Ores collection
+  -> Symbol.iterator() snapshot
+  -> rx.from_iterable(...)
+  -> one fresh iterator per subscription
+  -> one source element per next() demand
+```
+
+This keeps collection ownership independent from reactive scheduling while
+giving an in-flight subscription a stable view even if code with explicit
+mutable authority later changes the source collection.
+
+Standalone null is not an Oreslang value. Both finite-value bridges therefore
+reject null elements rather than emitting `NEXT(null)`. Iterator construction,
+iteration, and null-element failures become failed pull Futures and terminate
+that subscription; they do not execute guest callbacks on producer threads.
+
+
 ## Future / Observable bridge
 
-The first native bridge includes:
+The native bridge/operators currently include:
 
-- `Observable.fromValues(...)`: cold replayable finite source;
+- `Observable.fromValues(...)`: immutable eager snapshot of a finite source;
+- `Observable.fromIterable(...)`: fresh lazy iterator per cold subscription;
 - `Observable.fromFuture(...)`: adapt one shared `OresFuture<T>`;
+- scheduler-bound `map(scheduler, mapper)`;
+- scheduler-bound `filter(scheduler, predicate)`;
 - `take(n)`: bounded upstream consumption;
 - `first()`: adapt the first stream item back into `OresFuture<T>`.
 
@@ -177,8 +231,8 @@ Per-subscription owned producers will be added with a deferred-source primitive.
 
 The next layers should add, in roughly this order:
 
-1. scheduler-bound guest operator execution;
-2. `map`, `filter`, `scan`, `take_while`;
+1. source-level `std/rx` facade over the scheduler-bound runtime operators;
+2. `scan`, `take_while`;
 3. `flat_map` / `switch_map` with structured child cancellation;
 4. `merge`, `concat`, `zip`, `combine_latest`;
 5. timer operators such as `delay`, `debounce`, `throttle`;
@@ -213,6 +267,17 @@ downstream subscription cancel
   -> release buffers/resources
   -> stop future production
 ```
+
+The subscription substrate owns the terminal transition and runs its runtime
+cleanup hook at most once across explicit cancellation, natural completion,
+source failure, invalid source output, pull cancellation, and completion/cancel
+races. Calling `cancel()` after the subscription is already terminal returns
+`false` because no new cancellation transition occurred.
+
+Cancelling a derived/shared pull detaches its runtime waiter so it does not keep
+continuation state alive. It must not cancel a shared producer unless that
+operator/source explicitly owns the producer and requests cancellation
+propagation.
 
 As with ordinary Ores Futures, cancellation is a request to underlying host work,
 not proof that an uncooperative host call has stopped.

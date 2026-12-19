@@ -86,50 +86,6 @@ public final class OwnershipChecker {
     }
 
     private void checkClass(Ast.ClassDecl klass) {
-        if (klass.actorKind() != Ast.ActorKind.NONE) {
-            for (Ast.FieldDecl field : klass.fields()) {
-                Ast.TypeRef declared = ownershipFieldType(field);
-                if (declared.isBorrow()) {
-                    throw error(
-                            "actor field '" + klass.name() + "." + field.name()
-                                    + "' cannot persist a borrow across mailbox turns");
-                }
-                if (containsMutexGuardType(declared)) {
-                    throw error(
-                            "actor field '" + klass.name() + "." + field.name()
-                                    + "' cannot persist MutexGuard state across mailbox turns");
-                }
-
-                if (field.initializer() != null) {
-                    Scope initializerScope = new Scope(null);
-                    initializerScope.define("self", new VarState(
-                            Ast.TypeRef.borrowed(Ast.TypeRef.simple(klass.name()), true),
-                            false,
-                            ValueKind.MUT_BORROW,
-                            Origin.PARAM));
-                    ValueInfo initialized = checkExpr(
-                            field.initializer(),
-                            initializerScope,
-                            true);
-                    Ast.TypeRef stored = field.type() == null
-                            ? initialized.type
-                            : field.type();
-                    if (stored.isBorrow() || initialized.type.isBorrow()) {
-                        throw error(
-                                "actor field '" + klass.name() + "." + field.name()
-                                        + "' cannot persist a borrow across mailbox turns");
-                    }
-                    if (containsMutexGuardType(stored)
-                            || containsMutexGuardType(initialized.type)) {
-                        throw error(
-                                "actor field '" + klass.name() + "." + field.name()
-                                        + "' cannot persist MutexGuard state across mailbox turns");
-                    }
-                    initializerScope.close();
-                }
-            }
-        }
-
         for (Ast.MethodDecl method : klass.methods()) {
             Scope scope = new Scope(null);
             if (!method.isStatic()) {
@@ -146,15 +102,7 @@ public final class OwnershipChecker {
                     scope.define("self", new VarState(Ast.TypeRef.simple(klass.name()), false, ValueKind.IMM_BORROW, Origin.PARAM));
                 }
             }
-            boolean actorBoundary = klass.actorKind() != Ast.ActorKind.NONE
-                    && !method.isStatic()
-                    && (method.visibility() == Ast.Visibility.PUBLIC
-                        || method.name().equals("constructor"));
-            for (Ast.Param param : method.parameters()) {
-                scope.define(
-                        param.name(),
-                        actorBoundary ? stateForActorInput(param) : stateForParam(param));
-            }
+            for (Ast.Param param : method.parameters()) scope.define(param.name(), stateForParam(param));
             checkBlock(method.body(), scope, method.returnType());
             scope.close();
         }
@@ -165,13 +113,6 @@ public final class OwnershipChecker {
         boolean mutableOwner = param.mutable();
         if (param.type().isBorrow() && param.type().mutableBorrow()) mutableOwner = false;
         return new VarState(param.type(), mutableOwner, kind, Origin.PARAM);
-    }
-
-    private VarState stateForActorInput(Ast.Param param) {
-        ValueKind kind = param.structural() && !param.type().isBorrow()
-                ? ValueKind.IMM_BORROW
-                : kindOfType(param.type());
-        return new VarState(param.type(), false, kind, Origin.ACTOR_INPUT);
     }
 
     private void checkBlock(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
@@ -302,6 +243,12 @@ public final class OwnershipChecker {
             scope.define(binding.name(), placeholder);
         }
 
+        if (isRwGuardValueCall(binding.initializer(), scope)) {
+            throw error(
+                    "RwLock guard value is a lexical read-only view and cannot be bound; "
+                            + "use guard.value() inline while the guard is live");
+        }
+
         ValueInfo value;
         if (binding.initializer() instanceof Ast.UnaryExpr unary && (unary.operator().equals("&") || unary.operator().equals("&mut"))) {
             boolean mutableBorrow = unary.operator().equals("&mut");
@@ -327,18 +274,11 @@ public final class OwnershipChecker {
         }
 
         ValueKind storedKind = binding.declaredType() == null ? value.kind : kindOfType(storedType);
-        Origin origin = Origin.LOCAL;
-        if (binding.initializer() instanceof Ast.NameExpr sourceName) {
-            VarState sourceState = scope.lookup(sourceName.name());
-            if (sourceState != null && sourceState.origin == Origin.ACTOR_INPUT) {
-                origin = Origin.ACTOR_INPUT;
-            }
-        }
         VarState state = new VarState(
                 storedType,
                 binding.kind() == Ast.BindingKind.LET,
                 storedKind,
-                origin);
+                Origin.LOCAL);
         state.borrowSource = value.borrowSource;
         scope.define(binding.name(), state);
     }
@@ -443,21 +383,19 @@ public final class OwnershipChecker {
             }
             checkExpr(member.receiver(), scope, false);
             Ast.TypeRef concreteReceiver = receiverType(member.receiver(), scope);
-            if (concreteReceiver != null && concreteReceiver.name().equals("ActorSpawn")) {
+            if (concreteReceiver != null && concreteReceiver.name().equals("StartedActor")) {
                 return switch (member.member()) {
-                    case "id" -> new ValueInfo(Ast.TypeRef.simple("ActorId"), ValueKind.COPY, null);
-                    case "ready", "done", "result" ->
+                    case "id" -> new ValueInfo(Ast.TypeRef.simple("string"), ValueKind.COPY, null);
+                    case "done", "result" ->
                             new ValueInfo(Ast.TypeRef.simple("Future"), ValueKind.MOVE_ONLY, null);
+                    case "is_alive" ->
+                            new ValueInfo(Ast.TypeRef.simple("Fnc"), ValueKind.MOVE_ONLY, null);
                     default -> new ValueInfo(Ast.TypeRef.inferred(), ValueKind.MOVE_ONLY, null);
                 };
             }
             if (concreteReceiver != null && concreteReceiver.name().equals("ActorRef")) {
                 return switch (member.member()) {
-                    case "id" -> new ValueInfo(Ast.TypeRef.simple("ActorId"), ValueKind.COPY, null);
-                    case "is_alive" -> new ValueInfo(
-                            new Ast.TypeRef("Fnc", List.of(Ast.TypeRef.simple("bool")), false),
-                            ValueKind.COPY,
-                            null);
+                    case "id" -> new ValueInfo(Ast.TypeRef.simple("string"), ValueKind.COPY, null);
                     default -> new ValueInfo(Ast.TypeRef.inferred(), ValueKind.MOVE_ONLY, null);
                 };
             }
@@ -501,46 +439,27 @@ public final class OwnershipChecker {
             return new ValueInfo(constructedType, ValueKind.MOVE_ONLY, null);
         }
         if (expr instanceof Ast.SpawnExpr spawned) {
-            for (Ast.Expr argument : spawned.call().arguments()) {
-                ValueInfo info = checkExpr(argument, scope, true);
-                if (containsMutexGuardType(info.type)) {
-                    throw error("MutexGuard cannot cross an actor spawn boundary");
-                }
-            }
-
-            Ast.ClassDecl actorClass = null;
-            String protocolName = null;
-            Ast.Expr callee = spawned.call().callee();
-            if (callee instanceof Ast.NameExpr name) {
-                actorClass = findClass(name.name());
-                protocolName = actorClass == null ? null : name.name();
-            } else if (callee instanceof Ast.MemberExpr member
-                    && member.receiver() instanceof Ast.NameExpr namespace) {
-                String qualified = namespace.name() + "." + member.member();
-                actorClass = findClass(qualified);
-                protocolName = actorClass == null ? null : qualified;
-            }
-            if (actorClass != null && actorClass.actorKind() != Ast.ActorKind.NONE) {
-                List<Ast.TypeRef> actorArguments = actorClass.genericParameters().isEmpty()
-                        ? List.of()
-                        : spawned.call().typeArguments();
-                Ast.TypeRef protocol = new Ast.TypeRef(protocolName, actorArguments, false);
-                Ast.TypeRef actorRef = new Ast.TypeRef("ActorRef", List.of(protocol), false);
-                return new ValueInfo(actorRef, ValueKind.COPY, null);
-            }
-            return new ValueInfo(Ast.TypeRef.simple("ActorSpawn"), ValueKind.MOVE_ONLY, null);
+            checkSpawnArguments(spawned, scope);
+            return new ValueInfo(Ast.TypeRef.simple("string"), ValueKind.COPY, null);
         }
         if (expr instanceof Ast.AwaitExpr awaited) {
             if (mutexCriticalSectionDepth > 0 || scope.hasLiveMutexGuard()) {
-                throw error("cannot await while holding a MutexGuard; release the guard before suspension");
+                throw error("cannot await while holding a lock guard; release the guard before suspension");
+            }
+            if (awaited.expression() instanceof Ast.SpawnExpr spawned) {
+                checkSpawnArguments(spawned, scope);
+                return new ValueInfo(
+                        new Ast.TypeRef(
+                                "StartedActor",
+                                List.of(Ast.TypeRef.inferred()),
+                                false),
+                        ValueKind.MOVE_ONLY,
+                        null);
             }
             ValueInfo awaitedValue = checkExpr(awaited.expression(), scope, consuming);
             if (awaitedValue.type.name().equals("Future") && awaitedValue.type.arguments().size() == 1) {
                 Ast.TypeRef result = awaitedValue.type.arguments().getFirst();
                 return new ValueInfo(result, kindOfType(result), null);
-            }
-            if (awaitedValue.type.name().equals("ActorSpawn")) {
-                return new ValueInfo(Ast.TypeRef.simple("ActorRef"), ValueKind.MOVE_ONLY, null);
             }
             return awaitedValue;
         }
@@ -571,10 +490,21 @@ public final class OwnershipChecker {
         return new ValueInfo(Ast.TypeRef.inferred(), ValueKind.MOVE_ONLY, null);
     }
 
+    private void checkSpawnArguments(Ast.SpawnExpr spawned, Scope scope) {
+        for (Ast.Expr argument : spawned.call().arguments()) {
+            ValueInfo info = checkExpr(argument, scope, true);
+            if (containsMutexGuardType(info.type)) {
+                throw error("MutexGuard cannot cross an actor spawn boundary");
+            }
+        }
+    }
+
     private ValueInfo checkCall(Ast.CallExpr call, Scope scope) {
         if (call.callee() instanceof Ast.MemberExpr factoryCall
                 && factoryCall.receiver() instanceof Ast.NameExpr factory
-                && (factory.name().equals("Mutex") || factory.name().equals("SharedMutex"))
+                && (factory.name().equals("Mutex")
+                        || factory.name().equals("SharedMutex")
+                        || factory.name().equals("RwLock"))
                 && factoryCall.member().equals("new")
                 && call.arguments().size() == 1) {
             ValueInfo owned = checkExpr(call.arguments().getFirst(), scope, true);
@@ -586,7 +516,8 @@ public final class OwnershipChecker {
                 throw error(factory.name() + ".new cannot hide a guard-bearing value");
             }
             Ast.TypeRef mutexType = new Ast.TypeRef(factory.name(), List.of(owned.type), false);
-            return new ValueInfo(mutexType, factory.name().equals("SharedMutex") ? ValueKind.COPY : ValueKind.MOVE_ONLY, null);
+            boolean sharedHandle = factory.name().equals("SharedMutex") || factory.name().equals("RwLock");
+            return new ValueInfo(mutexType, sharedHandle ? ValueKind.COPY : ValueKind.MOVE_ONLY, null);
         }
 
         if (call.callee() instanceof Ast.NameExpr name
@@ -618,7 +549,10 @@ public final class OwnershipChecker {
                         fn.genericParameters(), fn.genericParameters(),
                         fn.parameters(), fn.returnType(), call, scope, Map.of());
                 checkArguments(call.arguments(), signature.parameters(), scope, "function " + fn.name());
-                return new ValueInfo(signature.result(), kindOfType(signature.result()), null);
+                Ast.TypeRef result = fn.async()
+                        ? new Ast.TypeRef("Future", List.of(signature.result()), false)
+                        : signature.result();
+                return new ValueInfo(result, kindOfType(result), null);
             }
         }
 
@@ -634,7 +568,10 @@ public final class OwnershipChecker {
                         signature.parameters(),
                         scope,
                         "function " + namespace.name() + "." + qualified.member());
-                return new ValueInfo(signature.result(), kindOfType(signature.result()), null);
+                Ast.TypeRef result = fn.async()
+                        ? new Ast.TypeRef("Future", List.of(signature.result()), false)
+                        : signature.result();
+                return new ValueInfo(result, kindOfType(result), null);
             }
         }
 
@@ -660,7 +597,10 @@ public final class OwnershipChecker {
                             signature.parameters(),
                             scope,
                             "static function " + staticClass.name() + "." + staticFunction.name());
-                    return new ValueInfo(signature.result(), kindOfType(signature.result()), null);
+                    Ast.TypeRef result = staticFunction.async()
+                            ? new Ast.TypeRef("Future", List.of(signature.result()), false)
+                            : signature.result();
+                    return new ValueInfo(result, kindOfType(result), null);
                 }
             }
 
@@ -669,6 +609,61 @@ public final class OwnershipChecker {
                 if (receiverState != null) {
                     requireUsable(receiverState, receiverName.name(), false);
                     Ast.TypeRef receiverType = receiverState.type;
+                    if (receiverType.name().equals("RwLock")
+                            && receiverType.arguments().size() == 1) {
+                        Ast.TypeRef element = receiverType.arguments().getFirst();
+                        if (member.member().equals("read_lock") && call.arguments().isEmpty()) {
+                            return new ValueInfo(
+                                    new Ast.TypeRef("RwReadGuard", List.of(element), false),
+                                    ValueKind.MOVE_ONLY,
+                                    null);
+                        }
+                        if (member.member().equals("try_read_lock") && call.arguments().isEmpty()) {
+                            Ast.TypeRef guard = new Ast.TypeRef("RwReadGuard", List.of(element), false);
+                            return new ValueInfo(
+                                    new Ast.TypeRef("Option", List.of(guard), false),
+                                    ValueKind.MOVE_ONLY,
+                                    null);
+                        }
+                        if (member.member().equals("write_lock") && call.arguments().isEmpty()) {
+                            return new ValueInfo(
+                                    new Ast.TypeRef("RwWriteGuard", List.of(element), false),
+                                    ValueKind.MOVE_ONLY,
+                                    null);
+                        }
+                        if (member.member().equals("try_write_lock") && call.arguments().isEmpty()) {
+                            Ast.TypeRef guard = new Ast.TypeRef("RwWriteGuard", List.of(element), false);
+                            return new ValueInfo(
+                                    new Ast.TypeRef("Option", List.of(guard), false),
+                                    ValueKind.MOVE_ONLY,
+                                    null);
+                        }
+                    }
+                    if (isRwGuardType(receiverType)) {
+                        Ast.TypeRef element = receiverType.arguments().getFirst();
+                        if (member.member().equals("value") && call.arguments().isEmpty()) {
+                            if (isCopyType(element)) {
+                                return new ValueInfo(element, ValueKind.COPY, null);
+                            }
+                            return new ValueInfo(
+                                    Ast.TypeRef.borrowed(element, false),
+                                    ValueKind.IMM_BORROW,
+                                    receiverState);
+                        }
+                        if (receiverType.name().equals("RwWriteGuard")
+                                && member.member().equals("replace")
+                                && call.arguments().size() == 1) {
+                            checkExpr(call.arguments().getFirst(), scope, true);
+                            return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+                        }
+                        if (member.member().equals("release") && call.arguments().isEmpty()) {
+                            move(receiverState, receiverName.name());
+                            return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+                        }
+                        if (member.member().equals("is_released") && call.arguments().isEmpty()) {
+                            return new ValueInfo(Ast.TypeRef.simple("bool"), ValueKind.COPY, null);
+                        }
+                    }
                     if ((receiverType.name().equals("Mutex") || receiverType.name().equals("SharedMutex"))
                             && receiverType.arguments().size() == 1) {
                         Ast.TypeRef element = receiverType.arguments().getFirst();
@@ -723,39 +718,6 @@ public final class OwnershipChecker {
             }
             checkExpr(member.receiver(), scope, false);
             Ast.TypeRef concreteReceiver = receiverType(member.receiver(), scope);
-            if (concreteReceiver != null
-                    && concreteReceiver.name().equals("ActorRef")
-                    && concreteReceiver.arguments().size() == 1) {
-                if (member.member().equals("is_alive")) {
-                    if (!call.arguments().isEmpty()) {
-                        throw error("ActorRef.is_alive expects no arguments");
-                    }
-                    return new ValueInfo(
-                            Ast.TypeRef.simple("bool"),
-                            ValueKind.COPY,
-                            null);
-                }
-                if (member.member().equals("receive") || member.member().equals("mailbox")) {
-                    throw error(
-                            "actor receive/mailbox state is runtime-private; use ActorRef.send(message)");
-                }
-                if (!member.member().equals("send")) {
-                    throw error(
-                            "unknown ActorRef behavioral operation '" + member.member()
-                                    + "'; persistent actors expose send(message)");
-                }
-                if (call.arguments().size() != 1) {
-                    throw error("ActorRef.send expects exactly one message");
-                }
-                ValueInfo argument = checkExpr(call.arguments().getFirst(), scope, true);
-                if (containsMutexGuardType(argument.type)) {
-                    throw error("ActorRef.send cannot transport a guard-bearing value");
-                }
-                return new ValueInfo(
-                        Ast.TypeRef.simple("void"),
-                        ValueKind.COPY,
-                        null);
-            }
             Ast.ClassDecl klass = concreteReceiver == null ? null : findClass(concreteReceiver.name());
             ResolvedMethod target = klass == null ? null
                     : findMethodTarget(klass, concreteReceiver, member.member(), call.arguments().size(), new LinkedHashSet<>());
@@ -779,7 +741,11 @@ public final class OwnershipChecker {
                     throw error("method '" + target.owner().name() + "." + method.name()
                             + "' cannot return move-only state through a mutex guard/critical-section borrow");
                 }
-                return new ValueInfo(signature.result(), kindOfType(signature.result()), null);
+                Ast.TypeRef result = method.async()
+                                && target.owner().actorKind() == Ast.ActorKind.NONE
+                        ? new Ast.TypeRef("Future", List.of(signature.result()), false)
+                        : signature.result();
+                return new ValueInfo(result, kindOfType(result), null);
             }
         }
 
@@ -851,17 +817,6 @@ public final class OwnershipChecker {
         for (int i = 0; i < arguments.size(); i++) {
             Ast.Expr arg = arguments.get(i);
             Ast.Param param = params.get(i);
-
-            if (param.mutable() && arg instanceof Ast.NameExpr name) {
-                VarState source = requireState(scope, name.name());
-                requireUsable(source, name.name(), false);
-                if (source.origin == Origin.ACTOR_INPUT) {
-                    throw error(callable + " argument " + (i + 1)
-                            + " cannot upgrade actor-boundary input '"
-                            + name.name() + "' to mutable helper authority");
-                }
-            }
-
             if (param.structural() && !param.type().isBorrow()) {
                 ValueInfo argument = checkExpr(arg, scope, false);
                 if (containsMutexGuardType(argument.type)
@@ -1560,7 +1515,7 @@ public final class OwnershipChecker {
         return switch (type.name()) {
             case "i8","i16","i32","i64","u8","u16","u32","u64","int","uint","bigint",
                     "f32","f64","float","decimal","complex64","complex128","complex",
-                    "bool","Bool","string","String","void","ActorId","ActorRef","Recipient","SharedMutex","OptionUnwrapError" -> true;
+                    "bool","Bool","string","String","void","ActorId","SharedMutex","RwLock","OptionUnwrapError" -> true;
             case "Option" -> type.arguments().size() == 1 && isCopyType(type.arguments().getFirst());
             case "Result" -> type.arguments().size() == 2
                     && isCopyType(type.arguments().get(0))
@@ -1575,7 +1530,33 @@ public final class OwnershipChecker {
     }
 
     private static boolean isMutexGuardType(Ast.TypeRef type) {
-        return type != null && !type.isBorrow() && type.name().equals("MutexGuard") && type.arguments().size() == 1;
+        return type != null
+                && !type.isBorrow()
+                && type.arguments().size() == 1
+                && (type.name().equals("MutexGuard")
+                        || type.name().equals("RwReadGuard")
+                        || type.name().equals("RwWriteGuard"));
+    }
+
+    private static boolean isRwGuardType(Ast.TypeRef type) {
+        return type != null
+                && !type.isBorrow()
+                && type.arguments().size() == 1
+                && (type.name().equals("RwReadGuard") || type.name().equals("RwWriteGuard"));
+    }
+
+    private boolean isRwGuardValueCall(Ast.Expr expr, Scope scope) {
+        if (!(expr instanceof Ast.CallExpr call)
+                || !call.arguments().isEmpty()
+                || !(call.callee() instanceof Ast.MemberExpr member)
+                || !member.member().equals("value")
+                || !(member.receiver() instanceof Ast.NameExpr receiver)) {
+            return false;
+        }
+        VarState state = scope.lookup(receiver.name());
+        return state != null
+                && isRwGuardType(state.type)
+                && !isCopyType(state.type.arguments().getFirst());
     }
 
     private static boolean containsMutexGuardType(Ast.TypeRef type) {
@@ -1620,7 +1601,7 @@ public final class OwnershipChecker {
     }
 
     private enum ValueKind { COPY, MOVE_ONLY, IMM_BORROW, MUT_BORROW }
-    private enum Origin { PARAM, ACTOR_INPUT, LOCAL, CAPTURE }
+    private enum Origin { PARAM, LOCAL, CAPTURE }
 
     private static final class ValueInfo {
         private final Ast.TypeRef type;

@@ -24,9 +24,7 @@ import java.util.Map;
  *
  * Guest import statements never read the filesystem. The host discovers the
  * reachable relative-import closure, compiles the whole graph, links every
- * code unit into one Truffle context, then starts the explicitly selected
- * program entry. Linking is inert: function names such as init have no magic
- * lifecycle behavior.
+ * code unit into one Truffle context, runs init barriers, then starts main.
  */
 public final class LinkedProgramRunner {
     private LinkedProgramRunner() { }
@@ -47,11 +45,12 @@ public final class LinkedProgramRunner {
         IncrementalCompiler.BuildResult build = compiler.compile(sources);
         String entryId = unitId(entry);
 
-        // The official launcher owns the context-entry thread. Schedule the
-        // entire Graal lifecycle on the process SHARED/root carrier before the
-        // context is built/entered; RootNode must never hop threads after entry.
-        ActorRuntime.executeProcessRoot(policy, () -> {
-            Context.Builder builder = policy.restrictedContextBuilder(executionProfile);
+        // The launcher/host thread owns the Polyglot Context lifecycle.
+        // OresEvalRootNode.executeMain() dispatches main itself onto the
+        // context's implicit root OresScheduler and joins only on this host
+        // thread. OresFuture values therefore never cross the Polyglot interop
+        // boundary merely because main is async.
+        Context.Builder builder = policy.restrictedContextBuilder(executionProfile);
             // Graal's UNTRUSTED sandbox rejects the JVM's standard streams even
             // when they were explicitly supplied to Builder.out/err. Wrap host
             // streams in a non-closing forwarding stream so the sandbox sees a
@@ -64,7 +63,7 @@ public final class LinkedProgramRunner {
                 List<String> ids = new ArrayList<>(build.units().keySet());
                 ids.sort(String::compareTo);
 
-                // Parse every unit before linking. Parsing/linking are inert.
+                // Parse every unit before executing any guest lifecycle hook.
                 for (String id : ids) {
                     IncrementalCompiler.CompiledUnit unit = build.units().get(id);
                     Source source = Source.newBuilder(OresLanguage.ID, unit.sourceText(), id)
@@ -80,18 +79,20 @@ public final class LinkedProgramRunner {
                     parsedUnits.get(id).execute(OresEvalRootNode.LINK_ONLY_COMMAND);
                 }
 
-                // initializationGroups is historical naming for the dependency-first
-                // SCC/link plan. Every member is already linked above; no implicit
-                // lifecycle function is executed. Startup/hot-load behavior must be
-                // selected explicitly (main or export entry).
+                // Dependencies initialize before importers. All members of an SCC
+                // have already been linked before the first init in that SCC runs.
+                for (List<String> group : build.initializationGroups()) {
+                    for (String id : group) {
+                        parsedUnits.get(id).execute(OresEvalRootNode.INIT_ONLY_COMMAND);
+                    }
+                }
+
                 Value entryPoint = parsedUnits.get(entryId);
                 if (entryPoint == null) {
                     throw new IllegalStateException("entry unit was not linked: " + entryId);
                 }
                 entryPoint.execute(OresEvalRootNode.MAIN_ONLY_COMMAND);
             }
-            return null;
-        });
 
         return build;
     }

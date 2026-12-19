@@ -126,70 +126,11 @@ public final class ActorRuntime implements AutoCloseable {
 
     @FunctionalInterface
     public interface TurnExecutor {
-        /**
-         * Execute the supplied turn synchronously on the calling carrier.
-         *
-         * Returning before {@code turn} completes, or invoking it on a
-         * different thread, would invalidate the actor/mailman execution lease.
-         * ActorRuntime verifies this contract at every privileged turn boundary
-         * and fails closed before guest actor code can run asynchronously.
-         */
         void execute(Runnable turn);
 
         static TurnExecutor direct() {
             return Runnable::run;
         }
-    }
-
-    private static final int TURN_PENDING = 0;
-    private static final int TURN_RUNNING = 1;
-    private static final int TURN_FINISHED = 2;
-    private static final int TURN_REJECTED = 3;
-
-    /**
-     * Protect the execution-lease invariant from an incorrectly implemented
-     * host/Truffle TurnExecutor. The callback is authorized only while execute()
-     * is synchronously active on the same carrier thread. A delayed or
-     * thread-hopping callback becomes a no-op and the caller fails closed.
-     */
-    private void executeTurnSynchronously(String operation, Runnable turn) {
-        Objects.requireNonNull(operation, "operation");
-        Objects.requireNonNull(turn, "turn");
-
-        Thread expectedCarrier = Thread.currentThread();
-        AtomicInteger phase = new AtomicInteger(TURN_PENDING);
-        AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
-
-        turnExecutor.execute(() -> {
-            if (!phase.compareAndSet(TURN_PENDING, TURN_RUNNING)) return;
-            if (Thread.currentThread() != expectedCarrier) {
-                phase.set(TURN_REJECTED);
-                return;
-            }
-            try {
-                turn.run();
-            } catch (RuntimeException | Error failure) {
-                callbackFailure.set(failure);
-                throw failure;
-            } finally {
-                phase.compareAndSet(TURN_RUNNING, TURN_FINISHED);
-            }
-        });
-
-        if (phase.compareAndSet(TURN_PENDING, TURN_REJECTED)) {
-            throw new IllegalStateException(
-                    operation + " TurnExecutor returned before invoking the turn");
-        }
-
-        int observed = phase.get();
-        if (observed != TURN_FINISHED) {
-            throw new IllegalStateException(
-                    operation + " TurnExecutor must execute synchronously on the calling carrier");
-        }
-
-        Throwable swallowed = callbackFailure.get();
-        if (swallowed instanceof Error error) throw error;
-        if (swallowed instanceof RuntimeException runtime) throw runtime;
     }
 
     public static boolean isActorCarrierThread() {
@@ -265,7 +206,10 @@ public final class ActorRuntime implements AutoCloseable {
 
     public static Object currentExecutionDomain() {
         ActorExecutionContext current = CURRENT_ACTOR_EXECUTION.get();
-        return current == null ? Thread.currentThread() : current.executionDomain();
+        if (current != null) return current.executionDomain();
+
+        Object taskDomain = OresScheduler.currentTaskDomain();
+        return taskDomain != null ? taskDomain : Thread.currentThread();
     }
 
     /**
@@ -446,6 +390,16 @@ public final class ActorRuntime implements AutoCloseable {
          */
         public int controlParallelism() {
             return sharedParallelism;
+        }
+
+        /**
+         * Ordinary/root Oreslang code gets two logical scheduler lanes by
+         * default while the remaining CONTROL carriers stay available for
+         * supervisors and ActorMailman work. Explicit tiny test configs still
+         * retain at least one root lane.
+         */
+        public int rootParallelism() {
+            return Math.max(1, Math.min(2, controlParallelism() - 1));
         }
 
         public int maxControlParallelism() {
@@ -923,6 +877,11 @@ public final class ActorRuntime implements AutoCloseable {
     public record ActorId(UUID value) {
         public ActorId { Objects.requireNonNull(value); }
         public static ActorId create() { return new ActorId(UUID.randomUUID()); }
+
+        @Override
+        public String toString() {
+            return value.toString();
+        }
     }
 
     public static final class ActorTerminatedException extends IllegalStateException {
@@ -1346,7 +1305,7 @@ public final class ActorRuntime implements AutoCloseable {
             this.config = Objects.requireNonNull(config);
             this.maxActorMemoryBytes = configuredProcessActorMemoryLimit();
             int controlParallelism = config.controlParallelism();
-            int rootPermits = Math.max(1, controlParallelism - 1);
+            int rootPermits = config.rootParallelism();
             int readyQueueCapacity;
             try {
                 readyQueueCapacity = Math.addExact(config.maxActors(), rootPermits);
@@ -1605,6 +1564,7 @@ public final class ActorRuntime implements AutoCloseable {
     private final DispatcherConfig dispatcherConfig;
     private final TurnExecutor turnExecutor;
     private final OresVM vm;
+    private final OresScheduler rootScheduler;
     private final ActorGenerationLeaseFactory generationLeaseFactory;
     private final RuntimePlacement runtimePlacement;
     private final DispatcherGroup dispatcherGroup;
@@ -1782,6 +1742,13 @@ public final class ActorRuntime implements AutoCloseable {
         this.privateRejectedTurns = dispatcherGroup.privateRejectedTurns;
         this.sharedRejectedTurns = dispatcherGroup.sharedRejectedTurns;
         this.untrustedRejectedTurns = dispatcherGroup.untrustedRejectedTurns;
+
+        int rootParallelism = dispatcherConfig.rootParallelism();
+        this.rootScheduler = OresScheduler.runtimeOwned(
+                "ores-root-" + Integer.toHexString(System.identityHashCode(this)),
+                rootParallelism,
+                this::dispatchRootSchedulerCarrier,
+                this::executeRootSchedulerGuestTurn);
     }
 
     public IsolatePolicy policyCeiling() { return policyCeiling; }
@@ -1790,6 +1757,51 @@ public final class ActorRuntime implements AutoCloseable {
     RuntimePlacement runtimePlacement() { return runtimePlacement; }
     public boolean usesProcessSharedDispatchers() { return vm.processVm(); }
     public int maxActors() { return dispatcherConfig.maxActors(); }
+
+    /**
+     * Implicit scheduler for ordinary async Oreslang tasks in this runtime.
+     * Its physical carriers come from VM CONTROL, but every turn re-enters this
+     * runtime's owning Truffle context through TurnExecutor.
+     */
+    public OresScheduler rootScheduler() {
+        if (closed.get()) throw new IllegalStateException("actor runtime is closed");
+        return rootScheduler;
+    }
+
+    /**
+     * Dispatch scheduler bookkeeping onto the VM CONTROL pool without entering
+     * the Truffle context. Guest context admission is deliberately narrower:
+     * only the actual scheduler turn is entered by
+     * {@link #executeRootSchedulerGuestTurn(Runnable)}.
+     */
+    private void dispatchRootSchedulerCarrier(Runnable carrierTask) {
+        Objects.requireNonNull(carrierTask, "carrierTask");
+        dispatcherGroup.executeControlTask(() -> {
+            ACTOR_CARRIER.set(Boolean.TRUE);
+            CURRENT_ROOT_RUNTIME.set(ActorRuntime.this);
+            try {
+                carrierTask.run();
+            } finally {
+                CURRENT_ROOT_RUNTIME.remove();
+                ACTOR_CARRIER.remove();
+            }
+        });
+    }
+
+    /**
+     * Enter the owning Oreslang/Truffle context for guest work only.
+     *
+     * <p>OresScheduler invokes its after-turn publication after this method
+     * returns. Therefore an awaited root Future cannot wake Context.eval() (or
+     * a host close) while this carrier is still entered in the context.</p>
+     */
+    private void executeRootSchedulerGuestTurn(Runnable turn) {
+        Objects.requireNonNull(turn, "turn");
+        turnExecutor.execute(() -> {
+            schedulerSafepoint();
+            turn.run();
+        });
+    }
 
     /**
      * Define one runtime-owned actor group. The group always owns exactly one
@@ -1859,7 +1871,7 @@ public final class ActorRuntime implements AutoCloseable {
                 }
                 CURRENT_MAILMAN_RUNTIME.set(ActorRuntime.this);
                 try {
-                    executeTurnSynchronously("actor-group mailman", turn);
+                    turnExecutor.execute(turn);
                 } finally {
                     CURRENT_MAILMAN_RUNTIME.remove();
                     ACTOR_CARRIER.remove();
@@ -1869,22 +1881,6 @@ public final class ActorRuntime implements AutoCloseable {
         } catch (RejectedExecutionException rejected) {
             controlRejectedTurns.incrementAndGet();
             throw rejected;
-        }
-    }
-
-    void retryActorGroupMailman(Runnable retry) {
-        Objects.requireNonNull(retry, "retry");
-        if (closed.get()) return;
-        try {
-            messageWatchdog.schedule(
-                    () -> {
-                        if (!closed.get()) retry.run();
-                    },
-                    1L,
-                    TimeUnit.MILLISECONDS);
-        } catch (RejectedExecutionException ignored) {
-            // Runtime teardown owns the watchdog. If it has stopped accepting
-            // work, group shutdown/close will drain the admitted outbox.
         }
     }
 
@@ -2147,19 +2143,17 @@ public final class ActorRuntime implements AutoCloseable {
             armRootDeadline();
             if (closed.get()) carrier.interrupt();
             try {
-                vm.rootScheduler().runBound(() -> executeTurnSynchronously(
-                        "root process turn",
-                        () -> {
-                            try {
-                                schedulerSafepoint();
-                                completion.complete(task.get());
-                            } catch (Throwable failure) {
-                                completion.completeExceptionally(failure);
-                                if (failure instanceof VirtualMachineError fatal) throw fatal;
-                                if (failure instanceof ThreadDeath fatal) throw fatal;
-                                if (failure instanceof LinkageError fatal) throw fatal;
-                            }
-                        }));
+                rootScheduler.runBound(() -> turnExecutor.execute(() -> {
+                    try {
+                        schedulerSafepoint();
+                        completion.complete(task.get());
+                    } catch (Throwable failure) {
+                        completion.completeExceptionally(failure);
+                        if (failure instanceof VirtualMachineError fatal) throw fatal;
+                        if (failure instanceof ThreadDeath fatal) throw fatal;
+                        if (failure instanceof LinkageError fatal) throw fatal;
+                    }
+                }));
             } catch (Throwable failure) {
                 completion.completeExceptionally(failure);
                 if (failure instanceof VirtualMachineError fatal) throw fatal;
@@ -2575,32 +2569,10 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
-    private record ProtocolRequest(
-            String method,
-            OresFuture<Object> reply) {
-        private ProtocolRequest {
-            Objects.requireNonNull(method, "method");
-            Objects.requireNonNull(reply, "reply");
-        }
-    }
-
-    private record MessageEnvelope(
-            Object value,
-            Runnable release,
-            ProtocolRequest protocolRequest) implements AutoCloseable {
-        private MessageEnvelope(Object value, Runnable release) {
-            this(value, release, null);
-        }
-
+    private record MessageEnvelope(Object value, Runnable release) implements AutoCloseable {
         @Override
         public void close() {
-            try {
-                if (protocolRequest != null && !protocolRequest.reply().isDone()) {
-                    protocolRequest.reply().cancel(false);
-                }
-            } finally {
-                if (release != null) release.run();
-            }
+            if (release != null) release.run();
         }
     }
 
@@ -2785,34 +2757,23 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
-     * Compiler/interpreter-only persistent actor-class protocol dispatcher.
-     * Guest code never receives this object. Public source methods are lowered
-     * to method-name + argument-list requests over the actor's one mailbox.
+     * Compiler/runtime ABI for a one-shot actor callable whose source frame may
+     * suspend one or more times. The invocation must eventually complete or
+     * fail the supplied result exactly once. Calling ActorContext.suspendOn()
+     * unwinds the current carrier turn without completing this result.
      */
     @FunctionalInterface
-    public interface SourceProtocolBehavior {
-        Object invoke(
-                String method,
-                List<?> arguments,
-                ActorContext<Object> context) throws Exception;
+    public interface SuspendingInvocation<M, R> {
+        void run(
+                M message,
+                ActorContext<M> context,
+                InvocationCompletion<R> completion) throws Exception;
     }
 
-    @FunctionalInterface
-    public interface SourceProtocolBehaviorFactory {
-        SourceProtocolBehavior create(ActorContext<Object> context) throws Exception;
-    }
-
-    private interface ProtocolDispatchBehavior extends Behavior<Object> {
-        Object invokeProtocol(
-                String method,
-                List<?> arguments,
-                ActorContext<Object> context) throws Exception;
-
-        @Override
-        default void onMessage(Object message, ActorContext<Object> context) {
-            throw new SecurityException(
-                    "raw mailbox messages cannot enter a typed source actor protocol dispatcher");
-        }
+    public interface InvocationCompletion<R> {
+        void complete(R value);
+        void fail(Throwable failure);
+        boolean isDone();
     }
 
     /**
@@ -2892,24 +2853,6 @@ public final class ActorRuntime implements AutoCloseable {
                 CompletionStage<?> awaited,
                 ActorContinuation continuation) {
             suspendOn(OresFuture.from(awaited), continuation);
-        }
-
-        /**
-         * Compiler-lowering hook for a typed actor protocol method that resumed
-         * after await. This settles the runtime-owned request/reply Future for
-         * the currently suspended mailbox request. Ordinary actor code never
-         * receives this authority directly.
-         */
-        default void completeProtocolReply(Object value) {
-            throw new IllegalStateException(
-                    "no suspended typed actor protocol request is active");
-        }
-
-        /** Fail the currently suspended typed protocol request exactly once. */
-        default void failProtocolReply(Throwable failure) {
-            throw new IllegalStateException(
-                    "no suspended typed actor protocol request is active",
-                    failure);
         }
 
         /**
@@ -3014,13 +2957,16 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
-     * Two-phase source-level actor spawn handle.
+     * Internal two-phase actor spawn ticket used by compiler/runtime lowering.
      *
-     * Creation returns after identity reservation and mailbox admission. The
-     * readiness future completes only after behavior initialization has
-     * succeeded; the result future tracks the one-shot actor callable itself.
+     * <p>Ordinary source-level {@code spawn Foo(...)} projects this ticket to
+     * the actor ID's stable string representation immediately. The strong
+     * {@link ActorId} capability remains runtime-internal. Direct
+     * {@code await spawn Foo(...)} keeps the
+     * ticket hidden until readiness succeeds, then exposes the started-actor
+     * control surface (identity/liveness/completion/result) to source code.</p>
      */
-    public final class ActorSpawn<M, R> {
+    public final class ActorSpawn<M, R> implements Awaitable<ActorRef<M>> {
         private final ActorRef<M> ref;
         private final OresFuture<R> result;
         private final OresFuture<Boolean> done;
@@ -3039,6 +2985,11 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         public ActorId id() { return ref.id(); }
+        public boolean isAlive() { return ref.isAlive(); }
+
+        @Override
+        public OresFuture<ActorRef<M>> getAwaited() { return ready(); }
+
         public OresFuture<ActorRef<M>> ready() { return ref.readiness(); }
         public OresFuture<Boolean> done() { return done; }
         public OresFuture<R> result() { return result; }
@@ -3193,92 +3144,6 @@ public final class ActorRuntime implements AutoCloseable {
 
     public <M> ActorRef<M> spawnShared(BehaviorFactory<M> behaviorFactory) {
         return spawn(ActorKind.SHARED, defaultSpawnPolicy(), behaviorFactory);
-    }
-
-    /**
-     * Compiler/interpreter lowering target for persistent source-level SHARED
-     * actor classes. Guest code never receives this factory; actor-owned state
-     * is created only after the runtime has installed the actor context.
-     */
-    public <M> ActorRef<M> spawnSourceSharedActor(BehaviorFactory<M> behaviorFactory) {
-        Objects.requireNonNull(behaviorFactory, "behaviorFactory");
-        requireCallerRuntimeAffinity("spawn source shared actor classes");
-        return spawnInternal(
-                ActorKind.SHARED,
-                defaultSpawnPolicy(),
-                behaviorFactory,
-                true);
-    }
-
-    /**
-     * Compiler/interpreter lowering target for persistent SHARED source actor
-     * classes. The returned ActorRef still represents exactly one mailbox;
-     * public source methods are multiplexed through runtime-private protocol
-     * metadata rather than exposed as raw send/receive operations.
-     */
-    public ActorRef<Object> spawnSourceSharedProtocolActor(
-            SourceProtocolBehaviorFactory behaviorFactory) {
-        Objects.requireNonNull(behaviorFactory, "behaviorFactory");
-        requireCallerRuntimeAffinity("spawn source shared protocol actor classes");
-        return spawnInternal(
-                ActorKind.SHARED,
-                defaultSpawnPolicy(),
-                context -> {
-                    @SuppressWarnings("unchecked")
-                    ActorContext<Object> typedContext = (ActorContext<Object>) context;
-                    SourceProtocolBehavior source = Objects.requireNonNull(
-                            behaviorFactory.create(typedContext),
-                            "source protocol behaviorFactory returned null");
-                    return new ProtocolDispatchBehavior() {
-                        @Override
-                        public Object invokeProtocol(
-                                String method,
-                                List<?> arguments,
-                                ActorContext<Object> callContext) throws Exception {
-                            return source.invoke(method, arguments, callContext);
-                        }
-                    };
-                },
-                true);
-    }
-
-    /**
-     * Enqueue one typed actor-class protocol call. Reply authority is held only
-     * in runtime-private envelope metadata; user arguments alone pass message
-     * validation/accounting.
-     */
-    public OresFuture<Object> invokeSourceProtocol(
-            ActorRef<?> ref,
-            String method,
-            List<?> arguments) {
-        requireCallerRuntimeAffinity("invoke actor protocol methods");
-        Objects.requireNonNull(ref, "ref");
-        Objects.requireNonNull(method, "method");
-        Objects.requireNonNull(arguments, "arguments");
-        if (method.isBlank() || method.length() > 256) {
-            throw new IllegalArgumentException(
-                    "actor protocol method name must contain 1..256 characters");
-        }
-        OresFuture<Object> reply = new OresFuture<>();
-        enqueueMessage(
-                ref,
-                List.copyOf(arguments),
-                new ProtocolRequest(method, reply));
-        return reply;
-    }
-
-    /**
-     * Apply the same ownership/sendability validation used by shared actor
-     * transport before constructor data is captured by compiler/runtime state.
-     * This preserves ActorRef/OresRwLock capabilities from this runtime while
-     * deeply freezing ordinary data.
-     */
-    public Object prepareSourceSharedActorInput(Object value) {
-        requireCallerRuntimeAffinity("prepare source actor constructor input");
-        validateMessageGraph(value);
-        requireOwnedActorRefs(value, new IdentityHashMap<>(), 0);
-        requireOwnedSharedHandles(value, new IdentityHashMap<>(), 0);
-        return freezeForTransport(value);
     }
 
     public <M> ActorRef<M> spawnShared(
@@ -3753,6 +3618,24 @@ public final class ActorRuntime implements AutoCloseable {
             ActorKind kind,
             M message,
             Invocation<M, R> invocation) {
+        Objects.requireNonNull(invocation, "invocation");
+        return spawnSuspendingInvocation(
+                kind,
+                message,
+                (delivered, context, completion) ->
+                        completion.complete(invocation.run(delivered, context)));
+    }
+
+    /**
+     * Stackless compiler lowering target for source actor callables containing
+     * await. The source frame owns its continuation state; this runtime owns
+     * mailbox admission, actor-lease resumption, lifecycle, and final result
+     * publication.
+     */
+    public <M, R> ActorSpawn<M, R> spawnSuspendingInvocation(
+            ActorKind kind,
+            M message,
+            SuspendingInvocation<M, R> invocation) {
         Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(invocation, "invocation");
         requireCallerRuntimeAffinity("spawn actor callables");
@@ -3762,6 +3645,8 @@ public final class ActorRuntime implements AutoCloseable {
         AtomicReference<R> invocationValue = new AtomicReference<>();
         AtomicReference<Throwable> invocationFailure = new AtomicReference<>();
         AtomicBoolean invocationReturned = new AtomicBoolean();
+        AtomicBoolean terminalSignalled = new AtomicBoolean();
+
         OresFuture<R> completion = new OresFuture<>(() -> {
             ActorRef<M> ref = spawnedRef.get();
             if (ref != null && ref.isAlive()) {
@@ -3773,41 +3658,88 @@ public final class ActorRuntime implements AutoCloseable {
             }
         });
 
+        final class ResultSink implements InvocationCompletion<R> {
+            @Override
+            public void complete(R value) {
+                if (!terminalSignalled.compareAndSet(false, true)) {
+                    throw new IllegalStateException(
+                            "actor invocation result completed more than once");
+                }
+                @SuppressWarnings("unchecked")
+                R frozen = (R) freeze(value);
+                invocationValue.set(frozen);
+                invocationReturned.set(true);
+                stopActor();
+            }
+
+            @Override
+            public void fail(Throwable failure) {
+                Objects.requireNonNull(failure, "failure");
+                if (!terminalSignalled.compareAndSet(false, true)) return;
+                invocationFailure.compareAndSet(null, failure);
+                stopActor();
+            }
+
+            @Override
+            public boolean isDone() {
+                return terminalSignalled.get();
+            }
+
+            private void stopActor() {
+                ActorRef<M> ref = spawnedRef.get();
+                if (ref != null && ref.isAlive()) {
+                    try {
+                        ref.stop();
+                    } catch (IllegalStateException ignored) {
+                        // Actor finalization already won the race.
+                    }
+                }
+            }
+        }
+
+        ResultSink resultSink = new ResultSink();
+
         ActorRef<M> ref = spawnInternal(
                 kind,
                 policy,
                 factoryContext -> (delivered, turnContext) -> {
                     try {
-                        @SuppressWarnings("unchecked")
-                        R frozen = (R) freeze(invocation.run(delivered, turnContext));
-                        invocationValue.set(frozen);
-                        invocationReturned.set(true);
+                        invocation.run(delivered, turnContext, resultSink);
+                        if (!resultSink.isDone()) {
+                            IllegalStateException incomplete =
+                                    new IllegalStateException(
+                                            "suspending actor invocation returned without "
+                                                    + "completion or ActorContext.suspendOn()");
+                            resultSink.fail(incomplete);
+                            throw incomplete;
+                        }
+                    } catch (ActorTurnSuspendedSignal suspended) {
+                        // Normal compiler/runtime control transfer. The live
+                        // frame is already captured by the continuation.
+                        throw suspended;
                     } catch (VirtualMachineError fatal) {
-                        invocationFailure.compareAndSet(null, fatal);
+                        resultSink.fail(fatal);
                         throw fatal;
                     } catch (ThreadDeath fatal) {
-                        invocationFailure.compareAndSet(null, fatal);
+                        resultSink.fail(fatal);
                         throw fatal;
                     } catch (LinkageError fatal) {
-                        invocationFailure.compareAndSet(null, fatal);
+                        resultSink.fail(fatal);
                         throw fatal;
                     } catch (Exception failure) {
-                        invocationFailure.compareAndSet(null, failure);
+                        resultSink.fail(failure);
                         throw failure;
                     } catch (Error failure) {
-                        invocationFailure.compareAndSet(null, failure);
+                        resultSink.fail(failure);
                         throw failure;
-                    } finally {
-                        turnContext.self().stop();
                     }
                 },
                 true);
         spawnedRef.set(ref);
         ActorSpawn<M, R> spawn = new ActorSpawn<>(ref, completion);
 
-        // Do not publish a source-level actor result until the actor has fully
-        // finalized and its carrier has left the Truffle context. Otherwise a
-        // root awaiting result() can race Context.close() with the actor turn.
+        // Publish a source actor result only after the actor has fully finalized
+        // and its carrier has left the Truffle context.
         ref.finalization().whenComplete((ignored, finalizationFailure) -> {
             if (completion.isDone()) return;
             Throwable failure = invocationFailure.get();
@@ -4169,26 +4101,6 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
-    long reserveActorGroupOutboxBytes(Object prepared) {
-        long bytes;
-        try {
-            bytes = estimateSharedInboxBytes(
-                    prepared,
-                    new IdentityHashMap<>(),
-                    0);
-        } catch (ArithmeticException overflow) {
-            throw new IllegalStateException(
-                    "actor group outbox memory accounting overflow",
-                    overflow);
-        }
-        reserveSharedRuntimeBytes(bytes, "actor group outbox");
-        return bytes;
-    }
-
-    void releaseActorGroupOutboxBytes(long bytes) {
-        releaseSharedRuntimeBytes(bytes);
-    }
-
     private void releaseSharedRuntimeBytes(long bytes) {
         if (bytes == 0) return;
         synchronized (memoryBudgetLock) {
@@ -4287,21 +4199,13 @@ public final class ActorRuntime implements AutoCloseable {
 
     @SuppressWarnings("unchecked")
     public <M> void send(ActorRef<M> ref, M message) {
-        enqueueMessage(ref, message, null);
-    }
-
-    @SuppressWarnings("unchecked")
-    private void enqueueMessage(
-            ActorRef<?> ref,
-            Object message,
-            ProtocolRequest protocolRequest) {
         requireCallerRuntimeAffinity("send messages");
         if (closed.get()) throw new IllegalStateException("actor runtime is closed");
         Objects.requireNonNull(ref);
         if (!ref.ownedBy(this)) {
             throw new IllegalArgumentException("ActorRef belongs to a different ActorRuntime");
         }
-        ActorCell<Object> cell = (ActorCell<Object>) actors.get(ref.id());
+        ActorCell<M> cell = (ActorCell<M>) actors.get(ref.id());
         if (cell == null || cell.stopped.get()) throw terminated(ref);
 
         ActorCell<?> sender = currentActor.get();
@@ -4382,8 +4286,7 @@ public final class ActorRuntime implements AutoCloseable {
             release = () -> cell.releaseSharedInbox(bytes);
         }
 
-        MessageEnvelope envelope =
-                new MessageEnvelope(prepared, release, protocolRequest);
+        MessageEnvelope envelope = new MessageEnvelope(prepared, release);
         List<OresMutex.Shared<?>> sharedMutexReservations = List.of();
         boolean admitted = false;
         try {
@@ -5575,6 +5478,7 @@ public final class ActorRuntime implements AutoCloseable {
         for (RootTask<?> rootTask : List.copyOf(rootTasks)) {
             rootTask.cancelFromRuntimeClose();
         }
+        if (firstClose) rootScheduler.close();
 
         if (firstClose && ownsVm) {
             // Dedicated/test runtimes own their complete VM scheduler set.
@@ -5897,15 +5801,7 @@ public final class ActorRuntime implements AutoCloseable {
         private final AtomicBoolean stopped = new AtomicBoolean();
         private final AtomicInteger queuedMessages = new AtomicInteger();
         private final AtomicInteger queuedControlEvents = new AtomicInteger();
-        /**
-         * Await resumes are deliberately isolated from ordinary actor-local
-         * events. While a logical mailbox turn is suspended, only an entry in
-         * awaitContinuations may resume it; a timer firing first must never be
-         * mistaken for the await completion.
-         */
-        private final ConcurrentLinkedQueue<ContinuationEnvelope> awaitContinuations =
-                new ConcurrentLinkedQueue<>();
-        private final ConcurrentLinkedQueue<ContinuationEnvelope> eventContinuations =
+        private final ConcurrentLinkedQueue<ContinuationEnvelope> readyContinuations =
                 new ConcurrentLinkedQueue<>();
         private final ConcurrentLinkedQueue<ContinuationEnvelope> nextTickContinuations =
                 new ConcurrentLinkedQueue<>();
@@ -6358,7 +6254,7 @@ public final class ActorRuntime implements AutoCloseable {
             logicalTurnSuspended = true;
             try {
                 awaited.whenCompleteRuntime((value, failure) -> enqueueContinuation(
-                        awaitContinuations,
+                        readyContinuations,
                         new ContinuationEnvelope(
                                 continuation,
                                 value,
@@ -6395,7 +6291,7 @@ public final class ActorRuntime implements AutoCloseable {
                 ActorTimerWheel.Handle handle = holder.get();
                 if (handle != null) timers.remove(handle);
                 enqueueContinuation(
-                        eventContinuations,
+                        readyContinuations,
                         new ContinuationEnvelope(continuation, null, null),
                         "timer");
             });
@@ -6423,9 +6319,8 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private boolean hasRunnableWork() {
-            if (logicalTurnSuspended) return !awaitContinuations.isEmpty();
-            return !awaitContinuations.isEmpty()
-                    || !eventContinuations.isEmpty()
+            if (logicalTurnSuspended) return !readyContinuations.isEmpty();
+            return !readyContinuations.isEmpty()
                     || !nextTickContinuations.isEmpty()
                     || !inbox.isEmpty();
         }
@@ -6465,13 +6360,11 @@ public final class ActorRuntime implements AutoCloseable {
                 activeCarrier = carrier;
                 entryDeadline = armMessageDeadline("runtime context entry");
                 final long armedEntryDeadline = entryDeadline;
-                executeTurnSynchronously(
-                        "actor " + ref.id() + " turn",
-                        () -> {
-                            disarmMessageDeadline(armedEntryDeadline);
-                            throwIfControlStopped();
-                            runBatchEntered();
-                        });
+                turnExecutor.execute(() -> {
+                    disarmMessageDeadline(armedEntryDeadline);
+                    throwIfControlStopped();
+                    runBatchEntered();
+                });
             } catch (Throwable failure) {
                 fail(failure);
                 if (failure instanceof VirtualMachineError fatal) throw fatal;
@@ -6572,12 +6465,6 @@ public final class ActorRuntime implements AutoCloseable {
                     @Override public Duration remainingLifetime() {
                         return ActorCell.this.remainingLifetime();
                     }
-                    @Override public void completeProtocolReply(Object value) {
-                        ActorCell.this.completeSuspendedProtocolReply(value);
-                    }
-                    @Override public void failProtocolReply(Throwable failure) {
-                        ActorCell.this.failSuspendedProtocolReply(failure);
-                    }
                 };
 
                 if (behavior == null) {
@@ -6602,7 +6489,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // resumes here under the actor lease, possibly on a different
                 // carrier from the one that observed await.
                 if (logicalTurnSuspended) {
-                    ContinuationEnvelope continuation = awaitContinuations.poll();
+                    ContinuationEnvelope continuation = readyContinuations.poll();
                     if (continuation == null) return;
                     releaseControlEvent();
                     logicalTurnSuspended = false;
@@ -6615,9 +6502,6 @@ public final class ActorRuntime implements AutoCloseable {
                                 context);
                     } catch (ActorTurnSuspendedSignal suspended) {
                         suspendedAgain = true;
-                    } catch (Throwable failure) {
-                        failSuspendedProtocolReply(failure);
-                        throw failure;
                     } finally {
                         disarmMessageDeadline(continuationDeadline);
                         if (!suspendedAgain) closeSuspendedInboxEnvelope();
@@ -6631,7 +6515,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // Timer/reactor callbacks that are not resuming an await are
                 // ordinary actor-local events. Execute at most one per carrier
                 // quantum and never on the completion/timer thread itself.
-                ContinuationEnvelope readyEvent = eventContinuations.poll();
+                ContinuationEnvelope readyEvent = readyContinuations.poll();
                 if (readyEvent != null) {
                     releaseControlEvent();
                     beginMessageBudget();
@@ -6680,43 +6564,12 @@ public final class ActorRuntime implements AutoCloseable {
                         long messageDeadline = armMessageDeadline("inbox message");
                         try {
                             try {
-                                ProtocolRequest protocol = envelope.protocolRequest();
-                                if (protocol != null) {
-                                    if (!protocol.reply().isCancelled()) {
-                                        if (!(behavior instanceof ProtocolDispatchBehavior dispatcher)) {
-                                            throw new SecurityException(
-                                                    "ActorRef protocol call targeted an actor without a typed source protocol dispatcher");
-                                        }
-                                        if (!(envelope.value() instanceof List<?> arguments)) {
-                                            throw new IllegalStateException(
-                                                    "typed actor protocol envelope must contain an argument list");
-                                        }
-                                        @SuppressWarnings("unchecked")
-                                        ActorContext<Object> protocolContext =
-                                                (ActorContext<Object>) context;
-                                        try {
-                                            Object result = dispatcher.invokeProtocol(
-                                                    protocol.method(),
-                                                    arguments,
-                                                    protocolContext);
-                                            Object preparedReply = prepareProtocolReply(result);
-                                            protocol.reply().completeFromRuntime(preparedReply);
-                                        } catch (ActorTurnSuspendedSignal suspended) {
-                                            throw suspended;
-                                        } catch (Throwable failure) {
-                                            protocol.reply().failFromRuntime(failure);
-                                            throw failure;
-                                        }
-                                    }
-                                    // A cancelled request intentionally does no
-                                    // guest work, but it still counts against
-                                    // this carrier quantum below.
-                                } else {
-                                    behavior.onMessage((M) envelope.value(), context);
-                                }
+                                behavior.onMessage((M) envelope.value(), context);
                             } catch (ActorTurnSuspendedSignal suspended) {
-                                // Keep the request/message graph rooted and
-                                // accounted for the whole logical turn.
+                                // The live Oreslang frame is already captured in
+                                // the continuation registered by suspendOn().
+                                // Keep the envelope rooted/accounted until that
+                                // logical turn finally completes.
                                 messageSuspended = true;
                                 suspendedInboxEnvelope = envelope;
                                 return;
@@ -6732,19 +6585,26 @@ public final class ActorRuntime implements AutoCloseable {
                     }
                     processed++;
 
-                    if (!nextTickContinuations.isEmpty()
-                            || !eventContinuations.isEmpty()
-                            || !awaitContinuations.isEmpty()) {
+                    // A next_tick/timer/reactor event created by this message is
+                    // defined to run on a later scheduler turn, before another
+                    // mailbox message from this actor. End this batch now.
+                    if (!nextTickContinuations.isEmpty() || !readyContinuations.isEmpty()) {
                         break;
                     }
 
+                    // This is deliberately checked between complete mailbox
+                    // messages. We never asynchronously tear through an
+                    // arbitrary trusted Java stack. If the actor remains hot,
+                    // schedule() below places it at the tail of the FIFO ready
+                    // queue so peer actors get a turn.
                     if (kind != ActorKind.UNTRUSTED
-                            && System.nanoTime() - batchStartedNanos
-                                    >= dispatcherConfig.maxBatchNanos()) {
+                            && System.nanoTime() - batchStartedNanos >= dispatcherConfig.maxBatchNanos()) {
                         break;
                     }
                 }
             } catch (Throwable failure) {
+                // Fail-stop supervision for ordinary actor failures. Fatal VM
+                // errors are cleaned up and then rethrown rather than swallowed.
                 fail(failure);
                 if (failure instanceof VirtualMachineError fatal) throw fatal;
                 if (failure instanceof ThreadDeath fatal) throw fatal;
@@ -6752,6 +6612,8 @@ public final class ActorRuntime implements AutoCloseable {
             } finally {
                 CURRENT_ACTOR_EXECUTION.remove();
                 currentActor.remove();
+                // Runtime watchdog interrupts are control-plane signals and
+                // must never leak into the next actor using this pooled carrier.
                 Thread.interrupted();
             }
         }
@@ -6834,8 +6696,7 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private void drainControlEvents() {
-            while (awaitContinuations.poll() != null) releaseControlEvent();
-            while (eventContinuations.poll() != null) releaseControlEvent();
+            while (readyContinuations.poll() != null) releaseControlEvent();
             while (nextTickContinuations.poll() != null) releaseControlEvent();
             logicalTurnSuspended = false;
         }
