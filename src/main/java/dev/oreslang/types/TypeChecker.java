@@ -81,8 +81,17 @@ public final class TypeChecker {
     private final List<String> warnings = new ArrayList<>();
 
     /** Non-fatal compiler diagnostics, detached from mutable checker state. */
-    public record TypeCheckResult(Ast.Program program, List<String> warnings) {
-        public TypeCheckResult { warnings = List.copyOf(warnings); }
+    public record TypeCheckResult(
+            Ast.Program program, List<String> warnings,
+            Map<Ast.CallExpr, Ast.FunctionDecl> resolvedFreeCalls) {
+        public TypeCheckResult {
+            warnings = List.copyOf(warnings);
+            resolvedFreeCalls = java.util.Collections.unmodifiableMap(
+                    new IdentityHashMap<>(resolvedFreeCalls));
+        }
+        public TypeCheckResult(Ast.Program program, List<String> warnings) {
+            this(program, warnings, Map.of());
+        }
     }
     /** The one explicit struct literal currently permitted to omit declared fields. */
     private Ast.ObjectExpr permittedPartialStructInitializer;
@@ -255,6 +264,24 @@ public final class TypeChecker {
         } catch (IllegalArgumentException notEligible) {
             return false;
         }
+        // Inspect argument types without committing their definite-field
+        // initialization effects. checkGenericCallable will type-check these
+        // expressions once against the selected declaration and commit the
+        // actual state transitions. Otherwise selection + checking could
+        // initialize or consume a loan twice.
+        Map<Env.Binding, Set<String>> beforeSelection = env.initializationSnapshot();
+        List<Type> tags = new ArrayList<>(arguments.size());
+        try {
+            for (Ast.Expr argument : arguments) {
+                tags.add(deref(typeOf(argument, env, generics, self)));
+            }
+        } finally {
+            env.restoreInitialization(beforeSelection);
+        }
+        Ast.FunctionDecl chosen = FreeCallableOverloads.chooseStatic(
+                candidates, tags, taggedMessages.enums(), key);
+        resolvedFreeCalls.put(callSite, chosen);
+        return chosen;
     }
 
     private static <T> void putQualified(Map<String, T> map, Set<String> ambiguous, String module, String name, T value, String kind) {
@@ -310,7 +337,7 @@ public final class TypeChecker {
             String category;
             if (decl instanceof Ast.FunctionDecl fn) {
                 name = fn.name();
-                category = fn.kind() == Ast.CallableKind.ROUTINE ? "routine" : "fnc";
+                category = "callable"; // kind does not contribute to overload identity
             } else if (decl instanceof Ast.ClassDecl klass) {
                 name = klass.name();
                 category = "class";
@@ -2945,6 +2972,19 @@ public final class TypeChecker {
             return fn.result();
         }
         if (expr instanceof Ast.MemberExpr member) {
+            if (member.receiver() instanceof Ast.NameExpr enumOwner
+                    && env.lookup(enumOwner.name()) == null) {
+                TaggedMessageContracts.Case variant =
+                        taggedCaseOrNull(enumOwner.name() + "." + member.member());
+                if (variant != null) {
+                    if (variant.sourcePayload() != null) {
+                        throw new IllegalArgumentException(
+                                "payload-bearing enum case '" + variant.qualifiedName()
+                                        + "' requires a constructor call");
+                    }
+                    return new Named(variant.qualifiedName(), List.of());
+                }
+            }
             if (member.receiver() instanceof Ast.NameExpr namespace
                     && namespace.name().equals("BooleanOps")
                     && !modules.containsKey("BooleanOps")
@@ -8252,7 +8292,9 @@ public final class TypeChecker {
             LinkedHashMap<Integer, Ast.FunctionDecl> family,
             String displayName) {
         if (family == null || family.isEmpty()) return null;
-        if (family.size() > 1) {
+        if (family.size() > 1 || (nominalFunctionFamilies.containsKey(displayName)
+                && nominalFunctionFamilies.get(displayName).values().stream()
+                        .anyMatch(variants -> variants.size() > 1))) {
             throw new IllegalArgumentException(
                     "overloaded callable '" + displayName
                             + "' must be called so name + arity can select a slot");

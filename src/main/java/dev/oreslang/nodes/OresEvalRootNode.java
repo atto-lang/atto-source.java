@@ -51,6 +51,7 @@ public final class OresEvalRootNode extends RootNode {
 
     private final Ast.Program program;
     private final String codeUnitId;
+    private final Map<Ast.CallExpr, Ast.FunctionDecl> resolvedFreeCalls;
     private volatile Evaluator evaluator;
 
     public OresEvalRootNode(OresLanguage language, Ast.Program program) {
@@ -58,9 +59,16 @@ public final class OresEvalRootNode extends RootNode {
     }
 
     public OresEvalRootNode(OresLanguage language, Ast.Program program, String codeUnitId) {
+        this(language, program, codeUnitId, Map.of());
+    }
+
+    public OresEvalRootNode(OresLanguage language, Ast.Program program, String codeUnitId,
+            Map<Ast.CallExpr, Ast.FunctionDecl> resolvedFreeCalls) {
         super(language);
         this.program = program;
         this.codeUnitId = codeUnitId;
+        this.resolvedFreeCalls = java.util.Collections.unmodifiableMap(
+                new IdentityHashMap<>(resolvedFreeCalls));
     }
 
     @Override public String getName() { return "ores-eval"; }
@@ -117,7 +125,8 @@ public final class OresEvalRootNode extends RootNode {
         if (current != null) return current;
         synchronized (this) {
             current = evaluator;
-            if (current == null) evaluator = current = new Evaluator(program, context, codeUnitId);
+            if (current == null) evaluator = current =
+                    new Evaluator(program, context, codeUnitId, resolvedFreeCalls);
             return current;
         }
     }
@@ -192,10 +201,12 @@ public final class OresEvalRootNode extends RootNode {
         }
 
 
-        private Evaluator(Ast.Program program, OresContext context, String codeUnitId) {
+        private Evaluator(Ast.Program program, OresContext context, String codeUnitId,
+                Map<Ast.CallExpr, Ast.FunctionDecl> resolvedFreeCalls) {
             this.program = program;
             this.context = context;
             this.codeUnitId = normalizeUnitId(codeUnitId);
+            this.resolvedFreeCalls = resolvedFreeCalls;
             this.messageTypes = dev.oreslang.types.TaggedMessageContracts.forTypes(program);
             indexImports();
             indexDeclarations();
@@ -356,6 +367,48 @@ public final class OresEvalRootNode extends RootNode {
             } catch (IllegalArgumentException invalid) {
                 return false;
             }
+            return candidates.getFirst();
+        }
+
+        private void authenticateOverloadEnumArguments(List<?> values) {
+            for (Object value : values) {
+                if (!(value instanceof dev.oreslang.runtime.TaggedMessageCodec.TaggedValue tagged))
+                    continue;
+                dev.oreslang.types.TaggedMessageContracts.Case source =
+                        messageCase(tagged.enumName() + "." + tagged.variant());
+                if (source == null || source.tag() != tagged.tag()) {
+                    throw new IllegalArgumentException(
+                            "forged or stale nominal enum overload argument");
+                }
+                dev.oreslang.types.NominalEnumValueGuards.requirePayload(
+                        messageTypes, source, tagged.payload());
+            }
+        }
+
+        /** Preserve the frontend's selected identity, never choose anew at runtime. */
+        private Ast.FunctionDecl selectFunctionForCall(
+                Ast.CallExpr site, String name, int arity, List<?> values) {
+            List<Ast.FunctionDecl> candidates = nominalCandidates(name, arity);
+            if (candidates == null || candidates.isEmpty()) return null;
+            if (candidates.size() == 1) return candidates.getFirst();
+            Ast.FunctionDecl pinned = resolvedFreeCalls.get(site);
+            boolean member = false;
+            for (Ast.FunctionDecl candidate : candidates) {
+                if (candidate == pinned) { member = true; break; }
+            }
+            if (!member) {
+                throw new IllegalArgumentException(
+                        "nominal overload '" + name + "' has no trusted static call-site binding");
+            }
+            authenticateOverloadEnumArguments(values);
+            Ast.FunctionDecl runtimeMatch =
+                    dev.oreslang.types.FreeCallableOverloads.chooseRuntime(
+                            candidates, values, messageTypes.enums().keySet(), name);
+            if (runtimeMatch != pinned) {
+                throw new IllegalArgumentException(
+                        "runtime nominal tag disagrees with statically selected overload '" + name + "'");
+            }
+            return pinned;
         }
 
         private static <T> void index(Map<String, T> map, Set<String> ambiguous, String module, String name, T value) {
@@ -459,7 +512,9 @@ public final class OresEvalRootNode extends RootNode {
                         "enum-overloaded callable values require an explicitly selected signature");
             }
             if (family == null || family.isEmpty()) return null;
-            if (family.size() > 1) {
+            if (family.size() > 1 || (nominalFunctionFamilies.containsKey(displayName)
+                    && nominalFunctionFamilies.get(displayName).values().stream()
+                            .anyMatch(variants -> variants.size() > 1))) {
                 throw new IllegalArgumentException(
                         "overloaded callable '" + displayName
                                 + "' must be called so name + arity can select a slot");
@@ -823,7 +878,9 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("code unit '" + codeUnitId
                         + "' does not export public function '" + name + "'");
             }
-            Object result = callFunction(fn, java.util.Arrays.asList(arguments));
+            Object result = callFunction(
+                    selectFunctionForValues(name, arguments.length, java.util.Arrays.asList(arguments)),
+                    java.util.Arrays.asList(arguments));
             return result instanceof HostObjectFacade host ? host.value() : result;
         }
 
@@ -1609,6 +1666,28 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (expressionContainsPotentialSuspension(call.callee(), seen)) return true;
                 if (call.callee() instanceof Ast.MemberExpr member) {
+                    if (member.receiver() instanceof Ast.NameExpr lexicalModule
+                            && modules.containsKey(lexicalModule.name())) {
+                        List<Ast.FunctionDecl> moduleCandidates = nominalCandidates(
+                                lexicalModule.name() + "." + member.member(),
+                                call.arguments().size());
+                        if (moduleCandidates != null) {
+                            // Qualified module calls are also overload families:
+                            // inspecting only instance methods misses a
+                            // suspending implementation in another slot.
+                            for (Ast.FunctionDecl candidate : moduleCandidates) {
+                                if (candidate.generator()) continue;
+                                if (candidate.async() || candidate.suspends()
+                                        || candidate.actorKind() != Ast.ActorKind.NONE)
+                                    return true;
+                                Set<Object> branchSeen = java.util.Collections.newSetFromMap(
+                                        new IdentityHashMap<>());
+                                branchSeen.addAll(seen);
+                                if (functionContainsPotentialSuspension(candidate, branchSeen))
+                                    return true;
+                            }
+                        }
+                    }
                     // Resolve local method families conservatively across
                     // overrides, without turning every builtin call into a task.
                     // Declaration aliases refer to the same AST object. Structural
@@ -4049,7 +4128,10 @@ public final class OresEvalRootNode extends RootNode {
                                 }
                                 try {
                                     Invocation invocation =
-                                            functionInvocation(direct, values);
+                                            functionInvocation(
+                                                    selectFunctionForCall(
+                                                            call, name.name(), values.size(), values),
+                                                    values);
                                     completeSourceInvocation(
                                             t,
                                             invocation,
@@ -4190,6 +4272,19 @@ public final class OresEvalRootNode extends RootNode {
                 Env env) {
             Ast.MemberExpr member =
                     (Ast.MemberExpr) call.callee();
+
+            if (receiver instanceof EnumNamespace enumNamespace) {
+                var enumCase = messageCase(enumNamespace.name() + "." + member.member());
+                if (enumCase == null) throw new IllegalArgumentException(
+                        "unknown enum case " + enumNamespace.name() + "." + member.member());
+                int expected = enumCase.sourcePayload() == null ? 0 : 1;
+                if (args.size() != expected) throw new IllegalArgumentException(
+                        "enum constructor " + enumCase.qualifiedName()
+                                + " expects " + expected + " argument(s)");
+                return invokableInvocation(
+                        ignored -> constructVariant(enumCase, expected == 0 ? null : args.getFirst()),
+                        args);
+            }
 
             if (receiver instanceof OresObject object) {
                 if (object.klass.actorKind() != Ast.ActorKind.NONE
@@ -5500,7 +5595,8 @@ public final class OresEvalRootNode extends RootNode {
                 if (direct != null) {
                     requireExplicitClassCallableImport(env, directName.name());
                     List<Object> args = evaluateArguments(call.arguments(), env);
-                    return functionInvocation(direct, args);
+                    return functionInvocation(
+                            selectFunctionForCall(call, directName.name(), args.size(), args), args);
                 }
             }
 
@@ -5634,6 +5730,18 @@ public final class OresEvalRootNode extends RootNode {
                             namespace.kind(), methodCall.member(), args);
                 }
 
+                if (receiver instanceof EnumNamespace enumNamespace) {
+                    var enumCase = messageCase(enumNamespace.name() + "." + methodCall.member());
+                    if (enumCase == null) throw new IllegalArgumentException(
+                            "unknown enum case " + enumNamespace.name() + "." + methodCall.member());
+                    int expected = enumCase.sourcePayload() == null ? 0 : 1;
+                    if (args.size() != expected) throw new IllegalArgumentException(
+                            "enum constructor " + enumCase.qualifiedName()
+                                    + " expects " + expected + " argument(s)");
+                    return invokableInvocation(
+                            ignored -> constructVariant(enumCase, expected == 0 ? null : args.getFirst()),
+                            args);
+                }
                 Object callee = member(receiver, methodCall.member(), env);
                 if (!(callee instanceof Invokable invokable)) {
                     throw new IllegalArgumentException("value is not callable: " + callee);
@@ -6261,6 +6369,8 @@ public final class OresEvalRootNode extends RootNode {
                 var c = messageCase(symbol.name() + "." + name);
                 if (c == null) throw new IllegalArgumentException(
                         "unknown enum case " + symbol.name() + "." + name);
+                // Nullary enum cases are first-class values, not constructor functions.
+                if (c.sourcePayload() == null) return constructVariant(c, null);
                 return (Invokable) args -> {
                     int expected = c.sourcePayload() == null ? 0 : 1;
                     if (args.size() != expected) {
@@ -7260,7 +7370,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Invocation prepareImportedInvocation(Ast.ImportKind kind, String name, List<Object> args) {
-            Ast.FunctionDecl fn = findFunction(name, args.size());
+            Ast.FunctionDecl fn = selectFunctionForValues(name, args.size(), args);
             if (fn == null || fn.visibility() != Ast.Visibility.PUBLIC) {
                 throw new IllegalArgumentException("code unit '" + codeUnitId
                         + "' does not export callable '" + name + "'");
@@ -7542,7 +7652,6 @@ public final class OresEvalRootNode extends RootNode {
                     match = fn;
                 }
             }
-            if (match != null) return functionInvocation(match, args);
             throw new IllegalArgumentException("module '" + module.name()
                     + "' does not export callable '" + name + "' at arity " + args.size());
         }
