@@ -17,7 +17,7 @@ final class InlinePairLiteralParserTest {
     }
     @Test void atomicTokenDoesNotJoinAcrossTrivia() {
         var tokens = new Lexer("x:=5 x: =5 x:/* gap */=5 x::y").scan();
-        assertEquals(1L, tokens.stream().filter(t -> t.type() == Token.Type.COLON_EQUAL).count());
+        assertEquals(1L, tokens.stream().filter(t -> t.type() == Token.Type.COLON_ASSIGN).count());
         assertEquals(2L, tokens.stream().filter(t -> t.type() == Token.Type.COLON).count());
         assertEquals(1L, tokens.stream().filter(t -> t.type() == Token.Type.DOUBLE_COLON).count());
     }

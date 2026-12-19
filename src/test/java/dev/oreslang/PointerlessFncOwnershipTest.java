@@ -243,6 +243,7 @@ final class PointerlessFncOwnershipTest {
                   val Array<int> values = new Array<int>();
                   val first = rt mut borrow values;
                   val second = rt borrow values;
+                  first.add(1); // first is still live: the loans overlap
                   return;
                 }
                 """)));
@@ -341,7 +342,7 @@ final class PointerlessFncOwnershipTest {
                         define class Box as
                           pub let String value = "start";
                         end
-                        fnc overlap(structural Box a, Box b): void { return; }
+                        fnc overlap(structural Box a, take! Box b): void { return; }
                         fnc bad(): void {
                           let mut Box box = new Box();
                           overlap(box, box);
@@ -408,7 +409,7 @@ final class PointerlessFncOwnershipTest {
                         define class Container as
                           pub let Inner inner = new Inner();
                         end
-                        fnc overlap(structural Inner view, Container moved): void { return; }
+                        fnc overlap(structural Inner view, take! Container moved): void { return; }
                         fnc bad(): void {
                           let mut Container container = new Container();
                           overlap(container.inner, container);
@@ -467,7 +468,7 @@ final class PointerlessFncOwnershipTest {
                 () -> TypeChecker.check(Parser.parse("""
                         define class Box as
                           pub let int value = 1;
-                          pub combine(Box other): int { return self.value; }
+                          pub combine(take! Box other): int { return self.value; }
                         end
                         fnc bad(): void {
                           let mut Box box = new Box();

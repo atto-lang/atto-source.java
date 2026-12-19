@@ -1,0 +1,44 @@
+name: Map contextual Set exact-tree integration
+on:
+  pull_request:
+    paths:
+      - 'library/alloc/set.atto'
+      - 'src/main/java/dev/oreslang/runtime/OresKeyedMap.java'
+      - 'src/main/java/dev/oreslang/parser/ContextualIntLowering.java'
+      - 'scripts/verify-map-context-set-contracts.mjs'
+      - '.github/workflows/map-context-set-integration.yml'
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Exact checkout and bounded contract model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          node scripts/verify-map-context-set-contracts.mjs
+      - name: Real runtime and guest JVM tests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=RequiredMapSchemaStorageTest,OresKeyedMapTest,ContextualIntGuestTest,AttoAllocGuestTest,OresTimerWheelTest,OresTimersTest,ProtectedScalarMirV1Test test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: integration-focused-surefire
+          path: target/surefire-reports/TEST-*.xml
+          if-no-files-found: error

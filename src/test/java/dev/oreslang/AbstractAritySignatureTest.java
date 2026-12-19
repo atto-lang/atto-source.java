@@ -163,4 +163,72 @@ final class AbstractAritySignatureTest {
                         """)));
         assertTrue(error.getMessage().contains("already has arity 0"), error.getMessage());
     }
+
+    @Test
+    void returnFirstAbstractSlotsNormalizeAndDispatchThroughSubclass() throws Exception {
+        for (String marker : new String[]{"<-", "•"}) {
+            String source = """
+                    define abstract class Foo as
+                      pub int %s abc(int a);
+                      pub abstract mtd int %s abc(int a, int b);
+                    end
+                    define class Bar extends Foo as
+                      pub abc(int a): int { return a; }
+                      pub abc(int a, int b): int { return a + b; }
+                    end
+                    pub routine main(): void {
+                      val bar = new Bar();
+                      stdio.stdout.write(bar.abc(40, 2));
+                      return;
+                    }
+                    """.formatted(marker, marker);
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (Context context = IsolatePolicy.developer()
+                    .restrictedContextBuilder(ExecutionProfile.serverJit()).out(out).build()) {
+                context.eval(Source.newBuilder(OresLanguage.ID, source, "abstract-return-first.ores")
+                        .mimeType(OresLanguage.MIME_TYPE).build());
+            }
+            assertEquals("42", out.toString(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void returnFirstAbstractSlotsRejectDuplicateAndMissingImplementations() {
+        for (String marker : new String[]{"<-", "•"}) {
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                    define abstract class Foo as
+                      pub int %s abc(int a);
+                      pub abc(bool b): string;
+                    end
+                    """.formatted(marker))));
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                    define abstract class Foo as
+                      pub int %s abc(int a);
+                    end
+                    define class Missing extends Foo as end
+                    """.formatted(marker))));
+        }
+    }
+
+    @Test
+    void returnFirstAbstractBodyBoundariesStayFailClosed() {
+        for (String marker : new String[]{"<-", "•"}) {
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+                    define class Concrete as
+                      pub int %s abc();
+                    end
+                    """.formatted(marker)));
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+                    define abstract class Foo as
+                      pub abstract int %s abc() { return 42; }
+                    end
+                    """.formatted(marker)));
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+                    define abstract class Foo as
+                      pub int %s abc(): int;
+                    end
+                    """.formatted(marker)));
+        }
+    }
 }

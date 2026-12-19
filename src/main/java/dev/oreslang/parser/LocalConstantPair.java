@@ -83,8 +83,8 @@ final class LocalConstantPair {
         for (at = 0; at < tokens.size(); at++) {
             if (!type(0,CONST) || !type(1,IDENT)) continue;
             if (word(1,"Pair") && type(2,LT)) return true;
-            if (type(2,COLON_EQUAL)) return true;
-            if (type(2,EQUAL) && ((type(3,IDENT) || type(3,STRING)) && type(4,COLON_EQUAL)
+            if (type(2,COLON_ASSIGN)) return true;
+            if (type(2,EQUAL) && ((type(3,IDENT) || type(3,STRING)) && type(4,COLON_ASSIGN)
                     || storedFactoryAt(3))) return true;
         }
         at = 0;
@@ -160,7 +160,7 @@ final class LocalConstantPair {
             payload.add(synthetic(IDENT,prior.slot(),origin));
         } else {
             boolean factory = false;
-            if (take(COLON_EQUAL)) key = name;
+            if (take(COLON_ASSIGN)) key = name;
             else {
                 require(EQUAL);
                 if (factoryAt(0)) {
@@ -171,7 +171,7 @@ final class LocalConstantPair {
                     Token literal = peek(0);
                     if (literal.type() != IDENT && literal.type() != STRING)
                         throw error(literal,"E_PAIR_KEY_TYPE","expected literal Pair key");
-                    key = next().lexeme(); require(COLON_EQUAL);
+                    key = next().lexeme(); require(COLON_ASSIGN);
                 }
             }
             // No user calls, effects, runtime values or implicit conversion.
