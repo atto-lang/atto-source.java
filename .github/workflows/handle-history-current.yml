@@ -1,0 +1,29 @@
+name: test - qualify actual slab handle history and terminal quarantine
+on:
+  pull_request:
+    paths:
+      - 'tools/formal-standalone/HandleHistoryHarness.java'
+      - '.github/workflows/handle-history-current.yml'
+      - 'src/main/java/dev/oreslang/runtime/ActorSlabHeap.java'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(git hash-object tools/formal-standalone/HandleHistoryHarness.java)" = c1625dbafcd896954fe1d83682c34837be5c8405
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          mkdir "$RUNNER_TEMP/classes"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ActorSlabHeap.java tools/formal-standalone/HandleHistoryHarness.java
+          timeout 180 java -Xmx256m -XX:MaxDirectMemorySize=256m -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.HandleHistoryHarness | tee "$RUNNER_TEMP/result"
+          grep -Fx 'HANDLE_HISTORY_PASS histories=7776 directed=1 comparisons=233358' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --

@@ -94,6 +94,26 @@ final class ParserAnnotationRetentionGateTest {
     }
 
     @Test
+    void effectsAnnotationCannotBeRetainedAsInertMetadata() {
+        for (String source : new String[] {
+                "@Effects(Suspends) fnc main(): int { return 1; }",
+                "@Effects(Throws, Raises, Suspends, Locks) fnc main(): int { return 1; }",
+                "@Effects() fnc main(): int { return 1; }",
+                "@Effects(Suspends) susp fnc main(): int { return 1; }",
+                "@Effects(Throws) define module demo as end",
+                "define class Example as @Effects(Locks) pub f(): int { return 1; } end",
+                "define class Example as @Effects(Locks) id: int; end"
+        }) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> Parser.parse(source), source);
+            assertTrue(error.getMessage().contains("@Effects")
+                    && error.getMessage().contains("guest-AOT lowering"), error.getMessage());
+        }
+        assertDoesNotThrow(() -> Parser.parse("@BuildMetadata define module demo as end"));
+        assertDoesNotThrow(() -> Parser.parse("susp fnc f(): int { return 1; }"));
+    }
+
+    @Test
     void rejectsMisplacedReturnAnnotationBeforeAstOrExpansion() {
         for (String source : new String[] {
                 "define class Example as @Ret(int) id: int; end",

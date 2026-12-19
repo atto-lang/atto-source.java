@@ -246,26 +246,42 @@ public final class LogicalActorProxyMailboxV1 implements AutoCloseable {
      */
     public List<Envelope> admitTurnAtomic(List<byte[]> payloads) {
         Objects.requireNonNull(payloads, "payloads");
+        // Stage caller-owned list structure once, outside the mailbox monitor.
+        // Array lengths are immutable; the actual byte copies are made only
+        // after the live quotas have been checked under the monitor.
         synchronized (lock) {
             requireOpenLocked();
-            int count = payloads.size();
+        }
+        int count = payloads.size();
+        if (count < 0)
+            throw new IllegalArgumentException("invalid batch size");
+        if (count > maxMessages)
+            throw new IllegalStateException("logical proxy mailbox message capacity exhausted");
+        ArrayList<byte[]> staged = new ArrayList<>(Math.min(count, 1024));
+        long total = 0;
+        for (byte[] payload : payloads) {
+            if (staged.size() >= count)
+                throw new IllegalArgumentException("batch size changed during admission");
+            Objects.requireNonNull(payload, "batch DATA");
+            if (payload.length > maxMessageBytes)
+                throw new IllegalArgumentException("message exceeds logical proxy per-message byte bound");
+            if (payload.length > maxRetainedBytes - total)
+                throw new IllegalStateException("logical proxy mailbox byte capacity exhausted");
+            staged.add(payload);
+            total += payload.length;
+        }
+        if (staged.size() != count)
+            throw new IllegalArgumentException("batch size changed during admission");
+
+        synchronized (lock) {
+            requireOpenLocked();
             if (count == 0) return List.of();
             if (count > maxMessages - retainedMessages)
                 throw new IllegalStateException("logical proxy mailbox message capacity exhausted");
             if (count > Long.MAX_VALUE - nextMessageSequence)
                 throw new IllegalStateException("logical proxy message sequence exhausted");
-
-            long total = 0;
-            // Validate the complete batch before allocating a copy or
-            // changing any sequence or message/byte accounting.
-            for (byte[] payload : payloads) {
-                Objects.requireNonNull(payload, "batch DATA");
-                if (payload.length > maxMessageBytes)
-                    throw new IllegalArgumentException("message exceeds logical proxy per-message byte bound");
-                if (payload.length > maxRetainedBytes - retainedBytes - total)
-                    throw new IllegalStateException("logical proxy mailbox byte capacity exhausted");
-                total += payload.length;
-            }
+            if (total > maxRetainedBytes - retainedBytes)
+                throw new IllegalStateException("logical proxy mailbox byte capacity exhausted");
 
             ArrayList<Envelope> fresh = new ArrayList<>(count);
             ArrayDeque<Envelope> prepared;
@@ -275,7 +291,7 @@ public final class LogicalActorProxyMailboxV1 implements AutoCloseable {
                 // No publication counter or live queue changes until every
                 // allocation and borrowed-buffer snapshot has succeeded.
                 prepared = new ArrayDeque<>(queued);
-                for (byte[] payload : payloads) {
+                for (byte[] payload : staged) {
                     Envelope envelope = new Envelope(nextMessageSequence + fresh.size(), payload);
                     fresh.add(envelope);
                     prepared.addLast(envelope);
@@ -301,44 +317,90 @@ public final class LogicalActorProxyMailboxV1 implements AutoCloseable {
         }
     }
 
-    /**
-     * Dispatch the next FIFO envelope to the currently authoritative route.
-     * Returns null while frozen or when no message is queued.
-     */
+    enum DispatchStatus { MESSAGE, EMPTY, FROZEN, COMPLETION_WINDOW_FULL, CLOSED }
+
+    /** Trusted runtime observation; MESSAGE is dispatch, not processing or settlement. */
+    record DispatchPoll(DispatchStatus status, Envelope envelope) {
+        DispatchPoll {
+            Objects.requireNonNull(status, "status");
+            if ((status == DispatchStatus.MESSAGE) != (envelope != null))
+                throw new IllegalArgumentException("dispatch result shape");
+        }
+    }
+
+    private static final DispatchPoll EMPTY_POLL = new DispatchPoll(DispatchStatus.EMPTY, null);
+    private static final DispatchPoll FROZEN_POLL = new DispatchPoll(DispatchStatus.FROZEN, null);
+    private static final DispatchPoll WINDOW_FULL_POLL =
+            new DispatchPoll(DispatchStatus.COMPLETION_WINDOW_FULL, null);
+    private static final DispatchPoll CLOSED_POLL = new DispatchPoll(DispatchStatus.CLOSED, null);
+
+    /** Legacy dispatch preserves the null/closed-exception contract. */
     Envelope pollDispatch() {
         synchronized (lock) {
             requireOpenLocked();
-            if (dispatchFrozen) return null;
-            // Bound sparse out-of-order completion metadata. Completed messages
-            // refund transport credits, but they must not permit the dispatch
-            // sequence to run arbitrarily far ahead of one stuck low sequence.
-            // This keeps completedBeyondWatermark bounded by maxMessages.
-            if (highestDispatchedSequence - completionWatermark >= maxMessages) {
-                return null;
-            }
-            Envelope envelope = queued.peekFirst();
-            if (envelope == null) return null;
-
-            long expectedSequence =
-                    Math.addExact(highestDispatchedSequence, 1L);
-            if (envelope.messageSequence() != expectedSequence) {
-                throw new IllegalStateException(
-                        "logical proxy FIFO dispatch sequence corrupted");
-            }
-            if (outstanding.containsKey(envelope.messageSequence())) {
-                throw new IllegalStateException(
-                        "duplicate outstanding logical message sequence");
-            }
-
-            // Reserve the outstanding slot before removing the queued head.
-            // HashMap growth may throw OOME; a failed reservation must not
-            // silently lose the envelope or leak its retained credits.
-            outstanding.put(envelope.messageSequence(), envelope);
-            queued.removeFirst();
-            highestDispatchedSequence = envelope.messageSequence();
-            checkStructuralInvariantsLocked();
-            return envelope;
+            if (blockedDispatchLocked() != null) return null;
+            return dispatchLocked(queued.peekFirst());
         }
+    }
+
+    /** Distinct non-dispatch outcomes, observed under the same lock as dispatch.
+     * CLOSED means this proxy was closed (which discards retained work), not
+     * that all previously accepted messages were processed successfully.
+     */
+    DispatchPoll pollDispatchOutcome() {
+        synchronized (lock) {
+            if (closed) return CLOSED_POLL;
+            DispatchPoll blocked = blockedDispatchLocked();
+            if (blocked != null) return blocked;
+            Envelope envelope = queued.peekFirst();
+            // Allocate the result before committing the dispatch reservation.
+            DispatchPoll result = new DispatchPoll(DispatchStatus.MESSAGE, envelope);
+            dispatchLocked(envelope);
+            return result;
+        }
+    }
+
+    /** Trusted observation only; never reserves dispatch or refunds credit. */
+    DispatchPoll peekDispatchOutcome() {
+        synchronized (lock) {
+            if (closed) return CLOSED_POLL;
+            DispatchPoll blocked = blockedDispatchLocked();
+            if (blocked != null) return blocked;
+            return new DispatchPoll(DispatchStatus.MESSAGE, queued.peekFirst());
+        }
+    }
+
+    /** Compare exact physical head under the dispatch lock before mutation. */
+    DispatchPoll replayPollDispatch(long sequence, byte[] payload) {
+        synchronized (lock) {
+            if (closed || blockedDispatchLocked() != null) return null;
+            Envelope head = queued.peekFirst();
+            if (head.messageSequence() != sequence || !java.util.Arrays.equals(head.payload, payload)) return null;
+            DispatchPoll result = new DispatchPoll(DispatchStatus.MESSAGE, head);
+            dispatchLocked(head);
+            return result;
+        }
+    }
+
+    private DispatchPoll blockedDispatchLocked() {
+        if (dispatchFrozen) return FROZEN_POLL;
+        if (highestDispatchedSequence - completionWatermark >= maxMessages)
+            return WINDOW_FULL_POLL;
+        return queued.isEmpty() ? EMPTY_POLL : null;
+    }
+
+    private Envelope dispatchLocked(Envelope envelope) {
+        long expectedSequence = Math.addExact(highestDispatchedSequence, 1L);
+        if (envelope.messageSequence() != expectedSequence)
+            throw new IllegalStateException("logical proxy FIFO dispatch sequence corrupted");
+        if (outstanding.containsKey(envelope.messageSequence()))
+            throw new IllegalStateException("duplicate outstanding logical message sequence");
+        // Reserve outstanding ownership before removing the queued head.
+        outstanding.put(envelope.messageSequence(), envelope);
+        queued.removeFirst();
+        highestDispatchedSequence = envelope.messageSequence();
+        checkStructuralInvariantsLocked();
+        return envelope;
     }
 
     /**

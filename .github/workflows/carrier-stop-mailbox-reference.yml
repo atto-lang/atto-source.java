@@ -1,0 +1,32 @@
+name: Carrier STOP and mailbox drain reference
+on:
+  pull_request:
+    paths:
+      - formal/carrier-stop-conservation-reference.mjs
+      - formal/mailbox-drain-watermark-reference.mjs
+      - .github/workflows/carrier-stop-mailbox-reference.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify and execute exact portable models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/carrier-stop-conservation-reference.mjs)" = 66f8e7c40a9aec5c4b14d7486b5d82855da52b76
+          test "$(git hash-object formal/mailbox-drain-watermark-reference.mjs)" = 251884f0c6814597addf73cf0c9a268847743da4
+          node formal/carrier-stop-conservation-reference.mjs
+          node formal/mailbox-drain-watermark-reference.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'BOUNDED_REFERENCE_ONLY; BACKEND_REFINEMENT_NOT_PROVEN'

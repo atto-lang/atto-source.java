@@ -1,0 +1,64 @@
+name: Java Native Image host strict recovery v3
+on:
+  pull_request:
+    paths: ['src/main/java/**','pom.xml','tools/ci/NativeRecoveryV3Probe.java','.github/workflows/native-image-strict-recovery-v3.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install GraalVM innovation release matching Truffle 25.3.4.1
+        run: |
+          set -euo pipefail
+          url=https://gds.oracle.com/download/graal/25i3/archive/graalvm-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.tar.gz" "$url"
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.sha256" "$url.sha256"
+          digest=$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/graal.sha256")
+          [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]]
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/graal.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/graal"
+          tar -xzf "$RUNNER_TEMP/graal.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/graal"
+          "$RUNNER_TEMP/graal/bin/java" -version
+          "$RUNNER_TEMP/graal/bin/native-image" --version
+          "$RUNNER_TEMP/graal/bin/java" -version 2>&1 | grep -F '25.0.4.1'
+          echo "JAVA_HOME=$RUNNER_TEMP/graal" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/graal/bin" >> "$GITHUB_PATH"
+      - name: Build actual Native Image host and execute full-width unchanged corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tools/ci/NativeRecoveryV3Probe.java)" = 8c14022cf05c1a7294a0cc222bf86de61dd79419
+          native-image --version
+          mvn -B -ntp -Dmaven.test.skip=true package
+          mvn -B -ntp dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/native-recovery.cp
+          test -s target/native-recovery.cp
+          cp="target/classes:$(cat target/native-recovery.cp)"
+          javac --release 25 --module-path "$cp" --patch-module dev.oreslang=tools/ci -d target/classes tools/ci/NativeRecoveryV3Probe.java
+          # Use the exact installed Native Image and aligned runtime module artifacts.
+          graal_version=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.version = //p')
+          echo "Native Image JDK version: $graal_version"
+          jar --describe-module --file "$(tr ':' '\n' < target/native-recovery.cp | grep '/truffle-api/' | head -1)"
+          native-image --add-modules=ALL-MODULE-PATH -O2 -H:+UseCompressedReferences -Dores.native.ref-mode=compressed32 -p "$cp" -H:+ReportExceptionStackTraces -Dgraalvm.locatorDisabled=true -Dtruffle.UseFallbackRuntime=true --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=aot --no-fallback -m dev.oreslang/dev.oreslang.launcher.NativeRecoveryV3Probe -o "$RUNNER_TEMP/recovery-probe"
+          test -x "$RUNNER_TEMP/recovery-probe"
+          file "$RUNNER_TEMP/recovery-probe" | grep -F ELF
+          sha256sum "$RUNNER_TEMP/recovery-probe"
+          git init -q "$RUNNER_TEMP/corpus"
+          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$RUNNER_TEMP/corpus" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          "$RUNNER_TEMP/recovery-probe" "$RUNNER_TEMP/corpus/fixtures/nested-typed-recovery/v3" | tee "$RUNNER_TEMP/native.log"
+          grep -Fx 'JAVA_NATIVE_IMAGE_RECOVERY_PASS values=8 divide_zero=2 denied=4 host_aot=true guest_aot=NOT_ESTABLISHED' "$RUNNER_TEMP/native.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

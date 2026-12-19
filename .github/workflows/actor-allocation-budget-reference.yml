@@ -1,0 +1,32 @@
+name: Actor allocation budget reference
+on:
+  pull_request:
+    paths:
+      - 'ci/formal/actor-allocation-budget-model.mjs'
+      - '.github/workflows/actor-allocation-budget-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute allocation specification on exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object ci/formal/actor-allocation-budget-model.mjs)" = 25d27297a377d4e022bf37013cf39fcb8a3471b2
+          actual="$(timeout 30s node ci/formal/actor-allocation-budget-model.mjs)"
+          test "$actual" = '{"states":181,"transitions":2172,"rejected":1136,"retirements":292,"negativeControls":4}'
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

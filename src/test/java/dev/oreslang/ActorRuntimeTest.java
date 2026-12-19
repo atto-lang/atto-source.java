@@ -1786,4 +1786,118 @@ final class ActorRuntimeTest {
     }
 
 
+
+    @Test
+    void hostMemoryDiagnosticsExposePrivateActorChargesButNoHeapCapability() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            CountDownLatch reserved = new CountDownLatch(1);
+            AtomicReference<Throwable> actorInspectionFailure = new AtomicReference<>();
+
+            var ref = runtime.<String>spawnPrivate(() -> (message, context) -> {
+                var memory = context.privateMemory().orElseThrow();
+                memory.reserveHeap(1024);
+                try {
+                    context.runtime().actorMemoryDiagnostics(context.self());
+                    actorInspectionFailure.set(new AssertionError(
+                            "guest actor code accessed host-only memory diagnostics"));
+                } catch (SecurityException expected) {
+                    // Inspection is reserved for the host/supervisor boundary.
+                }
+                reserved.countDown();
+            });
+
+            ref.send("reserve");
+            assertTrue(reserved.await(2, TimeUnit.SECONDS), "private actor did not reserve memory");
+            assertNull(actorInspectionFailure.get());
+
+            ActorRuntime.ActorMemoryDiagnostics memory = runtime.actorMemoryDiagnostics(ref);
+            assertEquals(ref.id(), memory.actorId());
+            assertEquals(ref.generation(), memory.generation());
+            assertTrue(memory.privateHeapUsedBytes().isPresent());
+            assertTrue(memory.privateHeapLimitBytes().isPresent());
+            assertTrue(memory.privateHeapUsedBytes().getAsLong() >= 1024);
+            assertTrue(memory.privateHeapLimitBytes().getAsLong()
+                    >= memory.privateHeapUsedBytes().getAsLong());
+        }
+    }
+
+    @Test
+    void sharedActorMemoryDiagnosticsDoNotInventPrivateHeapUsage() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            CountDownLatch ready = new CountDownLatch(1);
+            var ref = runtime.<String>spawnShared(() -> (message, context) -> ready.countDown());
+
+            ref.send("ready");
+            assertTrue(ready.await(2, TimeUnit.SECONDS), "shared actor did not become ready");
+
+            ActorRuntime.ActorMemoryDiagnostics memory = runtime.actorMemoryDiagnostics(ref);
+            assertEquals(ref.id(), memory.actorId());
+            assertEquals(ref.generation(), memory.generation());
+            assertTrue(memory.privateHeapUsedBytes().isEmpty());
+            assertTrue(memory.privateHeapLimitBytes().isEmpty());
+            assertTrue(memory.shardReservedBytes() >= 0);
+            assertTrue(memory.sharedMailboxBytes() >= 0);
+            assertTrue(memory.outputBytes() >= 0);
+        }
+    }
+
+    @Test
+    void memoryDiagnosticsRejectForeignActorReferences() {
+        try (ActorRuntime first = new ActorRuntime();
+             ActorRuntime second = new ActorRuntime()) {
+            var ref = first.<String>spawnPrivate(() -> (message, context) -> { });
+            assertThrows(
+                    ActorRuntime.ActorInvalidReferenceException.class,
+                    () -> second.actorMemoryDiagnostics(ref));
+        }
+    }
+
+    @Test
+    void memoryDiagnosticsRejectPhysicallyRetiredActor() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnShared(() -> (message, context) -> {});
+            assertEquals(ref.id(), runtime.actorMemoryDiagnostics(ref).actorId());
+            ref.stop();
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+            assertThrows(ActorRuntime.ActorTerminatedException.class,
+                    () -> runtime.actorMemoryDiagnostics(ref));
+        }
+    }
+
+    @Test
+    void canonicalMemoryMetricsPreserveMeasuredBytesAndUnsupportedCategories() {
+        var memory = new ActorRuntime.ActorMemoryDiagnostics(
+                ActorRuntime.ActorId.create(), 1,
+                java.util.OptionalLong.of(9_007_199_254_740_993L),
+                java.util.OptionalLong.of(Long.MAX_VALUE), 0, 8, 16);
+        var metrics = memory.canonicalMetricsV1();
+        assertEquals(15, metrics.size());
+        assertEquals(java.util.Map.of("state", "supported", "value", "9007199254740993"),
+                metrics.get("private_heap_used_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "9223372036854775807"),
+                metrics.get("private_heap_limit_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "0"),
+                metrics.get("actor_shard_reserved_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "8"),
+                metrics.get("shared_mailbox_queued_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "16"),
+                metrics.get("output_queued_bytes"));
+        for (String category : java.util.List.of(
+                "private_shard_reserved_bytes", "shared_shard_reserved_bytes",
+                "native_attributed_bytes", "stack_attributed_bytes", "unattributed_actor_bytes",
+                "allocated_total_bytes", "freed_total_bytes", "process_rss_bytes",
+                "process_unattributed_bytes", "attributed_total_bytes")) {
+            assertEquals(java.util.Map.of("state", "unsupported"), metrics.get(category));
+        }
+        assertThrows(UnsupportedOperationException.class,
+                () -> metrics.put("extra", java.util.Map.of()));
+        assertThrows(UnsupportedOperationException.class,
+                () -> metrics.get("actor_shard_reserved_bytes").put("value", "1"));
+        var shared = new ActorRuntime.ActorMemoryDiagnostics(
+                ActorRuntime.ActorId.create(), 2, java.util.OptionalLong.empty(),
+                java.util.OptionalLong.empty(), 0, 0, 0).canonicalMetricsV1();
+        assertEquals(java.util.Map.of("state", "unsupported"), shared.get("private_heap_used_bytes"));
+        assertEquals(java.util.Map.of("state", "unsupported"), shared.get("private_heap_limit_bytes"));
+    }
+
 }

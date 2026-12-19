@@ -26,7 +26,7 @@ final class NamespaceActorHeaderAdmissionTest {
     @Test
     void requestedActorHeaderAndPublicReceiverMethodsSurviveParsing() {
         var program = parse("""
-                define actor Foo implements ActorXYZ;
+                declare actor Foo implements ActorXYZ;
                 pub mtd (Foo f) init(): f { return f; }
                 pub mtd (Foo f) bar(): void { return; }
                 """);
@@ -51,7 +51,7 @@ final class NamespaceActorHeaderAdmissionTest {
     @Test
     void actorContractReferenceDoesNotBypassStaticConformanceOrGuestGate() {
         var program = parse("""
-                pub define actor Foo implements ActorXYZ;
+                declare pub actor Foo implements ActorXYZ;
                 pub mtd (Foo f) bar(): void { return; }
                 """);
         var error = assertThrows(IllegalArgumentException.class,
@@ -66,8 +66,8 @@ final class NamespaceActorHeaderAdmissionTest {
     @Test
     void twoSemicolonActorsDoNotCollideOnAnImplicitReceiverAlias() {
         var program = parse("""
-                pub define actor Foo;
-                pub define actor Bar;
+                declare pub actor Foo;
+                declare pub actor Bar;
                 pub mtd (Foo f) a(): void { return; }
                 pub mtd (Bar b) b(): void { return; }
                 """);
@@ -83,7 +83,7 @@ final class NamespaceActorHeaderAdmissionTest {
     @Test
     void privateActorCannotAcquirePublicExternalApi() {
         var program = parse("""
-                define actor Foo;
+                declare actor Foo;
                 pub mtd (Foo f) bar(): void { return; }
                 """);
         var error = assertThrows(IllegalArgumentException.class,
@@ -96,15 +96,15 @@ final class NamespaceActorHeaderAdmissionTest {
     @Test
     void semicolonActorRejectsInheritedAndGenericTypes() {
         assertThrows(IllegalArgumentException.class,
-                () -> parse("define actor Foo extends Parent;"));
+                () -> parse("declare actor Foo extends Parent;"));
         assertThrows(IllegalArgumentException.class,
-                () -> parse("define actor Foo<T>;"));
+                () -> parse("declare actor Foo<T>;"));
     }
 
     @Test
     void duplicateContractNamesAreNotValidActorHeaders() {
         assertThrows(IllegalArgumentException.class,
-                () -> parse("define actor Foo implements ActorXYZ, ActorXYZ;"));
+                () -> parse("declare actor Foo implements ActorXYZ, ActorXYZ;"));
     }
 
     @Test
@@ -124,12 +124,26 @@ final class NamespaceActorHeaderAdmissionTest {
     @Test
     void borrowedActorMailPayloadFailsStaticAdmission() {
         var program = parse("""
-                pub define actor Foo;
+                declare pub actor Foo;
                 define mtd (Foo f) receive(ActorMail<borrow int> mail): void { return; }
                 """);
         var error = assertThrows(IllegalArgumentException.class,
                 () -> ActorReceiverBinder.bindSourceSet(
                         "demo@1.0.0", Map.of("src/foo.atto", program)));
         assertTrue(error.getMessage().contains("ActorMail<T>"), error.getMessage());
+    }
+
+    @Test
+    void legacyBodyFreeDefineIsRejectedWithoutChangingInlineOrReceiverAliasForms() {
+        for (String source : java.util.List.of("define actor Foo;", "pub define actor Foo;",
+                "define pub actor Foo implements ActorXYZ;")) {
+            var ex = assertThrows(IllegalArgumentException.class, () -> parse(source));
+            assertTrue(ex.getMessage().contains("ACTOR_BODY_FREE_USE_DECLARE"),ex.getMessage());
+        }
+        assertInstanceOf(Ast.ClassDecl.class,parse("define actor Foo as end")
+                .modules().getFirst().declarations().getFirst());
+        var alias=assertInstanceOf(Ast.StandaloneActorDecl.class,parse("define actor Foo as foo;")
+                .modules().getFirst().declarations().getFirst());
+        assertEquals("foo",alias.receiverName());
     }
 }

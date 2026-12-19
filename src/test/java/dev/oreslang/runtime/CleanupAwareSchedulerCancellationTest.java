@@ -285,6 +285,50 @@ final class CleanupAwareSchedulerCancellationTest {
         }
     }
 
+    @Test void wallDeadlineWithoutCancellationInjectionQuarantinesSuspendedSource()
+            throws Exception {
+        OresFuture<Integer> producer = new OresFuture<>();
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicInteger cleanQuiescence = new AtomicInteger();
+        AtomicInteger turns = new AtomicInteger();
+        IllegalStateException deadlineFailure = new IllegalStateException("wall deadline");
+        try (OresScheduler scheduler = new OresScheduler(1)) {
+            OresFuture<Integer> work = scheduler.startWithWallDeadline(
+                    new OresScheduler.CleanupAwareTask<Integer>() {
+                        @Override public OresScheduler.Step<Integer> resume(
+                                OresScheduler.Resume resume) {
+                            turns.incrementAndGet();
+                            if (!resume.initial()) {
+                                fail("deadline must not resurrect suspended guest source");
+                            }
+                            started.countDown();
+                            return OresScheduler.await(producer);
+                        }
+                    }, cleanQuiescence::incrementAndGet,
+                    TimeUnit.SECONDS.toNanos(3), deadlineFailure);
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (producer.pendingRuntimeWaiterCount() == 0
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertEquals(1, producer.pendingRuntimeWaiterCount());
+            ExecutionException terminal = assertThrows(
+                    ExecutionException.class, () -> work.get(6, TimeUnit.SECONDS));
+            assertInstanceOf(OresScheduler.CleanupIncompleteError.class,
+                    terminal.getCause(), "deadline cannot stand in for lexical unwind");
+            assertSame(deadlineFailure, terminal.getCause().getCause());
+            assertFalse(work.isCancelled());
+            assertEquals(0, cleanQuiescence.get(),
+                    "aborted lexical frames cannot receive a clean retirement");
+            assertTrue(scheduler.hasIncompleteCleanup());
+            assertEquals(0, producer.pendingRuntimeWaiterCount());
+            assertFalse(producer.isCancelled(), "borrowed producer remains independent");
+            producer.completeFromRuntime(8);
+            assertEquals(1, turns.get(), "late producer cannot resurrect the task");
+        }
+    }
+
     @Test void closingSchedulerWhileCleanupAwaitsFailsClosed() throws Exception {
         OresFuture<Integer> source = new OresFuture<>();
         OresFuture<Integer> blockedCleanup = new OresFuture<>();
@@ -320,6 +364,53 @@ final class CleanupAwareSchedulerCancellationTest {
             assertEquals(0, blockedCleanup.pendingRuntimeWaiterCount());
         } finally {
             scheduler.close();
+        }
+    }
+
+    @Test void quarantineCannotForgiveQueuedCleanupDispatchDebt() throws Exception {
+        var queued = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var producer = new OresFuture<Integer>();
+        var guestEntries = new AtomicInteger();
+        var retired = new AtomicInteger();
+        try (OresScheduler scheduler = OresScheduler.runtimeOwned(
+                "quarantine-dispatch-receipt", 1, queued::add)) {
+            var work = scheduler.start(new OresScheduler.CleanupAwareTask<Integer>() {
+                @Override public OresScheduler.Step<Integer> resume(OresScheduler.Resume resume) {
+                    guestEntries.incrementAndGet();
+                    if (resume.initial()) return OresScheduler.await(producer);
+                    return OresScheduler.done(7);
+                }
+            }, retired::incrementAndGet);
+            Runnable initial = queued.poll(3, TimeUnit.SECONDS);
+            assertNotNull(initial);
+            initial.run();
+            assertEquals(1, guestEntries.get());
+            assertTrue(work.cancel(false));
+            Runnable raw = queued.poll(3, TimeUnit.SECONDS);
+            assertInstanceOf(LocalityCarrierPool.DiscardableTurn.class, raw);
+            var cleanup = (LocalityCarrierPool.DiscardableTurn) raw;
+            assertFalse(scheduler.actorStopPhysicallyQuiescent());
+            scheduler.close();
+            assertInstanceOf(OresScheduler.CleanupIncompleteError.class,
+                    assertThrows(ExecutionException.class,
+                            () -> work.get(3, TimeUnit.SECONDS)).getCause());
+            try {
+                assertFalse(scheduler.actorStopPhysicallyQuiescent(),
+                        "quarantine cannot erase a still outstanding physical wrapper");
+                assertTrue(scheduler.hasIncompleteCleanup());
+                assertEquals(0, retired.get());
+            } finally {
+                // A trusted external executor has now physically removed the wrapper.
+                cleanup.discard();
+            }
+            assertTrue(scheduler.actorStopPhysicallyQuiescent(),
+                    "physical discard settles the dispatch debt, not the lexical cleanup");
+            assertTrue(scheduler.hasIncompleteCleanup(), "quarantine must persist");
+            cleanup.run();
+            cleanup.discard();
+            assertEquals(1, guestEntries.get());
+            assertEquals(0, retired.get(), "failed lexical cleanup never releases loans");
+            assertFalse(producer.isCancelled());
         }
     }
 
@@ -510,6 +601,145 @@ final class CleanupAwareSchedulerCancellationTest {
             assertTrue(work.cancel(false));
             assertTrue(work.isCancelled());
             assertFalse(producer.isCancelled());
+        }
+    }
+
+    @Test void repeatedCleanupSuspensionsFenceLateBodyCompletionAndRetainPhysicalAuthority()
+            throws Exception {
+        var source = new OresFuture<Integer>();
+        var first = new OresFuture<Integer>();
+        var second = new OresFuture<Integer>();
+        var awaiting = new CountDownLatch(1);
+        var firstCleanup = new CountDownLatch(1);
+        var secondCleanup = new CountDownLatch(1);
+        var retirementEntered = new CountDownLatch(1);
+        var releaseRetirement = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var injected = new AtomicInteger();
+        try (OresScheduler scheduler = new OresScheduler(2)) {
+            OresFuture<Integer> work = scheduler.start(new OresScheduler.CleanupAwareTask<Integer>() {
+                @Override public OresScheduler.Step<Integer> resume(OresScheduler.Resume resume) {
+                    int pc = calls.getAndIncrement();
+                    if (pc == 0) {
+                        assertTrue(resume.initial());
+                        awaiting.countDown();
+                        return OresScheduler.await(source);
+                    }
+                    assertTrue(OresScheduler.cancellationCleanupTurn());
+                    if (pc == 1) {
+                        assertInstanceOf(CancellationException.class, resume.failure());
+                        injected.incrementAndGet();
+                        firstCleanup.countDown();
+                        return OresScheduler.await(first);
+                    }
+                    assertNull(resume.failure());
+                    if (pc == 2) {
+                        assertEquals(Integer.valueOf(11), resume.value());
+                        secondCleanup.countDown();
+                        return OresScheduler.await(second);
+                    }
+                    assertEquals(3, pc);
+                    assertEquals(Integer.valueOf(22), resume.value());
+                    return OresScheduler.done(99);
+                }
+            }, () -> {
+                retirementEntered.countDown();
+                try {
+                    if (!releaseRetirement.await(5, TimeUnit.SECONDS))
+                        throw new AssertionError("retirement receipt not released");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            });
+            try {
+                assertTrue(awaiting.await(3, TimeUnit.SECONDS));
+                assertTrue(work.cancel(false));
+                assertTrue(firstCleanup.await(3, TimeUnit.SECONDS));
+                assertFalse(work.cancel(false));
+                source.completeFromRuntime(123);
+                assertFalse(work.isDone());
+                assertFalse(scheduler.actorStopPhysicallyQuiescent());
+                first.completeFromRuntime(11);
+                assertTrue(secondCleanup.await(3, TimeUnit.SECONDS));
+                assertFalse(work.isDone());
+                assertFalse(scheduler.actorStopPhysicallyQuiescent());
+                assertFalse(work.cancel(false));
+                second.completeFromRuntime(22);
+                assertTrue(retirementEntered.await(3, TimeUnit.SECONDS));
+                assertFalse(work.isDone(), "terminal observer must follow physical retirement");
+                assertFalse(scheduler.actorStopPhysicallyQuiescent());
+            } finally {
+                releaseRetirement.countDown();
+            }
+            assertThrows(CancellationException.class, () -> work.get(3, TimeUnit.SECONDS));
+            assertEquals(4, calls.get());
+            assertEquals(1, injected.get());
+            assertEquals(0, source.pendingRuntimeWaiterCount());
+            assertEquals(0, first.pendingRuntimeWaiterCount());
+            assertEquals(0, second.pendingRuntimeWaiterCount());
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!scheduler.actorStopPhysicallyQuiescent() && System.nanoTime() < until)
+                Thread.onSpinWait();
+            assertTrue(scheduler.actorStopPhysicallyQuiescent());
+            assertFalse(scheduler.hasIncompleteCleanup());
+        }
+    }
+
+    @Test void fatalAfterRepeatedCleanupSuspensionQuarantinesPhysicalRetirement() throws Exception {
+        var source = new OresFuture<Integer>();
+        var one = new OresFuture<Integer>();
+        var two = new OresFuture<Integer>();
+        var waiting = new CountDownLatch(1);
+        var first = new CountDownLatch(1);
+        var second = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var retirement = new AtomicInteger();
+        var fatal = new AssertionError("fatal after second cleanup await");
+        try (OresScheduler scheduler = new OresScheduler(2)) {
+            var work = scheduler.start(new OresScheduler.CleanupAwareTask<Integer>() {
+                @Override public OresScheduler.Step<Integer> resume(OresScheduler.Resume resume) {
+                    int pc = calls.getAndIncrement();
+                    if (pc == 0) {
+                        waiting.countDown();
+                        return OresScheduler.await(source);
+                    }
+                    assertTrue(OresScheduler.cancellationCleanupTurn());
+                    if (pc == 1) {
+                        assertInstanceOf(CancellationException.class, resume.failure());
+                        first.countDown();
+                        return OresScheduler.await(one);
+                    }
+                    assertNull(resume.failure());
+                    if (pc == 2) {
+                        assertEquals(Integer.valueOf(11), resume.value());
+                        second.countDown();
+                        return OresScheduler.await(two);
+                    }
+                    assertEquals(3, pc);
+                    assertEquals(Integer.valueOf(22), resume.value());
+                    throw fatal;
+                }
+            }, retirement::incrementAndGet);
+            assertTrue(waiting.await(3, TimeUnit.SECONDS));
+            assertTrue(work.cancel(false));
+            assertTrue(first.await(3, TimeUnit.SECONDS));
+            source.completeFromRuntime(77);
+            one.completeFromRuntime(11);
+            assertTrue(second.await(3, TimeUnit.SECONDS));
+            assertFalse(work.isDone());
+            assertFalse(scheduler.actorStopPhysicallyQuiescent());
+            assertFalse(work.cancel(false));
+            two.completeFromRuntime(22);
+            assertSame(fatal, assertThrows(ExecutionException.class,
+                    () -> work.get(3, TimeUnit.SECONDS)).getCause());
+            assertFalse(work.isCancelled());
+            assertEquals(4, calls.get());
+            assertTrue(scheduler.hasIncompleteCleanup());
+            assertEquals(0, retirement.get(), "failed cleanup must not certify physical release");
+            assertEquals(0, source.pendingRuntimeWaiterCount());
+            assertEquals(0, one.pendingRuntimeWaiterCount());
+            assertEquals(0, two.pendingRuntimeWaiterCount());
         }
     }
 }

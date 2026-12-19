@@ -42,6 +42,47 @@ public final class IncrementalCompiler {
     private PackageLayout legacyLayout = PackageLayout.NONE;
     private PackageLayout strictLayout = PackageLayout.NONE;
 
+    // One immutable observation per committed transaction. Writers still own
+    // the compiler monitor: observation never grants AST or admission authority.
+    private volatile CacheObservation observation =
+            new CacheObservation(0, Map.of(), Map.of());
+
+    public record UnitObservation(String sourceDigest, String abiDigest,
+                                  String packageId, String namespace,
+                                  Set<String> dependencies) {
+        public UnitObservation {
+            dependencies = Set.copyOf(dependencies);
+        }
+    }
+
+    public record CacheObservation(long revision,
+                                   Map<String, UnitObservation> legacy,
+                                   Map<String, UnitObservation> strict) {
+        public CacheObservation {
+            legacy = Map.copyOf(legacy);
+            strict = Map.copyOf(strict);
+        }
+    }
+
+    /** Detached metadata only; a single volatile read, without the compiler monitor. */
+    public CacheObservation observeCache() {
+        return observation;
+    }
+
+    // Called under the writer monitor, before mutating any committed cache.
+    private CacheObservation prepareObservation(boolean strictAtto,
+                                                Map<String, CompiledUnit> next) {
+        var metadata = new LinkedHashMap<String, UnitObservation>();
+        next.forEach((id, unit) -> metadata.put(id, new UnitObservation(
+                unit.sourceDigest(), unit.abiDigest(), unit.packageId(),
+                unit.namespace(), unit.dependencies())));
+        CacheObservation prior = observation;
+        long revision = Math.incrementExact(prior.revision());
+        return strictAtto
+                ? new CacheObservation(revision, prior.legacy(), metadata)
+                : new CacheObservation(revision, metadata, prior.strict());
+    }
+
     // Raw AST is the input to semantic analysis (which expands annotations
     // itself). The expanded AST is used for graph linking and ABI indexing.
     // Both are immutable source-derived facts, never checked/borrow-authority.
@@ -117,11 +158,14 @@ public final class IncrementalCompiler {
                 throw new IllegalArgumentException("import resolutions require a nonempty source inventory");
             // The input map is a complete source snapshot, including removals.
             // A later re-add must not reuse a checked result for deleted files.
+            CacheObservation published = prepareObservation(strictAtto, Map.of());
+            BuildResult result = new BuildResult(Map.of(), Set.of(), Set.of(), List.of(), Set.of());
             selectedCache.clear();
             selectedParsedCache.clear();
             selectedBindingCache.clear();
             if (strictAtto) strictLayout = layout; else legacyLayout = layout;
-            return new BuildResult(Map.of(), Set.of(), Set.of(), List.of(), Set.of());
+            observation = published;
+            return result;
         }
 
         LinkedHashMap<String, String> normalized = new LinkedHashMap<>();
@@ -169,6 +213,14 @@ public final class IncrementalCompiler {
             stagedParsed.put(id, unit);
             parsed.put(id, unit.program());
             abiHashes.put(id, unit.abiDigest());
+        }
+
+        // Revalidate the complete current package snapshot before any cache
+        // reuse or per-file type checking. Metadata only: no executable slots.
+        if (!layout.equals(PackageLayout.NONE)) {
+            Map<String, Ast.Program> rawUnits = new LinkedHashMap<>();
+            stagedParsed.forEach((id, unit) -> rawUnits.put(id, unit.rawProgram()));
+            PackageReceiverPreflight.validate(layout, rawUnits);
         }
 
         if (strictAtto) {
@@ -316,6 +368,10 @@ public final class IncrementalCompiler {
 
         // Publish syntax, imported bindings and checked units together ONLY
         // after all graph validation, type/ownership checks have succeeded.
+        CacheObservation published = prepareObservation(strictAtto, next);
+        BuildResult result = new BuildResult(
+                Map.copyOf(next), Set.copyOf(rebuilt), Set.copyOf(reused),
+                initializationGroups, Set.copyOf(reparsed));
         selectedCache.clear();
         selectedCache.putAll(next);
         selectedParsedCache.clear();
@@ -323,12 +379,8 @@ public final class IncrementalCompiler {
         selectedBindingCache.clear();
         selectedBindingCache.putAll(resolvedBindings);
         if (strictAtto) strictLayout = layout; else legacyLayout = layout;
-        return new BuildResult(
-                Map.copyOf(next),
-                Set.copyOf(rebuilt),
-                Set.copyOf(reused),
-                initializationGroups,
-                Set.copyOf(reparsed));
+        observation = published;
+        return result;
     }
 
     /** Imported source modules by local alias, from their resolved units. */
@@ -570,6 +622,8 @@ public final class IncrementalCompiler {
     }
 
     public synchronized void clear() {
+        CacheObservation published = new CacheObservation(
+                Math.incrementExact(observation.revision()), Map.of(), Map.of());
         cache.clear();
         strictAttoCache.clear();
         parsedCache.clear();
@@ -578,6 +632,7 @@ public final class IncrementalCompiler {
         strictAttoImportBindingCache.clear();
         legacyLayout = PackageLayout.NONE;
         strictLayout = PackageLayout.NONE;
+        observation = published;
     }
 
     /**
@@ -886,7 +941,8 @@ public final class IncrementalCompiler {
                 for (Ast.ProtectedStateField state : klass.sealedStateFields()) {
                     abi.append(" sealed-state=")
                             .append(state.name()).append(':')
-                            .append(typeRef(state.type())).append('\n');
+                            .append(typeRef(state.type())).append(':')
+                            .append(state.bindingKind()).append('\n');
                 }
             }
             // Computed class indexing is checked against the complete instance-field

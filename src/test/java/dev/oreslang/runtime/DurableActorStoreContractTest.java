@@ -40,6 +40,22 @@ final class DurableActorStoreContractTest {
     }
 
     @Test
+    void wakeClaimsAreRevisionFencedImmutableCapabilities() {
+        var claim = new DurableActorStore.WakeClaim(KEY, 7, "wake-token-7");
+        assertEquals(KEY, claim.address());
+        assertEquals(7, claim.revision());
+        assertEquals("wake-token-7", claim.token());
+        assertThrows(IllegalArgumentException.class,
+                () -> new DurableActorStore.WakeClaim(KEY, 0, "wake-token"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DurableActorStore.WakeClaim(KEY, 1, " "));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DurableActorStore.WakeClaim(KEY, 1, "x".repeat(129)));
+        assertThrows(NullPointerException.class,
+                () -> new DurableActorStore.WakeClaim(null, 1, "wake-token"));
+    }
+
+    @Test
     void activationAndTurnDefensivelyCopyListsAndEnforceVersion() {
         var old = new DurableActorStore.Snapshot(0, 1, "code-v1", 0, new byte[]{1});
         var next = new DurableActorStore.Snapshot(0, 1, "code-v1", 1, new byte[]{2});

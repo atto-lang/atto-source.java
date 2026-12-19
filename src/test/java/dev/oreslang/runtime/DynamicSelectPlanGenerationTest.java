@@ -258,4 +258,56 @@ final class DynamicSelectPlanGenerationTest {
         assertEquals("ready", pending.join().selection().value());
         assertEquals(0, producer.pendingRuntimeWaiterCount());
     }
+
+    @Test
+    void threeRetiredGenerationsCancelIndependentlyAndPreserveFreshFairCredit() {
+        for (int round = 0; round < 128; round++) {
+            var plan = new ChannelRuntime.DynamicSelectPlan<String>();
+            var a = new OresFuture<Integer>();
+            var b = new OresFuture<Integer>();
+            var c = new OresFuture<Integer>();
+            plan.put("a", ChannelRuntime.await(a));
+            plan.put("b", ChannelRuntime.await(a));
+            var old1 = plan.selectKeyedAsync(ChannelRuntime.SelectPolicy.FAIR);
+            var old2 = plan.selectKeyedAsync(ChannelRuntime.SelectPolicy.FAIR);
+            plan.put("a", ChannelRuntime.await(b));
+            plan.put("b", ChannelRuntime.await(b));
+            var mid1 = plan.selectKeyedAsync(ChannelRuntime.SelectPolicy.FAIR);
+            var mid2 = plan.selectKeyedAsync(ChannelRuntime.SelectPolicy.FAIR);
+            plan.put("a", ChannelRuntime.await(c));
+            plan.put("b", ChannelRuntime.await(c));
+            var recent1 = plan.selectKeyedAsync(ChannelRuntime.SelectPolicy.FAIR);
+            var recent2 = plan.selectKeyedAsync(ChannelRuntime.SelectPolicy.FAIR);
+            var left = new ChannelRuntime.Channel<Integer>(1);
+            var right = new ChannelRuntime.Channel<Integer>(1);
+            plan.put("a", ChannelRuntime.read(left));
+            plan.put("b", ChannelRuntime.read(right));
+            assertTrue(mid1.cancel(false));
+            assertThrows(CancellationException.class, mid1::join);
+            assertTrue(c.completeFromRuntime(30));
+            assertTrue(a.completeFromRuntime(10));
+            assertTrue(b.completeFromRuntime(20));
+            assertEquals("a", old1.join().key());
+            assertEquals("b", old2.join().key());
+            assertEquals(2L, old1.join().version());
+            assertEquals("a", mid2.join().key());
+            assertEquals(4L, mid2.join().version());
+            assertEquals("a", recent1.join().key());
+            assertEquals("b", recent2.join().key());
+            assertEquals(6L, recent2.join().version());
+            assertEquals(0, a.pendingRuntimeWaiterCount());
+            assertEquals(0, b.pendingRuntimeWaiterCount());
+            assertEquals(0, c.pendingRuntimeWaiterCount());
+            assertTrue(left.tryWrite(41));
+            assertTrue(right.tryWrite(42));
+            var first = plan.trySelectKeyed(ChannelRuntime.SelectPolicy.FAIR).orElseThrow();
+            assertEquals("a", first.key());
+            assertEquals(8L, first.version());
+            assertEquals(41, first.selection().value());
+            assertEquals("b", plan.trySelectKeyed(ChannelRuntime.SelectPolicy.FAIR).orElseThrow().key());
+            assertEquals(0, left.pendingRegistrations());
+            assertEquals(0, right.pendingRegistrations());
+        }
+        System.out.println("JAVA_THREE_GENERATION_RETIREMENT_PASS rounds=128");
+    }
 }

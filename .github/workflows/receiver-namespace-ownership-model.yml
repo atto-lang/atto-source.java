@@ -1,0 +1,33 @@
+name: Receiver namespace ownership finite model
+on:
+  pull_request:
+    paths:
+      - 'formal/ReceiverNamespaceOwnershipModel.mjs'
+      - '.github/workflows/receiver-namespace-ownership-model.yml'
+      - 'src/main/java/dev/oreslang/types/ActorReceiverBinder.java'
+      - 'src/main/java/dev/oreslang/types/ReceiverNamespaceGate.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify finite reference and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object formal/ReceiverNamespaceOwnershipModel.mjs)" = '97cbcc0d674f88b38a90f7d6bc82f2ecceb3cc7f'
+          actual="$(timeout 60s node formal/ReceiverNamespaceOwnershipModel.mjs)"
+          test "$actual" = '{"checks":524288,"mutants":{"shortName":98304,"crossPackage":169984,"kindBlind":262144,"foreignOverrides":294912}}'
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
