@@ -3526,6 +3526,30 @@ public final class ActorRuntime implements AutoCloseable {
 
         public ActorGroupId id() { return id; }
 
+        /**
+         * Internal pg registry authority only: no creator, manager or guest
+         * capability is implicitly granted to a group member.
+         */
+        ActorGroupJoinCapability runtimeJoinCapability() {
+            synchronized (authorityLock) {
+                requireOpen();
+                return new ActorGroupJoinCapability(id, joinSecret);
+            }
+        }
+
+        /** Registry retirement is trusted runtime cleanup, never guest delete. */
+        void runtimeClose() {
+            closeFromRuntime();
+        }
+
+        int runtimeMemberCount() {
+            return groupClosed.get() ? 0 : members.size();
+        }
+
+        boolean runtimeContains(ActorId actorId) {
+            return isMember(actorId);
+        }
+
         /** Public identity only; this does not expose the supervisor capability. */
         public SupervisorId supervisorId() {
             requireObserver("inspect ActorGroup supervisor");
@@ -3570,6 +3594,18 @@ public final class ActorRuntime implements AutoCloseable {
             public MembershipSnapshot {
                 Objects.requireNonNull(revision, "revision");
                 members = List.copyOf(members);
+            }
+        }
+
+        /**
+         * One linearizable registration receipt. A monitor can never miss
+         * deltas between its initial snapshot and its registration.
+         */
+        public record MembershipRegistration(
+                MembershipMonitor monitor, MembershipSnapshot snapshot) {
+            public MembershipRegistration {
+                Objects.requireNonNull(monitor, "monitor");
+                Objects.requireNonNull(snapshot, "snapshot");
             }
         }
 
@@ -3711,8 +3747,22 @@ public final class ActorRuntime implements AutoCloseable {
             return new MembershipSnapshot(membershipRevision.toString(), ids);
         }
 
-        /** Only the current actor may mint a monitor of its own membership. */
+        /**
+         * Compatibility entry point: registration is still atomic, but callers
+         * needing a baseline revision must use registerMembershipMonitor().
+         */
         public MembershipMonitor monitorMembership(int capacity) {
+            return registerMembershipMonitor(capacity).monitor();
+        }
+
+        /**
+         * Register an actor-owned monitor AND obtain its baseline snapshot
+         * under one groupMembershipLock linearization point.
+         *
+         * Only the owner can read the monitor; the returned snapshot is a
+         * detached value and cannot confer authority on another actor.
+         */
+        public MembershipRegistration registerMembershipMonitor(int capacity) {
             ActorId owner = requireCurrentMember("monitor ActorGroup membership");
             if (capacity < 1 || capacity > MAX_MEMBERSHIP_MONITOR_QUEUE) {
                 throw new IllegalArgumentException(
@@ -3730,11 +3780,14 @@ public final class ActorRuntime implements AutoCloseable {
                         || nextMembershipMonitorId == Long.MAX_VALUE) {
                     throw new IllegalStateException("ActorGroup membership monitor quota exhausted");
                 }
+                // Build the immutable snapshot first, so an allocation error
+                // cannot leave a registered monitor without its baseline.
+                MembershipSnapshot initial = snapshotLocked();
                 MembershipMonitor monitor =
                         new MembershipMonitor(owner, ++nextMembershipMonitorId, capacity);
                 membershipMonitors.put(monitor.registrationId, monitor);
                 membershipMonitorCredits.put(owner, held + 1);
-                return monitor;
+                return new MembershipRegistration(monitor, initial);
             }
         }
 
@@ -4348,6 +4401,7 @@ public final class ActorRuntime implements AutoCloseable {
 
         private void leaveId(ActorId actorId) {
             ActorGroupColumnarEpoch revoked = null;
+            final Runnable subscriptionCleanup;
             synchronized (groupMembershipLock) {
                 if (!members.remove(actorId)) return;
                 revokeMonitorsForActorLocked(actorId);
@@ -4361,12 +4415,30 @@ public final class ActorRuntime implements AutoCloseable {
                 if (epoch != null && epoch.expects(actorId) && epoch.abort()) {
                     revoked = epoch;
                 }
-                // Rejoin must not overtake subscription draining for the old
-                // membership and inadvertently inherit a previous channel.
-                eventBus.removeActor(actorId);
+                // Detach/mark subscriptions while leave and the next rejoin
+                // are serialized. Do not settle channel Futures under the
+                // group lock: completion observers can reenter this runtime.
+                subscriptionCleanup = eventBus.detachActorSubscriptions(actorId);
             }
-            if (revoked != null) revoked.fail(new IllegalStateException(
-                    "ActorGroup member left or terminated during columnar epoch"));
+            Throwable cleanupFailure = null;
+            try {
+                subscriptionCleanup.run();
+            } catch (Throwable failure) {
+                cleanupFailure = failure;
+            }
+            if (revoked != null) {
+                try {
+                    revoked.fail(new IllegalStateException(
+                            "ActorGroup member left or terminated during columnar epoch"));
+                } catch (Throwable failure) {
+                    if (cleanupFailure == null) cleanupFailure = failure;
+                    else if (cleanupFailure != failure) cleanupFailure.addSuppressed(failure);
+                }
+            }
+            if (cleanupFailure instanceof RuntimeException failure) throw failure;
+            if (cleanupFailure instanceof Error failure) throw failure;
+            if (cleanupFailure != null)
+                throw new IllegalStateException("ActorGroup leave cleanup failed", cleanupFailure);
         }
 
         private void actorTerminated(ActorId actorId) {
@@ -5115,12 +5187,26 @@ public final class ActorRuntime implements AutoCloseable {
         return createActorGroupInternal(supervisor);
     }
 
+    /**
+     * Local ProcessGroupRegistry constructs runtime-owned groups with no
+     * creator auto-membership and no actor lifecycle ownership. All user
+     * membership remains controlled by normal join-capability admission.
+     */
+    ActorGroup createRuntimeOwnedActorGroup() {
+        return createActorGroupInternal(rootSupervisor, true);
+    }
+
     private ActorGroup createActorGroupInternal(ActorSupervisor supervisor) {
+        return createActorGroupInternal(supervisor, false);
+    }
+
+    private ActorGroup createActorGroupInternal(
+            ActorSupervisor supervisor, boolean runtimeOwned) {
         requireCallerRuntimeAffinity("create an ActorGroup");
         requireNotActorGroupMailman("create an ActorGroup");
         if (closed.get()) throw new IllegalStateException("actor runtime is closed");
 
-        ActorId creator = currentActorId().orElse(null);
+        ActorId creator = runtimeOwned ? null : currentActorId().orElse(null);
         IsolatePolicy creatorPolicy =
                 currentActorPolicy() == null ? policyCeiling : currentActorPolicy();
         if (creator != null && !actors.containsKey(creator)) {
@@ -6402,6 +6488,13 @@ public final class ActorRuntime implements AutoCloseable {
         return cell != null
                 && !cell.stopped.get()
                 && cell.ref.address().equals(address);
+    }
+
+    /** Internal local discovery; never transfers lifecycle authority. */
+    ActorRef<?> resolveLocalActorRef(ActorId actorId) {
+        Objects.requireNonNull(actorId, "actorId");
+        ActorCell<?> cell = actors.get(actorId);
+        return cell == null || cell.stopped.get() ? null : cell.ref;
     }
 
     public boolean isAlive(ActorRef<?> ref) {
@@ -7868,6 +7961,8 @@ public final class ActorRuntime implements AutoCloseable {
                     "actor lifecycle capabilities are execution-domain local and cannot cross actor mailboxes");
         }
         if (value instanceof ActorRuntime.ActorGroup
+                || value instanceof ProcessGroupRegistry
+                || value instanceof ProcessGroupRegistry.Membership<?>
                 || value instanceof ActorEventBus
                 || value instanceof ActorEventBus.Subscription<?>
                 || value instanceof ActorRuntime.ActorGroup.MembershipMonitor
@@ -7968,6 +8063,8 @@ public final class ActorRuntime implements AutoCloseable {
         if (value instanceof ActorRuntime.ActorRef<?>
                 || value instanceof ActorRuntime.ActorGroupJoinCapability
                 || value instanceof ActorRuntime.ActorGroup.MembershipMonitor
+                || value instanceof ProcessGroupRegistry
+                || value instanceof ProcessGroupRegistry.Membership<?>
                 || value instanceof Shared<?>
                 || value instanceof SyncCell<?>
                 || value instanceof OresMutex.Lock<?>
