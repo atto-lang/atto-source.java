@@ -57,28 +57,31 @@ and deadlines. Arbitrary trusted native/JVM stacks are never asynchronously
 suspended at an unsafe instruction. A message that ignores safepoints is handled
 by the watchdog/fail-stop path rather than unsafe thread suspension.
 
-## Shared actors: one public mailbox ingress
+## Shared actors: one typed ingress over one mailbox
 
-Shared actors do not expose an object-style public method surface.
+Shared actors preserve one logical mailbox and one execution lease. A persistent
+actor may declare private actor-owned state and private helper methods, but its
+external behavioral surface is exactly one effective public
+`receive(Message): void`.
 
-A shared actor may declare:
-
-- private state;
-- private helper methods;
-- exactly one public instance ingress named `receive_message`.
-
-All external interaction goes through the actor reference/mailbox. Public static
-helpers and additional public methods are rejected.
+External interaction goes through `ActorRef<ActorClass>.send(message)`. The
+runtime-owned receiver loop dequeues the message and invokes `receive`; source
+code cannot invoke `receive` directly and cannot expose additional public
+instance methods as an RPC-over-mailbox escape hatch.
 
 This preserves semantic isolation even though the backing address space is
 shared: mutable actor-owned state is reachable only while that actor holds its
-execution lease. Cross-actor shared mutation must use explicit synchronized
-capabilities such as runtime-managed shared cells/mutexes; ordinary actor state
-does not become concurrently callable shared-object state.
+execution lease. Cross-actor shared mutation still requires explicit
+synchronized capabilities; ordinary actor state never becomes concurrently
+callable shared-object state.
 
-The public ingress is deliberately singular so future typed message patterns can
-lower to one Erlang-style receive loop instead of many concurrently callable
-methods.
+For hot-loaded persistent actors, the entry ABI is verified before generation
+allocation and hashed from actor identity, isolation domain, constructor
+boundary, `Actor<Message, Reply, Error>`, and `receive(Message): void`.
+Ordinary activation refuses actor ABI drift; existing actors remain pinned to
+their birth generation while it drains. Draining generations keep existing
+leases valid but cannot admit new actor births, so reclamation converges
+monotonically.
 
 ## Private / isoactors
 

@@ -6618,6 +6618,69 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
+        private Object prepareProtocolReply(Object result) {
+            validateMessageGraph(result);
+            requireOwnedActorRefs(result, new IdentityHashMap<>(), 0);
+            requireOwnedSharedHandles(result, new IdentityHashMap<>(), 0);
+            if (kind == ActorKind.UNTRUSTED) {
+                try {
+                    estimatePrivateTransportBytes(
+                            result,
+                            new IdentityHashMap<>(),
+                            0,
+                            untrustedLimits.maxMailboxReturnBytes());
+                } catch (IllegalStateException tooLarge) {
+                    throw new IllegalStateException(
+                            "untrusted actor protocol reply exceeds "
+                                    + untrustedLimits.maxMailboxReturnBytes()
+                                    + " bytes; stream large HTTP responses through context.httpResponse()",
+                            tooLarge);
+                }
+            }
+            return kind.memoryIsolated()
+                    ? isolateCopy(result)
+                    : freezeForTransport(result);
+        }
+
+        private ProtocolRequest suspendedProtocolRequest() {
+            MessageEnvelope envelope = suspendedInboxEnvelope;
+            return envelope == null ? null : envelope.protocolRequest();
+        }
+
+        private void completeSuspendedProtocolReply(Object value) {
+            if (currentActor.get() != this) {
+                throw new IllegalStateException(
+                        "protocol reply completion is valid only in the owning actor turn");
+            }
+            ProtocolRequest protocol = suspendedProtocolRequest();
+            if (protocol == null) {
+                throw new IllegalStateException(
+                        "no suspended typed actor protocol request is active");
+            }
+            Object prepared = prepareProtocolReply(value);
+            OresFuture<Object> reply = protocol.reply();
+            if (reply.isCancelled()) {
+                // Reply cancellation revokes only the caller's observation
+                // capability. It never rewinds or fail-stops the actor turn.
+                return;
+            }
+            if (!reply.completeFromRuntime(prepared)) {
+                // Cancellation may race the completion CAS after the check
+                // above; that race is benign for actor execution.
+                if (reply.isCancelled()) return;
+                throw new IllegalStateException(
+                        "typed actor protocol reply was already settled");
+            }
+        }
+
+        private void failSuspendedProtocolReply(Throwable failure) {
+            Objects.requireNonNull(failure, "failure");
+            ProtocolRequest protocol = suspendedProtocolRequest();
+            if (protocol != null && !protocol.reply().isDone()) {
+                protocol.reply().failFromRuntime(failure);
+            }
+        }
+
         private void drainInboxReservations() {
             MessageEnvelope envelope;
             while ((envelope = inbox.poll()) != null) {
