@@ -189,6 +189,20 @@ public final class OresTaskScope implements AutoCloseable {
     }
 
     /**
+     * An unadmitted frame has no scheduler runner or guest execution to
+     * retire. Carry the original rejection out of the scope's monitor before
+     * invoking a trusted code-image/resource release callback.
+     */
+    private static final class UnadmittedFrame extends RuntimeException {
+        private final Throwable rejection;
+
+        private UnadmittedFrame(Throwable rejection) {
+            super(null, null, false, false);
+            this.rejection = Objects.requireNonNull(rejection, "rejection");
+        }
+    }
+
+    /**
      * Compiler-only continuation entry point. The Task's *result* may settle
      * on cancellation before its guest frame finishes; scope membership is
      * therefore retained until the scheduler's physical quiescence callback.
