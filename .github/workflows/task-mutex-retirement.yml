@@ -2,7 +2,7 @@ name: Task mutex retirement focused proof
 
 on:
   push:
-    branches: ["fix/task-lock-inflight-retirement-barrier-20261022", "fix/actor-stop-cleanup-only-admission-20261022"]
+    branches: ["fix/task-lock-inflight-retirement-barrier-20261022", "fix/actor-stop-cleanup-only-admission-20261022", "fix/actor-physical-resource-receipts-20261022"]
   pull_request:
     paths:
       - ".github/workflows/task-mutex-retirement.yml"
@@ -12,6 +12,8 @@ on:
       - "src/main/java/dev/oreslang/runtime/OresScheduler.java"
       - "src/main/java/dev/oreslang/runtime/OresFuture.java"
       - "src/main/java/dev/oreslang/runtime/ActorRuntime.java"
+      - "src/main/java/dev/oreslang/runtime/ActorPhysicalResourceReceipts.java"
+      - "src/test/java/dev/oreslang/runtime/ActorPhysicalResourceReceiptsTest.java"
       - "src/main/java/dev/oreslang/runtime/OresVM.java"
       - "src/main/java/dev/oreslang/runtime/OresContext.java"
       - "src/main/java/dev/oreslang/runtime/AsyncNativeIo.java"
@@ -79,12 +81,14 @@ jobs:
           CARRIER: ${{ matrix.carrier }}
         run: >-
           mvn -B -ntp -Dores.runtime.carriers="$CARRIER"
+          -Dtest=TaskOwnedLeasesTest,TaskOwnedMutexRetirementTest,SourceTaskCleanupHardeningTest,TaskHandleTest,MutexRuntimeTest,ActorStopCleanupAdmissionTest,ActorPhysicalResourceReceiptsTest,ActorStructuredCancellationTest,CleanupAwareSchedulerCancellationTest
           -Dtest=TaskOwnedLeasesTest,TaskOwnedMutexRetirementTest,SourceTaskCleanupHardeningTest,TaskHandleTest,MutexRuntimeTest,ActorStopCleanupAdmissionTest,ActorStructuredCancellationTest,CleanupAwareSchedulerCancellationTest,OresFutureCallbackTest,OresVMTest,AsyncNativeIoTest,FormalNativeIoLoanModelCheckTest,FormalNativeResourceGenerationModelCheckTest,FormalContextShutdownOrderModelCheckTest,FormalActorStopFanoutModelCheckTest,FormalPhysicalStopJobModelCheckTest
           -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
       - name: Require every selected suite report
         shell: bash
         run: |
           set -euo pipefail
+          for suite in TaskOwnedLeasesTest TaskOwnedMutexRetirementTest SourceTaskCleanupHardeningTest TaskHandleTest MutexRuntimeTest ActorStopCleanupAdmissionTest ActorPhysicalResourceReceiptsTest ActorStructuredCancellationTest CleanupAwareSchedulerCancellationTest; do
           for suite in TaskOwnedLeasesTest TaskOwnedMutexRetirementTest SourceTaskCleanupHardeningTest TaskHandleTest MutexRuntimeTest ActorStopCleanupAdmissionTest ActorStructuredCancellationTest CleanupAwareSchedulerCancellationTest OresFutureCallbackTest OresVMTest AsyncNativeIoTest FormalNativeIoLoanModelCheckTest FormalNativeResourceGenerationModelCheckTest FormalContextShutdownOrderModelCheckTest FormalActorStopFanoutModelCheckTest FormalPhysicalStopJobModelCheckTest; do
             reports=(target/surefire-reports/TEST-*."$suite".xml)
             test "${#reports[@]}" -eq 1
