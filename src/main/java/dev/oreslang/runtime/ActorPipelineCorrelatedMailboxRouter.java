@@ -550,6 +550,7 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
         write.lock();
         try {
             session.close();
+            owner.unregisterCorrelatedPipelineRouter(identities.keySet(), this);
         } finally {
             write.unlock();
         }
