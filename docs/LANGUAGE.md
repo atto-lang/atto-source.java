@@ -486,35 +486,44 @@ domain markers:
 - `untrusted actor` / `UntrustedActor` is the adversarial sandbox domain and
   is the actor form that crosses into the subsequent/nested Graal isolate.
 
-These intrinsic bases define **execution/isolation domain only**. They do not
-take `<Message, Reply, Error>` protocol arguments. Protocol shape comes from
-the public methods and, when useful, implemented interfaces.
+These intrinsic bases define the execution/isolation domain and may optionally
+carry an explicit closed hot-load protocol `<Message, Reply, Error>`. When that
+triple is present, `Message` must exactly match the actor's mailbox ingress
+type. `Reply` and `Error` describe explicit response-capability/application
+message ABI; they do not synthesize RPC methods.
 
-### Typed protocol, one runtime-owned mailbox
+### One public receive, one runtime-owned mailbox
 
-Public actor methods are not separate concurrent entrypoints. The compiler
-lowers the complete public method set into one hidden mailbox message
-union/dispatcher. OresVM owns the permanent mailbox/event loop and holds at most
-one execution lease for that actor.
+A persistent actor exposes exactly one effective public instance method:
 
-Outside code holds an `ActorRef<Worker>`:
+```ores
+pub receive(message: Message): void
+```
+
+All other actor instance methods are private helpers. OresVM owns the permanent
+receiver loop and holds at most one execution lease for that actor; user code
+cannot call `receive` directly.
+
+Outside code holds an `ActorRef<Worker>` and enqueues messages through
+`send(message)`:
 
 ```ores
 val worker = spawn Worker(0);
-
-await worker.add(2);
-val value = await worker.current();
+worker.send(Job{...});
 ```
 
-Conceptually:
+The actor reference never exposes the mutable actor object or the runtime-owned
+receiver loop. `worker.receive(...)` is rejected, as are arbitrary public
+actor-method RPC entrypoints. Replies and failures travel through explicit
+message/response capabilities rather than a hidden method-name dispatcher.
 
-```text
-Worker.add(int): void
-ActorRef<Worker>.add(int): Future<void>
+The receive method is monomorphic at method level, uses implicit `self`, accepts
+exactly one non-`mut` message, returns `void`, and its boundary type must pass
+actor sendability checks. Actor state fields cannot be public.
 
-Worker.current(): int
-ActorRef<Worker>.current(): Future<int>
-```
+When an `ActorRef<Protocol>` interface form is supported, the interface must be
+receive-only: exactly one compatible `receive(Message): void` shape. A
+multi-method interface must never reopen arbitrary actor entrypoints.
 
 The actor reference does not expose the mutable actor object or a public
 mailbox handle. There is no ambient raw source-level `send`/`receive` API for
@@ -568,10 +577,10 @@ Callable declarations canonically use `: T` or `-> T` for return types.
 `=>` is reserved canonically for type-level callable signatures; historical
 callable-return `=> T` remains parser-compatible only during migration.
 
-Actor protocol methods are not first-class bound callbacks. `self.helper(...)`
-is a direct call during the active actor turn, while extracting
-`worker.add` as a bound callback is invalid; use an explicit closure if a
-callback is required.
+Actor methods are not first-class bound callbacks. `self.helper(...)` is a
+direct private-helper call during the active actor turn. The public
+`receive(...)` ingress is runtime-owned and cannot be extracted or called
+through an `ActorRef`; callers enqueue with `send(message)`.
 
 ### Actor ownership/effects
 
@@ -610,9 +619,8 @@ forbidden; actor identity/state must be created by the actor runtime.
 
 Code outside an actor never receives the mutable actor object. A concrete actor
 spawn returns an `ActorRef<ActorClass>`. The reference grants identity/lifecycle
-operations plus the class/interface's typed protocol methods; each public method
-call is one bounded mailbox admission and returns a runtime-owned `Future<T>`
-for the logical method result.
+operations plus bounded `send(Message)`; direct `receive` and arbitrary actor
+method calls are not part of reference authority.
 
 Generated/runtime actor factories remain useful as launch adapters for actor
 groups, configured factory catalogs, hot loading, and dependency injection.
@@ -620,14 +628,15 @@ They execute under the target actor context and must be capture-safe. This
 runtime factory concept is distinct from source `actor fnc`/`actor routine`,
 which are one-shot spawned callables.
 
-The persistent actor ABI is therefore the actor identity plus its generated
-typed protocol dispatcher—not a raw class pointer and not a user-visible
-mailbox object.
+The persistent actor ABI is therefore the actor identity/isolation domain,
+constructor boundary, explicit `Actor<Message, Reply, Error>` metadata, and
+single `receive(Message): void` ingress—not a raw class pointer and not a
+user-visible mailbox object.
 
-This model preserves ActorGroup/ActorMailman architecture: typed actor protocol
-calls enqueue bounded runtime-private messages; actors may additionally emit
-bounded group output; one logical serialized mailman consumes the group's
-outbox; supervisors remain responsible for lifecycle/restart policy.
+This model preserves ActorGroup/ActorMailman architecture: `ActorRef.send`
+enqueues bounded runtime-private messages; actors may additionally emit bounded
+group output; one logical serialized mailman consumes the group's outbox;
+supervisors remain responsible for lifecycle/restart policy.
 
 Private and untrusted actors do not accept explicitly shared mutable memory. Each private actor owns a **confined memory slice** identified by its actor id, independent of whichever dispatcher thread happens to execute a mailbox turn. Incoming messages are isolation-copied into that actor domain and charged against the destination slice before mailbox admission. Compiler-managed actor state allocations use the same slice.
 
@@ -890,13 +899,25 @@ Actor cells may receive a policy stricter than their parent runtime. Their mailb
 
 1. source arrives as data;
 2. syntax/type/capability checks run;
-3. a fresh restricted guest context is created;
-4. the validated generation is staged and atomically becomes active without executing guest code;
-5. the supervisor explicitly starts the generation when its actor/request boundary is ready;
-6. the previous generation may remain alive while requests/actors drain;
-7. the supervisor explicitly retires it.
+3. if `export entry` names a persistent actor, the caller must supply an exact
+   `ActorEntryContract`; generic load APIs fail closed;
+4. actor name, isolation domain, constructor boundary, explicit
+   `Actor<Message, Reply, Error>` protocol, and `receive(Message): void` are
+   verified and hashed before any generation/context is allocated;
+5. a fresh restricted guest context is created and the validated generation is
+   staged without executing guest code;
+6. the supervisor explicitly starts the generation;
+7. activation atomically publishes it only if its actor ABI matches the
+   currently active generation for that code-unit id;
+8. the previous compatible generation may remain pinned while existing
+   requests/actors drain, but a DRAINING generation admits no new actor births;
+   after the final lease releases, it is retired.
 
-Each generation receives a monotonically increasing id and SHA-256 source digest.
+Each generation receives a process-monotonic id, SHA-256 source digest, explicit
+entry metadata, and (for persistent actors) a versioned SHA-256 ABI digest.
+Private implementation changes may alter the source digest without altering the
+actor ABI digest. Changing actor/non-actor role or changing actor ABI requires an
+explicit migration path and is rejected as an ordinary hot swap.
 
 This model does not require `dlopen`, `LoadLibrary`, JNI, or Truffle NFI. A production server may additionally map each context to a Graal polyglot/native isolate. On AOT-only targets the precompiled interpreter executes newly loaded Oreslang source; on JIT-capable targets the same source may warm into optimized machine code.
 
