@@ -42,20 +42,12 @@ public final class ActorArena implements AutoCloseable {
             ephemeral = owner.newExplicitNativeI64Region(scratchSlots);
             return new ActorArena(owner, durable, ephemeral);
         } catch (RuntimeException | Error failure) {
-            // Multi-catch parameters are implicitly final. Preserve the
-            // primary failure while attempting both allocated regions.
-            Throwable merged = failure;
-            if (ephemeral != null) {
-                try { ephemeral.close(); }
-                catch (RuntimeException | Error closing) {
-                    merged = mergeRetirementFailure(merged, closing);
-                }
-            }
+            Throwable finalFailure = failure;
             try { durable.close(); }
             catch (RuntimeException | Error closing) {
-                merged = mergeRetirementFailure(merged, closing);
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, closing);
             }
-            rethrowRetirementFailure(merged);
+            rethrowCleanupFailure(finalFailure);
             throw new AssertionError("unreachable");
         }
     }
@@ -114,9 +106,13 @@ public final class ActorArena implements AutoCloseable {
             }
             try { persistentPin.close(); }
             catch (RuntimeException | Error closing) {
-                merged = mergeRetirementFailure(merged, closing);
+                cleanupFailure = CleanupFailurePrecedence.merge(cleanupFailure, closing);
             }
-            rethrowRetirementFailure(merged);
+            Throwable finalFailure = failure;
+            if (cleanupFailure != null && cleanupFailure != failure) {
+                finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanupFailure);
+            }
+            rethrowCleanupFailure(finalFailure);
             throw new AssertionError("unreachable");
         }
     }
@@ -139,13 +135,13 @@ public final class ActorArena implements AutoCloseable {
             Throwable failure = null;
             try { scratchPin.close(); }
             catch (RuntimeException | Error error) {
-                failure = mergeRetirementFailure(failure, error);
+                failure = CleanupFailurePrecedence.merge(failure, error);
             }
             try { persistentPin.close(); }
             catch (RuntimeException | Error error) {
-                failure = mergeRetirementFailure(failure, error);
+                failure = CleanupFailurePrecedence.merge(failure, error);
             }
-            rethrowRetirementFailure(failure);
+            if (failure != null) rethrowCleanupFailure(failure);
             synchronized (ActorArena.this) {
                 if (!accounted.get()) {
                     if (externalLeases <= 0) {
@@ -194,13 +190,13 @@ public final class ActorArena implements AutoCloseable {
             } catch (RuntimeException | Error failure) {
                 // If ArrayDeque must grow and its allocation fails, the native
                 // slot must not remain live but absent from the scratch ledger.
-                Throwable merged = failure;
+                Throwable finalFailure = failure;
                 try {
                     scratch.drop(slot);
                 } catch (RuntimeException | Error cleanup) {
-                    merged = mergeRetirementFailure(merged, cleanup);
+                    finalFailure = CleanupFailurePrecedence.merge(finalFailure, cleanup);
                 }
-                rethrowRetirementFailure(merged);
+                rethrowCleanupFailure(finalFailure);
                 throw new AssertionError("unreachable");
             }
             return slot;
@@ -253,6 +249,10 @@ public final class ActorArena implements AutoCloseable {
         if (failure instanceof RuntimeException runtime) throw runtime;
         if (failure instanceof Error error) throw error;
         throw new IllegalStateException("unexpected checked actor arena retirement failure", failure);
+    private static void rethrowCleanupFailure(Throwable failure) {
+        if (failure instanceof RuntimeException runtime) throw runtime;
+        if (failure instanceof Error error) throw error;
+        throw new IllegalStateException("unexpected checked actor-arena cleanup failure", failure);
     }
 
     private void requireOwner() {
@@ -280,13 +280,13 @@ public final class ActorArena implements AutoCloseable {
         Throwable failure = null;
         try { scratch.close(); }
         catch (RuntimeException | Error error) {
-            failure = mergeRetirementFailure(failure, error);
+            failure = CleanupFailurePrecedence.merge(failure, error);
         }
         try { persistent.close(); }
         catch (RuntimeException | Error error) {
-            failure = mergeRetirementFailure(failure, error);
+            failure = CleanupFailurePrecedence.merge(failure, error);
         }
-        rethrowRetirementFailure(failure);
+        if (failure != null) rethrowCleanupFailure(failure);
         owner.unregisterArena(this);
     }
 }
