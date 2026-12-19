@@ -117,6 +117,8 @@ public final class Parser {
                 }
             }
         }
+        // Both package headers select one identical flat namespace. "use" is
+        // contextual here: it does not grant import or filesystem authority.
         String namespace = null;
         // Both "namespace foo;" and "use namespace foo;" name the SAME
         // compilation-unit namespace. "use" is contextual here, not a new
