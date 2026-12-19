@@ -183,12 +183,12 @@ public final class Parser {
                 if (match(DEFINE)) modifiers = mergeModifiers(modifiers, parseModifiers());
                 modifiers = mergeModifiers(modifiers, parseModifiers());
                 rejectCallableStructuralAnnotation(annotations, "class declarations");
-                rejectDiscardedDeclarationAnnotations(annotations, "class declarations");
+                validateStateBackedClassAnnotations(annotations);
                 validateClassModifiers(modifiers);
                 rootDeclarations.add(parseClass(
                         modifiers.visibility,
                         modifiers.isAbstract,
-                        modifiers.visibility != Ast.Visibility.PUBLIC));
+                        modifiers.visibility != Ast.Visibility.PUBLIC, annotations));
                 continue;
             }
 
@@ -251,12 +251,12 @@ public final class Parser {
                 if (match(CLASS)) {
                     modifiers = mergeModifiers(modifiers, parseModifiers());
                     rejectCallableStructuralAnnotation(annotations, "class declarations");
-                    rejectDiscardedDeclarationAnnotations(annotations, "class declarations");
+                    validateStateBackedClassAnnotations(annotations);
                     validateClassModifiers(modifiers);
                     rootDeclarations.add(parseClass(
                             modifiers.visibility,
                             modifiers.isAbstract,
-                            modifiers.visibility != Ast.Visibility.PUBLIC));
+                            modifiers.visibility != Ast.Visibility.PUBLIC, annotations));
                     continue;
                 }
                 if (match(INTERFACE, TRAIT)) {
@@ -467,9 +467,9 @@ public final class Parser {
             if (match(DEFINE)) modifiers = mergeModifiers(modifiers, parseModifiers());
             modifiers = mergeModifiers(modifiers, parseModifiers());
             rejectCallableStructuralAnnotation(annotations, "class declarations");
-            rejectDiscardedDeclarationAnnotations(annotations, "class declarations");
+            validateStateBackedClassAnnotations(annotations);
             validateClassModifiers(modifiers);
-            return parseClass(modifiers.visibility, modifiers.isAbstract, false);
+            return parseClass(modifiers.visibility, modifiers.isAbstract, false, annotations);
         }
 
         if (check(CONTRACT) && defineFollowsAfterVisibilityModifiers()) {
@@ -517,10 +517,10 @@ public final class Parser {
             if (match(CLASS)) {
                 modifiers = mergeModifiers(modifiers, parseModifiers());
                 rejectCallableStructuralAnnotation(annotations, "class declarations");
-                rejectDiscardedDeclarationAnnotations(annotations, "class declarations");
+                validateStateBackedClassAnnotations(annotations);
                 validateClassModifiers(modifiers);
                 return parseClass(modifiers.visibility,
-                        modifiers.isAbstract, false);
+                        modifiers.isAbstract, false, annotations);
             }
             if (match(INTERFACE, TRAIT)) {
                 Token.Type declarationKind = previous().type();
@@ -852,7 +852,9 @@ public final class Parser {
                         : "expected 'end' to close class " + name);
         return new Ast.ClassDecl(
                 name, visibility, isAbstract, Ast.ActorKind.NONE, generics,
-                parents, interfaces, fields, constructor, methods);
+                parents, interfaces, fields, constructor, methods,
+                Ast.ActorConcurrency.serial(Ast.ActorTransport.GENERIC),
+                classAnnotations);
     }
 
     private Ast.ConstructorDecl parseConstructor(
@@ -1886,7 +1888,7 @@ public final class Parser {
                     // Reject before parsing nested arguments such as
                     // @Inject(MutableStateContainer()) to avoid parse-error
                     // misclassification and, more importantly, silent admission.
-                    "Inject", "StateBacked", "MutableStateContainer",
+                    "Inject", "MutableStateContainer",
                     "StateContainer").contains(name)) {
                 throw error(previous(), "@" + name
                         + " requires compile-time semantic validation and guest-AOT lowering; not implemented");
@@ -5986,6 +5988,15 @@ public final class Parser {
      * Silently dropping metadata can bypass compile-time macro, ABI and safety contracts.
      * Module, function, method and field annotations have AST storage and are unaffected.
      */
+    private void validateStateBackedClassAnnotations(List<Ast.Annotation> annotations) {
+        if (annotations.isEmpty()) return;
+        if (annotations.size() != 1 || !annotations.getFirst().name().equals("StateBacked")
+                || annotations.getFirst().arguments().size() != 1
+                || !annotations.getFirst().arguments().getFirst().name().equals("$state_instance$")) {
+            throw error(previous(), "only one typed @StateBacked instance annotation is allowed on a class");
+        }
+    }
+
     private void rejectDiscardedDeclarationAnnotations(List<Ast.Annotation> annotations, String target) {
         if (!annotations.isEmpty()) {
             throw error(previous(), "@" + annotations.getFirst().name() + " on " + target

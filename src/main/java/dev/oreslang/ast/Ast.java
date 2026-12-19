@@ -48,6 +48,7 @@ public final class Ast {
     public record ModuleDecl(String name, List<Annotation> annotations, List<TypeRef> contracts, List<Decl> declarations) {
         public ModuleDecl {
             annotations = List.copyOf(annotations);
+            rejectStateBackedOutsideClass(annotations, "module");
             contracts = List.copyOf(contracts);
             declarations = List.copyOf(declarations);
         }
@@ -146,6 +147,13 @@ public final class Ast {
 
     public record Annotation(String name, List<TypeRef> arguments) {
         public Annotation { arguments = List.copyOf(arguments); }
+    }
+
+    private static void rejectStateBackedOutsideClass(List<Annotation> annotations, String target) {
+        if (annotations.stream().anyMatch(a -> a.name().equals("StateBacked"))) {
+            throw new IllegalArgumentException(
+                    "@StateBacked is only valid on a concrete, instance-owned class, not " + target);
+        }
     }
 
     public record TypeRef(String name, List<TypeRef> arguments, boolean inferArguments) {
@@ -429,6 +437,7 @@ public final class Ast {
             }
             parameters = List.copyOf(parameters);
             annotations = List.copyOf(annotations);
+            rejectStateBackedOutsideClass(annotations, "function");
             body = List.copyOf(body);
             java.util.Objects.requireNonNull(effects, "function checked effects");
         }
@@ -513,8 +522,10 @@ public final class Ast {
             List<FieldDecl> fields,
             ConstructorDecl constructor,
             List<MethodDecl> methods,
-            ActorConcurrency actorConcurrency) implements Decl {
+            ActorConcurrency actorConcurrency,
+            List<Annotation> annotations) implements Decl {
         public ClassDecl {
+            annotations = List.copyOf(annotations);
             actorConcurrency = java.util.Objects.requireNonNull(actorConcurrency);
             if (actorKind == ActorKind.NONE && actorConcurrency.transport() != ActorTransport.GENERIC)
                 throw new IllegalArgumentException("ordinary classes cannot carry actor transport policy");
@@ -523,6 +534,83 @@ public final class Ast {
             interfaces = List.copyOf(interfaces);
             fields = List.copyOf(fields);
             methods = List.copyOf(methods);
+            if (!annotations.isEmpty()) {
+                if (annotations.size() != 1
+                        || !annotations.getFirst().name().equals("StateBacked")
+                        || annotations.getFirst().arguments().size() != 1
+                        || !annotations.getFirst().arguments().getFirst().name().equals("$state_instance$")) {
+                    throw new IllegalArgumentException("unsupported class state backing annotation");
+                }
+                // V1 lowers a fresh, exclusively owned instance directly to
+                // its ordinary object fields. No shared region, hidden
+                // provider, actor state, inheritance or lock is synthesized.
+                if (actorKind != ActorKind.NONE || isAbstract
+                        || !parents.isEmpty() || !interfaces.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "instance state backing requires a concrete, non-actor, non-inherited class");
+                }
+                if (fields.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "instance state backing requires at least one private owned field");
+                }
+                if (!genericParameters.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "instance state backing does not admit generic storage before typed layout lowering");
+                }
+                for (FieldDecl field : fields) {
+                    if (field.visibility() != Visibility.PRIVATE) {
+                        throw new IllegalArgumentException(
+                                "instance state backing rejects public representation field '" + field.name() + "'");
+                    }
+                    if (!field.annotations().isEmpty()) {
+                        // @FromJson can synthesize a public setter after class
+                        // validation; other field decorators can likewise
+                        // change representation capabilities in rewrite passes.
+                        // No backing field gets an alternate access path until
+                        // generated accessor effects are checked in HIR.
+                        throw new IllegalArgumentException(
+                                "instance state backing rejects annotated representation field '" + field.name()
+                                        + "'; generated field accessors bypass sealed state ownership");
+                    }
+                    // This first verified-ownership target is a closed scalar
+                    // storage shape. A generic, pointer, class, channel, array,
+                    // reference, or inferred field could smuggle shared mutable
+                    // heap reachability through an apparently owned container.
+                    // Broaden only when deep ownership and region retirement
+                    // are represented in the compiler HIR.
+                    TypeRef type = field.type();
+                    if (type == null || !type.arguments().isEmpty() ||
+                            !List.of("int", "bool", "float", "string").contains(type.name()) ||
+                            field.initializer() == null ||
+                            field.bindingKind() != BindingKind.LET) {
+                        throw new IllegalArgumentException(
+                                "instance state backing requires explicitly initialized mutable scalar field '"
+                                        + field.name() + "'; nested/aliased heap state needs typed region lowering");
+                    }
+                }
+                for (MethodDecl method : methods) {
+                    if (method.isStatic()) {
+                        throw new IllegalArgumentException(
+                                "instance state backing rejects static class method '" + method.name() + "'");
+                    }
+                }
+            }
+        }
+
+        /**
+         * Preserve compatibility for previous compiler IR producers. Only the
+         * parser's explicitly validated instance state-backed form provides
+         * nonempty class metadata; implicit/missing annotations never grant
+         * ownership capabilities.
+         */
+        public ClassDecl(String name, Visibility visibility, boolean isAbstract,
+                         ActorKind actorKind, List<String> genericParameters,
+                         List<TypeRef> parents, List<TypeRef> interfaces,
+                         List<FieldDecl> fields, ConstructorDecl constructor,
+                         List<MethodDecl> methods, ActorConcurrency actorConcurrency) {
+            this(name, visibility, isAbstract, actorKind, genericParameters,
+                    parents, interfaces, fields, constructor, methods,
+                    actorConcurrency, List.of());
         }
 
         /** Compatibility constructor for all existing AST/JIT compiler clients. */
@@ -567,6 +655,7 @@ public final class Ast {
         public ConstructorDecl {
             parameters = List.copyOf(parameters);
             annotations = List.copyOf(annotations);
+            rejectStateBackedOutsideClass(annotations, "constructor");
             body = List.copyOf(body);
         }
 
@@ -654,7 +743,10 @@ public final class Ast {
             List<Annotation> annotations,
             Expr initializer,
             boolean mutableReferent) implements Decl {
-        public FieldDecl { annotations = List.copyOf(annotations); }
+        public FieldDecl {
+            annotations = List.copyOf(annotations);
+            rejectStateBackedOutsideClass(annotations, "field");
+        }
         public FieldDecl(String name, Visibility visibility, BindingKind bindingKind, TypeRef type,
                          List<Annotation> annotations, Expr initializer) {
             this(name, visibility, bindingKind, type, annotations, initializer,
@@ -706,6 +798,7 @@ public final class Ast {
             genericParameters = List.copyOf(genericParameters);
             parameters = List.copyOf(parameters);
             annotations = List.copyOf(annotations);
+            rejectStateBackedOutsideClass(annotations, "method");
             body = List.copyOf(body);
             java.util.Objects.requireNonNull(effects, "method checked effects");
         }
