@@ -113,6 +113,49 @@ public final class AsyncPrimitiveProbe {
     static void scheduled(int workers) throws Exception {
         try (var scheduler = new OresScheduler(workers);
              var group = new TaskGroup<Integer>(scheduler,1)) {
+            Object domain = new Object();
+            var cell = new AsyncOnceCell<Integer>(domain,2);
+            var calls = new AtomicInteger();
+            var start = new OresFuture<Integer>();
+            try (var owned = new TaskGroup<Integer>(scheduler,1)) {
+                var waiting = new CountDownLatch(2);
+                class Reader implements OresScheduler.Task<Integer> {
+                    public OresScheduler.Step<Integer> resume(OresScheduler.Resume event) {
+                        if (!event.initial()) {
+                            check(event.failure() == null);
+                            return OresScheduler.done((Integer)event.value());
+                        }
+                        var result = cell.initialize(domain,owned,() -> {
+                            calls.incrementAndGet();
+                            return r -> {
+                                rejects(IllegalStateException.class,
+                                        () -> cell.enter(domain,OresScheduler.currentTaskDomain()));
+                                return r.initial() ? OresScheduler.await(start) : OresScheduler.done(42);
+                            };
+                        });
+                        waiting.countDown();
+                        return OresScheduler.await(result);
+                    }
+                }
+                var first = scheduler.start(new Reader());
+                var second = scheduler.start(new Reader());
+                check(waiting.await(5,TimeUnit.SECONDS));
+                start.completeFromRuntime(1);
+                check(first.get(5,TimeUnit.SECONDS)==42 && second.get(5,TimeUnit.SECONDS)==42);
+                check(calls.get()==1);
+                owned.seal().get(5,TimeUnit.SECONDS);
+            }
+            class Parent implements OresScheduler.Task<Pair<Integer,Integer>> {
+                Object identity;
+                final Join<Integer,Integer> joined = new Join<>(new Step(3),new Step(2),false);
+                public OresScheduler.Step<Pair<Integer,Integer>> resume(OresScheduler.Resume event)
+                        throws Exception {
+                    if (event.initial()) identity = OresScheduler.currentTaskDomain();
+                    check(identity != null && OresScheduler.currentTaskDomain() == identity);
+                    return joined.poll(false) ? OresScheduler.done(joined.take()) : OresScheduler.cooperate();
+                }
+            }
+            check(scheduler.start(new Parent()).get(5,TimeUnit.SECONDS).equals(new Pair<>(3,2)));
             var gate = new OresFuture<Integer>();
             group.start(r -> gate.isDone() ? OresScheduler.done(1) : OresScheduler.await(gate));
             rejects(RejectedExecutionException.class, () -> group.start(r -> OresScheduler.done(2)));

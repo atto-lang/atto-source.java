@@ -89,16 +89,70 @@ final class AsyncPrimitives {
                 if (state.compareAndSet(s, new State<>(s.token, s.owner, null, List.copyOf(next), false))) return;
             }
         }
+        // Attach only to a scheduler-owned initializer. The terminal receipt
+        // includes physical retirement and preserves authenticated cancellation.
+        OresFuture<T> initialize(Object callerDomain, TaskGroup<T> group,
+                            Supplier<OresScheduler.Task<T>> initializer) {
+            Object owner = Objects.requireNonNull(OresScheduler.currentTaskDomain());
+            if (group.scheduler != OresScheduler.requireCurrent()) throw new SecurityException();
+            Claim<T> claim = enter(callerDomain, owner);
+            if (claim.token == null) return claim.receipt;
+            TaskHandle<T> task;
+            try {
+                OresScheduler.Task<T> body = Objects.requireNonNull(initializer.get());
+                // Bind recursion detection to the running initializer before
+                // its first user instruction. Preserve cleanup-aware delivery.
+                OresScheduler.Task<T> wrapped = resume -> {
+                    if (resume.initial()) {
+                        for (;;) {
+                            State<T> s = state.get();
+                            if (s.token != claim.token) throw new IllegalStateException("retired");
+                            if (state.compareAndSet(s, new State<>(s.token,
+                                    OresScheduler.currentTaskDomain(),null,s.waiters,false))) break;
+                        }
+                    }
+                    return body.resume(resume);
+                };
+                task = group.start(body instanceof OresScheduler.CleanupAwareTask<?>
+                        ? (OresScheduler.CleanupAwareTask<T>) wrapped::resume : wrapped);
+            } catch (RuntimeException | Error failure) {
+                retired(claim.token, null, failure);
+                throw failure;
+            }
+            OresFuture<T> observer = new OresFuture<>(() -> task.cancel("initializer cancelled"));
+            task.getDone().whenCompleteRuntime((outcome, error) -> {
+                if (error != null || !task.cleanupFailures().join().isEmpty()) {
+                    invalidate();
+                    observer.failFromRuntime(error != null ? error : task.cleanupFailures().join().getFirst());
+                } else if (outcome instanceof TaskHandle.Success<T> ok && ok.value() != null) {
+                    if (retired(claim.token, ok.value(), null)) observer.completeFromRuntime(ok.value());
+                    else observer.cancel(false);
+                } else if (outcome instanceof TaskHandle.Cancelled<T>) {
+                    finish(claim.token, null, null, true);
+                    observer.cancel(false);
+                } else {
+                    Throwable cause = outcome instanceof TaskHandle.Failed<T> bad
+                            ? bad.failure() : new IllegalStateException("null initializer");
+                    retired(claim.token, null, cause);
+                    observer.failFromRuntime(cause);
+                }
+            });
+            return observer;
+        }
         // Trusted scheduler calls only after physical retirement. Failure permits retry.
         boolean retired(Object token, T value, Throwable failure) {
             Objects.requireNonNull(token);
             if ((value == null) == (failure == null)) throw new IllegalArgumentException();
+            return finish(token, value, failure, false);
+        }
+        private boolean finish(Object token, T value, Throwable failure, boolean cancelled) {
             for (;;) {
                 State<T> s = state.get();
                 if (s.token != token) return false;
                 if (!state.compareAndSet(s, new State<>(null, null, value, List.of(), false))) continue;
                 for (OresFuture<T> w : s.waiters) {
-                    if (failure == null) w.completeFromRuntime(value);
+                    if (cancelled) w.cancel(false);
+                    else if (failure == null) w.completeFromRuntime(value);
                     else w.failFromRuntime(failure);
                 }
                 return true;
@@ -123,9 +177,11 @@ final class AsyncPrimitives {
 
     static final class TaskGroup<T> implements AutoCloseable {
         private final TaskScope scope;
+        private final OresScheduler scheduler;
         private final AtomicInteger slots;
         TaskGroup(OresScheduler scheduler, int limit) {
             if (limit < 1 || limit > 65536) throw new IllegalArgumentException();
+            this.scheduler = scheduler;
             slots = new AtomicInteger(limit);
             scope = scheduler.newTaskScope();
             scope.cancelSiblingsOnFailure(true);

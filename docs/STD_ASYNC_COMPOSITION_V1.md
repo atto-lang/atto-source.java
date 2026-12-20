@@ -47,7 +47,7 @@ val fastest_ok = await Future.any([mirror1(), mirror2()]);
 ## Bounded orchestration
 
 ```atto
-val pages = await Future.map_limit(urls, 4, fetch);        // fetch: async fnc or fnc
+val pages = await Future.map_limit(urls, 4, fetch);        // fetch: susp fnc or fnc
 val done  = await Future.parallel_limit([step_a, step_b], 2); // zero-arg callables
 ```
 
@@ -67,16 +67,12 @@ val done  = await Future.parallel_limit([step_a, step_b], 2); // zero-arg callab
 - The operation is not yet admitted inside actor turns. It fails closed with a
   diagnostic there.
 
-### Known gap: async fnc workers are not cancelled
+### Owned suspending callees
 
-A worker that returns a `task { }` handle is owned by its child task, so the
-operation cancels it. A worker that is an `async fnc` returns a Future that
-the runtime starts as an untracked task. Cancelling the child stops waiting
-for it, but the callee keeps running. The same thing happens with plain
-`await f()` inside a cancelled task today, so this is a runtime-wide gap. The
-concurrency bound still holds, because nothing is admitted after the failure.
-Use `task { }` workers when work must be cancellable. Closing the gap means
-propagating cancellation into awaited `async fnc` callees.
+A directly invoked suspending worker runs under its owning child. Cancellation
+must reach that callee and finish its cleanup before retirement. The parent
+cancellation and suspending callee fixtures check this path. Stored external
+Futures still need independent ownership proof before cancellation.
 
 ## Mapping to the conformance plan (atto-platform-conformance#2328)
 
