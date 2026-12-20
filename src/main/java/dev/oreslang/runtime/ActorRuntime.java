@@ -4632,7 +4632,6 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorId id;
         private final ActorKind kind;
         private final long generation;
-        private final SupervisorStrategy.SourceSlot directorSourceSlot;
         private final AtomicReference<Throwable> terminationCause = new AtomicReference<>();
         /** Cause-free immutable cross-actor failure metadata retained after finalization. */
         private final AtomicReference<ActorFailureNotice> terminalFailureNotice =
@@ -4655,12 +4654,10 @@ public final class ActorRuntime implements AutoCloseable {
         private final AtomicBoolean cleanRetirementAvailable = new AtomicBoolean();
         private volatile ActorOutputStream<Object> outputStream;
 
-        private ActorRef(ActorId id, ActorKind kind, long generation,
-                         SupervisorStrategy.SourceSlot directorSourceSlot) {
+        private ActorRef(ActorId id, ActorKind kind, long generation) {
             this.id = id;
             this.kind = kind;
             this.generation = generation;
-            this.directorSourceSlot = directorSourceSlot;
             readyFuture.whenCompleteRuntime((ignored, failure) -> {
                 if (failure != null) {
                     readyRefFuture.failFromRuntime(OresFuture.unwrap(failure));
@@ -8105,7 +8102,7 @@ public final class ActorRuntime implements AutoCloseable {
                 if (generation <= 0) {
                     throw new IllegalStateException("actor generation sequence exhausted");
                 }
-                ActorRef<M> ref = new ActorRef<>(id, kind, generation, directorSourceSlot);
+                ActorRef<M> ref = new ActorRef<>(id, kind, generation);
                 rootSupervisionControl.reserve(id, generation);
                 rootControlReserved = true;
                 cell = new ActorCell<>(
@@ -8117,6 +8114,7 @@ public final class ActorRuntime implements AutoCloseable {
                         codeImage,
                         codeExecutor,
                         codeActorType,
+                        directorSourceSlot,
                         parent);
                 // Lazy pools: the first actor of a kind creates its carrier here.
                 startCarrierForAdmission(kind, cell.dispatchLane);
@@ -11352,6 +11350,7 @@ public final class ActorRuntime implements AutoCloseable {
         private volatile ActorCodeExecutor codeExecutor;
         /** Closed-world source actor declaration selected for this actor. */
         private final String codeActorType;
+        private final SupervisorStrategy.SourceSlot directorSourceSlot;
         /** Mutable source actor state, created on this actor's dispatcher. */
         private ActorOwnedGuestState codeActorState;
         private final ActorCell<?> parent;
@@ -11532,6 +11531,7 @@ public final class ActorRuntime implements AutoCloseable {
                 SharedCodeImageStore.CodeImage codeImage,
                 ActorCodeExecutor codeExecutor,
                 String codeActorType,
+                SupervisorStrategy.SourceSlot directorSourceSlot,
                 ActorCell<?> parent) {
             this.storageActorOrdinal = nextStorageActorOrdinal.getAndIncrement();
             if (storageActorOrdinal <= 0) {
@@ -11552,6 +11552,7 @@ public final class ActorRuntime implements AutoCloseable {
             this.codeImage = codeImage;
             this.codeExecutor = codeExecutor;
             this.codeActorType = codeActorType;
+            this.directorSourceSlot = directorSourceSlot;
             this.parent = parent;
             // USER mail and runtime continuations are physically distinct
             // channels. Do not inflate the USER channel with CONTROL headroom.
@@ -11744,8 +11745,8 @@ public final class ActorRuntime implements AutoCloseable {
                     codeImage = candidate.codeImage();
                     codeActorState = restored;
                     codeGeneration++;
-                    if (ref.directorSourceSlot != null) {
-                        ref.directorSourceSlot.commit(ref.generation(), candidate);
+                    if (directorSourceSlot != null) {
+                        directorSourceSlot.commit(ref.generation(), candidate);
                     }
                     long queued;
                     synchronized (mailboxAccountingLock) {
