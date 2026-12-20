@@ -8193,7 +8193,6 @@ public final class TypeChecker {
                 if (allExactInt && result == Primitive.INT) {
                     checkedIntMatchScopes.put(valueMatch, env);
                 }
-                }
                 return result;
             } finally {
                 // Only the selected arm executes at runtime. Type-checking all
