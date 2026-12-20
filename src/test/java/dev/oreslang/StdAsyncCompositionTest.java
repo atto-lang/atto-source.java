@@ -259,6 +259,86 @@ final class StdAsyncCompositionTest {
                 rejected.getMessage());
     }
 
+    /** atto-spec#935: a map_limit child owns the susp callee its worker call started. */
+    @Test
+    void cancellingTheParentUnwindsSuspWorkerCalleesBeforeGetDone() throws Exception {
+        assertEquals("dd#cancelled|end", run("""
+                susp fnc spin(int x): int {
+                  defer stdio.stdout.write("d");
+                  loop { rt cooperate; }
+                  return x;
+                }
+                pub susp fnc main(): void {
+                  let Future<void> parent = task {
+                    val r = await Future.map_limit([1, 2, 3], 2, spin);
+                    stdio.stdout.write("never");
+                    return;
+                  };
+                  let mut int i = 0;
+                  while i < 20 {
+                    rt cooperate;
+                    i = i + 1;
+                  }
+                  parent.cancel();
+                  stdio.stdout.write(await parent.get_done());
+                  stdio.stdout.write("|end");
+                }
+                """));
+    }
+
+    /** atto-spec#935: `await f()` owns the async callee that call started. */
+    @Test
+    void cancellingATaskCancelsTheAsyncCalleeItAwaits() throws Exception {
+        assertEquals("d#cancelled", run("""
+                async fnc spin(int x): int {
+                  defer stdio.stdout.write("d");
+                  loop { rt cooperate; }
+                  return x;
+                }
+                pub async fnc main(): void {
+                  let Future<void> parent = task {
+                    val r = await spin(1);
+                    return;
+                  };
+                  let mut int i = 0;
+                  while i < 20 {
+                    rt cooperate;
+                    i = i + 1;
+                  }
+                  parent.cancel();
+                  stdio.stdout.write(await parent.get_done());
+                }
+                """));
+    }
+
+    /** Awaiting a stored Future (not a direct call) keeps its existing behaviour. */
+    @Test
+    void awaitingAStoredFutureIsUnchanged() throws Exception {
+        assertEquals("7", run("""
+                async fnc slow(int x): int { rt cooperate; return x; }
+                pub async fnc main(): void {
+                  val f = slow(7);
+                  stdio.stdout.write(await f);
+                }
+                """));
+    }
+
+    /** Normal completion still returns the callee's value after it retires. */
+    @Test
+    void awaitedAsyncCalleeResultIsUnchanged() throws Exception {
+        assertEquals("42", run("""
+                async fnc answer(int x): int {
+                  defer rt cooperate;
+                  rt cooperate;
+                  return x + 1;
+                }
+                pub async fnc main(): void {
+                  let Future<int> t = task { return await answer(41); };
+                  stdio.stdout.write(await t);
+                }
+                """));
+    }
+
     private static String run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(

@@ -2553,6 +2553,16 @@ public final class OresEvalRootNode extends RootNode {
             SourceTask task = new SourceTask(function, arguments);
             chargeHeapCallFrame(task);
             OresFuture<Object> future;
+            java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> owner =
+                    OWNED_CALLEE_SINK.get();
+            if (owner != null && !ActorRuntime.inActorExecution()) {
+                OresScheduler current = OresScheduler.current();
+                dev.oreslang.runtime.TaskHandle<Object> handle = (current != null
+                        ? current
+                        : context.vm().rootScheduler()).startTracked(task);
+                owner.accept(handle);
+                return handle.result();
+            }
             if (ActorRuntime.inActorExecution()) {
                 future = context.actors().startActorTask(task);
                 context.actors().ownCurrentActorFuture(future);
@@ -2879,6 +2889,41 @@ public final class OresEvalRootNode extends RootNode {
                     : context.vm().rootScheduler()).start(task);
         }
 
+        /**
+         * Await a Future produced by a direct call whose source callee tasks
+         * this task owns. A cleanup frame cancels them on cancellation and waits
+         * for their physical retirement; on normal completion the await also
+         * waits for retirement before continuing with the callee's result.
+         */
+        private void awaitOwnedCallees(
+                SourceTask task,
+                List<dev.oreslang.runtime.TaskHandle<Object>> callees,
+                Object awaitable,
+                Env env,
+                SourceValueCont continuation) {
+            List<OresFuture<?>> retirements = new ArrayList<>(callees.size());
+            for (var callee : callees) retirements.add(callee.getDone());
+            OresFuture<?> retired = retirements.size() == 1
+                    ? retirements.getFirst()
+                    : OresFutures.allSettledDetailed(retirements);
+            SourceCleanupFrame cleanup = task.registerSourceCleanup((owner, finished) -> {
+                for (var callee : callees) callee.cancel("awaiting task cancelled");
+                owner.suspend(retired, (t, ignored, failure) ->
+                        finished.accept(t, SourceFlow.normal()));
+            });
+            suspendOnAwaitable(task, awaitable, env, (t, value, failure) -> {
+                if (retired.isDone()) {
+                    t.disarmSourceCleanup(cleanup);
+                    continuation.accept(t, value, failure);
+                    return;
+                }
+                t.suspend(retired, (t2, ignored, ignoredFailure) -> {
+                    t2.disarmSourceCleanup(cleanup);
+                    continuation.accept(t2, value, failure);
+                });
+            });
+        }
+
         /** A failure `trap` would not convert to Err is never settled into a value. */
         private boolean escapesSettlement(Throwable failure) {
             return !(failure instanceof RuntimeException runtime) || !isTrappableFailure(runtime);
@@ -2924,27 +2969,50 @@ public final class OresEvalRootNode extends RootNode {
             OresScheduler current = OresScheduler.current();
             OresScheduler scheduler = current != null ? current : context.vm().rootScheduler();
             return dev.oreslang.runtime.SourceOrchestration.mapLimit(
-                    scheduler, items, limit, item -> new OresScheduler.Task<>() {
+                    scheduler, items, limit, item -> new OresScheduler.CleanupAwareTask<>() {
                         private int pc;
                         private AutoCloseable ownedLink;
+                        // Source tasks started by THIS child's worker invocation.
+                        private final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> owned =
+                                new ArrayList<>();
+                        private boolean unwinding;
+                        private Object value;
 
                         @Override
                         public OresScheduler.Step<Object> resume(OresScheduler.Resume resume) {
+                            if (!unwinding && resume.failure() instanceof java.util.concurrent.CancellationException
+                                    && OresScheduler.cancellationCleanupTurn()) {
+                                // Authenticated cancellation: cancel what we own and
+                                // wait for it to physically retire before finishing.
+                                unwinding = true;
+                                closeLink();
+                                for (var callee : owned) callee.cancel("map_limit child cancelled");
+                                return awaitOwnedRetirement(null);
+                            }
+                            if (unwinding) return awaitOwnedRetirement(null);
                             if (pc == 0) {
                                 pc = 1;
                                 Invokable callee = worker != null ? worker : (Invokable) item;
-                                Object produced = invoke(invokableInvocation(
-                                        callee, argumentsFor.apply(item)));
+                                java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> previous =
+                                        OWNED_CALLEE_SINK.get();
+                                OWNED_CALLEE_SINK.set(owned::add);
+                                Object produced;
+                                try {
+                                    produced = invoke(invokableInvocation(callee, argumentsFor.apply(item)));
+                                } finally {
+                                    if (previous == null) OWNED_CALLEE_SINK.remove();
+                                    else OWNED_CALLEE_SINK.set(previous);
+                                }
                                 if (!(produced instanceof OresFuture<?> pending)) {
                                     pc = 2;
-                                    return OresScheduler.done(produced);
+                                    return awaitOwnedRetirement(produced);
                                 }
-                                dev.oreslang.runtime.TaskHandle<?> owned =
+                                dev.oreslang.runtime.TaskHandle<?> handle =
                                         SourceTaskHandles.lookup(pending);
-                                if (owned != null) {
+                                if (handle != null) {
                                     ownedLink = dev.oreslang.runtime.SourceOrchestration
                                             .onCurrentTaskCancellation(
-                                                    () -> owned.cancel("map_limit sibling cancelled"));
+                                                    () -> handle.cancel("map_limit sibling cancelled"));
                                 }
                                 return OresScheduler.await(pending);
                             }
@@ -2952,9 +3020,19 @@ public final class OresEvalRootNode extends RootNode {
                                 pc = 2;
                                 closeLink();
                                 if (resume.failure() != null) throw sourceFailure(resume.failure());
-                                return OresScheduler.done(resume.value());
+                                return awaitOwnedRetirement(resume.value());
                             }
+                            if (pc == 2) return awaitOwnedRetirement(value);
                             throw new IllegalStateException(operation + " child resumed after completion");
+                        }
+
+                        /** Finish only after every owned callee has physically retired. */
+                        private OresScheduler.Step<Object> awaitOwnedRetirement(Object result) {
+                            if (!unwinding) value = result;
+                            for (var callee : owned) {
+                                if (!callee.getDone().isDone()) return OresScheduler.await(callee.getDone());
+                            }
+                            return OresScheduler.done(unwinding ? null : value);
                         }
 
                         private void closeLink() {
@@ -5524,24 +5602,52 @@ public final class OresEvalRootNode extends RootNode {
                 }
 
                 if (expr instanceof Ast.AwaitExpr awaited) {
-                    evalSuspendableExpr(
-                            task,
-                            awaited.expression(),
-                            env,
-                            (t, value, failure) -> {
-                                if (failure != null) {
-                                    continuation.accept(
-                                            t,
-                                            null,
-                                            failure);
-                                } else {
-                                    suspendOnAwaitable(
-                                            t,
-                                            value,
-                                            env,
-                                            continuation);
-                                }
-                            });
+                    // `await f(args)` with ready arguments: a source function
+                    // task started by this very call is owned by the awaiting
+                    // task. It is cancelled with it and must physically retire
+                    // before the await completes or the task finishes
+                    // unwinding (atto-spec#935). Any other awaited Future stays
+                    // borrowed: observed, never cancelled.
+                    final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> callees =
+                            awaited.expression() instanceof Ast.CallExpr call
+                                    && !ActorRuntime.inActorExecution()
+                                    && call.arguments().stream().noneMatch(argument ->
+                                            expressionContainsPotentialSuspension(
+                                                    argument, java.util.Collections.newSetFromMap(
+                                                            new java.util.IdentityHashMap<>())))
+                                    ? new ArrayList<>() : null;
+                    java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> previousSink =
+                            OWNED_CALLEE_SINK.get();
+                    if (callees != null) OWNED_CALLEE_SINK.set(callees::add);
+                    else if (previousSink != null) OWNED_CALLEE_SINK.remove();
+                    try {
+                        evalSuspendableExpr(
+                                task,
+                                awaited.expression(),
+                                env,
+                                (t, value, failure) -> {
+                                    if (OWNED_CALLEE_SINK.get() != null && callees != null) {
+                                        OWNED_CALLEE_SINK.remove();
+                                    }
+                                    if (failure != null) {
+                                        continuation.accept(
+                                                t,
+                                                null,
+                                                failure);
+                                    } else if (callees == null || callees.isEmpty()) {
+                                        suspendOnAwaitable(
+                                                t,
+                                                value,
+                                                env,
+                                                continuation);
+                                    } else {
+                                        awaitOwnedCallees(t, callees, value, env, continuation);
+                                    }
+                                });
+                    } finally {
+                        if (previousSink == null) OWNED_CALLEE_SINK.remove();
+                        else OWNED_CALLEE_SINK.set(previousSink);
+                    }
                     return;
                 }
 
@@ -16513,6 +16619,15 @@ public final class OresEvalRootNode extends RootNode {
     }
 
     private enum FutureFactory { INSTANCE }
+    /**
+     * Set only while a std.async owning child (map_limit / parallel_limit)
+     * synchronously invokes its worker. A source function task started during
+     * that invocation is created by the child's own call, so the child OWNS it:
+     * it is started tracked and handed to the sink, which cancels it with the
+     * child and waits for its physical retirement (atto-spec#935).
+     */
+    private static final ThreadLocal<java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>>>
+            OWNED_CALLEE_SINK = new ThreadLocal<>();
     private enum BooleanOpsNamespace { INSTANCE }
 
     private record MutexFactory(boolean shared, OresContext context) {

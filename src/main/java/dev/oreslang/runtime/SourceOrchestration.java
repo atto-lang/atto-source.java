@@ -54,13 +54,18 @@ public final class SourceOrchestration {
         Function<Object, OresScheduler.Task<Object>> lazy = item -> {
             OresScheduler.Task<Object> child =
                     Objects.requireNonNull(factory.create(item), "map_limit child");
-            return resume -> {
-                OresScheduler.Step<Object> step = child.resume(resume);
-                if (step instanceof OresScheduler.Done<Object> done && done.value() == null) {
-                    return OresScheduler.done(NULL_SLOT);
-                }
-                return step;
-            };
+            // Preserve the cleanup-aware marker: such a child receives an
+            // authenticated cancellation turn to retire what it owns.
+            if (child instanceof OresScheduler.CleanupAwareTask<Object>) {
+                return new OresScheduler.CleanupAwareTask<Object>() {
+                    @Override
+                    public OresScheduler.Step<Object> resume(OresScheduler.Resume resume)
+                            throws Exception {
+                        return nullSlot(child.resume(resume));
+                    }
+                };
+            }
+            return resume -> nullSlot(child.resume(resume));
         };
 
         TaskMapParallel.MapHandle<Object> handle =
@@ -108,6 +113,13 @@ public final class SourceOrchestration {
         parentLink.set(link);
         if (published.get()) closeQuietly(parentLink.getAndSet(null));
         return result;
+    }
+
+    private static OresScheduler.Step<Object> nullSlot(OresScheduler.Step<Object> step) {
+        if (step instanceof OresScheduler.Done<Object> done && done.value() == null) {
+            return OresScheduler.done(NULL_SLOT);
+        }
+        return step;
     }
 
     /** Evaluator access to the package-private current-task cancellation hook. */
