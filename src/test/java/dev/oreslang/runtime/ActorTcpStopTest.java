@@ -14,15 +14,22 @@ import java.nio.channels.CompletionHandler;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Predicate;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 @Timeout(30)
 final class ActorTcpStopTest {
     private static final String[] CAPABILITIES = {
@@ -53,8 +60,9 @@ final class ActorTcpStopTest {
         }
     }
 
-    @Test
-    void guestStopClosesParkedTcpReadBeforeDoneWhilePeerRuns() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void guestStopClosesTcpReadBeforeDoneWhilePeerRuns(boolean publishReadyBeforeStop) throws Exception {
         int dataPort;
         int controlPort;
         try (var data = new ServerSocket(); var control = new ServerSocket()) {
@@ -73,6 +81,8 @@ final class ActorTcpStopTest {
         Capture capture = new Capture();
         var language = new CompletableFuture<OresContext>();
         var finished = new CompletableFuture<Void>();
+        String sharedParallelism = "ores.runtime.actor.shared.parallelism";
+        String previousSharedParallelism = System.setProperty(sharedParallelism, "1");
         Thread.ofPlatform().daemon().start(() -> {
             try {
                 try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
@@ -89,7 +99,13 @@ final class ActorTcpStopTest {
             }
         });
 
-        OresContext runtime = language.get(8, TimeUnit.SECONDS);
+        OresContext runtime;
+        try {
+            runtime = language.get(8, TimeUnit.SECONDS);
+        } finally {
+            if (previousSharedParallelism == null) System.clearProperty(sharedParallelism);
+            else System.setProperty(sharedParallelism, previousSharedParallelism);
+        }
         capture.expect("control-listening");
         try (Socket control = connect(controlPort)) {
             capture.expect("data-listening");
@@ -105,8 +121,12 @@ final class ActorTcpStopTest {
                 if (finished.isCompletedExceptionally()) finished.get();
                 assertEquals(1, runtime.nativeIo().outstandingActorOperations(reader));
                 assertEquals(2, runtime.vm().nioReadiness().pendingCount());
-                control.getOutputStream().write(1);
-                capture.expect("peer:42");
+                if (publishReadyBeforeStop) {
+                    stopAfterReady(runtime.actors(), reader, data, control, capture);
+                } else {
+                    control.getOutputStream().write(1);
+                    capture.expect("peer:42");
+                }
                 capture.expect("reader-stopped");
                 assertEquals(0, runtime.nativeIo().outstandingActorOperations(reader));
                 assertEquals(-1, data.getInputStream().read(), "STOP must close the read's socket before DONE");
@@ -116,6 +136,47 @@ final class ActorTcpStopTest {
         }
         finished.get(8, TimeUnit.SECONDS);
         assertTrue(capture.lines.isEmpty(), "no revoked guest continuation may execute");
+    }
+
+    private static void stopAfterReady(ActorRuntime actors, ActorRuntime.ActorId reader,
+            Socket data, Socket control, Capture capture) throws Exception {
+        assertEquals(1, actors.dispatcherConfig().sharedParallelism());
+        awaitActor(actors, reader, d -> d != null && d.sourceReceiveSuspended() && !d.carrierActive()
+                && !d.scheduled() && d.queuedContinuations() == 0);
+        var occupied = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var blocker = actors.<Integer>spawnShared(() -> (value, turn) -> {
+            occupied.countDown();
+            assertTrue(release.await(8, TimeUnit.SECONDS), "held carrier was not released");
+        });
+        try {
+            blocker.send(1);
+            assertTrue(occupied.await(5, TimeUnit.SECONDS));
+            data.getOutputStream().write(41);
+            awaitActor(actors, reader, d -> d != null && d.sourceReceiveSuspended() && !d.carrierActive()
+                    && d.scheduled() && d.queuedContinuations() == 1);
+            control.getOutputStream().write(1);
+            capture.expect("peer:42");
+            // STOP may retire immediately if it can discard the queued work
+            // without visiting the occupied carrier.
+            awaitActor(actors, reader, d -> d == null
+                    || d.lifecycle() == ActorRuntime.ActorLifecycleState.STOPPING);
+        } finally {
+            release.countDown();
+            blocker.stop();
+        }
+    }
+
+    private static void awaitActor(ActorRuntime actors, ActorRuntime.ActorId reader,
+            Predicate<ActorRuntime.ActorDiagnostics> condition) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        ActorRuntime.ActorDiagnostics snapshot;
+        do {
+            snapshot = actors.actorDiagnosticsForTrace(reader).orElse(null);
+            if (condition.test(snapshot)) return;
+            LockSupport.parkNanos(100_000);
+        } while (System.nanoTime() < deadline);
+        fail("actor did not reach the expected state: " + snapshot);
     }
 
     @Test
@@ -137,6 +198,7 @@ final class ActorTcpStopTest {
                 assertTrue(writer.cancel());
                 transport.closed.get(5, TimeUnit.SECONDS);
                 assertTrue(operation.isCancelled());
+                assertEquals(0, runtime.actors().rootSupervisionStats().published());
                 assertFalse(writer.awaitTermination(0, TimeUnit.NANOSECONDS));
                 assertFalse(writer.done().isDone());
                 assertEquals(1, runtime.nativeIo().outstandingActorOperations(writer.id()));
@@ -147,6 +209,13 @@ final class ActorTcpStopTest {
             assertTrue(writer.awaitTermination(5, TimeUnit.SECONDS));
             assertEquals(0, runtime.nativeIo().outstandingActorOperations(writer.id()));
             assertArrayEquals(new byte[2], backing);
+            try (var terminal = runtime.actors().pollRootSupervisionControlStrict().orElseThrow()) {
+                assertEquals(writer.id(), terminal.notice().actor());
+                assertEquals(writer.generation(), terminal.notice().generation());
+                assertEquals(ActorRuntime.ActorFailureKind.CANCELLED, terminal.notice().failureKind());
+                terminal.ack();
+            }
+            assertTrue(runtime.actors().pollRootSupervisionControlStrict().isEmpty());
         }
     }
 

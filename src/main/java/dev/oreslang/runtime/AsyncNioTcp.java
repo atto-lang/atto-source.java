@@ -1,6 +1,7 @@
 package dev.oreslang.runtime;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
@@ -169,34 +170,54 @@ public final class AsyncNioTcp {
                 return OresFuture.failed(new IllegalStateException(
                         "closed listener or simultaneous accept"));
             }
+            final ActorSocketLifetime lifetime;
+            try {
+                if (ActorRuntime.inActorExecution()) {
+                    var runtime = context.actors();
+                    var receipt = runtime.enrollCurrentNativePhysicalOperation();
+                    if (receipt == null) throw new IllegalStateException("actor TCP accept sealed");
+                    lifetime = new ActorSocketLifetime(this, runtime, receipt);
+                } else {
+                    lifetime = null;
+                }
+            } catch (RuntimeException denied) {
+                accepting.set(false);
+                return OresFuture.failed(denied);
+            }
             return OresFuture.fromCallback(callback -> {
                 try {
                     channel.accept(new CompletionHandler<TcpSocket, Void>() {
                         @Override public void completed(
                                 TcpSocket accepted, Void ignored) {
                             accepting.set(false);
-                            if (closed.get()) {
-                                try { accepted.close(); } catch (IOException ignoredClose) { }
-                                callback.reject(new IOException("listener retired during accept"));
-                                return;
-                            }
+                            var connection = new Connection(context, accepted, lifetime);
                             try {
-                                Connection connection = new Connection(context, accepted);
+                                if (closed.get()) {
+                                    throw new IOException("listener retired during accept");
+                                }
                                 context.nativeIo().register(connection);
-                                if (!callback.tryResolve(connection)) connection.closeQuietly();
+                                if (lifetime != null && !lifetime.attach(connection)) {
+                                    connection.close();
+                                    if (!callback.isDone())
+                                        callback.reject(new IOException("owner retired during accept"));
+                                } else if (!callback.tryResolve(connection)) {
+                                    connection.close();
+                                }
                             } catch (Exception failure) {
-                                try { accepted.close(); } catch (IOException ignoredClose) { }
-                                callback.reject(failure);
+                                connection.closeQuietly();
+                                if (!callback.isDone()) callback.reject(failure);
                             }
                         }
                         @Override public void failed(Throwable failure, Void ignored) {
                             accepting.set(false);
+                            if (lifetime != null) lifetime.settle(null);
                             callback.reject(failure);
                         }
                     });
                 } catch (RuntimeException failure) {
                     accepting.set(false);
-                    callback.reject(failure);
+                    if (lifetime != null) lifetime.settle(null);
+                    if (!callback.isDone()) callback.reject(failure);
                 }
             }, () -> {
                 try { close(); } catch (IOException ignored) { }
@@ -219,6 +240,61 @@ public final class AsyncNioTcp {
         }
     }
 
+    /**
+     * The actor that accepts this connection owns its descriptor independently
+     * of each read or write. An accept completing after STOP closes its result
+     * before settling the exact physical receipt.
+     */
+    private static final class ActorSocketLifetime {
+        private final Listener listener;
+        private final Consumer<Throwable> physicalReceipt;
+        private final OresFuture<Void> revocation = new OresFuture<>(this::revoke);
+        private Connection connection;
+        private boolean revoked;
+        private boolean settled;
+
+        ActorSocketLifetime(Listener listener, ActorRuntime runtime,
+                Consumer<Throwable> physicalReceipt) {
+            this.listener = listener;
+            this.physicalReceipt = physicalReceipt;
+            runtime.ownCurrentActorFuture(revocation);
+        }
+
+        synchronized boolean attach(Connection accepted) {
+            if (revoked || settled) return false;
+            connection = accepted;
+            return true;
+        }
+
+        private void revoke() {
+            Connection accepted;
+            synchronized (this) {
+                if (settled) return;
+                revoked = true;
+                accepted = connection;
+            }
+            try {
+                if (accepted == null) listener.close();
+                else accepted.close();
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }
+
+        void settle(Throwable failure) {
+            synchronized (this) {
+                if (settled) return;
+                settled = true;
+                connection = null;
+            }
+            try {
+                physicalReceipt.accept(failure);
+            } finally {
+                revocation.completeFromRuntime(null);
+            }
+        }
+    }
+
     public static final class Connection implements AutoCloseable {
         private final OresContext context;
         private final TcpSocket channel;
@@ -228,10 +304,16 @@ public final class AsyncNioTcp {
         // Raw-byte and RESP2 reads are mutually exclusive for each physical socket.
         private final AtomicInteger readerMode = new AtomicInteger();
         private ByteBuffer respInput = ByteBuffer.allocate(4096);
+        private final ActorSocketLifetime lifetime;
 
         Connection(OresContext context, TcpSocket channel) {
+            this(context, channel, null);
+        }
+
+        private Connection(OresContext context, TcpSocket channel, ActorSocketLifetime lifetime) {
             this.context = context;
             this.channel = channel;
+            this.lifetime = lifetime;
         }
 
         /**
@@ -626,8 +708,16 @@ public final class AsyncNioTcp {
 
         @Override public void close() throws IOException {
             if (!closed.compareAndSet(false, true)) return;
-            context.nativeIo().unregister(this);
-            channel.close();
+            Throwable closeFailure = null;
+            try {
+                context.nativeIo().unregister(this);
+                channel.close();
+            } catch (IOException | RuntimeException | Error failure) {
+                closeFailure = failure;
+                throw failure;
+            } finally {
+                if (lifetime != null) lifetime.settle(closeFailure);
+            }
         }
     }
 

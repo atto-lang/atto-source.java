@@ -1675,7 +1675,19 @@ public final class ActorRuntime implements AutoCloseable {
         }
         ActorCell<?> cell = actors.get(ref.id());
         if (cell == null) throw terminated(ref);
+        return actorDiagnostics(cell);
+    }
 
+    // A trusted host can correlate a source trace's non-authorizing identity
+    // with a live diagnostic snapshot without minting an ActorRef.
+    Optional<ActorDiagnostics> actorDiagnosticsForTrace(ActorId actorId) {
+        requireSupervisorContext("inspect actor diagnostics");
+        return Optional.ofNullable(actors.get(Objects.requireNonNull(actorId, "actorId")))
+                .map(this::actorDiagnostics);
+    }
+
+    private ActorDiagnostics actorDiagnostics(ActorCell<?> cell) {
+        ActorRef<?> ref = cell.ref;
         synchronized (cell.lifecycleLock) {
             int queuedUser;
             int queuedContinuations;
