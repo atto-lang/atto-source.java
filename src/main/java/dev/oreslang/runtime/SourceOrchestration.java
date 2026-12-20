@@ -49,6 +49,7 @@ public final class SourceOrchestration {
         }
         // TaskMapParallel bounds both size and limit; clamp the limit to the
         // input size first so a large limit on a small input is not rejected.
+        if (items.size() > 65_536) throw new IllegalArgumentException("map_limit input size exceeds 65536");
         int bounded = (int) Math.min(limit, Math.max(1, Math.min(items.size(), 65_536)));
 
         Function<Object, OresScheduler.Task<Object>> lazy = item -> {
@@ -74,33 +75,42 @@ public final class SourceOrchestration {
         AtomicReference<AutoCloseable> parentLink = new AtomicReference<>();
         AtomicBoolean published = new AtomicBoolean();
         OresFuture<Object> result = new OresFuture<>(
-                () -> handle.cancel("map_limit result cancelled"));
+                () -> true, () -> handle.cancel("map_limit result cancelled"), () -> { }, true);
 
         Runnable publish = () -> {
             if (!handle.result().isDone() || !handle.getDone().isDone()) return;
             if (!published.compareAndSet(false, true)) return;
             closeQuietly(parentLink.getAndSet(null));
             OresFuture<List<Object>> outcome = handle.result();
-            if (outcome.isCancelled()) {
-                result.cancel(false);
-                return;
-            }
+            // Direct result cancellation records a request. Only this callback
+            // may publish it, after both coordinator and children have retired.
+            Throwable cleanup = null;
             try {
-                List<Object> raw = outcome.join();
-                // A result whose children failed to release their cleanup
-                // leases is not a clean success. Surface that, never hide it.
                 handle.getDone().join();
-                ArrayList<Object> ordered = new ArrayList<>(raw.size());
-                for (Object value : raw) ordered.add(value == NULL_SLOT ? null : value);
-                result.completeFromRuntime(Collections.unmodifiableList(ordered));
             } catch (java.util.concurrent.CompletionException
                      | java.util.concurrent.CancellationException failure) {
-                Throwable cause = OresFuture.unwrap(failure);
-                if (cause instanceof java.util.concurrent.CancellationException
-                        && outcome.isCancelled()) {
+                cleanup = OresFuture.unwrap(failure);
+            }
+            try {
+                if (cleanup != null) {
+                    result.failFromRuntime(cleanup);
+                } else if (outcome.isCancelled()) {
                     result.cancel(false);
                 } else {
-                    result.failFromRuntime(cause);
+                    List<Object> raw = outcome.join();
+                    ArrayList<Object> ordered = new ArrayList<>(raw.size());
+                    for (Object value : raw) ordered.add(value == NULL_SLOT ? null : value);
+                    result.completeFromRuntime(Collections.unmodifiableList(ordered));
+                }
+            } catch (java.util.concurrent.CompletionException
+                     | java.util.concurrent.CancellationException failure) {
+                result.failFromRuntime(OresFuture.unwrap(failure));
+            } finally {
+                // A request racing normal publication wins only if it acquired
+                // deferred admission before the terminal state transition.
+                if (result.deferredCancellationCause() != null) {
+                    if (cleanup == null) result.completeDeferredCancellationFromRuntime();
+                    else result.failDeferredCleanupFromRuntime(cleanup);
                 }
             }
         };

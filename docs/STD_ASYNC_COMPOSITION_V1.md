@@ -87,3 +87,23 @@ propagating cancellation into awaited `async fnc` callees.
 | A04 map_limit ordered output | same test, out-of-order completion |
 | A05 invalid limit | `mapLimitRejectsANonPositiveLimit` |
 | A08/A18 cancellation and cleanup | `mapLimitFailFast...`, `cancellingTheParentTaskUnwindsEveryAdmittedChild` |
+
+### Runtime-only qualification
+
+Run the JUnit test AsyncPrimitiveTest or launch dev.oreslang.runtime.AsyncPrimitiveProbe
+from compiled test and production classes with dependencies, adding
+`-XX:+UnlockExperimentalVMOptions -XX:+UseEpsilonGC -Xms128m -Xmx128m` for
+a finite no-collection smoke test. Includes 1 and 4 scheduler workers, a
+physically held child during direct result cancellation, bounded admission,
+10,000 waiter withdrawals and 200 competing publish/cancel schedules.
+
+AsyncPrimitives is package-private. Join drives two lazy stackless branches
+on the caller, with failFast selecting try_join. A branch must retire before
+returning true or throwing. The driver owns wake delivery and must keep
+polling through cleanup. The once-cell scheduler adapter must use unique
+domain and task identities, invalidate on restart, and deliver retirement
+only after initializer cleanup. This prototype accepts non-null payloads.
+The immutable waiter snapshot costs O(n) per change. TaskGroup delegates
+retirement to TaskScope. OneShot grants one receipt. Guest effect checks,
+affine use, actor capability validation, and lowering of these new helpers
+remain outstanding. These host tests cannot certify guest execution or AOT.

@@ -55,6 +55,7 @@ public final class OresFutures {
         AtomicInteger remaining = new AtomicInteger(children.size());
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture.RuntimeWaiterRegistration registration =
                     children.get(index).whenCompleteRuntimeCancellable((value, failure) -> {
@@ -114,6 +115,7 @@ public final class OresFutures {
         });
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture<T> child = children.get(index);
             OresFuture.RuntimeWaiterRegistration registration =
@@ -163,6 +165,7 @@ public final class OresFutures {
         AtomicInteger remaining = new AtomicInteger(children.size());
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture.RuntimeWaiterRegistration registration =
                     children.get(index).whenCompleteRuntimeCancellable((value, failure) -> {
@@ -242,6 +245,7 @@ public final class OresFutures {
         AtomicReferenceArray<R> settled = new AtomicReferenceArray<>(children.size());
         AtomicInteger remaining = new AtomicInteger(children.size());
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture<T> child = children.get(index);
             OresFuture.RuntimeWaiterRegistration registration =
