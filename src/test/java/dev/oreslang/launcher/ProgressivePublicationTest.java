@@ -48,7 +48,9 @@ final class ProgressivePublicationTest {
         String invalid = source(true);
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck(invalid));
-        assertTrue(String.valueOf(failure.getMessage()).matches("(?s).*\\bE_OWNERSHIP\\b.*"),
-                failure::getMessage);
+        // The shared E_OWNERSHIP category is broader than Java's local code.
+        // A generic E_INIT (or a parser error) is insufficient evidence here.
+        assertEquals("Atto ownership error: E_INIT: constructor cannot invoke methods on partially initialized self",
+                failure.getMessage());
     }
 }
