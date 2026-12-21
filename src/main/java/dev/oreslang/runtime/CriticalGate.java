@@ -21,23 +21,37 @@ public final class CriticalGate {
     private static final Object COORDINATOR = new Object();
     private static final IdentityHashMap<Object, CriticalGate> WAITING_ON =
             new IdentityHashMap<>();
+    public enum Mode { READ, WRITE }
+    public static final int MAX_ACTIVE_READERS = MAX_WAITERS;
     private final ArrayDeque<Ticket> waiters = new ArrayDeque<>();
+    private final IdentityHashMap<Ticket, Boolean> readers = new IdentityHashMap<>();
     private Ticket owner;
+    private boolean domainClosed;
+    private CriticalRwGate rwFacade;
+
+    /** One RW facade per domain; legacy and explicit modes share this core. */
+    public synchronized CriticalRwGate rwGate() {
+        if (rwFacade == null) rwFacade = new CriticalRwGate(this);
+        return rwFacade;
+    }
 
     public final class Ticket implements AutoCloseable {
         // Cancellation of a pending admission retracts its queue slot. A granted
         // admission is already settled and therefore cannot be cancelled.
         private final OresFuture<Void> admitted = new OresFuture<>(this::close);
+        private final Mode mode;
         private boolean requested;
         private boolean granted;
         private boolean closed;
+        private boolean completionAttached;
         private Thread synchronousOwner;
         private Object logicalOwner;
         // Only host/embedder synchronous callers may wait on a physical thread.
         // Per-ticket signaling avoids waking every queued host thread.
         private java.util.concurrent.CountDownLatch synchronousWaiter;
 
-        private Ticket() { }
+        private Ticket(Mode mode) { this.mode = Objects.requireNonNull(mode, "mode"); }
+        public Mode mode() { return mode; }
 
         /**
          * Nonblocking admission. Each scheduler task has a stable logical id
@@ -54,24 +68,26 @@ public final class CriticalGate {
             if (domain == null) domain = synchronous ? Thread.currentThread() : this;
             boolean completeNow = false;
             synchronized (COORDINATOR) {
-                if (closed || requested) {
+                if (closed || requested || domainClosed) {
                     throw new IllegalStateException("critical ticket already used or released");
                 }
                 requested = true;
                 logicalOwner = domain;
-                if (owner == null && waiters.isEmpty()) {
-                    owner = this;
-                    granted = true;
+                if (heldByDomain(domain)) {
+                    requested = false;
+                    throw new IllegalStateException(
+                            "recursive logical critical acquisition would deadlock");
+                }
+                boolean canEnter = waiters.isEmpty() && owner == null
+                        && (mode == Mode.READ
+                                ? readers.size() < MAX_ACTIVE_READERS : readers.isEmpty());
+                if (canEnter) {
+                    grantLocked(this);
                     completeNow = true;
                 } else {
                     if (waiters.size() >= MAX_WAITERS) {
                         requested = false;
                         throw new IllegalStateException("critical wait queue is full");
-                    }
-                    if (owner != null && owner.logicalOwner == domain) {
-                        requested = false;
-                        throw new IllegalStateException(
-                                "recursive logical critical acquisition would deadlock");
                     }
                     CriticalGate priorWait = WAITING_ON.get(domain);
                     if (priorWait != null) {
@@ -91,6 +107,15 @@ public final class CriticalGate {
             // Completing the Future may notify runtime callbacks; always do so
             // after releasing the metadata coordinator.
             if (completeNow) admitted.completeFromRuntime(null);
+            return admitted;
+        }
+
+        /** Admission observation is valid only once requested or revoked. */
+        public OresFuture<Void> admission() {
+            synchronized (COORDINATOR) {
+                if (!requested && !closed)
+                    throw new IllegalStateException("critical admission was not requested");
+            }
             return admitted;
         }
 
@@ -139,8 +164,21 @@ public final class CriticalGate {
 
         /** Attach after scheduler start; already-settled completions run this too. */
         public void releaseOnCompletion(OresFuture<?> completion) {
-            Objects.requireNonNull(completion, "completion")
-                    .whenCompleteRuntime((value, failure) -> close());
+            Objects.requireNonNull(completion, "completion");
+            synchronized (COORDINATOR) {
+                if (closed) {
+                    throw new IllegalStateException(
+                            "cannot bind a released critical ticket");
+                }
+                if (completionAttached) {
+                    throw new IllegalStateException(
+                            "critical ticket completion already bound");
+                }
+                // A ticket has one terminal owner. Attaching multiple unrelated
+                // completions could release it while its admitted task is live.
+                completionAttached = true;
+            }
+            completion.whenCompleteRuntime((value, failure) -> close());
         }
 
         public boolean isHeld() {
@@ -151,7 +189,7 @@ public final class CriticalGate {
 
         @Override
         public void close() {
-            Ticket wake = null;
+            java.util.List<Ticket> wake;
             java.util.concurrent.CountDownLatch cancelledWaiter = null;
             synchronized (COORDINATOR) {
                 if (closed) return;
@@ -160,34 +198,73 @@ public final class CriticalGate {
                 cancelledWaiter = synchronousWaiter;
                 if (owner == this) {
                     owner = null;
-                    while (!waiters.isEmpty()) {
-                        Ticket candidate = waiters.removeFirst();
-                        WAITING_ON.remove(candidate.logicalOwner, CriticalGate.this);
-                        if (candidate.closed) continue;
-                        owner = candidate;
-                        candidate.granted = true;
-                        wake = candidate;
-                        break;
-                    }
-                } else {
-                    if (waiters.remove(this)) {
-                        WAITING_ON.remove(logicalOwner, CriticalGate.this);
-                    }
+                } else if (mode == Mode.READ) {
+                    readers.remove(this);
                 }
+                if (waiters.remove(this)) {
+                    WAITING_ON.remove(logicalOwner, CriticalGate.this);
+                }
+                wake = drainLocked();
             }
             if (cancelledWaiter != null) cancelledWaiter.countDown();
             if (!admitted.isDone()) {
                 admitted.failFromRuntime(new CancellationException("critical ticket released"));
             }
-            if (wake != null) {
-                wake.admitted.completeFromRuntime(null);
+            for (Ticket candidate : wake) {
+                if (candidate.isHeld()) candidate.admitted.completeFromRuntime(null);
                 java.util.concurrent.CountDownLatch signal;
                 synchronized (COORDINATOR) {
-                    signal = wake.synchronousWaiter;
+                    signal = candidate.synchronousWaiter;
                 }
                 if (signal != null) signal.countDown();
             }
         }
+    }
+
+    /** Caller owns the monitor. */
+    private boolean heldByDomain(Object domain) {
+        if (owner != null && owner.logicalOwner == domain) return true;
+        for (Ticket reader : readers.keySet()) {
+            if (reader.logicalOwner == domain) return true;
+        }
+        return false;
+    }
+
+    /** Caller owns the monitor. */
+    private void grantLocked(Ticket ticket) {
+        if (owner != null) throw new IllegalStateException("reader/writer overlap");
+        if (ticket.mode == Mode.WRITE) {
+            if (!readers.isEmpty()) throw new IllegalStateException("writer/reader overlap");
+            owner = ticket;
+        } else {
+            if (readers.size() >= MAX_ACTIVE_READERS) {
+                throw new IllegalStateException("active critical readers full");
+            }
+            readers.put(ticket, Boolean.TRUE);
+        }
+        ticket.granted = true;
+    }
+
+    /** Drain exactly one writer or one FIFO cohort of readers. Monitor held. */
+    private java.util.List<Ticket> drainLocked() {
+        if (owner != null || waiters.isEmpty()) return java.util.List.of();
+        if (waiters.peekFirst().mode == Mode.WRITE && !readers.isEmpty()) {
+            return java.util.List.of();
+        }
+        java.util.List<Ticket> wake = new java.util.ArrayList<>();
+        while (!waiters.isEmpty()) {
+            Ticket candidate = waiters.peekFirst();
+            if (candidate.mode == Mode.WRITE && !readers.isEmpty()) break;
+            if (candidate.mode == Mode.WRITE && !wake.isEmpty()) break;
+            if (candidate.mode == Mode.READ && readers.size() >= MAX_ACTIVE_READERS) break;
+            waiters.removeFirst();
+            WAITING_ON.remove(candidate.logicalOwner, this);
+            if (candidate.closed) continue;
+            grantLocked(candidate);
+            wake.add(candidate);
+            if (candidate.mode == Mode.WRITE) break;
+        }
+        return wake;
     }
 
     /**
@@ -196,27 +273,103 @@ public final class CriticalGate {
      * Call only under COORDINATOR.
      */
     private boolean wouldCreateCycle(Object requester) {
-        Ticket current = owner;
         IdentityHashMap<Object, Boolean> visited = new IdentityHashMap<>();
-        while (current != null) {
-            Object ownerDomain = current.logicalOwner;
+        ArrayDeque<Object> pending = new ArrayDeque<>();
+        appendOwners(pending);
+        while (!pending.isEmpty()) {
+            Object ownerDomain = pending.removeFirst();
             if (ownerDomain == requester) return true;
-            if (visited.put(ownerDomain, Boolean.TRUE) != null) return false;
+            if (visited.put(ownerDomain, Boolean.TRUE) != null) continue;
             CriticalGate waiting = WAITING_ON.get(ownerDomain);
-            if (waiting == null) return false;
-            current = waiting.owner;
+            if (waiting != null) waiting.appendOwners(pending);
         }
         return false;
     }
 
-    public Ticket newTicket() { return new Ticket(); }
+    /** Caller owns global COORDINATOR. Include every admitted reader. */
+    private void appendOwners(ArrayDeque<Object> pending) {
+        if (owner != null) pending.addLast(owner.logicalOwner);
+        for (Ticket reader : readers.keySet()) {
+            pending.addLast(reader.logicalOwner);
+        }
+    }
+
+    public Ticket newTicket() { return newTicket(Mode.WRITE); }
+    public Ticket newTicket(Mode mode) {
+        synchronized (COORDINATOR) {
+            if (domainClosed) throw new IllegalStateException("critical gate closed");
+        }
+        return new Ticket(mode);
+    }
+
+    /** Permanently revoke all tickets for a torn-down protection domain. */
+    public void closeAll() {
+        java.util.List<Ticket> revoke = new java.util.ArrayList<>();
+        synchronized (COORDINATOR) {
+            if (domainClosed) return;
+            domainClosed = true;
+            if (owner != null) revoke.add(owner);
+            revoke.addAll(readers.keySet());
+            revoke.addAll(waiters);
+            owner = null;
+            readers.clear();
+            waiters.clear();
+            for (Ticket ticket : revoke) {
+                ticket.closed = true;
+                ticket.granted = false;
+                WAITING_ON.remove(ticket.logicalOwner, this);
+            }
+        }
+        for (Ticket ticket : revoke) {
+            ticket.admitted.failFromRuntime(
+                    new CancellationException("critical domain closed"));
+            if (ticket.synchronousWaiter != null) ticket.synchronousWaiter.countDown();
+        }
+    }
+
+    /** Seal this domain permanently, revoking every grant except preserved tickets. */
+    void sealDomain(java.util.Set<Ticket> preserved) {
+        java.util.List<Ticket> revoke = new java.util.ArrayList<>();
+        synchronized (COORDINATOR) {
+            if (domainClosed) return;
+            domainClosed = true;
+            if (owner != null && !preserved.contains(owner)) revoke.add(owner);
+            for (Ticket reader : readers.keySet()) {
+                if (!preserved.contains(reader)) revoke.add(reader);
+            }
+            for (Ticket waiter : waiters) {
+                if (!preserved.contains(waiter)) revoke.add(waiter);
+            }
+            for (Ticket ticket : revoke) {
+                ticket.closed = true;
+                ticket.granted = false;
+                if (owner == ticket) owner = null;
+                if (ticket.mode == Mode.READ) readers.remove(ticket);
+                waiters.remove(ticket);
+                WAITING_ON.remove(ticket.logicalOwner, this);
+            }
+        }
+        for (Ticket ticket : revoke) {
+            ticket.admitted.failFromRuntime(
+                    new CancellationException("critical domain closed"));
+            if (ticket.synchronousWaiter != null) ticket.synchronousWaiter.countDown();
+        }
+    }
+
+    public int activeReaderCount() {
+        synchronized (COORDINATOR) { return readers.size(); }
+    }
 
     public int queuedCount() {
         synchronized (COORDINATOR) { return waiters.size(); }
     }
 
-    public boolean held() {
+    public boolean hasWriter() {
         synchronized (COORDINATOR) { return owner != null; }
+    }
+
+    public boolean held() {
+        synchronized (COORDINATOR) { return owner != null || !readers.isEmpty(); }
     }
 
     /** Runtime diagnostic; identifies queued logical invocations, not threads. */
