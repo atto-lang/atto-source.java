@@ -47,7 +47,7 @@ jobs:
           distribution: graalvm
           cache: maven
 
-      - name: Execute all 30 Java compiler and polyglot guest cases
+      - name: Execute all 32 Java compiler and polyglot guest cases
         shell: bash
         run: |
           set -euo pipefail
@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           cd target/surefire-reports
-          for entry in ImplicitSelfLookupHardeningTest:24 ImplicitSelfMethodLookupTest:6; do
+          for entry in ImplicitSelfLookupHardeningTest:26 ImplicitSelfMethodLookupTest:6; do
             klass="${entry%%:*}"
             expected="${entry##*:}"
             file="TEST-dev.oreslang.${klass}.xml"
@@ -79,7 +79,7 @@ jobs:
             ! grep -Eq '<failure[ />]|<error[ />]' "$file"
             printf 'IMPLICIT_SELF_SUITE=%s TESTS=%s FAILURES=0 ERRORS=0 SKIPPED=0\n' "$klass" "$expected"
           done
-          printf 'IMPLICIT_SELF_TOTAL_EXECUTED=30\n'
+          printf 'IMPLICIT_SELF_TOTAL_EXECUTED=32\n'
 
       - name: Record exact executed tree and runner
         shell: bash
