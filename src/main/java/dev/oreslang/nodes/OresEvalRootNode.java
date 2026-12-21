@@ -48,6 +48,13 @@ public final class OresEvalRootNode extends RootNode {
     public static final String MAIN_ONLY_COMMAND = "__ores_internal_main_only__";
     public static final String INVOKE_PUBLIC_COMMAND = "__ores_internal_invoke_public__";
     public static final String REGISTER_IMPORT_COMMAND = "__ores_internal_register_import__";
+    /**
+     * Host lifecycle entry: run while the outer Polyglot Context is still
+     * entered and valid, BEFORE calling Context.close(). A failed drain is an
+     * error, not permission to dispose the outer context.
+     */
+    public static final String PREPARE_CONTEXT_DISPOSAL_COMMAND =
+            "__ores_internal_prepare_context_disposal__";
 
     private final Ast.Program program;
     private final String codeUnitId;
@@ -74,6 +81,10 @@ public final class OresEvalRootNode extends RootNode {
     @TruffleBoundary
     private Object executeBoundary(OresContext context, Object[] arguments) {
         CapabilityChecker.check(program, context.isolatePolicy(), context.permissionCheckMode());
+        if (isControl(arguments, PREPARE_CONTEXT_DISPOSAL_COMMAND)) {
+            context.close();
+            return null;
+        }
         if (arguments.length == 3
                 && REGISTER_IMPORT_COMMAND.equals(arguments[0])
                 && arguments[1] instanceof String importPath
@@ -102,7 +113,23 @@ public final class OresEvalRootNode extends RootNode {
                 && INVOKE_PUBLIC_COMMAND.equals(arguments[0])
                 && arguments[1] instanceof String functionName) {
             current.link();
-            return current.invokePublic(functionName, java.util.Arrays.copyOfRange(arguments, 2, arguments.length));
+            Object result = current.invokePublic(
+                    functionName, java.util.Arrays.copyOfRange(arguments, 2, arguments.length));
+            // Future is not a valid raw Truffle interop return value.
+            // Adapt only the public host boundary; guest execution retains
+            // the original scheduler-owned Future object.
+            if (result instanceof OresFuture<?>) return context.env().asGuestValue(result);
+            // A guest-owned Channel can be deliberately exported to an
+            // embedding host only with the explicit JAVA_INTEROP capability.
+            // Ordinary sandboxed contexts must not gain a mutable channel
+            // alias merely by returning one from a public source function.
+            if (result instanceof dev.oreslang.runtime.ChannelRuntime.Channel<?>) {
+                context.requireCapability(
+                        dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP,
+                        "export guest channel to host");
+                return context.env().asGuestValue(result);
+            }
+            return result;
         }
 
         // Backward-compatible single-source execution. Multi-file hosts use
@@ -144,6 +171,18 @@ public final class OresEvalRootNode extends RootNode {
         return cleanupFailure;
     }
 
+    /**
+     * Cancellation bypasses ordinary guest catch blocks. Errors raised from
+     * already-running cleanup may be handled by that cleanup's own catch,
+     * but they cannot let an enclosing user catch swallow cancellation.
+     */
+    static boolean shouldEnterSourceCatch(
+            Throwable failure, boolean cancellationRequested, boolean inCleanup) {
+        Objects.requireNonNull(failure, "failure");
+        return !(failure instanceof OresScheduler.TaskCancelledException)
+                && (!cancellationRequested || inCleanup);
+    }
+
     private static final class Evaluator
             implements ActorRuntime.ActorCodeExecutor {
         private final Ast.Program program;
@@ -159,6 +198,15 @@ public final class OresEvalRootNode extends RootNode {
         private final Map<String, Ast.InterfaceDecl> interfaces = new HashMap<>();
         private final Map<String, Ast.TypeAliasDecl> typeAliases = new HashMap<>();
         private final Map<String, Ast.ModuleDecl> modules = new HashMap<>();
+        // Module fields are static within this source evaluator/context.
+        // Re-evaluating field initializers on every member access creates
+        // different Channel/Future values for callers of the same declaration.
+        private final Object moduleFieldLock = new Object();
+        private final IdentityHashMap<Ast.FieldDecl, Object> moduleFieldValues =
+                new IdentityHashMap<>();
+        private final Set<Ast.FieldDecl> moduleFieldsInitializing =
+                java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
         private final IdentityHashMap<Ast.MethodDecl, Ast.ClassDecl> methodOwners = new IdentityHashMap<>();
 
         private final Map<String, ImportedBinding> namedImports = new HashMap<>();
@@ -902,6 +950,9 @@ public final class OresEvalRootNode extends RootNode {
             }
             // The trampoline prevents recursive loop iterations from retaining
             // interpreter Java frames until a quantum is exhausted.
+            // One heap-owned quantum per source execution context. A resume
+            // resets only this dispatch's fairness clock, never cancellation
+            // state, lexical cleanup, or logical actor ownership.
             private final SourceCooperationQuantum cooperationQuantum =
                     new SourceCooperationQuantum();
 
@@ -966,8 +1017,6 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             private OresScheduler.Step<Object> resumeSource(OresScheduler.Resume resume) {
-                // The logical source context survives await/cooperate and
-                // lexical cleanup; only physical-dispatch fairness resets.
                 cooperationQuantum.beginDispatch();
                 nextStep = null;
 
@@ -1073,8 +1122,8 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             private void drainLoopContinuations() {
-                // Only compiler-lowered, post-commit loop backedges are
-                // eligible to suspend. The unexecuted continuation is heap-owned.
+                // Pending loop callbacks are post-commit heap continuations;
+                // a cooperation never executes the prior iteration again.
                 final boolean untrusted = ActorRuntime.currentActorKind()
                         == ActorRuntime.ActorKind.UNTRUSTED;
                 while (nextStep == null && pendingLoopContinuation != null) {
@@ -1082,6 +1131,9 @@ public final class OresEvalRootNode extends RootNode {
                     Env guardEnv = pendingLoopGuardEnv;
                     pendingLoopContinuation = null;
                     pendingLoopGuardEnv = null;
+                    // The trusted fast path performs only an increment/mask,
+                    // checking monotonic time no more often than every 64
+                    // backedges. Untrusted fuel retains per-backedge charging.
                     boolean checkDue = cooperationQuantum.completedBackedgeNeedsCheck();
                     if (untrusted || checkDue) {
                         if (cancellationRequested && cleanupDepth == 0
@@ -1096,12 +1148,14 @@ public final class OresEvalRootNode extends RootNode {
                             inner.finish(cancellationFlow());
                             return;
                         }
-                        // UNTRUSTED fuel remains charged at every backedge.
-                        // Trusted loops perform only a cheap increment/mask in
-                        // the hot path, with clock sampling at most every 64.
+                        // Untrusted fuel is charged at EVERY loop backedge;
+                        // trusted tasks reach cancellation checks at most 64
+                        // committed loop backedges apart.
                         context.schedulerSafepoint();
-                        // Do not refill UNTRUSTED logical quotas by cooperating.
-                        // A live lexical mutex guard is a no-yield region.
+                        // Issue #402: an UNTRUSTED carrier handoff can currently
+                        // mint a fresh physical-turn quota, so fail closed.
+                        // Never auto-cooperate while a live lexical mutex guard
+                        // is held: the guard is a no-yield critical region.
                         if (!untrusted && checkDue
                                 && !guardEnv.hasLiveMutexGuards()
                                 && (OresScheduler.watchdogCooperationRequested()
@@ -1138,7 +1192,8 @@ public final class OresEvalRootNode extends RootNode {
                 awaitingCooperate = true;
                 awaitingContinuation = continuation;
                 nextStep = OresScheduler.cooperate();
-                // Generator yield and await are not scheduler cooperation.
+                // Only a deliberate scheduler handoff counts as cooperation:
+                // neither generator yield nor an awaited Future resets this.
                 cooperationQuantum.recordedCooperate();
             }
 
@@ -2158,7 +2213,10 @@ public final class OresEvalRootNode extends RootNode {
                             env,
                             (t, flow) -> {
                                 if (flow.kind() == SourceFlowKind.THROW
-                                        && !(flow.failure() instanceof OresScheduler.TaskCancelledException)) {
+                                        && shouldEnterSourceCatch(
+                                                flow.failure(),
+                                                t.cancellationRequested,
+                                                t.cleanupInProgress())) {
                                     Env caught = new Env(env);
                                     caught.define(
                                             attempted.errorName(),
@@ -7690,10 +7748,37 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (decl instanceof Ast.FieldDecl field && field.name().equals(name) && field.visibility() == Ast.Visibility.PUBLIC) {
                     if (field.initializer() == null) throw new IllegalArgumentException("module field has no initializer: " + module.name() + "." + name);
-                    return eval(field.initializer(), new Env(null));
+                    return staticModuleField(module, field);
                 }
             }
             throw new IllegalArgumentException("module '" + module.name() + "' does not export '" + name + "'");
+        }
+
+        /**
+         * Each declared module field has one physical value per evaluator and
+         * Polyglot context. Initialization is serialized across guest carriers,
+         * including two concurrent actors resolving the same module member.
+         * Java's monitor is reentrant; a recursive initializer must be rejected
+         * rather than silently manufacturing multiple channel identities.
+         */
+        private Object staticModuleField(Ast.ModuleDecl module, Ast.FieldDecl field) {
+            synchronized (moduleFieldLock) {
+                if (moduleFieldValues.containsKey(field)) {
+                    return moduleFieldValues.get(field);
+                }
+                if (!moduleFieldsInitializing.add(field)) {
+                    throw new IllegalStateException(
+                            "recursive module field initializer: " + module.name()
+                                    + "." + field.name());
+                }
+                try {
+                    Object value = eval(field.initializer(), new Env(null));
+                    moduleFieldValues.put(field, value);
+                    return value;
+                } finally {
+                    moduleFieldsInitializing.remove(field);
+                }
+            }
         }
 
         private Invocation prepareModuleInvocation(Ast.ModuleDecl module, String name, List<Object> args) {

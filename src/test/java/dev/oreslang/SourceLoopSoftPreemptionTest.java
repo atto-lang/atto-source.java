@@ -153,7 +153,6 @@ final class SourceLoopSoftPreemptionTest {
                 """));
     }
 
-
     @Test
     void manyAutomaticCooperatesKeepLexicalDeferAndFinallyUntilCompletion()
             throws Exception {
@@ -223,6 +222,42 @@ final class SourceLoopSoftPreemptionTest {
                   return;
                 }
                 """));
+    }
+
+    @Test
+    void nestedCleanupScopesSurviveAutomaticCooperationWithoutDuplicateFinalizers()
+            throws Exception {
+        String output = run("""
+                async fnc calculate(): int {
+                  defer stdio.stdout.write("D");
+                  let count = 0;
+                  try {
+                    try {
+                      for (let i = 0; i < 16384; i = i + 1) {
+                        count = count + 1;
+                      }
+                    } catch (err) {
+                      stdio.stdout.write("unexpected-inner");
+                    } finally {
+                      stdio.stdout.write("I");
+                    }
+                  } catch (err) {
+                    stdio.stdout.write("unexpected-outer");
+                  } finally {
+                    stdio.stdout.write("O");
+                  }
+                  return count;
+                }
+                pub async fnc main(): void {
+                  stdio.stdout.write(await calculate());
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """);
+        assertTrue(output.startsWith("IOD16384|"), output);
+        assertTrue(Long.parseLong(output.substring("IOD16384|".length())) > 0,
+                "nested cleanup must run once each across multiple handoffs");
     }
 
     private static String run(String sourceText) throws Exception {
