@@ -1,4 +1,4 @@
-# Oreslang actor field layout v1 — shared LLVM / Graal contract
+# Oreslang/Atto-lang actor field layout v1 — shared LLVM / Graal contract
 
 Status: experimental interoperable **i64 serial actor field fragment**.
 This is NOT a promise of a shared Java object header or a packed native
