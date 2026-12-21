@@ -160,7 +160,8 @@ public final class AnnotationExpander {
                 klass.interfaces(),
                 klass.fields(),
                 klass.constructor(),
-                methods, klass.serial());
+                methods,
+                klass.serial());
     }
 
     private static void addGeneratedAccessor(

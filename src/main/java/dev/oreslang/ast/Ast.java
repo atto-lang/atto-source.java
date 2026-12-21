@@ -273,10 +273,11 @@ public final class Ast {
             List<TypeRef> interfaces,
             List<FieldDecl> fields,
             ConstructorDecl constructor,
-            List<MethodDecl> methods, boolean serial) implements Decl {
+            List<MethodDecl> methods,
+            boolean serial) implements Decl {
         public ClassDecl {
-            if (serial && actorKind != ActorKind.SHARED) {
-                throw new IllegalArgumentException("serial actor base requires a shared actor");
+            if (serial && actorKind == ActorKind.NONE) {
+                throw new IllegalArgumentException("serial is only valid on actor declarations");
             }
             genericParameters = List.copyOf(genericParameters);
             parents = List.copyOf(parents);
@@ -285,7 +286,7 @@ public final class Ast {
             methods = List.copyOf(methods);
         }
 
-        /** Older AST producers default to the regular (nonserial) actor base. */
+        /** Compatibility constructor: classes and existing actors default to non-serial. */
         public ClassDecl(String name, Visibility visibility, boolean isAbstract,
                          ActorKind actorKind, List<String> genericParameters,
                          List<TypeRef> parents, List<TypeRef> interfaces,

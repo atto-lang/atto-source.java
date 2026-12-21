@@ -19,8 +19,8 @@ final class SealedActorStateTest {
                 try {
                     if (state.get() == null) {
                         state.set(new SealedActorState(ctx.self().id(),
-                                Map.of("count", "int", "enabled", "bool"),
-                                Map.of("count", 0L, "enabled", true)));
+                                Map.of("count", "int", "enabled", "bool", "name", "string"),
+                                Map.of("count", 0L, "enabled", true, "name", "counter")));
                     }
                     SealedActorState current = state.get();
                     if (mail > 0) {
@@ -31,18 +31,24 @@ final class SealedActorStateTest {
                             return null;
                         });
                     } else {
-                        assertEquals(12L, current.critical(s -> s.read("count")));
+                        assertEquals(12L, ((Number) current.critical(s -> s.read("count"))).longValue());
                         assertEquals(true, current.critical(s -> s.read("enabled")));
                         current.critical(outer -> {
                             assertEquals(12L, outer.read("count"));
-                            assertEquals(12L, current.critical(inner -> {
+                            assertEquals(12L, ((Number) current.critical(inner -> {
                                 assertThrows(IllegalStateException.class, () -> outer.read("count"));
                                 assertEquals(12L, inner.read("count"));
                                 return inner.read("count");
-                            }));
+                            })).longValue());
                             assertEquals(12L, outer.read("count"));
                             assertThrows(IllegalArgumentException.class,
                                     () -> current.critical(inner -> inner));
+                            assertThrows(IllegalArgumentException.class,
+                                    () -> current.critical(inner ->
+                                            new java.util.concurrent.atomic.AtomicInteger(7)));
+                            assertThrows(IllegalArgumentException.class,
+                                    () -> current.critical(inner ->
+                                            new java.util.concurrent.atomic.AtomicLong(9)));
                             assertEquals(12L, outer.read("count"));
                             return null;
                         });
@@ -51,6 +57,16 @@ final class SealedActorStateTest {
                                 () -> current.critical(s -> { s.write("count", "invalid"); return null; }));
                         assertThrows(IllegalArgumentException.class,
                                 () -> current.critical(s -> s.read("missing")));
+                        assertThrows(IllegalArgumentException.class,
+                                () -> current.critical(s -> {
+                                    s.write("count", "not an integer");
+                                    return null;
+                                }));
+                        assertThrows(IllegalArgumentException.class,
+                                () -> current.critical(s -> {
+                                    s.write("name", "x".repeat(64 * 1024 + 1));
+                                    return null;
+                                }));
                         current.retireFromRuntime(ctx.self().id());
                         assertThrows(IllegalStateException.class,
                                 () -> current.critical(s -> s.read("count")));

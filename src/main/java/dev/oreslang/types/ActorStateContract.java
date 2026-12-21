@@ -48,8 +48,28 @@ public final class ActorStateContract {
     }
 
     private static void verifyActor(Ast.ClassDecl klass) {
+        // This compiler branch does not yet join inherited actor state
+        // schemas or prove that a parent actor uses the same serial lane.
+        // In particular an inherited mutable field cannot silently become
+        // a second state aggregate outside the sealed handle_state contract.
+        if (klass.serial() && !klass.parents().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "serial actor '" + klass.name()
+                    + "' cannot extend another class until inherited state/lane "
+                    + "ownership is verified; use from/implements interfaces");
+        }
         Ast.FieldDecl state = stateField(klass);
-        if (state == null) return; // migration: legacy actor fields retain old behavior
+        if (state == null) {
+            // Legacy scalar actor fields are not the one-state aggregate
+            // contract. Serial actors with no storage are valid, but serial
+            // actors with storage must declare precisely one state schema.
+            if (klass.serial() && !klass.fields().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "serial actor '" + klass.name()
+                        + "' must use one state { ... } aggregate; legacy fields are forbidden");
+            }
+            return;
+        } // migration: non-serial legacy actor fields retain old behavior
         if (klass.fields().size() != 1) {
             throw new IllegalArgumentException(
                     "actor '" + klass.name() + "' may declare only the state schema");
@@ -71,12 +91,13 @@ public final class ActorStateContract {
             if (method.name().equals("handle_state")) {
                 throw new IllegalArgumentException("handle_state is a sealed actor intrinsic");
             }
-            visit(method.body(), klass.name(), keys, null, false, klass.serial());
+            visit(method.body(), klass.name(), keys, null, false,
+                    klass.serial() && !method.isStatic());
         }
     }
 
     private static void visit(Object node, String actor, Set<String> keys,
-                              String activeAccess, boolean nestedClosure, boolean serialActor) {
+                              String activeAccess, boolean nestedClosure, boolean serial) {
         if (node == null) return;
         if (node instanceof Ast.CallExpr call
                 && call.callee() instanceof Ast.MemberExpr callee
@@ -90,9 +111,9 @@ public final class ActorStateContract {
                     || lambda.parameters().size() != 1) {
                 throw new IllegalArgumentException("self.handle_state expects exactly one single-argument lambda");
             }
-            if (!lambda.critical() && !serialActor) {
+            if (!lambda.critical() && !serial) {
                 throw new IllegalArgumentException(
-                        "self.handle_state is intrinsically critical and requires a critical callback");
+                        "non-serial self.handle_state requires a critical callback");
             }
             if (lambda.nonLexical()) {
                 throw new IllegalArgumentException(
@@ -106,8 +127,8 @@ public final class ActorStateContract {
             if (variable.equals("self")) {
                 throw new IllegalArgumentException("actor state access parameter cannot shadow self");
             }
-            visit(lambda.expressionBody(), actor, keys, variable, false, serialActor);
-            visit(lambda.blockBody(), actor, keys, variable, false, serialActor);
+            visit(lambda.expressionBody(), actor, keys, variable, false, serial);
+            visit(lambda.blockBody(), actor, keys, variable, false, serial);
             return;
         }
         if (node instanceof Ast.MemberExpr member
@@ -142,8 +163,8 @@ public final class ActorStateContract {
                 throw new IllegalArgumentException(
                         "critical state callback may only appear inline in self.handle_state");
             }
-            visit(lambda.expressionBody(), actor, keys, activeAccess, true, serialActor);
-            visit(lambda.blockBody(), actor, keys, activeAccess, true, serialActor);
+            visit(lambda.expressionBody(), actor, keys, activeAccess, true, serial);
+            visit(lambda.blockBody(), actor, keys, activeAccess, true, serial);
             return;
         }
         if (node instanceof Ast.RuntimeCallExpr op && activeAccess != null
@@ -154,7 +175,7 @@ public final class ActorStateContract {
                     "actor state-backed borrow requires continuation-aware loan lowering");
         }
         if (node instanceof Iterable<?> items) {
-            for (Object item : items) visit(item, actor, keys, activeAccess, nestedClosure, serialActor);
+            for (Object item : items) visit(item, actor, keys, activeAccess, nestedClosure, serial);
             return;
         }
         if (node instanceof java.lang.Record record
@@ -162,7 +183,7 @@ public final class ActorStateContract {
             for (RecordComponent component : record.getClass().getRecordComponents()) {
                 try {
                     visit(component.getAccessor().invoke(record),
-                            actor, keys, activeAccess, nestedClosure, serialActor);
+                            actor, keys, activeAccess, nestedClosure, serial);
                 } catch (ReflectiveOperationException failure) {
                     throw new IllegalStateException("failed to validate actor state AST", failure);
                 }

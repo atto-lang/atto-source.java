@@ -16,12 +16,99 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class NativeHttp implements AutoCloseable {
     private final OresContext context;
     private final Set<Server> servers = ConcurrentHashMap.newKeySet();
-    private final Map<String, Exchange> transfers = new ConcurrentHashMap<>();
+    /** Persistent serial handler processes; lifetime is owned by this HTTP runtime. */
+    private final Set<Handler> handlers = ConcurrentHashMap.newKeySet();
+    /** Publication and shutdown sealing share one linearization gate. */
+    private final TransferPublicationGate<Exchange> transfers = new TransferPublicationGate<>();
+    /** Every outstanding unclaimed transfer consumes a bounded reservation. */
+    static final int MAX_UNCLAIMED_TRANSFERS_PER_SERVER = 1_024;
+
+    /** One permit per unclaimed transfer, including expired mailbox tombstones. */
+    static final class TransferBudget {
+        private final int limit;
+        // CAS prevents even a transient over-release from inflating capacity.
+        private final java.util.concurrent.atomic.AtomicInteger outstanding =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private final AtomicLong rejected = new AtomicLong();
+
+        TransferBudget(int capacity) {
+            if (capacity < 1) throw new IllegalArgumentException("invalid transfer capacity");
+            limit = Math.min(capacity, MAX_UNCLAIMED_TRANSFERS_PER_SERVER);
+        }
+        /** A one-use authority bound to precisely one admitted transfer. */
+        static final class Reservation {
+            private final TransferBudget owner;
+            private final java.util.concurrent.atomic.AtomicBoolean released =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            private Reservation(TransferBudget owner) { this.owner = owner; }
+            void release() {
+                if (!released.compareAndSet(false, true))
+                    throw new IllegalStateException("HTTP transfer reservation released more than once");
+                owner.returnSlot();
+            }
+        }
+
+        Reservation tryReserve() {
+            for (;;) {
+                int held = outstanding.get();
+                if (held == limit) {
+                    rejected.incrementAndGet();
+                    return null;
+                }
+                if (outstanding.compareAndSet(held, held + 1))
+                    return new Reservation(this);
+            }
+        }
+        private void returnSlot() {
+            for (;;) {
+                int held = outstanding.get();
+                if (held <= 0) throw new IllegalStateException(
+                        "HTTP transfer accounting underflow");
+                if (outstanding.compareAndSet(held, held - 1)) return;
+            }
+        }
+        int outstanding() { return outstanding.get(); }
+        int limit() { return limit; }
+        long rejected() { return rejected.get(); }
+    }
+    /**
+     * A transfer registration must be either visible to the shutdown sweep or
+     * rejected. The gate monitor is never held while locking an exchange State.
+     * Lookup/claim/removal remain lock-free via the concurrent backing map.
+     */
+    static final class TransferPublicationGate<V> {
+        private final ConcurrentHashMap<String, V> entries = new ConcurrentHashMap<>();
+        private boolean sealed;
+
+        synchronized void publish(String token, V value) {
+            if (sealed) throw new IllegalStateException("HTTP transfer registry closed");
+            if (entries.putIfAbsent(Objects.requireNonNull(token),
+                    Objects.requireNonNull(value)) != null)
+                throw new IllegalStateException("duplicate HTTP transfer ticket");
+        }
+
+        synchronized List<V> sealAndSnapshot() {
+            sealed = true;
+            return List.copyOf(entries.values());
+        }
+
+        V get(String token) { return entries.get(token); }
+        /** Claim and seal are mutually exclusive, including stale claimers. */
+        synchronized boolean claimIfOpen(String token, V value) {
+            return !sealed && entries.remove(token, value);
+        }
+        boolean remove(String token, V value) { return entries.remove(token, value); }
+        int size() { return entries.size(); }
+        /** Non-sealing snapshot for listener-scoped retirement. */
+        List<V> snapshot() { return List.copyOf(entries.values()); }
+        void clear() { entries.clear(); }
+    }
+
     private final ExecutorService io = Executors.newVirtualThreadPerTaskExecutor();
     private final ScheduledThreadPoolExecutor timers = new ScheduledThreadPoolExecutor(1, r -> {
         Thread t = new Thread(r, "ores-http-deadlines"); t.setDaemon(true); return t;
     });
-    private boolean closed;
+    private volatile boolean closed;
 
     public NativeHttp(OresContext context) {
         this.context = Objects.requireNonNull(context);
@@ -63,10 +150,13 @@ public final class NativeHttp implements AutoCloseable {
                "sun.net.httpserver.nodelay", "true").forEach((key, value) -> System.getProperties().putIfAbsent(key, value));
     }
 
-    public Handler handler(ActorRuntime.ActorCodeExecutor code, String type, ActorRuntime.ActorKind kind) {
+    public synchronized Handler handler(ActorRuntime.ActorCodeExecutor code, String type, ActorRuntime.ActorKind kind) {
         if (ActorRuntime.inActorExecution()) throw new SecurityException("HTTP handlers are registered by the supervisor");
+        if (closed) throw new IllegalStateException("HTTP runtime closed");
         if (kind == ActorRuntime.ActorKind.UNTRUSTED) throw new SecurityException("untrusted HTTP handlers are not supported");
-        return new Handler(code, type, kind);
+        Handler handler = new Handler(code, type, kind);
+        if (handler.serial) handlers.add(handler);
+        return handler;
     }
 
     /** Immutable code registration; no captured guest objects enter the actor heap. */
@@ -74,36 +164,182 @@ public final class NativeHttp implements AutoCloseable {
         private final ActorRuntime.ActorCodeExecutor code;
         private final String type;
         private final ActorRuntime.ActorKind kind;
+        private final boolean serial;
+        private ActorRuntime.ActorRef<Object> persistentActor;
         private Handler(ActorRuntime.ActorCodeExecutor code, String type, ActorRuntime.ActorKind kind) {
-            this.code = code; this.type = type; this.kind = kind;
+            this.code = Objects.requireNonNull(code, "immutable actor code");
+            this.type = Objects.requireNonNull(type, "actor declaration");
+            this.kind = Objects.requireNonNull(kind, "actor kind");
+            this.serial = code.serialActorDeclaration(type);
         }
         public boolean isolated() { return kind == ActorRuntime.ActorKind.PRIVATE; }
+        public boolean serial() { return serial; }
+
+        /** Supervisor-only actor handle for mixed HTTP/message serial routes. */
+        public synchronized ActorRuntime.ActorRef<Object> actor() {
+            if (ActorRuntime.inActorExecution()) {
+                throw new SecurityException("HTTP handler actor access belongs to supervisor");
+            }
+            if (!serial || persistentActor == null || !persistentActor.isAlive()) {
+                throw new IllegalStateException("serial HTTP actor is not running");
+            }
+            return persistentActor;
+        }
+
+        /** Enqueue ordinary mail on the same persistent serial actor lane as HTTP. */
+        public void send(String message) {
+            Objects.requireNonNull(message, "serial actor mailbox message");
+            actor().send(message);
+        }
+
+        /**
+         * Observe exactly this actor incarnation, not whichever process the
+         * handler may spawn for the next request. This is supervisor-only and
+         * returns the runtime's non-cancellable termination observer.
+         */
+        public OresFuture<Void> done() {
+            return actor().done();
+        }
+
         public void dispatch(Exchange exchange) {
             long perf = CorePerf.start();
             if (ActorRuntime.inActorExecution()) throw new SecurityException("HTTP dispatch belongs to supervisor");
             synchronized (exchange.state) { exchange.checkOwner(); exchange.state.spawnNanos = System.nanoTime(); }
+            // Includes nonserial handlers: no actor may be spawned or handed a
+            // transfer after this HTTP runtime has been closed.
+            if (closed) { exchange.state.abort(503); return; }
             ActorRuntime.ActorRef<Object> actor = null;
+            String deliveryToken = null;
+            boolean handoffPending = false;
+            boolean mailSent = false;
             try {
                 long spawnPerf = CorePerf.start();
-                actor = context.actors().spawnCodeActor(kind, code, type);
-                CorePerf.end(CorePerf.ACTOR_SPAWN, spawnPerf);
-                actor.ready().whenCompleteRuntime((ignored, failure) -> {
-                    long spawn;
-                    long ready;
-                    synchronized (exchange.state) {
-                        exchange.state.readyNanos = System.nanoTime();
-                        spawn = exchange.state.spawnNanos;
-                        ready = exchange.state.readyNanos;
+                if (serial) {
+                    synchronized (this) {
+                        if (closed) throw new IllegalStateException("HTTP runtime closed");
+                        if (persistentActor == null || !persistentActor.isAlive()) {
+                            persistentActor = context.actors().spawnCodeActor(kind, code, type);
+                        }
+                        actor = persistentActor;
                     }
-                    CorePerf.elapsed(CorePerf.ACTOR_READY, spawn, ready);
-                });
-                actor.send(exchange.moveTo(actor));
+                } else {
+                    actor = context.actors().spawnCodeActor(kind, code, type);
+                }
+                CorePerf.end(CorePerf.ACTOR_SPAWN, spawnPerf);
+                // Reserve the bounded transfer slot *before* observing the
+                // actor's readiness Future. A stalled actor's pending ready
+                // Future otherwise retains one callback per rejected dispatch.
+                // Publish the transfer and register its pending handoff
+                // together under the State monitor. Actor mailbox submission
+                // itself must never execute while this monitor is held.
+                String token;
+                synchronized (exchange.state) {
+                    token = exchange.moveTo(actor, !serial);
+                    deliveryToken = token;
+                    exchange.state.server.pendingDeliveries.incrementAndGet();
+                    handoffPending = true;
+                }
+                var readyObserver = actor.ready().whenCompleteRuntimeCancellable(
+                        (ignored, failure) -> {
+                            long spawn;
+                            long ready;
+                            synchronized (exchange.state) {
+                                exchange.state.readyNanos = System.nanoTime();
+                                spawn = exchange.state.spawnNanos;
+                                ready = exchange.state.readyNanos;
+                            }
+                            CorePerf.elapsed(CorePerf.ACTOR_READY, spawn, ready);
+                        });
+                synchronized (exchange.state) {
+                    exchange.state.readyObserver = readyObserver;
+                }
+                // A timer or shutdown may already have settled the exchange.
+                exchange.state.detachReadyObserverIfTerminal();
+                if (exchange.state.server.stopped)
+                    throw new RejectedExecutionException("HTTP listener shut down before actor delivery");
+                // Never acquire an actor mailbox/lifecycle lock with a State
+                // monitor held. The pending-handoff accounting fences shutdown
+                // while the mailbox accepts this tagged message.
+                context.actors().sendHttpTransfer(actor, token);
+                mailSent = true;
             } catch (RuntimeException failure) {
-                if (actor != null) actor.cancel();
-                exchange.state.abort(500);
+                synchronized (exchange.state) {
+                    exchange.state.revokeTransferLocked();
+                }
+                if (actor != null && !serial) actor.cancel();
+                exchange.state.abort(failure instanceof RejectedExecutionException ? 503 : 500);
             } finally {
+                if (handoffPending) {
+                    Server server = exchange.state.server;
+                    try {
+                        if (server.stopped) {
+                            // A queued token can be retired safely; an already
+                            // delivered token remains a tombstone for actor-side
+                            // stale-mail suppression.
+                            exchange.state.abort(503);
+                            if (mailSent && actor != null
+                                    && context.actors().retireQueuedHttpTransfer(actor, deliveryToken)) {
+                                synchronized (exchange.state) {
+                                    if (deliveryToken.equals(exchange.state.ticket))
+                                        exchange.state.revokeTransferLocked();
+                                }
+                                exchange.state.detachActorDoneObserverIfReleased();
+                            }
+                        }
+                    } finally {
+                        // A failed cleanup callback may not strand drain.
+                        server.pendingDeliveries.decrementAndGet();
+                        server.completeDrain();
+                    }
+                }
                 CorePerf.end(CorePerf.HTTP_DISPATCH, perf);
             }
+        }
+    }
+
+    /**
+     * Trusted bridge used on an admitted serial actor turn before guest code
+     * claims its moved HTTP transfer. No guest method can fabricate authority:
+     * transfer ticket, actor identity, and persistent-actor flag must agree.
+     */
+    public boolean consumeAbortedSerialRequest(
+            ActorRuntime.ActorId actorId, Object message) {
+        if (!(message instanceof String token)) return false;
+        Exchange exchange = transfers.get(token);
+        if (exchange == null) return false;
+        synchronized (exchange.state) {
+            State state = exchange.state;
+            if (!state.persistentActor || state.actor == null
+                    || !state.actor.id().equals(actorId)
+                    || !actorId.equals(state.owner)
+                    || !Objects.equals(state.ticket, token)
+                    || !state.terminal) return false;
+            // A deadline may expire before the queued mail is processed.
+            // Consume its tombstone instead of killing the persistent actor
+            // with an invalid http.claim(token) call.
+            state.revokeTransferLocked();
+        }
+        // A timed-out transfer can survive after the HTTP admission was
+        // released. Retire its actor-done waiter once the mailbox tombstone
+        // is consumed, rather than pinning this exchange until actor stop.
+        exchange.state.detachActorDoneObserverIfReleased();
+        return true;
+    }
+
+    public OresFuture<?> serialRequestCompletion(
+            ActorRuntime.ActorId actorId, Object message) {
+        if (!(message instanceof String token)) return null;
+        Exchange exchange = transfers.get(token);
+        if (exchange == null) return null;
+        synchronized (exchange.state) {
+            State state = exchange.state;
+            if (!state.persistentActor || state.actor == null
+                    || !state.actor.id().equals(actorId)
+                    || !actorId.equals(state.owner)
+                    || state.terminal || !Objects.equals(state.ticket, token)) {
+                return null;
+            }
+            return state.completion;
         }
     }
 
@@ -112,8 +348,9 @@ public final class NativeHttp implements AutoCloseable {
         if (exchange == null) throw new IllegalStateException("unknown or already claimed HTTP transfer");
         synchronized (exchange.state) {
             exchange.checkOwner();
-            if (!transfers.remove(token, exchange)) throw new IllegalStateException("HTTP transfer already claimed");
-            exchange.state.ticket = null;
+            if (!transfers.claimIfOpen(token, exchange))
+                throw new IllegalStateException("HTTP transfer already claimed or runtime closed");
+            exchange.state.releaseTransferReservationLocked();
             exchange.state.claimedNanos = System.nanoTime();
             CorePerf.elapsed(CorePerf.HTTP_CLAIM, exchange.state.spawnNanos, exchange.state.claimedNanos);
             return exchange;
@@ -131,16 +368,23 @@ public final class NativeHttp implements AutoCloseable {
     public final class Server implements AutoCloseable {
         private final HttpServer transport;
         private final Semaphore admission;
+        private final TransferBudget transferBudget;
         private final int bodyLimit, deadlineMillis;
         private final ArrayDeque<Exchange> pending = new ArrayDeque<>();
         private final Set<State> active = ConcurrentHashMap.newKeySet();
         private OresFuture<Object> waiter;
-        private boolean stopped, transportStopped;
+        private volatile boolean stopped;
+        private boolean transportStopped, retirementSweepComplete;
+        /** Pending ActorRuntime mailbox handoffs must finish before drain settles. */
+        private final java.util.concurrent.atomic.AtomicInteger pendingDeliveries =
+                new java.util.concurrent.atomic.AtomicInteger();
         private OresFuture<Object> drained;
         private final AtomicLong accepted = new AtomicLong(), rejected = new AtomicLong(), completed = new AtomicLong();
+        private final java.util.concurrent.atomic.AtomicInteger tombstones = new java.util.concurrent.atomic.AtomicInteger();
 
         private Server(HttpServer transport, int capacity, int bodyLimit, int deadlineMillis) {
             this.transport = transport; this.admission = new Semaphore(capacity);
+            this.transferBudget = new TransferBudget(capacity);
             this.bodyLimit = bodyLimit; this.deadlineMillis = deadlineMillis;
             // Preserve the original executor when diagnostics are off. In
             // diagnostic mode, measure the JDK-to-virtual-thread handoff.
@@ -168,6 +412,11 @@ public final class NativeHttp implements AutoCloseable {
         public long rejected() { supervisor(); return rejected.get(); }
         public long completed() { supervisor(); return completed.get(); }
         public int active() { supervisor(); return active.size(); }
+        /** Includes unclaimed live transfers and expired queued tombstones. */
+        public int transferBacklog() { supervisor(); return transferBudget.outstanding(); }
+        public int transferBacklogLimit() { supervisor(); return transferBudget.limit(); }
+        public long transferRejected() { supervisor(); return transferBudget.rejected(); }
+        public int tombstones() { supervisor(); return tombstones.get(); }
 
         public synchronized OresFuture<Object> accept() {
             supervisor();
@@ -223,25 +472,74 @@ public final class NativeHttp implements AutoCloseable {
             String length = raw.getRequestHeaders().getFirst("Content-Length");
             if (length != null && Long.parseLong(length) > bodyLimit) throw new IllegalArgumentException("body too large");
         }
-        public synchronized OresFuture<Object> shutdown(int graceMillis) {
+        public OresFuture<Object> shutdown(int graceMillis) {
             supervisor();
             if (graceMillis < 0) throw new IllegalArgumentException("negative drain deadline");
-            if (drained != null) return drained;
-            drained = new OresFuture<>(() -> false, () -> { });
-            stopAccepting();
-            io.execute(() -> {
+            final OresFuture<Object> result;
+            synchronized (this) {
+                if (drained != null) return drained;
+                drained = new OresFuture<>(() -> false, () -> { });
+                stopAccepting();
+                result = drained;
+            }
+            // A concurrent NativeHttp.close() may have shut down the I/O
+            // executor. Still stop the listener, settle drain and release all
+            // in-flight exchanges instead of leaving this Future pending.
+            // In the rejected-executor path, transport.stop() runs inline and
+            // may block: never retain the server monitor across this call.
+            executeAbortCleanup(io, () -> {
                 try { transport.stop((int) (((long) graceMillis + 999) / 1000)); }
                 finally {
                     synchronized (this) { transportStopped = true; }
-                    for (State state : active) state.abort(503);
-                    servers.remove(this);
-                    completeDrain();
+                    try {
+                        for (State state : active) state.abort(503);
+                        retireQueuedSerialTransfers();
+                    } catch (RuntimeException cleanupFailure) {
+                        // A failed mailbox-retirement sweep must not leave
+                        // server.shutdown() awaiting an impossible drain.
+                        result.failFromRuntime(cleanupFailure);
+                        throw cleanupFailure;
+                    } finally {
+                        synchronized (this) { retirementSweepComplete = true; }
+                        servers.remove(this);
+                        completeDrain();
+                    }
                 }
             });
-            return drained;
+            return result;
         }
         private synchronized void completeDrain() {
-            if (transportStopped && active.isEmpty() && drained != null) drained.completeFromRuntime(null);
+            if (transportStopped && retirementSweepComplete && active.isEmpty()
+                    && pendingDeliveries.get() == 0 && drained != null)
+                drained.completeFromRuntime(null);
+        }
+
+        /**
+         * Revoke only HTTP-origin tokens physically removed from this listener's
+         * target actor mailbox. An already-dequeued transfer cannot be safely
+         * revoked here: its actor turn may be preparing to claim it.
+         *
+         * Copy registry entries before inspection. Never hold the server
+         * monitor or State monitor while removing actor mailbox envelopes.
+         */
+        private void retireQueuedSerialTransfers() {
+            for (Exchange exchange : transfers.snapshot()) {
+                State state = exchange.state;
+                ActorRuntime.ActorRef<?> actor;
+                String token;
+                synchronized (state) {
+                    if (state.server != this || !state.persistentActor
+                            || state.ticket == null || state.actor == null) continue;
+                    actor = state.actor;
+                    token = state.ticket;
+                }
+                if (context.actors().retireQueuedHttpTransfer(actor, token)) {
+                    synchronized (state) {
+                        if (token.equals(state.ticket)) state.revokeTransferLocked();
+                    }
+                    state.detachActorDoneObserverIfReleased();
+                }
+            }
         }
         private synchronized void stopAccepting() {
             stopped = true;
@@ -251,8 +549,14 @@ public final class NativeHttp implements AutoCloseable {
         @Override public void close() {
             stopAccepting(); transport.stop(0);
             synchronized (this) { transportStopped = true; }
-            for (State state : active) state.abort(503);
-            servers.remove(this); completeDrain();
+            try {
+                for (State state : active) state.abort(503);
+                retireQueuedSerialTransfers();
+            } finally {
+                synchronized (this) { retirementSweepComplete = true; }
+                servers.remove(this);
+                completeDrain();
+            }
         }
     }
 
@@ -268,6 +572,12 @@ public final class NativeHttp implements AutoCloseable {
         volatile boolean terminal;
         boolean transportClosed;
         String ticket;
+        /** Exact registry value installed by this invocation; never revoke by ticket alone. */
+        Exchange publishedTransfer;
+        /** Distinct one-use admission authority; a stale ticket cannot free another slot. */
+        TransferBudget.Reservation reservation;
+        /** Counted only when a terminal persistent transfer remains unclaimed. */
+        boolean tombstoneCounted;
         final String requestId = UUID.randomUUID().toString();
         final long admittedNanos = System.nanoTime();
         final OresFuture<Object> completion = new OresFuture<>(() -> false, () -> { });
@@ -277,33 +587,86 @@ public final class NativeHttp implements AutoCloseable {
         final Map<String, List<String>> params = new LinkedHashMap<>();
         ScheduledFuture<?> deadline;
         ActorRuntime.ActorRef<?> actor;
+        /** A persistent serial handler cannot be cancelled by one HTTP deadline. */
+        boolean persistentActor;
+        /** Detachable actor-lifetime observer; do not retain every request forever. */
+        OresFuture.RuntimeWaiterRegistration<Void> actorDoneObserver;
+        /** Actor startup profiling must not pin timed-out exchanges. */
+        OresFuture.RuntimeWaiterRegistration<Void> readyObserver;
         State(Server server, HttpExchange raw) {
             this.server = server; this.raw = raw; this.path = segments(raw.getRequestURI().getRawPath()); this.owner = context;
         }
+        /** Called only while holding this State's monitor. */
+        void releaseTransferReservationLocked() {
+            if (ticket == null || reservation == null)
+                throw new IllegalStateException("HTTP transfer reservation already released");
+            reservation.release();
+            reservation = null;
+            publishedTransfer = null;
+            ticket = null;
+            if (tombstoneCounted) {
+                tombstoneCounted = false;
+                server.tombstones.decrementAndGet();
+            }
+        }
+        /** Called only while holding this State's monitor. */
+        void revokeTransferLocked() {
+            if (ticket == null) return;
+            if (publishedTransfer == null)
+                throw new IllegalStateException("HTTP transfer has no published registry identity");
+            // A stale callback must not revoke another incarnation's entry
+            // even if a transport ticket were accidentally reused.
+            transfers.remove(ticket, publishedTransfer);
+            releaseTransferReservationLocked();
+        }
         void abort(int status) {
             boolean send, alreadyClosed;
+            ActorRuntime.ActorRef<?> cancelActor;
             synchronized (this) {
                 alreadyClosed = terminal;
                 send = !terminal && !committed && !busy;
                 if (!terminal) responseStatus = send ? status : 0;
                 terminal = true;
+                if (!alreadyClosed && persistentActor && ticket != null && !tombstoneCounted) {
+                    tombstoneCounted = true;
+                    server.tombstones.incrementAndGet();
+                }
+                cancelActor = !alreadyClosed && !persistentActor ? actor : null;
             }
-            // Never perform socket I/O or actor cancellation while holding the ownership monitor.
-            if (actor != null) actor.cancel();
+            // Startup diagnostics are no longer needed after terminal state;
+            // unlink from a stuck actor.ready producer independently of mail.
+            detachReadyObserverIfTerminal();
+            // An HTTP deadline cancels a per-request actor, never a persistent
+            // serial actor processing other HTTP requests and actor messages.
+            if (cancelActor != null) cancelActor.cancel();
             if (alreadyClosed) { release(); return; }
-            try { io.execute(() -> { try { if (send) reject(raw, status); else raw.close(); } finally { synchronized (this) { transportClosed = true; } release(); } }); }
-            catch (RejectedExecutionException closed) { release(); }
+            // Executor shutdown may race with a request deadline or actor stop.
+            // Every accepted HTTP exchange must close its transport *before*
+            // releasing admission, even if the cleanup task is rejected.
+            executeAbortCleanup(io, () -> {
+                try { if (send) reject(raw, status); else raw.close(); }
+                finally {
+                    synchronized (this) { transportClosed = true; }
+                    release();
+                }
+            });
         }
         void finish() {
             synchronized (this) { if (terminal) return; terminal = true; }
+            detachReadyObserverIfTerminal();
             try { raw.close(); } finally { synchronized (this) { transportClosed = true; } release(); }
         }
         void release() {
             // Admission includes the actor lifetime, even after the response ends.
             // A handler that forgets self.end cannot accumulate unbounded actors.
             synchronized (this) {
-                if (!transportClosed || (actor != null && !actor.done().isDone())) return;
-                if (ticket != null) { transfers.remove(ticket); ticket = null; }
+                if (!transportClosed
+                        || (actor != null && !persistentActor
+                                && !actor.done().isDone())) return;
+                // Preserve an aborted, unclaimed serial transfer until its
+                // queued actor message is consumed. This prevents a timeout
+                // from crashing the actor with a stale http.claim token.
+                if (ticket != null && !persistentActor) revokeTransferLocked();
                 if (deadline != null) deadline.cancel(false);
             }
             if (server.active.remove(this)) {
@@ -314,6 +677,34 @@ public final class NativeHttp implements AutoCloseable {
                 server.admission.release(); server.completed.incrementAndGet(); server.completeDrain();
                 completion.completeFromRuntime((long) responseStatus);
             }
+            detachReadyObserverIfTerminal();
+            detachActorDoneObserverIfReleased();
+        }
+
+        void detachReadyObserverIfTerminal() {
+            OresFuture.RuntimeWaiterRegistration<Void> observer;
+            synchronized (this) {
+                if (!terminal) return;
+                observer = readyObserver;
+                readyObserver = null;
+            }
+            if (observer != null) observer.detach();
+        }
+
+        /**
+         * A serial timed-out mail retains its tombstone until consumed by its
+         * actor. All other terminal exchanges can immediately release their
+         * actor-done observer; in particular a completed HTTP response must
+         * not remain reachable from an actor's never-settled done Future.
+         */
+        void detachActorDoneObserverIfReleased() {
+            OresFuture.RuntimeWaiterRegistration<Void> observer;
+            synchronized (this) {
+                if (server.active.contains(this) || (persistentActor && ticket != null)) return;
+                observer = actorDoneObserver;
+                actorDoneObserver = null;
+            }
+            if (observer != null) observer.detach();
         }
     }
 
@@ -331,18 +722,67 @@ public final class NativeHttp implements AutoCloseable {
             if (!owner.equals(NativeHttp.this.owner())) throw new SecurityException("HTTP exchange belongs to another execution domain");
         }
         public String moveTo(ActorRuntime.ActorRef<?> destination) {
+            return moveTo(destination, true);
+        }
+
+        // Trusted transport-only option: the long-lived serial actor cannot
+        // be terminated by an individual exchange timeout or response failure.
+        private String moveTo(ActorRuntime.ActorRef<?> destination,
+                              boolean cancelActorOnAbort) {
             synchronized (state) {
                 checkOwner();
                 if (ActorRuntime.inActorExecution()) throw new SecurityException("only the supervisor may dispatch an HTTP exchange");
+                if (closed) throw new IllegalStateException("HTTP runtime closed");
+                if (state.server.stopped) throw new RejectedExecutionException("HTTP listener closed");
                 if (state.busy || state.committed) throw new IllegalStateException("cannot move an active HTTP exchange");
                 if (!context.actors().isAlive(destination)) throw new IllegalStateException("destination actor is not alive");
                 if (destination.kind() == ActorRuntime.ActorKind.UNTRUSTED) throw new SecurityException("HTTP exchange transfer to untrusted actors is not supported");
+                var lease = state.server.transferBudget.tryReserve();
+                if (lease == null)
+                    throw new RejectedExecutionException("HTTP unclaimed transfer backlog exhausted");
+                state.reservation = lease;
                 state.movedNanos = System.nanoTime();
-                state.generation++; state.owner = destination.id(); state.actor = destination;
+                state.generation++; state.owner = destination.id();
+                state.actor = destination;
+                state.persistentActor = !cancelActorOnAbort;
                 String token = UUID.randomUUID().toString(); state.ticket = token;
                 Exchange moved = new Exchange(state, destination.id(), state.generation);
-                transfers.put(token, moved);
-                destination.done().whenCompleteRuntime((ignored, failure) -> state.abort(500));
+                // If sealing wins after the first closed check, publication
+                // fails without consuming a reservation or moving ownership.
+                try {
+                    transfers.publish(token, moved);
+                    state.publishedTransfer = moved;
+                } catch (RuntimeException rejected) {
+                    state.releaseTransferReservationLocked();
+                    state.generation--;
+                    state.owner = context;
+                    state.actor = null;
+                    state.persistentActor = false;
+                    throw rejected;
+                }
+                state.actorDoneObserver = destination.done().whenCompleteRuntimeCancellable(
+                        (ignored, failure) -> {
+                            synchronized (state) {
+                                // Actor teardown drains queued mail; an unclaimed
+                                // serial tombstone cannot be consumed afterward.
+                                state.revokeTransferLocked();
+                            }
+                            state.abort(500);
+                        });
+                // An already-settled actor may invoke its completion callback
+                // before registration returns. Recheck after installing the
+                // handle so that this race cannot retain a dead observer.
+                state.detachActorDoneObserverIfReleased();
+                // Closing the runtime may race between the initial closed
+                // check and map publication. The shutdown sweep and this
+                // second check cover both possible publication orders.
+                if (closed || state.server.stopped) {
+                    state.revokeTransferLocked();
+                    var observer = state.actorDoneObserver;
+                    state.actorDoneObserver = null;
+                    if (observer != null) observer.detach();
+                    throw new IllegalStateException("HTTP runtime closed");
+                }
                 return token;
             }
         }
@@ -451,6 +891,7 @@ public final class NativeHttp implements AutoCloseable {
             if (bytes.length > state.server.bodyLimit) throw new IllegalArgumentException("response too large");
             return operation(() -> {
                 synchronized (state) {
+                    if (state.terminal) throw new IllegalStateException("HTTP exchange is closed");
                     if (state.committed) throw new IllegalStateException("response already started");
                     state.committed = true;
                     state.responseStatus = status;
@@ -467,6 +908,7 @@ public final class NativeHttp implements AutoCloseable {
             validateStatus(status); setHeader("Content-Type", contentType);
             return operation(() -> {
                 synchronized (state) {
+                    if (state.terminal) throw new IllegalStateException("HTTP exchange is closed");
                     if (state.committed) throw new IllegalStateException("response already started");
                     state.committed = true;
                     state.responseStatus = status;
@@ -481,7 +923,10 @@ public final class NativeHttp implements AutoCloseable {
         private OresFuture<Object> writeBuffer(byte[] bytes) {
             if (bytes.length > state.server.bodyLimit) throw new IllegalArgumentException("response chunk too large");
             return operation(() -> {
-                if (!state.committed) throw new IllegalStateException("response not started");
+                synchronized (state) {
+                    if (state.terminal) throw new IllegalStateException("HTTP exchange is closed");
+                    if (!state.committed) throw new IllegalStateException("response not started");
+                }
                 if (!state.suppressBody) { state.raw.getResponseBody().write(bytes); state.raw.getResponseBody().flush(); }
                 return null;
             });
@@ -502,6 +947,13 @@ public final class NativeHttp implements AutoCloseable {
                     CorePerf.end(CorePerf.HTTP_IO_QUEUE, queued);
                     long workPerf = CorePerf.start();
                     try {
+                        synchronized (state) {
+                            // A deadline, disconnect, or context teardown may
+                            // have retired the exchange while the operation
+                            // was waiting in the I/O executor.
+                            if (state.terminal)
+                                throw new IllegalStateException("HTTP exchange is closed");
+                        }
                         Object value = operation.call();
                         synchronized (state) { state.busy = false; }
                         result.completeFromRuntime(value);
@@ -573,9 +1025,53 @@ public final class NativeHttp implements AutoCloseable {
     private static void reject(HttpExchange raw, int status) {
         try { raw.sendResponseHeaders(status, -1); } catch (IOException ignored) { } finally { raw.close(); }
     }
-    @Override public synchronized void close() {
-        closed = true;
-        for (Server server : List.copyOf(servers)) server.close();
-        timers.shutdownNow(); io.shutdownNow(); transfers.clear();
+
+    /** Schedule terminal transport cleanup, running it inline if shutdown wins. */
+    static void executeAbortCleanup(Executor executor, Runnable cleanup) {
+        Objects.requireNonNull(executor, "HTTP I/O executor");
+        Objects.requireNonNull(cleanup, "HTTP abort cleanup");
+        try {
+            executor.execute(cleanup);
+        } catch (RejectedExecutionException rejected) {
+            // The virtual-thread executor no longer accepts work; never
+            // leave transportClosed=false and permanently retain admission.
+            cleanup.run();
+        }
+    }
+    @Override public void close() {
+        // Transport.stop can wait for live HTTP handlers. Never hold the
+        // NativeHttp monitor while waiting: handlers may call synchronized
+        // listener/registration methods on the way out.
+        final List<Server> snapshot;
+        final List<Handler> handlerSnapshot;
+        final List<Exchange> outstanding;
+        synchronized (this) {
+            if (closed) return;
+            // This seal is the shutdown/claim/publication linearization
+            // point. Publish or claim must finish before it, or fail afterward.
+            // Never take a State monitor while holding the gate.
+            outstanding = transfers.sealAndSnapshot();
+            closed = true;
+            snapshot = List.copyOf(servers);
+            handlerSnapshot = List.copyOf(handlers);
+        }
+        for (Server server : snapshot) server.close();
+        for (Handler handler : handlerSnapshot) {
+            synchronized (handler) {
+                if (handler.persistentActor != null) handler.persistentActor.cancel();
+            }
+        }
+        handlers.clear();
+        timers.shutdownNow();
+        // Revoke all outstanding tokens while synchronized with each claim
+        // and callback. This releases budgets even if actor termination is late.
+        for (Exchange exchange : outstanding) {
+            synchronized (exchange.state) { exchange.state.revokeTransferLocked(); }
+        }
+        // Shutdown without discarding accepted abort tasks: they own transport
+        // closure, semaphore release and exchange completion notifications.
+        // Late aborts after shutdown use executeAbortCleanup's inline fallback.
+        io.shutdown();
+        transfers.clear();
     }
 }

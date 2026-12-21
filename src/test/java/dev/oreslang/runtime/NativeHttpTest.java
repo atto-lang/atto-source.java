@@ -16,6 +16,24 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NativeHttpTest {
+    @Test void rejectedAbortExecutorRunsTerminalCleanupExactlyOnce() {
+        var releases = new java.util.concurrent.atomic.AtomicInteger();
+        var closes = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable cleanup = () -> {
+            closes.incrementAndGet();
+            releases.incrementAndGet();
+        };
+        NativeHttp.executeAbortCleanup(task -> {
+            throw new RejectedExecutionException("HTTP runtime already closed");
+        }, cleanup);
+        assertEquals(1, closes.get(), "rejected HTTP cleanup must still close transport");
+        assertEquals(1, releases.get(), "rejected HTTP cleanup must still release admission");
+
+        NativeHttp.executeAbortCleanup(Runnable::run, cleanup);
+        assertEquals(2, closes.get(), "accepted cleanup runs once");
+        assertEquals(2, releases.get(), "accepted cleanup runs once");
+    }
+
     @Test void pathDecodingPreservesSegmentBoundariesAndRejectsAmbiguousBytes() {
         assertEquals(List.of(), NativeHttp.segments("/"));
         assertEquals(List.of("😀"), NativeHttp.segments("/😀"));
@@ -143,6 +161,102 @@ class NativeHttpTest {
               return;
             }
             """, port -> assertEquals("onetwo", request(port, "GET", "/", "").body()));
+    }
+
+    @Test void serialHttpRequestsAndOrdinaryMailReuseOneActorState() throws Exception {
+        String output = run("""
+            define serial actor Counter as
+              state { count: int = 0; }
+
+              pub increment(): int using state.read, state.write {
+                return self.handle_state(|s| -> {
+                  s.count = s.count + 1;
+                  return s.count;
+                });
+              }
+
+              receive(ActorMail<String> mail): void {
+                if (mail.value == "tick") {
+                  stdio.println(self.increment());
+                  return;
+                } fi
+                val request = http.claim(mail.value);
+                stdio.println(self.increment());
+                await request.respond(200, "text/plain", "serial-ok");
+                return;
+              }
+            end
+            pub async routine main(): void {
+              val server = http.listen("127.0.0.1", 0, 2, 1024, 5000);
+              stdio.println(server.port);
+              val handler = http.handler("Counter");
+              val first = await server.accept();
+              val observedFirst = first.completion;
+              handler.dispatch(rt borrow mut first);
+              handler.send("tick");
+              val second = await server.accept();
+              val observedSecond = second.completion;
+              handler.dispatch(rt borrow mut second);
+              await observedFirst;
+              await observedSecond;
+              stdio.println(server.transfer_backlog);
+              stdio.println(server.tombstones);
+              stdio.println(server.transfer_backlog_limit);
+              await server.shutdown(0);
+              return;
+            }
+            """, port -> {
+                assertEquals("serial-ok", request(port, "GET", "/first", "").body());
+                assertEquals("serial-ok", request(port, "GET", "/second", "").body());
+            });
+        assertTrue(output.contains("1\n2\n3\n"), output);
+        assertTrue(output.endsWith("0\n0\n2\n"), output);
+    }
+
+    @Test void serialHandlerRestartUsesNewIncarnationAndResetsActorState() throws Exception {
+        String output = run("""
+            define serial actor Counter as
+              state { count: int = 0; }
+              pub increment(): int using state.read, state.write {
+                return self.handle_state(|s| -> {
+                  s.count = s.count + 1;
+                  return s.count;
+                });
+              }
+              receive(ActorMail<String> mail): void {
+                if (mail.value == "restart") {
+                  self.end();
+                  return;
+                } fi
+                val request = http.claim(mail.value);
+                stdio.println(self.increment());
+                await request.respond(200, "text/plain", "ok");
+                return;
+              }
+            end
+            pub async routine main(): void {
+              val server = http.listen("127.0.0.1", 0, 4, 1024, 15000);
+              stdio.println(server.port);
+              val handler = http.handler("Counter");
+              val first = await server.accept();
+              val firstCompletion = first.completion;
+              handler.dispatch(rt borrow mut first);
+              await firstCompletion;
+              val oldDone = handler.done;
+              handler.send("restart");
+              await oldDone;
+              val second = await server.accept();
+              val secondCompletion = second.completion;
+              handler.dispatch(rt borrow mut second);
+              await secondCompletion;
+              await server.shutdown(0);
+              return;
+            }
+            """, port -> {
+            assertEquals("ok", request(port, "GET", "/before-restart", "").body());
+            assertEquals("ok", request(port, "GET", "/after-restart", "").body());
+        });
+        assertTrue(output.endsWith("1\n1\n"), output);
     }
 
     @Test void ordinaryBorrowsStillCannotSpanActorAwait() {

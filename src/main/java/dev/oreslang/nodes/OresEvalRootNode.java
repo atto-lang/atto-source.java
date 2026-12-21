@@ -413,6 +413,11 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         @Override
+        public boolean serialActorDeclaration(String actorTypeName) {
+            return requireLocalActorClass(actorTypeName).serial();
+        }
+
+        @Override
         public ActorRuntime.ActorOwnedGuestState initializeActor(
                 String actorTypeName,
                 ActorRuntime.ActorContext<Object> actorContext) {
@@ -537,6 +542,20 @@ public final class OresEvalRootNode extends RootNode {
                         "source actor mailbox dispatch does not match actor-owned state");
             }
 
+            // HTTP exchange messages sent to a persistent serial handler
+            // share this actor's mailbox with ordinary actor messages.
+            // Capture the exchange completion before guest receive can claim
+            // and invalidate the transport transfer token.
+            if (state.object().klass.serial()
+                    && context.http().consumeAbortedSerialRequest(
+                            actorContext.self().id(), mail.value())) {
+                return; // expired HTTP mail consumes no actor state or lane
+            }
+            OresFuture<?> httpCompletion = state.object().klass.serial()
+                    ? context.http().serialRequestCompletion(
+                            actorContext.self().id(), mail.value())
+                    : null;
+
             Ast.MethodDecl receive =
                     findMethod(
                             state.object().klass,
@@ -564,6 +583,9 @@ public final class OresEvalRootNode extends RootNode {
                                 state.object(),
                                 List.of(mail));
                 context.actors().suspendCurrentUserMailboxUntil(completion);
+                if (httpCompletion != null) {
+                    context.actors().suspendCurrentUserMailboxUntil(httpCompletion);
+                }
                 return;
             }
 
@@ -575,6 +597,9 @@ public final class OresEvalRootNode extends RootNode {
             if (result != null) {
                 throw new IllegalStateException(
                         "actor receive must complete with void");
+            }
+            if (httpCompletion != null) {
+                context.actors().suspendCurrentUserMailboxUntil(httpCompletion);
             }
         }
 
@@ -3843,7 +3868,11 @@ public final class OresEvalRootNode extends RootNode {
                 Env env,
                 SourceValueCont continuation) {
             if (call.callee() instanceof Ast.MemberExpr member
-                    && member.member().equals("handle_state")) {
+                    && member.member().equals("handle_state")
+                    && member.receiver() instanceof Ast.NameExpr selfName
+                    && selfName.name().equals("self")
+                    && env.lookup("self") instanceof OresObject actor
+                    && actor.actorState != null) {
                 continuation.accept(task, null, new UnsupportedOperationException(
                         "critical handle_state on a suspendable task requires "
                         + "generation-fenced continuation lowering"));
@@ -5327,7 +5356,7 @@ public final class OresEvalRootNode extends RootNode {
             if (call.typeArgumentsPresent()
                     || call.arguments().size() != 1
                     || !(call.arguments().getFirst() instanceof Ast.LambdaExpr callback)
-                    || !callback.critical() || callback.nonLexical()
+                    || (!callback.critical() && !actor.klass.serial()) || callback.nonLexical()
                     || callback.parameters().size() != 1) {
                 throw new IllegalArgumentException(
                         "critical handle_state expects exactly one inline lexical critical callback");
@@ -5362,7 +5391,11 @@ public final class OresEvalRootNode extends RootNode {
 
         private Invocation prepareInvocation(Ast.CallExpr call, Env env) {
             if (call.callee() instanceof Ast.MemberExpr stateCall
-                    && stateCall.member().equals("handle_state")) {
+                    && stateCall.member().equals("handle_state")
+                    && stateCall.receiver() instanceof Ast.NameExpr selfName
+                    && selfName.name().equals("self")
+                    && env.lookup("self") instanceof OresObject actor
+                    && actor.actorState != null) {
                 return criticalStateInvocation(call, stateCall, env);
             }
             if (call.callee() instanceof Ast.NameExpr directName
@@ -5754,6 +5787,10 @@ public final class OresEvalRootNode extends RootNode {
                 if (assignment.target() instanceof Ast.MemberExpr target) {
                     Object receiver = eval(target.receiver(), env);
                     if (receiver instanceof OresMutex.Guard<?> guard) receiver = guard.value();
+                    if (receiver instanceof dev.oreslang.runtime.SealedActorState.Access loan) {
+                        loan.write(target.member(), value);
+                        return value;
+                    }
                     if (receiver instanceof OresObject object) {
                         if (!object.fields.containsKey(target.member())) {
                             throw new IllegalArgumentException("unknown field " + target.member());
@@ -6274,6 +6311,12 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof NativeHttp.Handler handler) {
                 return switch (name) {
                     case "isolated" -> handler.isolated();
+                    case "serial" -> handler.serial();
+                    case "done" -> handler.done();
+                    case "send" -> (Invokable) args -> {
+                        handler.send(requireStringArg(args, "http.handler.send"));
+                        return null;
+                    };
                     case "dispatch" -> (Invokable) args -> {
                         if (args.size() != 1 || !(args.get(0) instanceof NativeHttp.Exchange exchange))
                             throw new IllegalArgumentException("dispatch requires HTTP exchange");
@@ -6289,6 +6332,10 @@ public final class OresEvalRootNode extends RootNode {
                     case "accepted" -> server.accepted();
                     case "rejected" -> server.rejected();
                     case "completed" -> server.completed();
+                    case "transfer_backlog" -> (long) server.transferBacklog();
+                    case "transfer_backlog_limit" -> (long) server.transferBacklogLimit();
+                    case "transfer_rejected" -> server.transferRejected();
+                    case "tombstones" -> (long) server.tombstones();
                     case "accept" -> (Invokable) args -> { requireZero(args, "http.accept"); return server.accept(); };
                     case "shutdown" -> (Invokable) args -> {
                         if (args.size() != 1) throw new IllegalArgumentException("shutdown requires grace milliseconds");

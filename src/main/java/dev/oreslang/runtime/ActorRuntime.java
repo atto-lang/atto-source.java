@@ -1150,16 +1150,18 @@ public final class ActorRuntime implements AutoCloseable {
             Runnable release,
             Runnable continuation,
             ActorId sender,
-            long sequence) implements AutoCloseable {
+            long sequence,
+            boolean httpTransfer) implements AutoCloseable {
         private static MessageEnvelope message(
                 Object value,
                 Runnable release,
                 ActorId sender,
-                long sequence) {
+                long sequence,
+                boolean httpTransfer) {
             if (sequence < 0) {
                 throw new IllegalArgumentException("actor mailbox sequence cannot be negative");
             }
-            return new MessageEnvelope(value, release, null, sender, sequence);
+            return new MessageEnvelope(value, release, null, sender, sequence, httpTransfer);
         }
 
         private static MessageEnvelope continuation(Runnable continuation) {
@@ -1168,7 +1170,8 @@ public final class ActorRuntime implements AutoCloseable {
                     null,
                     Objects.requireNonNull(continuation, "continuation"),
                     null,
-                    -1L);
+                    -1L,
+                    false);
         }
 
         private boolean isContinuation() {
@@ -1489,6 +1492,11 @@ public final class ActorRuntime implements AutoCloseable {
      */
     public interface ActorCodeExecutor {
         SharedCodeImageStore.CodeImage codeImage();
+
+        /** Trusted, compiler-derived serial scheduling contract. */
+        default boolean serialActorDeclaration(String actorTypeName) {
+            return false;
+        }
 
         ActorOwnedGuestState initializeActor(
                 String actorTypeName,
@@ -1821,25 +1829,46 @@ public final class ActorRuntime implements AutoCloseable {
                     "suspended source receive requires an executing actor turn");
         }
 
+        final ActorInboxMail<?> admittedMail;
+        final SerialActorTurnGate.Ticket barrierTicket;
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized) throw terminated(cell.ref);
-            if (cell.sourceReceiveSuspended) {
-                throw new IllegalStateException(
-                        "actor " + cell.ref.id()
-                                + " already has a suspended source receive");
-            }
             if (cell.activeMail == null) {
                 throw new IllegalStateException(
                         "only an active user-mail receive may suspend the actor mailbox");
             }
-            cell.sourceReceiveSuspended = true;
+            // Snapshot both identities atomically; each awaited operation
+            // must release only its own distinct barrier, never a sibling's.
+            admittedMail = cell.activeMail;
+            barrierTicket = cell.serialTurnGate.hold(admittedMail);
         }
 
-        future.whenCompleteRuntime((ignored, failure) -> {
+        // The producer Future may outlive a stopped actor. Keep its waiter
+        // independently detachable so shutdown cannot pin the ActorCell (and
+        // its guest state) until an unrelated producer eventually completes.
+        AtomicBoolean completionObserved = new AtomicBoolean();
+        AtomicReference<OresFuture.RuntimeWaiterRegistration<?>> waiterRef =
+                new AtomicReference<>();
+        var registration = future.whenCompleteRuntimeCancellable((ignored, failure) -> {
+            completionObserved.set(true);
+            var claimed = waiterRef.get();
+            if (claimed != null) {
+                synchronized (cell.lifecycleLock) {
+                    cell.pendingSourceReceiveWaiters.remove(claimed);
+                }
+            }
             if (!enqueueContinuation(cell.ref.id(), () -> {
                 synchronized (cell.lifecycleLock) {
-                    cell.sourceReceiveSuspended = false;
-                    cell.activeMail = null;
+                    if (cell.activeMail != admittedMail || cell.finalized
+                            || cell.stopped.get()) return;
+                    SerialActorTurnGate.Completion completed =
+                            cell.serialTurnGate.complete(barrierTicket);
+                    if (completed == SerialActorTurnGate.Completion.STALE) {
+                        return;
+                    }
+                    if (completed == SerialActorTurnGate.Completion.RELEASED) {
+                        cell.activeMail = null;
+                    }
                     cell.lifecycleLock.notifyAll();
                 }
                 if (failure != null) {
@@ -1854,15 +1883,25 @@ public final class ActorRuntime implements AutoCloseable {
                 }
             })) {
                 synchronized (cell.lifecycleLock) {
-                    if (!cell.stopped.get() && !cell.finalized) {
-                        cell.sourceReceiveSuspended = false;
-                        cell.activeMail = null;
+                    if (!cell.stopped.get() && !cell.finalized
+                            && cell.activeMail == admittedMail) {
                         cell.fail(new IllegalStateException(
                                 "actor source receive completion could not re-enter its continuation lane"));
                     }
                 }
             }
         });
+        waiterRef.set(registration);
+        synchronized (cell.lifecycleLock) {
+            // Completion can run synchronously for an already-settled Future,
+            // and actor shutdown can race with registration. Neither may
+            // leave an orphaned callback in an external Future.
+            if (completionObserved.get() || cell.stopped.get() || cell.finalized) {
+                registration.detach();
+            } else {
+                cell.pendingSourceReceiveWaiters.add(registration);
+            }
+        }
     }
 
     public final class ActorRef<M> {
@@ -4436,8 +4475,40 @@ public final class ActorRuntime implements AutoCloseable {
         return new ActorTerminatedException(ref.id(), ref.kind(), ref.terminationCause.get());
     }
 
+    public void sendHttpTransfer(ActorRef<Object> ref, String token) {
+        requireSupervisorContext("send HTTP transfer mail");
+        Objects.requireNonNull(token, "HTTP transfer token");
+        sendEnvelope(ref, token, true);
+    }
+
+    /**
+     * Remove an undispatched HTTP-origin message from exactly one actor
+     * incarnation. Ordinary string messages, including identical strings,
+     * are never selected. Already delivered mail remains untouched.
+     */
     @SuppressWarnings("unchecked")
+    public boolean retireQueuedHttpTransfer(ActorRef<?> ref, String token) {
+        requireSupervisorContext("retire HTTP transfer mail");
+        Objects.requireNonNull(ref, "destination actor");
+        Objects.requireNonNull(token, "HTTP transfer token");
+        if (!ref.ownedBy(this))
+            throw new IllegalArgumentException("HTTP transfer actor belongs to another runtime");
+        ActorCell<?> cell = actors.get(ref.id());
+        if (cell == null || cell.ref != ref) return false;
+        return cell.mailbox.removeBufferedIf(
+                envelope -> envelope.httpTransfer() && token.equals(envelope.value()),
+                envelope -> {
+                    cell.releaseMailboxSlot(false);
+                    envelope.close();
+                });
+    }
+
     public <M> void send(ActorRef<M> ref, M message) {
+        sendEnvelope(ref, message, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <M> void sendEnvelope(ActorRef<M> ref, M message, boolean httpTransfer) {
         requireCallerRuntimeAffinity("send messages");
         if (currentActorKind() == ActorKind.UNTRUSTED) {
             throw new SecurityException("untrusted actors cannot send actor messages");
@@ -4540,7 +4611,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 exhausted);
                     }
                     envelope = MessageEnvelope.message(
-                            prepared, release, sender, sequence);
+                            prepared, release, sender, sequence, httpTransfer);
                     if (!cell.mailbox.tryWrite(envelope)) {
                         throw new IllegalStateException("actor mailbox limit exceeded for " + ref.id());
                     }
@@ -5977,8 +6048,11 @@ public final class ActorRuntime implements AutoCloseable {
         /** Bounded control channel: completion threads enqueue, never invoke guest code. */
         private final ChannelRuntime.Channel<MessageEnvelope> continuationMailbox =
                 new ChannelRuntime.Channel<>(INTERNAL_CONTINUATION_SLOTS);
-        /** True while one source receive owns actor state across suspension. */
-        private boolean sourceReceiveSuspended;
+        /** One admitted user mail stays logically active through all awaits. */
+        private final SerialActorTurnGate serialTurnGate = new SerialActorTurnGate();
+        /** External Future callbacks owned by this actor's suspended mail. */
+        private final Set<OresFuture.RuntimeWaiterRegistration<?>> pendingSourceReceiveWaiters =
+                new LinkedHashSet<>();
         private final Object lifecycleLock = new Object();
         private final Object executionDomain = new Object();
         private int activeTurns;
@@ -6123,7 +6197,8 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private boolean hasQueuedWorkLocked() {
-            return !continuationMailbox.isEmpty() || (!sourceReceiveSuspended && !mailbox.isEmpty());
+            return !continuationMailbox.isEmpty()
+                        || (!serialTurnGate.occupied() && !mailbox.isEmpty());
         }
 
         private OresScheduler sourceScheduler() {
@@ -6233,6 +6308,10 @@ public final class ActorRuntime implements AutoCloseable {
                 }
             }
             drainMailboxReservations();
+            // Detach producer callbacks without cancelling shared producer
+            // Futures. Their completion cannot resurrect a stopped actor.
+            for (var waiter : pendingSourceReceiveWaiters) waiter.detach();
+            pendingSourceReceiveWaiters.clear();
             staticSelectCursors.clear();
             ActorOwnedGuestState retiringState = codeActorState;
             codeActorState = null;
@@ -6575,7 +6654,7 @@ public final class ActorRuntime implements AutoCloseable {
                         // Continuations always outrank user mail. While a
                         // source receive is suspended, user mail is not runnable.
                         envelope = continuationMailbox.tryRead().orElse(null);
-                        if (envelope == null && !sourceReceiveSuspended) {
+                        if (envelope == null && !serialTurnGate.occupied()) {
                             envelope = mailbox.tryRead().orElse(null);
                         }
                     }
@@ -6629,7 +6708,7 @@ public final class ActorRuntime implements AutoCloseable {
                                     behavior.onMessage(mail.value(), context);
                                 }
                             } finally {
-                                if (!sourceReceiveSuspended) activeMail = null;
+                                if (!serialTurnGate.occupied()) activeMail = null;
                             }
                         }
                         // Both synchronous messages and cooperative continuation
@@ -6709,7 +6788,7 @@ public final class ActorRuntime implements AutoCloseable {
             })) {
                 // Drain all committed user-message envelopes, including after close.
             }
-            sourceReceiveSuspended = false;
+            serialTurnGate.retire();
             activeMail = null;
         }
 
