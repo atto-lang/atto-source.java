@@ -754,6 +754,8 @@ def publish(repository, source, branch, trusted_root, source_commit):
     authorize_write()
     verify_private_ci_root_tree(repository, new_tree_sha, isolated_sha)
     authorize_write()
+    verify_private_ci_preserves_root(repository, base_tree, new_tree_sha, isolated_sha)
+    authorize_write()
     commit = gh_api(f"repos/{repository}/git/commits", method="POST", payload={
         "message": ("ci: source snapshot from approved private Oreslang checkout\n\n"
                     f"Source-Commit: {source_commit}\nSource-Tree: {exact_source_tree}"),

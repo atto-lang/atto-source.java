@@ -398,11 +398,35 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                     "object": {"type": "commit", "sha": F}}
         mapping = {
             "repos/trusted/ci/git/ref/heads/main": {"object": {"sha": A}},
-            "repos/trusted/ci/git/commits/"+A: {"tree": {"sha": B}},
-            "repos/trusted/ci/git/commits": {"sha": F},
+            "repos/trusted/ci/git/trees/"+B: {
+                "sha": B, "truncated": False, "tree": [
+                    {"path": ".github", "mode": "040000", "type": "tree",
+                     "sha": C}]},
+            "repos/trusted/ci/git/trees/"+E: {
+                "sha": E, "truncated": False, "tree": [
+                    {"path": ".github", "mode": "040000", "type": "tree",
+                     "sha": C},
+                    {"path": pub.PREFIX, "mode": "040000", "type": "tree",
+                     "sha": D}]},
+            # The synthetic fixture reuses A for existing test compatibility.
+            # Distinguish each publish's main-commit lookup from its new
+            # commit readback, even when one test invokes publish repeatedly.
+            "repos/trusted/ci/git/commits/"+A: (
+                {"sha": A, "tree": {"sha": E}, "parents": [{"sha": A}]}
+                if max((i for i, (m, r, _) in enumerate(self.route_calls)
+                        if m == "POST" and r == "repos/trusted/ci/git/commits"),
+                       default=-1)
+                   > max((i for i, (m, r, _) in enumerate(self.route_calls)
+                          if m == "GET" and r == "repos/trusted/ci/git/ref/heads/main"),
+                         default=-1)
+                else {"tree": {"sha": B}}),
+            "repos/trusted/ci/git/commits": {"sha": A},
             "repos/trusted/ci/git/refs": {
                 "ref": "refs/heads/ci/oreslang-test",
-                "object": {"type": "commit", "sha": F}},
+                "object": {"type": "commit", "sha": A}},
+            "repos/trusted/ci/git/ref/heads/ci/oreslang-test": {
+                "ref": "refs/heads/ci/oreslang-test",
+                "object": {"type": "commit", "sha": A}},
         }
         if route not in mapping:
             raise AssertionError("unexpected or cross-repository GitHub API route " + route)
@@ -1717,7 +1741,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         (self.source / ".git").mkdir()
         (self.source / ".git" / "config").write_text("not source content")
         sha, count = self.publish()
-        self.assertEqual((sha, count), (F, 1))
+        self.assertEqual((sha, count), (A, 1))
         source_paths = [
             entry["path"] for method, route, payload in self.route_calls
             if method == "POST" and route.endswith("/git/trees")
