@@ -35,6 +35,9 @@ public final class OresContext implements AutoCloseable {
     private final HostGeneratorTurnPump hostGeneratorTurns;
     private final java.util.function.Consumer<Thread> admitRootCarrier;
     private final java.util.function.Consumer<Thread> releaseRootCarrier;
+    // Coalesce admitted host pulls; leave room for one queued CONTROL wake.
+    private final java.util.concurrent.atomic.AtomicBoolean hostGeneratorWakeScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean();
     // A scheduler-current ThreadLocal by itself cannot prove a physical
     // Truffle guest entry. Scope this marker inside executeGuestTurn after
     // TruffleContext.enter succeeds and always clear it on leave.
@@ -65,6 +68,10 @@ public final class OresContext implements AutoCloseable {
     // unwinding guest continuation may still need that monitor while close()
     // waits for its carrier to finish.
     private final Object closeLock = new Object();
+    // Separate from closeLock: host Future bridge admission must never wait
+    // for a guest finalizer while shutdown is draining its scheduler owners.
+    private final Object hostFutureAdmissionLock = new Object();
+    private boolean hostFutureAdmissionSealed;
     private Thread closeOwner;
     private boolean resourcesRetired;
     private final Map<String, Object> linkedCodeUnits = new HashMap<>();
@@ -178,6 +185,27 @@ public final class OresContext implements AutoCloseable {
     public BufferedReader input() { return input; }
     public PrintWriter output() { return output; }
     public OresVM vm() { return vm; }
+
+    /**
+     * The scoped host bridge acquires admission BEFORE scheduling its root
+     * task. A close request and a new host admission serialize on this tiny
+     * monitor; neither may reopen the other's lifecycle state.
+     */
+    public OresVM.HostHandoffLease beginHostFutureHandoff() {
+        synchronized (hostFutureAdmissionLock) {
+            if (hostFutureAdmissionSealed) {
+                throw new RejectedExecutionException(
+                        "context host Future handoff admission is sealed");
+            }
+            return vm.beginHostHandoff();
+        }
+    }
+
+    private void sealHostFutureHandoffAdmission() {
+        synchronized (hostFutureAdmissionLock) {
+            hostFutureAdmissionSealed = true;
+        }
+    }
     public ActorRuntime actors() { return actors; }
     public AsyncRuntime asyncRuntime() { return asyncRuntime; }
     public RuntimeGarbageCollector garbageCollector() { return garbageCollector; }
@@ -413,9 +441,30 @@ public final class OresContext implements AutoCloseable {
     }
 
     private void signalHostGeneratorOwner() {
-        // Called only after constructor publication by a staged host pull;
-        // root CONTROL admission, never a caller-thread guest execution.
-        vm.executeControl(() -> hostGeneratorTurns.dispatchOne());
+        // Called only after constructor publication by a staged host pull.
+        // Do not flood the root CONTROL queue with one wake per host caller.
+        if (!hostGeneratorWakeScheduled.compareAndSet(false, true)) return;
+        try {
+            OresFuture<Void> wake = vm.executeControl(() -> {
+                // Reset before dispatch so a pull racing with an empty queue
+                // cannot be stranded after this wake returns.
+                hostGeneratorWakeScheduled.set(false);
+                hostGeneratorTurns.dispatchOne();
+            });
+            wake.whenCompleteRuntime((ignored, failure) -> {
+                if (failure != null) {
+                    hostGeneratorWakeScheduled.set(false);
+                    // Failed asynchronous CONTROL admission must never leave
+                    // a live host Future without an owning guest turn.
+                    hostGeneratorTurns.seal();
+                }
+            });
+        } catch (RuntimeException | Error admissionFailure) {
+            hostGeneratorWakeScheduled.set(false);
+            // requestCertified() will seal admission on this synchronous
+            // signal failure; do not swallow the actual rejection.
+            throw admissionFailure;
+        }
     }
 
     /**
@@ -591,7 +640,11 @@ public final class OresContext implements AutoCloseable {
             }
             closeOwner = Thread.currentThread();
             try {
+                // Shutdown seals fresh host producer admission before waiting
+                // for any physical turn or lexical cleanup barrier.
+                sealHostFutureHandoffAdmission();
                 hostGeneratorTurns.seal();
+                vm.sealHostHandoffAdmission();
                 // Actor-owned finalizers may still need the VM CONTROL scheduler,
                 // async workers, imported code, network or native I/O. Never
                 // retire those dependencies before actor quiescence is proven.
@@ -601,6 +654,10 @@ public final class OresContext implements AutoCloseable {
                 // cleanup still owns this context, retries must leave its
                 // resources available rather than retiring actors too early.
                 hostGeneratorTurns.requireQuiescent();
+                // Do not retire a root carrier whose scoped host Value.execute
+                // still owns the outer Polyglot entry. A failed close leaves
+                // the scheduler and its cleanup continuations intact.
+                vm.requireHostHandoffReleased();
                 actors.close();
                 vm.close();
                 // An async carrier may still own an entered Truffle context

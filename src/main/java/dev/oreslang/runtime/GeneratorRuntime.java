@@ -427,9 +427,12 @@ public final class GeneratorRuntime {
     public static final class HostPullSession implements AutoCloseable {
         private final HostGeneratorTurnPump pump;
         private final SchedulerBacked<Object> frame;
+        // Only the session's public Futures are tracked here; physical exit
+        // remains owned by the context pump and the root scheduler.
+        private final Object lifecycle = new Object();
         private final java.util.Set<OresFuture<Step<Object>>> pulls =
-                java.util.concurrent.ConcurrentHashMap.newKeySet();
-        private final AtomicBoolean closed = new AtomicBoolean();
+                new java.util.HashSet<>();
+        private boolean closed;
 
         HostPullSession(HostGeneratorTurnPump pump, SchedulerBacked<Object> frame) {
             this.pump = Objects.requireNonNull(pump, "pump");
@@ -437,23 +440,50 @@ public final class GeneratorRuntime {
         }
 
         public OresFuture<Step<Object>> nextStep() {
-            if (closed.get()) {
-                throw new java.util.concurrent.RejectedExecutionException(
-                        "source generator host session is closed");
+            synchronized (lifecycle) {
+                if (closed) {
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            "source generator host session is closed");
+                }
             }
-            OresFuture<Step<Object>> result =
-                    pump.requestCertified(pump.token(), frame.nextTurn());
-            pulls.add(result);
-            result.whenCompleteRuntime((value, failure) -> pulls.remove(result));
-            return result;
+
+            // Never hold the session lifecycle monitor while signalling the
+            // root scheduler. An owner notifier is permitted to block or
+            // fail; close must not wait for host submission to return.
+            return pump.requestCertified(pump.token(), frame.nextTurn(), accepted -> {
+                final boolean cancelAfterClose;
+                synchronized (lifecycle) {
+                    cancelAfterClose = closed;
+                    if (!closed) pulls.add(accepted);
+                }
+                if (cancelAfterClose) {
+                    // Registered after session closure but BEFORE any owner
+                    // wake: do not allow a stale pull to enter guest code.
+                    accepted.cancel(false);
+                } else {
+                    accepted.whenCompleteRuntime((value, failure) -> {
+                        synchronized (lifecycle) {
+                            pulls.remove(accepted);
+                        }
+                    });
+                }
+            });
         }
 
         @Override
         public void close() {
-            if (!closed.compareAndSet(false, true)) return;
-            // Cancelling public pulls requests source cleanup, but does NOT
-            // establish physical DONE or release the context retirement fence.
-            for (OresFuture<Step<Object>> result : pulls) result.cancel(false);
+            final java.util.List<OresFuture<Step<Object>>> toCancel;
+            synchronized (lifecycle) {
+                if (closed) return;
+                closed = true;
+                toCancel = java.util.List.copyOf(pulls);
+                pulls.clear();
+            }
+            // Never cancel under the lifecycle monitor: cancellation can run
+            // callbacks and source-cleanup coordination synchronously.
+            for (OresFuture<Step<Object>> result : toCancel) {
+                result.cancel(false);
+            }
         }
     }
 

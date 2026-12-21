@@ -1,6 +1,8 @@
 package dev.oreslang.nodes;
 
+import dev.oreslang.runtime.OresContext;
 import dev.oreslang.runtime.OresFuture;
+import dev.oreslang.runtime.OresVM;
 import dev.oreslang.runtime.OresScheduler;
 import org.graalvm.polyglot.Value;
 
@@ -45,6 +47,7 @@ public final class OresHostFutureBridge {
         private Object ownerContext;
         private Object ownerRoot;
         private OresFuture<?> future;
+        private OresVM.HostHandoffLease entryLease;
         private final ArrayList<OresScheduler.DeferredStart<?>> deferredStarts =
                 new ArrayList<>();
 
@@ -76,6 +79,12 @@ public final class OresHostFutureBridge {
             // a rejected claim must not retain a partially staged context.
             Object validatedContext = Objects.requireNonNull(context, "context");
             Object validatedRoot = Objects.requireNonNull(root, "root");
+            // A guest-side ticket is verified BEFORE admission is held. This
+            // gate prevents its scheduler task from entering a second Truffle
+            // thread until the outer host Value.execute physically returns.
+            if (validatedContext instanceof OresContext runtime) {
+                entryLease = runtime.beginHostFutureHandoff();
+            }
             ownerContext = validatedContext;
             ownerRoot = validatedRoot;
             state = State.CLAIMED;
@@ -170,16 +179,43 @@ public final class OresHostFutureBridge {
 
         void close() {
             requireOwnerThread();
-            // Also protect scope corruption and callers abandoning a claimed
-            // scope without taking a published Future.
+            // Close is also the final abandonment barrier if the outer
+            // Polyglot call returned abnormally or a nested scope unwound.
+            // Never clear a claimed scope while leaving source tasks staged.
+            RuntimeException failure = null;
             for (OresScheduler.DeferredStart<?> deferred : deferredStarts) {
-                deferred.abandonBeforeDispatch();
+                try {
+                    deferred.abandonBeforeDispatch();
+                } catch (RuntimeException cleanup) {
+                    if (failure == null) failure = cleanup;
+                    else if (failure != cleanup) failure.addSuppressed(cleanup);
+                }
             }
             deferredStarts.clear();
+            OresFuture<?> orphan = state == State.PUBLISHED ? future : null;
             state = State.CLOSED;
             ownerContext = null;
             ownerRoot = null;
             future = null;
+            OresVM.HostHandoffLease lease = entryLease;
+            entryLease = null;
+            if (orphan != null) {
+                try {
+                    orphan.cancel(false);
+                } catch (RuntimeException cleanup) {
+                    if (failure == null) failure = cleanup;
+                    else if (failure != cleanup) failure.addSuppressed(cleanup);
+                }
+            }
+            // Release the real handoff lease even when cleanup fails; never
+            // allow a pending host admission lease to survive scope teardown.
+            try {
+                if (lease != null) lease.close();
+            } catch (RuntimeException cleanup) {
+                if (failure == null) failure = cleanup;
+                else if (failure != cleanup) failure.addSuppressed(cleanup);
+            }
+            if (failure != null) throw failure;
         }
     }
 
