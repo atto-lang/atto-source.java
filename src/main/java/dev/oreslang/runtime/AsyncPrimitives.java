@@ -1,7 +1,6 @@
 package dev.oreslang.runtime;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,10 +45,13 @@ final class AsyncPrimitives {
      */
     static final class AsyncOnceCell<T> {
         record Claim<T>(Object token, OresFuture<T> receipt) {}
-        private record State<T>(Object token, Object owner, T value,
-                                List<OresFuture<T>> waiters, boolean closed) {}
-        private final AtomicReference<State<T>> state = new AtomicReference<>(
-                new State<>(null, null, null, List.of(), false));
+        // Detach the entire queue before notification. The gate protects only
+        // runtime bookkeeping, never initializer execution or future completion.
+        private final Object gate = new Object();
+        private Object token, owner;
+        private T published;
+        private boolean closed;
+        private LinkedHashSet<OresFuture<T>> waiters = new LinkedHashSet<>();
         private final Object domain;
         private final int limit;
         AsyncOnceCell(Object domain, int limit) {
@@ -60,33 +62,23 @@ final class AsyncPrimitives {
         Claim<T> enter(Object callerDomain, Object task) {
             if (domain != callerDomain) throw new SecurityException();
             Objects.requireNonNull(task);
-            for (;;) {
-                State<T> s = state.get();
-                if (s.closed) throw new IllegalStateException("retired");
-                if (s.value != null) return new Claim<>(null, OresFuture.completed(s.value));
-                if (s.owner == task) throw new IllegalStateException("recursive initialization");
-                if (s.token == null) {
-                    Object token = new Object();
-                    if (state.compareAndSet(s, new State<>(token, task, null, List.of(), false)))
-                        return new Claim<>(token, null);
-                    continue;
+            synchronized (gate) {
+                if (closed) throw new IllegalStateException("retired");
+                if (published != null) return new Claim<>(null, OresFuture.completed(published));
+                if (owner == task) throw new IllegalStateException("recursive initialization");
+                if (token == null) {
+                    token = new Object();
+                    owner = task;
+                    return new Claim<>(token, null);
                 }
-                if (s.waiters.size() >= limit) throw new RejectedExecutionException("waiter quota");
+                if (waiters.size() >= limit) throw new RejectedExecutionException("waiter quota");
                 AtomicReference<OresFuture<T>> ref = new AtomicReference<>();
-                OresFuture<T> waiter = new OresFuture<>(() -> remove(ref.get()));
+                OresFuture<T> waiter = new OresFuture<>(() -> {
+                    synchronized (gate) { waiters.remove(ref.get()); }
+                });
                 ref.set(waiter);
-                ArrayList<OresFuture<T>> next = new ArrayList<>(s.waiters);
-                next.add(waiter);
-                if (state.compareAndSet(s, new State<>(s.token, s.owner, null, List.copyOf(next), false)))
-                    return new Claim<>(null, waiter);
-            }
-        }
-        private void remove(OresFuture<T> waiter) {
-            for (;;) {
-                State<T> s = state.get();
-                ArrayList<OresFuture<T>> next = new ArrayList<>(s.waiters);
-                if (!next.remove(waiter)) return;
-                if (state.compareAndSet(s, new State<>(s.token, s.owner, null, List.copyOf(next), false))) return;
+                waiters.add(waiter);
+                return new Claim<>(null, waiter);
             }
         }
         // Attach only to a scheduler-owned initializer. The terminal receipt
@@ -104,11 +96,9 @@ final class AsyncPrimitives {
                 // its first user instruction. Preserve cleanup-aware delivery.
                 OresScheduler.Task<T> wrapped = resume -> {
                     if (resume.initial()) {
-                        for (;;) {
-                            State<T> s = state.get();
-                            if (s.token != claim.token) throw new IllegalStateException("retired");
-                            if (state.compareAndSet(s, new State<>(s.token,
-                                    OresScheduler.currentTaskDomain(),null,s.waiters,false))) break;
+                        synchronized (gate) {
+                            if (token != claim.token) throw new IllegalStateException("retired");
+                            this.owner = OresScheduler.currentTaskDomain();
                         }
                     }
                     return body.resume(resume);
@@ -146,21 +136,32 @@ final class AsyncPrimitives {
             return finish(token, value, failure, false);
         }
         private boolean finish(Object token, T value, Throwable failure, boolean cancelled) {
-            for (;;) {
-                State<T> s = state.get();
-                if (s.token != token) return false;
-                if (!state.compareAndSet(s, new State<>(null, null, value, List.of(), false))) continue;
-                for (OresFuture<T> w : s.waiters) {
-                    if (cancelled) w.cancel(false);
-                    else if (failure == null) w.completeFromRuntime(value);
-                    else w.failFromRuntime(failure);
-                }
-                return true;
+            LinkedHashSet<OresFuture<T>> pending;
+            synchronized (gate) {
+                if (this.token != token) return false;
+                pending = waiters;
+                waiters = new LinkedHashSet<>();
+                this.token = owner = null;
+                published = value;
             }
+            for (OresFuture<T> w : pending) {
+                if (cancelled) w.cancel(false);
+                else if (failure == null) w.completeFromRuntime(value);
+                else w.failFromRuntime(failure);
+            }
+            return true;
         }
         void invalidate() {
-            State<T> old = state.getAndSet(new State<>(null, null, null, List.of(), true));
-            for (OresFuture<T> w : old.waiters) w.cancel(false);
+            LinkedHashSet<OresFuture<T>> pending;
+            synchronized (gate) {
+                if (closed) return;
+                closed = true;
+                token = owner = null;
+                published = null;
+                pending = waiters;
+                waiters = new LinkedHashSet<>();
+            }
+            for (OresFuture<T> w : pending) w.cancel(false);
         }
     }
 

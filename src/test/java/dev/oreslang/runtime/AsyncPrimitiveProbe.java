@@ -184,8 +184,26 @@ public final class AsyncPrimitiveProbe {
             catch (CancellationException expected) {}
         }
     }
+    static void waiterPressure() throws Exception {
+        final int limit = 16384;
+        Object domain = new Object();
+        AsyncOnceCell<Integer> cell = new AsyncOnceCell<>(domain, limit);
+        Object token = cell.enter(domain, new Object()).token();
+        var receipts = new java.util.ArrayList<OresFuture<Integer>>(limit);
+        for (int i = 0; i < limit; i++) receipts.add(cell.enter(domain, new Object()).receipt());
+        rejects(RejectedExecutionException.class, () -> cell.enter(domain, new Object()));
+        for (int i = 0; i < limit; i += 2) check(receipts.get(i).cancel(false));
+        for (int i = 0; i < limit; i += 2) {
+            check(receipts.get(i).isCancelled());
+            receipts.set(i, cell.enter(domain, new Object()).receipt());
+        }
+        rejects(RejectedExecutionException.class, () -> cell.enter(domain, new Object()));
+        check(cell.retired(token, 42, null));
+        for (var receipt : receipts) check(receipt.get(1, TimeUnit.SECONDS) == 42);
+        System.out.println("16384 waiters, 8192 withdrawals and replacements passed");
+    }
     public static void main(String[] args) throws Exception {
-        pollJoins(); cells(); observe();
+        pollJoins(); cells(); observe(); waiterPressure();
         System.out.println("join, cells, one-shot and observers passed");
         scheduled(1); scheduled(4);
         System.out.println("scheduler 1 and 4 passed");
