@@ -206,6 +206,12 @@ final class AsyncPrimitives {
      */
     interface Branch<T> {
         boolean poll(boolean cancel) throws Exception;
+        // After normal retirement, transfer an ordinary Err only for try_join.
+        // The ordinary join path keeps the Result intact for take().
+        default Exception takeErrorIfPresent() { return null; }
+        // Both operations are nonthrowing. A cancelled or faulted poll must
+        // itself dispose of any captures before certifying retirement.
+        void discard();
         T take();
     }
     record Pair<A,B>(A first, B second) {}
@@ -221,13 +227,25 @@ final class AsyncPrimitives {
             if (a == b) throw new IllegalArgumentException("duplicate branch");
             this.failFast = failFast;
         }
+        private boolean leftValue, rightValue;
         private boolean advance(Branch<?> branch) {
-            try { return branch.poll(cancelling); }
-            catch (Exception e) {
-                if (failure == null) failure = e;
-                if (failFast) cancelling = true;
-                return true;
+            try {
+                if (!branch.poll(cancelling)) return false;
+                if (!cancelling) {
+                    Exception error = failFast ? branch.takeErrorIfPresent() : null;
+                    if (error != null) {
+                        failure = error;
+                        cancelling = true;
+                    } else if (branch == a) leftValue = true;
+                    else rightValue = true;
+                }
+            } catch (Exception e) {
+                // Escaping faults stop either form, including ordinary join.
+                if (failure != null && failure != e) e.addSuppressed(failure);
+                failure = e;
+                cancelling = true;
             }
+            return true;
         }
         boolean poll(boolean cancel) {
             if (consumed) throw new IllegalStateException("consumed");
@@ -236,6 +254,10 @@ final class AsyncPrimitives {
             if (reverse && !rightDone) rightDone = advance(b);
             if (!leftDone) leftDone = advance(a);
             if (!reverse && !rightDone) rightDone = advance(b);
+            if (cancelling) {
+                if (leftValue) { leftValue = false; a.discard(); }
+                if (rightValue) { rightValue = false; b.discard(); }
+            }
             reverse = !reverse;
             return leftDone && rightDone;
         }

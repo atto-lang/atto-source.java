@@ -19,13 +19,17 @@ public final class AsyncPrimitiveProbe {
         int turns;
         final int value;
         boolean cleaned;
+        int discarded, taken;
+        Exception ordinaryError;
+        public void discard() { check(++discarded == 1 && taken == 0); }
+        public Exception takeErrorIfPresent() { return ordinaryError; }
         Step(int value) { this.value = value; }
         public boolean poll(boolean cancel) {
             if (cancel) return cleaned = ++turns >= 2;
             if (value < 0) throw new IllegalArgumentException();
             return ++turns >= value;
         }
-        public Integer take() { return value; }
+        public Integer take() { check(++taken == 1 && discarded == 0); return value; }
     }
     static void pollJoins() throws Exception {
         Step a = new Step(3), b = new Step(1);
@@ -37,6 +41,25 @@ public final class AsyncPrimitiveProbe {
         Join<Integer,Integer> f = new Join<>(new Step(-1),slow,true);
         check(!f.poll(false) && f.poll(false) && slow.cleaned);
         try { f.take(); throw new AssertionError(); } catch (IllegalArgumentException expected) {}
+        Step ready = new Step(1), error = new Step(2);
+        error.ordinaryError = new Exception("ordinary");
+        var attempt = new Join<>(ready,error,true);
+        check(!attempt.poll(false) && attempt.poll(false) && ready.discarded == 1);
+        try { attempt.take(); throw new AssertionError(); }
+        catch (Exception expected) { check(expected == error.ordinaryError); }
+        Step normal = new Step(1);
+        normal.ordinaryError = new Exception("kept in Result");
+        var ordinary = new Join<>(normal,new Step(2),false);
+        check(!ordinary.poll(false) && ordinary.poll(false) && ordinary.take().first() == 1);
+        Step first = new Step(1), pending = new Step(9);
+        var cancelled = new Join<>(first,pending,false);
+        check(!cancelled.poll(false) && cancelled.poll(true) && cancelled.poll(true));
+        check(first.discarded == 1 && pending.cleaned);
+        try { cancelled.take(); throw new AssertionError(); } catch (CancellationException expected) {}
+        Step peer = new Step(8);
+        var fault = new Join<>(new Step(-1),peer,false);
+        check(!fault.poll(false) && fault.poll(false) && peer.cleaned);
+        try { fault.take(); throw new AssertionError(); } catch (IllegalArgumentException expected) {}
     }
     static void cells() throws Exception {
         OnceCell<Integer> local = new OnceCell<>();
