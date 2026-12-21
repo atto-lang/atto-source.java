@@ -213,23 +213,35 @@ public final class GeneratorRuntime {
 
         private final List<YieldOperation> operations;
         private final List<Ast.BindingStmt> finallyBindings;
+        private final boolean hasLexicalFinally;
+        // A parsed try always includes catch(err), even if its body is empty.
+        // Its empty catch must absorb awaited guest failure (not cancellation).
+        private final boolean emptyCatchAbsorbsAwaitFailure;
         private final Map<String, Object> arguments;
-        private final Map<String, Object> cleanupValues = new LinkedHashMap<>();
-        private final AtomicInteger cleanupRuns = new AtomicInteger();
+        // Null means cleanup has not completed. Publish the entire immutable
+        // lexical-cleanup snapshot through one atomic release operation: the
+        // host must never observe "finally completed" with only some of its
+        // bindings visible. A real interpreter frame will use the same
+        // linearization point after executing its cleanup continuation.
+        private final AtomicReference<Map<String, Object>> completedCleanup =
+                new AtomicReference<>();
         private final AtomicBoolean finalized = new AtomicBoolean();
-        // Only an empty catch wrapping the whole lowered body is admitted.
-        private final boolean catchesAwaitFailure;
         private volatile boolean cancellationRequested;
         private volatile boolean waitingOnFuture;
+        // Set only after first guest admission. Cancellation of a queued,
+        // never-started generator must not execute a try/finally that was
+        // never entered.
+        private boolean enteredSourceBody;
         private int pc;
 
         private SourceLowering(List<YieldOperation> operations,
-                List<Ast.BindingStmt> finallyBindings, Map<String, Object> arguments,
-                boolean catchesAwaitFailure) {
+                List<Ast.BindingStmt> finallyBindings, boolean hasLexicalFinally,
+                boolean emptyCatchAbsorbsAwaitFailure, Map<String, Object> arguments) {
             this.operations = List.copyOf(operations);
             this.finallyBindings = List.copyOf(finallyBindings);
+            this.hasLexicalFinally = hasLexicalFinally;
+            this.emptyCatchAbsorbsAwaitFailure = emptyCatchAbsorbsAwaitFailure;
             this.arguments = Map.copyOf(arguments);
-            this.catchesAwaitFailure = catchesAwaitFailure;
         }
 
         static SourceLowering compile(String source, String function, Map<String, ?> args) {
@@ -284,27 +296,32 @@ public final class GeneratorRuntime {
                 bindings.put(external.getKey(), external.getValue());
             }
 
+            // The standalone staged lowerer flattens a single lexical try.
+            // It cannot insert a later yield before the try's finally (or
+            // execute that finally for an earlier yield on cancellation).
+            // Until actual SourceTask lexical scope lowering is integrated,
+            // require the try to wrap every executable yield in this body.
+            List<Ast.Stmt> sourceBody = target.body();
+            boolean containsTopLevelTry =
+                    sourceBody.stream().anyMatch(Ast.TryStmt.class::isInstance);
+            if (containsTopLevelTry && (sourceBody.isEmpty()
+                    || !(sourceBody.getFirst() instanceof Ast.TryStmt)
+                    || sourceBody.size() > 2
+                    || sourceBody.size() == 2
+                        && !(sourceBody.get(1) instanceof Ast.ReturnStmt ret
+                             && ret.value() == null))) {
+                throw new IllegalArgumentException(
+                        "staged generator try/finally must enclose all yields "
+                        + "and be followed only by a bare return");
+            }
             List<Ast.Stmt> body = new ArrayList<>();
             List<Ast.BindingStmt> cleanup = new ArrayList<>();
             boolean foundFinally = false;
-            for (int index = 0; index < target.body().size(); index++) {
-                Ast.Stmt stmt = target.body().get(index);
+            for (Ast.Stmt stmt : target.body()) {
                 if (stmt instanceof Ast.TryStmt tried) {
-                    // Flattening a try with preceding or following yields
-                    // changes when its lexical cleanup runs. Until nested-PC
-                    // lowering exists, allow only a whole-body try and an
-                    // optional following bare return.
-                    boolean wholeBodyTry = index == 0
-                            && (target.body().size() == 1
-                                    || (target.body().size() == 2
-                                            && target.body().get(1)
-                                                    instanceof Ast.ReturnStmt ret
-                                            && ret.value() == null));
-                    if (foundFinally || !tried.catchBody().isEmpty()
-                            || !wholeBodyTry) {
+                    if (foundFinally || !tried.catchBody().isEmpty()) {
                         throw new IllegalArgumentException(
-                                "staged generator requires a whole-body try with "
-                                + "empty catch and optional bare return");
+                                "staged generator lowering requires one try/finally without catch");
                     }
                     foundFinally = true;
                     body.addAll(tried.body());
@@ -348,7 +365,8 @@ public final class GeneratorRuntime {
                             "staged generator lowering refuses unsupported source statement");
                 }
             }
-            return new SourceLowering(operations, cleanup, bindings, foundFinally);
+            return new SourceLowering(operations, cleanup, foundFinally,
+                    foundFinally, bindings);
         }
 
         @Override
@@ -361,18 +379,26 @@ public final class GeneratorRuntime {
             if (finalized.get()) return OresScheduler.done(Step.doneStep());
             if (cancellationRequested
                     || input.failure() instanceof OresScheduler.TaskCancelledException) {
-                finishFinally();
+                if (enteredSourceBody) {
+                    finishFinally();
+                } else {
+                    // The queued frame never entered its lexical try scope.
+                    // Mark terminal, but do not invent a finally side effect.
+                    finalized.set(true);
+                }
                 return OresScheduler.done(Step.doneStep());
             }
+            if (input.initial()) enteredSourceBody = true;
             if (waitingOnFuture) {
                 if (input.initial()) throw new IllegalStateException(
                         "awaiting generator turn incorrectly restarted");
                 waitingOnFuture = false;
                 if (input.failure() != null) {
                     finishFinally();
-                    // The admitted empty catch consumes awaited exceptions.
-                    // Without a try/catch, preserve failure propagation.
-                    if (catchesAwaitFailure) {
+                    if (emptyCatchAbsorbsAwaitFailure) {
+                        // This restricted lowerer admits one enclosing try
+                        // with an empty source catch. Cancellation never reaches
+                        // here, but ordinary source await failures are caught.
                         return OresScheduler.done(Step.doneStep());
                     }
                     if (input.failure() instanceof RuntimeException failure) throw failure;
@@ -396,17 +422,98 @@ public final class GeneratorRuntime {
         }
 
         private void finishFinally() {
-            if (!finalized.compareAndSet(false, true)) return;
-            cleanupRuns.incrementAndGet();
+            if (finalized.get()) return;
+            if (!hasLexicalFinally) {
+                finalized.set(true);
+                return;
+            }
+            // Build off to the side. Finalization becomes visible only after
+            // the entire snapshot is immutable, never during map mutation.
+            Map<String, Object> values = new LinkedHashMap<>();
             for (Ast.BindingStmt binding : finallyBindings) {
-                cleanupValues.put(binding.name(),
+                values.put(binding.name(),
                         ((Ast.LiteralExpr) binding.initializer()).value());
+            }
+            Map<String, Object> immutable = java.util.Collections.unmodifiableMap(values);
+            if (completedCleanup.compareAndSet(null, immutable)) {
+                finalized.set(true);
             }
         }
 
-        int cleanupRuns() { return cleanupRuns.get(); }
-        Object cleanupBinding(String name) { return cleanupValues.get(name); }
+        int cleanupRuns() { return completedCleanup.get() == null ? 0 : 1; }
+        Object cleanupBinding(String name) {
+            Map<String, Object> snapshot = completedCleanup.get();
+            return snapshot == null ? null : snapshot.get(name);
+        }
         boolean awaitingSourceFuture() { return waitingOnFuture; }
+    }
+
+    /**
+     * Internal Java-host pull facade backed by the context's certified root
+     * scheduler. This does not expose the legacy virtual-thread producer.
+     * The OresContext pump dispatches from a physically entered CONTROL turn.
+     */
+    static final class HostPullSession implements AutoCloseable {
+        private final HostGeneratorTurnPump pump;
+        private final SchedulerBacked<Object> frame;
+        // Only the session's public Futures are tracked here; physical exit
+        // remains owned by the context pump and the root scheduler.
+        private final Object lifecycle = new Object();
+        private final java.util.Set<OresFuture<Step<Object>>> pulls =
+                new java.util.HashSet<>();
+        private boolean closed;
+
+        HostPullSession(HostGeneratorTurnPump pump, SchedulerBacked<Object> frame) {
+            this.pump = Objects.requireNonNull(pump, "pump");
+            this.frame = Objects.requireNonNull(frame, "frame");
+        }
+
+        OresFuture<Step<Object>> nextStep() {
+            synchronized (lifecycle) {
+                if (closed) {
+                    throw new java.util.concurrent.RejectedExecutionException(
+                            "source generator host session is closed");
+                }
+            }
+
+            // Never hold the session lifecycle monitor while signalling the
+            // root scheduler. An owner notifier is permitted to block or
+            // fail; close must not wait for host submission to return.
+            return pump.requestCertified(pump.token(), frame.nextTurn(), accepted -> {
+                final boolean cancelAfterClose;
+                synchronized (lifecycle) {
+                    cancelAfterClose = closed;
+                    if (!closed) pulls.add(accepted);
+                }
+                if (cancelAfterClose) {
+                    // Registered after session closure but BEFORE any owner
+                    // wake: do not allow a stale pull to enter guest code.
+                    accepted.cancel(false);
+                } else {
+                    accepted.whenCompleteRuntime((value, failure) -> {
+                        synchronized (lifecycle) {
+                            pulls.remove(accepted);
+                        }
+                    });
+                }
+            });
+        }
+
+        @Override
+        public void close() {
+            final java.util.List<OresFuture<Step<Object>>> toCancel;
+            synchronized (lifecycle) {
+                if (closed) return;
+                closed = true;
+                toCancel = java.util.List.copyOf(pulls);
+                pulls.clear();
+            }
+            // Never cancel under the lifecycle monitor: cancellation can run
+            // callbacks and source-cleanup coordination synchronously.
+            for (OresFuture<Step<Object>> result : toCancel) {
+                result.cancel(false);
+            }
+        }
     }
 
     public static <T> Generator<T> generator(AsyncRuntime runtime, Producer<T> producer) {

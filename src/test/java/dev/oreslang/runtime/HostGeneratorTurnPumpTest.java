@@ -412,32 +412,36 @@ final class HostGeneratorTurnPumpTest {
                         }
                         return OresScheduler.done(GeneratorRuntime.Step.yielded(value));
                     });
-
-            HostGeneratorTurnPump.Turn<GeneratorRuntime.Step<Integer>> first =
-                    frame.nextTurn().start();
-            // The observer registers before the held guest carrier is released.
-            // Runtime Future waiters are delivered in registration order; this
-            // latch follows the frame's own physical-exit lease callback.
-            CountDownLatch firstExitCallbacksDone = new CountDownLatch(1);
-            first.physicalExit().whenCompleteRuntime(
-                    (ignored, failure) -> firstExitCallbacksDone.countDown());
+            OresFuture<GeneratorRuntime.Step<Integer>> first =
+                    pump.requestCertified(pump.token(), frame.nextTurn());
+            assertTrue(pump.dispatchOne());
+            OresFuture<GeneratorRuntime.Step<Integer>> second =
+                    pump.requestCertified(pump.token(), frame.nextTurn());
             try {
                 assertTrue(firstEntered.await(5, TimeUnit.SECONDS));
+                assertFalse(pump.dispatchOne(),
+                        "overlapping pull cannot acquire the live physical lease");
                 assertThrows(IllegalStateException.class,
                         () -> frame.nextTurn().start(),
-                        "even an internal bypass cannot resume one heap frame twice");
+                        "internal bypass must reject reentry of a live heap frame");
                 assertEquals(1, resumes.get());
+                assertFalse(second.isDone());
             } finally {
                 releaseFirst.countDown();
             }
-            assertEquals(1, first.result().get(5, TimeUnit.SECONDS).value());
-            assertTrue(firstExitCallbacksDone.await(5, TimeUnit.SECONDS));
-
-            HostGeneratorTurnPump.Turn<GeneratorRuntime.Step<Integer>> second =
-                    frame.nextTurn().start();
-            assertEquals(2, second.result().get(5, TimeUnit.SECONDS).value());
-            second.physicalExit().get(5, TimeUnit.SECONDS);
+            assertEquals(1, first.get(5, TimeUnit.SECONDS).value());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            boolean dispatched = false;
+            while (!dispatched && System.nanoTime() < deadline) {
+                dispatched = pump.dispatchOne();
+                if (!dispatched) Thread.onSpinWait();
+            }
+            assertTrue(dispatched, "second pull was never physically admitted");
+            assertEquals(2, second.get(5, TimeUnit.SECONDS).value());
             assertEquals(2, resumes.get());
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!pump.isQuiescent() && System.nanoTime() < deadline) Thread.onSpinWait();
+            assertTrue(pump.isQuiescent());
             pump.close();
         }
     }
@@ -459,6 +463,7 @@ final class HostGeneratorTurnPumpTest {
                   } catch (err) {
                   } finally {
                     val int cleanup_marker = 1;
+                    val int cleanup_second = 2;
                   }
                   return;
                 }
@@ -508,7 +513,46 @@ final class HostGeneratorTurnPumpTest {
                     "cancellation must wait for authenticated physical DONE");
             assertEquals(1, frame.cleanupRuns(), "source finally must run exactly once");
             assertEquals(1, ((Number) frame.cleanupBinding("cleanup_marker")).intValue());
+            assertEquals(2, ((Number) frame.cleanupBinding("cleanup_second")).intValue(),
+                    "both lexical cleanup bindings must publish atomically");
             assertFalse(unresolved.isDone(), "do not cancel an externally owned Future");
+            pump.close();
+        }
+    }
+
+    @Test
+    void restrictedSourceEmptyCatchAbsorbsFailedAwaitAndFinalizesOnce()
+            throws Exception {
+        String source = """
+                async fnc pending(): int { return 7; }
+                async generator fnc values(): int {
+                  try { yield await pending(); }
+                  catch (err) { }
+                  finally { val int marker = 17; }
+                  return;
+                }
+                """;
+        OresFuture<Integer> failed =
+                OresFuture.failed(new IllegalArgumentException("await rejected"));
+        GeneratorRuntime.SourceLowering frame =
+                GeneratorRuntime.SourceLowering.compile(
+                        source, "values", java.util.Map.of("pending", failed));
+        try (OresScheduler root = new OresScheduler(1)) {
+            HostGeneratorTurnPump pump =
+                    new HostGeneratorTurnPump(UUID.randomUUID(), () -> true, root);
+            GeneratorRuntime.SchedulerBacked<Object> lowered =
+                    GeneratorRuntime.schedulerBacked(root, pump.token(), frame);
+            var pull = pump.requestCertified(pump.token(), lowered.nextTurn());
+            assertTrue(pump.dispatchOne());
+            assertTrue(pull.get(5, TimeUnit.SECONDS).done(),
+                    "source empty catch must absorb an awaited guest failure");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!pump.isQuiescent() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(pump.isQuiescent());
+            assertEquals(1, frame.cleanupRuns(), "source finally must run once");
+            assertEquals(17, ((Number) frame.cleanupBinding("marker")).intValue());
             pump.close();
         }
     }
@@ -527,68 +571,81 @@ final class HostGeneratorTurnPumpTest {
     }
 
     @Test
-    void restrictedLoweringRejectsCleanupCrossingLexicalYieldBoundary() {
-        String after = """
+    void stagedSourceCancellationBeforeFirstEntryDoesNotRunFinally() {
+        String source = """
                 async generator fnc values(): int {
                   try { yield 1; } catch (err) { }
-                  finally { val int marker = 1; }
+                  finally { val int touched = 1; }
+                  return;
+                }
+                """;
+        GeneratorRuntime.SourceLowering neverEntered =
+                GeneratorRuntime.SourceLowering.compile(
+                        source, "values", java.util.Map.of());
+        neverEntered.cancellationRequested(new OresScheduler.TaskCancelledException());
+        var cancelled = neverEntered.resume(new OresScheduler.Resume(true, null, null));
+        assertInstanceOf(OresScheduler.Done.class, cancelled);
+        assertEquals(0, neverEntered.cleanupRuns(),
+                "never-entered lexical finally must not execute");
+
+        GeneratorRuntime.SourceLowering entered =
+                GeneratorRuntime.SourceLowering.compile(
+                        source, "values", java.util.Map.of());
+        var first = entered.resume(new OresScheduler.Resume(true, null, null));
+        assertInstanceOf(OresScheduler.Done.class, first);
+        entered.cancellationRequested(new OresScheduler.TaskCancelledException());
+        entered.resume(new OresScheduler.Resume(true, null, null));
+        assertEquals(1, entered.cleanupRuns(),
+                "cancellation after entering try must execute its finally once");
+        assertEquals(1, ((Number) entered.cleanupBinding("touched")).intValue());
+        entered.resume(new OresScheduler.Resume(true, null, null));
+        assertEquals(1, entered.cleanupRuns(),
+                "a late duplicate pull must not repeat cleanup");
+    }
+
+    @Test
+    void stagedSourceRejectsTryFinallyScopeReorderingBeforeDispatch() {
+        // Flattening these statements would incorrectly delay lexical finally
+        // until AFTER yield 3, or execute it when a preceding yield cancels.
+        String afterTry = """
+                async generator fnc values(): int {
+                  try { yield 1; } catch (err) { }
+                  finally { val int cleaned = 1; }
                   yield 2;
                   return;
                 }
                 """;
-        String before = """
+        String beforeTry = """
                 async generator fnc values(): int {
                   yield 1;
                   try { yield 2; } catch (err) { }
-                  finally { val int marker = 1; }
+                  finally { val int cleaned = 1; }
                   return;
                 }
                 """;
-        for (String source : new String[]{after, before}) {
-            IllegalArgumentException denied = assertThrows(IllegalArgumentException.class,
+        for (String source : new String[]{afterTry, beforeTry}) {
+            IllegalArgumentException rejected = assertThrows(IllegalArgumentException.class,
                     () -> GeneratorRuntime.SourceLowering.compile(
                             source, "values", java.util.Map.of()));
-            assertTrue(denied.getMessage().contains("whole-body try"),
-                    "unsupported cleanup scope must fail before guest execution");
+            assertTrue(rejected.getMessage().contains("must enclose all yields"),
+                    rejected::getMessage);
         }
     }
 
     @Test
-    void emptySourceCatchConsumesAwaitFailureAndRunsFinallyOnce() throws Exception {
+    void stagedSourceRejectsMultipleDisjointTryFinallyRegions() {
         String source = """
-                async fnc pending(): int { return 44; }
                 async generator fnc values(): int {
-                  try { yield await pending(); }
-                  catch (err) { }
-                  finally { val int marker = 1; }
+                  try { yield 1; } catch (err) { }
+                  finally { val int first = 1; }
+                  try { yield 2; } catch (err) { }
+                  finally { val int second = 2; }
                   return;
                 }
                 """;
-        OresFuture<Integer> rejected = new OresFuture<>();
-        GeneratorRuntime.SourceLowering frame =
-                GeneratorRuntime.SourceLowering.compile(
-                        source, "values", java.util.Map.of("pending", rejected));
-        try (OresScheduler root = new OresScheduler(1)) {
-            HostGeneratorTurnPump pump = new HostGeneratorTurnPump(
-                    UUID.randomUUID(), () -> true, root);
-            GeneratorRuntime.SchedulerBacked<Object> lowered =
-                    GeneratorRuntime.schedulerBacked(root, pump.token(), frame);
-            OresFuture<GeneratorRuntime.Step<Object>> pull =
-                    pump.requestCertified(pump.token(), lowered.nextTurn());
-            assertTrue(pump.dispatchOne());
-            rejected.failFromRuntime(new IllegalStateException("await rejection"));
-            assertTrue(pull.get(5, TimeUnit.SECONDS).done(),
-                    "empty catch must consume the rejected awaited future");
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (!pump.isQuiescent() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-            }
-            assertTrue(pump.isQuiescent());
-            assertEquals(1, frame.cleanupRuns());
-            assertEquals(1, ((Number) frame.cleanupBinding("marker")).intValue());
-            assertTrue(lowered.isTerminal());
-            pump.close();
-        }
+        assertThrows(IllegalArgumentException.class,
+                () -> GeneratorRuntime.SourceLowering.compile(
+                        source, "values", java.util.Map.of()));
     }
 
     @Test
@@ -757,6 +814,134 @@ final class HostGeneratorTurnPumpTest {
     }
 
     @Test
+    void javaHostPullSessionUsesRootControlDispatchAndCancelsPendingYield()
+            throws Exception {
+        String source = """
+                async fnc pending(): int { return 44; }
+                async generator fnc sequence(): int {
+                  try {
+                    yield 11;
+                    yield 22;
+                    yield 33;
+                    yield await pending();
+                  } catch (err) {
+                  } finally {
+                    val int cleanup_marker = 1;
+                  }
+                  return;
+                }
+                """;
+        OresFuture<Integer> unresolved = new OresFuture<>();
+        var frame = GeneratorRuntime.SourceLowering.compile(
+                source, "sequence", java.util.Map.of("pending", unresolved));
+        try (OresScheduler root = new OresScheduler(1)) {
+            var pumpRef = new AtomicReference<HostGeneratorTurnPump>();
+            HostGeneratorTurnPump pump = new HostGeneratorTurnPump(
+                    UUID.randomUUID(),
+                    () -> OresScheduler.current() == root,
+                    () -> root.startSync(() -> {
+                        pumpRef.get().dispatchOne();
+                        return null;
+                    }),
+                    16, root);
+            pumpRef.set(pump);
+            var lowered = GeneratorRuntime.schedulerBacked(root, pump.token(), frame);
+            try (var session = new GeneratorRuntime.HostPullSession(pump, lowered)) {
+                for (int expected : new int[]{11, 22, 33}) {
+                    var yielded = session.nextStep().get(5, TimeUnit.SECONDS);
+                    assertFalse(yielded.done());
+                    assertEquals(expected, ((Number) yielded.value()).intValue());
+                }
+                var fourth = session.nextStep();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!frame.awaitingSourceFuture() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                assertTrue(frame.awaitingSourceFuture());
+                assertTrue(fourth.cancel(false));
+                session.close();
+                root.close();
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!pump.isQuiescent() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                assertTrue(pump.isQuiescent());
+                assertEquals(1, frame.cleanupRuns());
+                assertFalse(unresolved.isDone());
+                assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                        session::nextStep);
+            }
+            pump.close();
+        }
+    }
+
+    @Test
+    void closeDuringBlockedHostSubmissionCancelsLateFutureWithoutGuestEntry()
+            throws Exception {
+        try (OresScheduler root = new OresScheduler(1)) {
+            CountDownLatch notifierEntered = new CountDownLatch(1);
+            CountDownLatch releaseNotifier = new CountDownLatch(1);
+            AtomicInteger guestEffects = new AtomicInteger();
+            HostGeneratorTurnPump pump = new HostGeneratorTurnPump(
+                    UUID.randomUUID(), () -> true, () -> {
+                        notifierEntered.countDown();
+                        try {
+                            if (!releaseNotifier.await(5, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("test notifier timed out");
+                            }
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                    }, 16, root);
+            GeneratorRuntime.SchedulerBacked<Object> lowered =
+                    GeneratorRuntime.schedulerBacked(root, pump.token(),
+                            resume -> {
+                                guestEffects.incrementAndGet();
+                                return OresScheduler.done(
+                                        GeneratorRuntime.Step.<Object>yielded(9));
+                            });
+            GeneratorRuntime.HostPullSession session =
+                    new GeneratorRuntime.HostPullSession(pump, lowered);
+            AtomicReference<OresFuture<GeneratorRuntime.Step<Object>>> host =
+                    new AtomicReference<>();
+            AtomicReference<Throwable> submitError = new AtomicReference<>();
+            Thread submitter = Thread.ofPlatform().start(() -> {
+                try {
+                    host.set(session.nextStep());
+                } catch (Throwable error) {
+                    submitError.set(error);
+                }
+            });
+            try {
+                assertTrue(notifierEntered.await(5, TimeUnit.SECONDS));
+                Thread closer = Thread.ofPlatform().start(session::close);
+                closer.join(2000);
+                assertFalse(closer.isAlive(),
+                        "session close must not wait for stalled host submission");
+                assertThrows(java.util.concurrent.RejectedExecutionException.class,
+                        session::nextStep,
+                        "admission after close must be rejected");
+                assertTrue(pump.isQuiescent(),
+                        "session close must cancel queued pull before notifier returns");
+                assertEquals(0, guestEffects.get());
+            } finally {
+                releaseNotifier.countDown();
+            }
+            submitter.join(5000);
+            assertFalse(submitter.isAlive());
+            assertNull(submitError.get(), String.valueOf(submitError.get()));
+            assertNotNull(host.get());
+            assertTrue(host.get().isCancelled(),
+                    "submission that returned after close must be cancelled");
+            assertEquals(0, guestEffects.get(),
+                    "a cancelled queued pull may not enter a guest turn");
+            assertTrue(pump.isQuiescent());
+            pump.close();
+        }
+    }
+
+    @Test
     void contextOwnedPumpCannotDowngradeToSyntheticPhysicalExit() throws Exception {
         try (OresScheduler root = new OresScheduler(1)) {
             HostGeneratorTurnPump pump = new HostGeneratorTurnPump(
@@ -867,24 +1052,20 @@ final class HostGeneratorTurnPumpTest {
     }
 
     @Test
-    void preIssuedDoneReceiptCannotBeLaunderedIntoLaterRequest() throws Exception {
+    void uncertifiedStartCannotCauseGuestEffects() throws Exception {
         try (OresScheduler root = new OresScheduler(1)) {
             HostGeneratorTurnPump pump = new HostGeneratorTurnPump(
                     UUID.randomUUID(), () -> true, root);
-            // Same context and scheduler, valid issued generation, successful
-            // physical exit -- but NO active pump request when it was minted.
-            var preIssued = root.startCertifiedGeneratorTurn(
-                    pump.token(), input -> OresScheduler.done(41));
-            assertEquals(41, preIssued.result().get(5, TimeUnit.SECONDS));
-            OresFuture<Integer> attempt =
-                    pump.requestCertified(pump.token(), () -> preIssued);
-            assertTrue(pump.dispatchOne());
-            assertInstanceOf(SecurityException.class,
-                    assertThrows(java.util.concurrent.ExecutionException.class,
-                            () -> attempt.get(5, TimeUnit.SECONDS)).getCause());
-            assertFalse(pump.isQuiescent());
-            assertThrows(IllegalStateException.class, pump::close,
-                    "a pre-issued DONE cannot bypass request-scoped authorization");
+            AtomicInteger effects = new AtomicInteger();
+            assertThrows(SecurityException.class, () ->
+                    root.startCertifiedGeneratorTurn(pump.token(), input -> {
+                        effects.incrementAndGet();
+                        return OresScheduler.done(41);
+                    }));
+            assertEquals(0, effects.get(),
+                    "unauthorized scheduler start executed guest side effects");
+            assertTrue(pump.isQuiescent());
+            pump.close();
         }
     }
 
@@ -915,14 +1096,15 @@ final class HostGeneratorTurnPumpTest {
         try (OresScheduler root = new OresScheduler(1)) {
             HostGeneratorTurnPump pump = new HostGeneratorTurnPump(
                     UUID.randomUUID(), () -> true, root);
-            AtomicReference<HostGeneratorTurnPump.Turn<Integer>> leaked =
-                    new AtomicReference<>();
             AtomicReference<Throwable> backgroundFailure = new AtomicReference<>();
+            AtomicInteger guestEffects = new AtomicInteger();
             OresFuture<Integer> host = pump.requestCertified(pump.token(), () -> {
                 Thread worker = Thread.ofPlatform().start(() -> {
                     try {
-                        leaked.set(root.startCertifiedGeneratorTurn(
-                                pump.token(), input -> OresScheduler.done(17)));
+                        root.startCertifiedGeneratorTurn(pump.token(), input -> {
+                            guestEffects.incrementAndGet();
+                            return OresScheduler.done(17);
+                        });
                     } catch (Throwable failure) {
                         backgroundFailure.set(failure);
                     }
@@ -935,13 +1117,16 @@ final class HostGeneratorTurnPumpTest {
                             "starter interrupted waiting for unauthorized worker", interrupted);
                 }
                 assertFalse(worker.isAlive());
-                assertNull(backgroundFailure.get(), String.valueOf(backgroundFailure.get()));
-                return leaked.get();
+                assertInstanceOf(SecurityException.class, backgroundFailure.get(),
+                        "detached starter must be rejected before TaskRunner creation");
+                assertEquals(0, guestEffects.get());
+                throw (SecurityException) backgroundFailure.get();
             });
             assertTrue(pump.dispatchOne());
             assertInstanceOf(SecurityException.class,
                     assertThrows(java.util.concurrent.ExecutionException.class,
                             () -> host.get(5, TimeUnit.SECONDS)).getCause());
+            assertEquals(0, guestEffects.get());
             assertFalse(pump.isQuiescent());
             assertThrows(IllegalStateException.class, pump::close);
         }

@@ -466,6 +466,96 @@ final class FormalHostGeneratorTurnPumpModelCheckTest {
                 "frame model did not cover cancellation, unknown exit and reuse");
     }
 
+    /**
+     * Bounded lexical generator lifecycle: a pending request can be cancelled
+     * before entry (no finally), or after entry (one finalization). Publication
+     * must expose all cleanup bindings as a unit. This is a deliberately small
+     * contract model, NOT a proof of Truffle/Java implementation refinement.
+     */
+    private enum LexicalEvent {
+        ENTER, YIELD, CANCEL, COMPLETE_CLEANUP, OBSERVE
+    }
+
+    private record LexicalState(
+            boolean entered, boolean cancelled, int yields,
+            boolean cleanupPublished, int visibleBindings, boolean observed) {
+        static LexicalState initial() {
+            return new LexicalState(false, false, 0, false, 0, false);
+        }
+    }
+
+    private static LexicalState lexicalStep(LexicalState s, LexicalEvent event) {
+        boolean entered = s.entered, cancelled = s.cancelled;
+        int yields = s.yields, visible = s.visibleBindings;
+        boolean published = s.cleanupPublished, observed = s.observed;
+        switch (event) {
+            case ENTER -> {
+                if (!cancelled && !published) entered = true;
+            }
+            case YIELD -> {
+                if (entered && !cancelled && !published && yields < 3) yields++;
+            }
+            case CANCEL -> cancelled = true;
+            case COMPLETE_CLEANUP -> {
+                if (entered && !published && (cancelled || yields == 3)) {
+                    // Construct both lexical bindings before one atomic
+                    // publication. No host-visible intermediate state.
+                    visible = 2;
+                    published = true;
+                }
+            }
+            case OBSERVE -> {
+                if (published) observed = true;
+            }
+        }
+        return new LexicalState(entered, cancelled, yields, published,
+                visible, observed);
+    }
+
+    private static void invariantLexical(LexicalState s) {
+        assertTrue(s.yields >= 0 && s.yields <= 3);
+        assertTrue(!s.cleanupPublished || s.entered,
+                "never-entered lexical cleanup was published");
+        if (s.cleanupPublished || s.observed) {
+            assertEquals(2, s.visibleBindings,
+                    "finally snapshot became observable only partially");
+        } else {
+            assertEquals(0, s.visibleBindings,
+                    "partial cleanup was visible before publication");
+        }
+        assertTrue(!s.observed || s.cleanupPublished);
+    }
+
+    @Test
+    void allBoundedLexicalYieldCancelAndPublicationEventsPreserveCleanup() {
+        Set<LexicalState> visited = new HashSet<>();
+        ArrayDeque<LexicalState> frontier = new ArrayDeque<>();
+        LexicalState initial = LexicalState.initial();
+        visited.add(initial);
+        frontier.add(initial);
+        boolean sawPreEntryCancel = false, sawPostEntryCleanup = false, sawObservation = false;
+        while (!frontier.isEmpty()) {
+            LexicalState current = frontier.removeFirst();
+            invariantLexical(current);
+            sawPreEntryCancel |= current.cancelled && !current.entered;
+            sawPostEntryCleanup |= current.cancelled && current.cleanupPublished;
+            sawObservation |= current.observed;
+            for (LexicalEvent event : LexicalEvent.values()) {
+                LexicalState next = lexicalStep(current, event);
+                invariantLexical(next);
+                if (visited.add(next)) frontier.addLast(next);
+            }
+        }
+        assertTrue(visited.size() >= 8);
+        assertTrue(sawPreEntryCancel && sawPostEntryCleanup && sawObservation);
+    }
+
+    @Test
+    void unsafePartiallyPublishedFinallySnapshotViolatesModelInvariant() {
+        LexicalState unsafe = new LexicalState(true, true, 2, true, 1, false);
+        assertThrows(AssertionError.class, () -> invariantLexical(unsafe));
+    }
+
     @Test
     void deliberatelyUnsafeFrameReentryViolatesPhysicalOwnerInvariant() {
         FrameState overlapping = new FrameState(2, 2, true, true, false);
@@ -473,109 +563,147 @@ final class FormalHostGeneratorTurnPumpModelCheckTest {
     }
 
     /**
-     * Exhaustive finite-state abstraction of the *admitted whole-body* source
-     * try/empty-catch/literal-finally generator. It does not prove Truffle
-     * implementation refinement; concrete HostGeneratorTurnPumpTest checks
-     * source AST lowering and scheduler cancellation on the actual runtime.
+     * Pre-scheduling authorization invariant. A certificate rejected only at
+     * redemption would still permit guest side effects and is unacceptable.
+     * This is a bounded abstraction, not a Java/Truffle refinement proof.
      */
-    private enum LexicalEvent {
-        FIRST_YIELD, BEGIN_AWAIT, AWAIT_SUCCEEDED, AWAIT_REJECTED,
-        CANCEL_PUBLIC, NEXT_PULL, RETIRE
+    private enum PrestartEvent {
+        RESERVE, CERTIFIED_START, UNSCOPED_START, FOREIGN_THREAD_START, SEAL
     }
-
-    private record LexicalState(int phase, int cleanupRuns, boolean caughtError,
-            boolean cancelled, boolean retired) {
-        static LexicalState initial() { return new LexicalState(0, 0, false, false, false); }
-    }
-
-    private static LexicalState lexicalStep(LexicalState s, LexicalEvent e) {
-        if (s.retired || s.phase == 4 && e != LexicalEvent.RETIRE) return s;
-        int phase = s.phase;
-        int cleanup = s.cleanupRuns;
-        boolean caught = s.caughtError, cancelled = s.cancelled, retired = s.retired;
-        switch (e) {
-            case FIRST_YIELD -> {
-                if (phase == 0) phase = 1;
-            }
-            case BEGIN_AWAIT -> {
-                if (phase == 1) phase = 2;
-            }
-            case AWAIT_SUCCEEDED -> {
-                if (phase == 2) phase = 3;
-            }
-            case AWAIT_REJECTED -> {
-                if (phase == 2) {
-                    // Empty catch consumes rejection, and finally runs.
-                    phase = 4;
-                    caught = true;
-                    cleanup++;
-                }
-            }
-            case CANCEL_PUBLIC -> {
-                if (phase != 4) {
-                    phase = 4;
-                    cancelled = true;
-                    cleanup++;
-                }
-            }
-            case NEXT_PULL -> {
-                if (phase == 3) {
-                    phase = 4;
-                    cleanup++;
-                }
-            }
-            case RETIRE -> {
-                if (phase == 4 && cleanup == 1) retired = true;
-            }
+    private record PrestartState(boolean reserved, boolean started,
+                                 boolean sealed, int guestStarts) {
+        static PrestartState initial() {
+            return new PrestartState(false, false, false, 0);
         }
-        return new LexicalState(phase, cleanup, caught, cancelled, retired);
     }
-
-    private static void invariantLexical(LexicalState s) {
-        assertTrue(s.phase >= 0 && s.phase <= 4);
-        assertTrue(s.cleanupRuns >= 0 && s.cleanupRuns <= 1,
-                "finally was executed twice");
-        if (s.phase < 4) assertEquals(0, s.cleanupRuns,
-                "finally escaped lexical scope before generator exit");
-        if (s.phase == 4) assertEquals(1, s.cleanupRuns,
-                "generator terminated without finally");
-        if (s.caughtError) assertTrue(s.phase == 4 && !s.cancelled,
-                "empty catch must terminate after consuming await rejection");
-        if (s.retired) assertTrue(s.phase == 4 && s.cleanupRuns == 1,
-                "physical retirement preceded source cleanup");
+    private static PrestartState prestartStep(PrestartState state, PrestartEvent event) {
+        if (event == PrestartEvent.RESERVE && !state.sealed && !state.reserved) {
+            return new PrestartState(true, state.started, false, state.guestStarts);
+        }
+        if (event == PrestartEvent.CERTIFIED_START && state.reserved
+                && !state.started && !state.sealed) {
+            return new PrestartState(true, true, false, state.guestStarts + 1);
+        }
+        if (event == PrestartEvent.SEAL) {
+            return new PrestartState(state.reserved, state.started, true,
+                    state.guestStarts);
+        }
+        return state;
+    }
+    private static void prestartInvariant(PrestartState state) {
+        assertTrue(state.guestStarts >= 0 && state.guestStarts <= 1);
+        if (state.guestStarts != 0) {
+            assertTrue(state.reserved && state.started,
+                    "guest started without its authorized pump reservation");
+        }
     }
 
     @Test
-    void boundedWholeBodyGeneratorCatchFinallyPreservesExitInvariants() {
-        Set<LexicalState> visited = new HashSet<>();
-        ArrayDeque<LexicalState> queue = new ArrayDeque<>();
-        LexicalState initial = LexicalState.initial();
+    void boundedPrestartEventsNeverExecuteUnreservedGuestTask() {
+        Set<PrestartState> visited = new HashSet<>();
+        ArrayDeque<PrestartState> queue = new ArrayDeque<>();
+        PrestartState initial = PrestartState.initial();
         visited.add(initial);
-        queue.add(initial);
-        boolean sawCaught = false, sawCancellation = false, sawNormal = false;
+        queue.addLast(initial);
+        boolean sawStart = false, sawSeal = false;
         while (!queue.isEmpty()) {
-            LexicalState state = queue.removeFirst();
-            invariantLexical(state);
-            sawCaught |= state.caughtError;
-            sawCancellation |= state.cancelled;
-            sawNormal |= state.retired && !state.caughtError && !state.cancelled;
-            for (LexicalEvent event : LexicalEvent.values()) {
-                LexicalState next = lexicalStep(state, event);
-                invariantLexical(next);
+            PrestartState state = queue.removeFirst();
+            prestartInvariant(state);
+            sawStart |= state.guestStarts == 1;
+            sawSeal |= state.sealed;
+            for (PrestartEvent event : PrestartEvent.values()) {
+                PrestartState next = prestartStep(state, event);
+                prestartInvariant(next);
+                if (event == PrestartEvent.UNSCOPED_START
+                        || event == PrestartEvent.FOREIGN_THREAD_START) {
+                    assertEquals(state, next,
+                            "unauthorized request executed guest effects");
+                }
                 if (visited.add(next)) queue.addLast(next);
             }
         }
-        assertTrue(visited.size() >= 9, "lexical model exploration collapsed");
-        assertTrue(sawCaught && sawCancellation && sawNormal,
-                "missed caught rejection, cancellation or normal retirement");
+        assertTrue(sawStart && sawSeal && visited.size() >= 4,
+                "model must explore permitted and rejected starts");
     }
 
     @Test
-    void unsafeEarlyOrMissingFinallyFailsLexicalInvariant() {
-        assertThrows(AssertionError.class, () ->
-                invariantLexical(new LexicalState(1, 1, false, false, false)));
-        assertThrows(AssertionError.class, () ->
-                invariantLexical(new LexicalState(4, 0, true, false, true)));
+    void unsafePrestartModelMutationViolatesAuthorizationInvariant() {
+        PrestartState forged = new PrestartState(false, true, false, 1);
+        assertThrows(AssertionError.class, () -> prestartInvariant(forged));
     }
+    /**
+     * Bounded session lifecycle abstraction: host submission may be stalled
+     * between its admission check and returning the pump Future. A close
+     * during that gap cannot leave a published, live pull uncancelled.
+     * Public cancellation is deliberately not modelled as physical DONE.
+     */
+    private enum SessionEvent {
+        BEGIN, ENQUEUE, PUBLISH, COMPLETE, CLOSE
+    }
+
+    private record SessionState(boolean begun, boolean queued, boolean published,
+                                boolean completed, boolean closed, boolean cancelled) {
+        static SessionState initial() {
+            return new SessionState(false, false, false, false, false, false);
+        }
+    }
+
+    private static SessionState sessionStep(SessionState s, SessionEvent e) {
+        return switch (e) {
+            case BEGIN -> !s.closed && !s.begun
+                    ? new SessionState(true, false, false, false, false, false) : s;
+            case ENQUEUE -> s.begun && !s.queued
+                    ? new SessionState(true, true, false, false, s.closed, false) : s;
+            case PUBLISH -> s.queued && !s.published
+                    ? new SessionState(true, true, true, false, s.closed, s.closed) : s;
+            case COMPLETE -> s.published && !s.cancelled && !s.completed
+                    ? new SessionState(true, true, true, true, s.closed, false) : s;
+            case CLOSE -> !s.closed
+                    ? new SessionState(s.begun, s.queued, s.published,
+                            s.completed, true,
+                            s.cancelled || s.published && !s.completed)
+                    : s;
+        };
+    }
+
+    private static void sessionInvariant(SessionState s) {
+        assertFalse(s.completed && s.cancelled,
+                "a cancelled host pull was also published as successful");
+        assertFalse(s.closed && s.published && !s.completed && !s.cancelled,
+                "close lost a pull returned by a concurrent host submission");
+        if (s.published) assertTrue(s.queued && s.begun);
+        if (s.queued) assertTrue(s.begun);
+    }
+
+    @Test
+    void boundedSessionCloseAndLatePublishInterleavingsCancelEveryOutstandingPull() {
+        Set<SessionState> visited = new HashSet<>();
+        ArrayDeque<SessionState> queue = new ArrayDeque<>();
+        SessionState initial = SessionState.initial();
+        visited.add(initial);
+        queue.addLast(initial);
+        boolean sawCloseBeforePublish = false, sawPublishedCompletion = false;
+        while (!queue.isEmpty()) {
+            SessionState state = queue.removeFirst();
+            sessionInvariant(state);
+            sawCloseBeforePublish |= state.closed && state.begun && !state.published;
+            sawPublishedCompletion |= state.completed;
+            for (SessionEvent event : SessionEvent.values()) {
+                SessionState next = sessionStep(state, event);
+                sessionInvariant(next);
+                if (visited.add(next)) queue.addLast(next);
+            }
+        }
+        assertTrue(sawCloseBeforePublish && sawPublishedCompletion
+                        && visited.size() >= 6,
+                "close-versus-return and successful paths must both be explored");
+    }
+
+    @Test
+    void unsafeLateHostPublicationMutantFailsSessionInvariant() {
+        SessionState escaped = new SessionState(true, true, true, false, true, false);
+        assertThrows(AssertionError.class, () -> sessionInvariant(escaped));
+    }
+
 
 }
