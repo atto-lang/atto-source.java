@@ -1,6 +1,8 @@
 # Oreslang AOT/JIT declaration contract
 
-Oreslang uses one source-language semantics for AOT, JIT, and hybrid execution.
+Every supported Atto deployment requires **full guest AOT**, including development, tests and debugging. OresVM hosts compiled code and owns scheduling, isolation and lifecycle. It must never interpret Atto source, AST, IR or bytecode. Every reachable path must work with JIT disabled. Reject unsupported programs before executable output.
+
+Only optional optimization of existing AOT code and authorized instrumentation of side effects (such as logging and tracing) may use JIT. Never use it for initial compilation, missing targets or recovery. Sealed builds disable JIT entirely. Preserve application effects and cleanup when probes are disabled, refused or removed. Qualify zero guest tracing GC and process zero GC independently.
 
 The compatibility rule is:
 
@@ -256,7 +258,7 @@ receiver identity plus shared method identity/slot information. It never
 contains a cloned copy of the method code and `self` is never dynamically
 rebound to the caller.
 
-For the interpreter/reference runtime, the compact representation may retain
+For a compiler-side reference model only, the compact representation may retain
 `(receiver, method-name family)` and use callback arity to choose the already
 closed-world `CallableSelector` slot. An AOT backend may lower the same value
 to `(receiver pointer, resolved code/vtable slot)`. A non-escaping bound method
@@ -298,7 +300,7 @@ runtime carrier when possible.
 
 ## JIT versus AOT
 
-JIT-only optimizations may include:
+Optional optimizations of precompiled paths may include:
 
 - speculative inlining;
 - polymorphic inline caches;
