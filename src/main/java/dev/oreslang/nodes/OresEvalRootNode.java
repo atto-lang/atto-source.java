@@ -49,6 +49,13 @@ public final class OresEvalRootNode extends RootNode {
     public static final String INVOKE_PUBLIC_FUTURE_BRIDGE_COMMAND =
             "__ores_internal_invoke_public_future_bridge__";
     public static final String REGISTER_IMPORT_COMMAND = "__ores_internal_register_import__";
+    /**
+     * Host lifecycle entry: run while the outer Polyglot Context is still
+     * entered and valid, BEFORE calling Context.close(). A failed drain is an
+     * error, not permission to dispose the outer context.
+     */
+    public static final String PREPARE_CONTEXT_DISPOSAL_COMMAND =
+            "__ores_internal_prepare_context_disposal__";
 
     private final Ast.Program program;
     private final String codeUnitId;
@@ -75,6 +82,10 @@ public final class OresEvalRootNode extends RootNode {
     @TruffleBoundary
     private Object executeBoundary(OresContext context, Object[] arguments) {
         CapabilityChecker.check(program, context.isolatePolicy(), context.permissionCheckMode());
+        if (isControl(arguments, PREPARE_CONTEXT_DISPOSAL_COMMAND)) {
+            context.close();
+            return null;
+        }
         if (arguments.length == 3
                 && REGISTER_IMPORT_COMMAND.equals(arguments[0])
                 && arguments[1] instanceof String importPath
@@ -195,8 +206,15 @@ public final class OresEvalRootNode extends RootNode {
             // results. Adapt only the explicit public embedder boundary:
             // guest dispatch retains native Oreslang handles, and no arbitrary
             // host object gains admission across an async guest task boundary.
-            if (result instanceof OresFuture<?>
-                    || result instanceof ChannelRuntime.Channel<?>) {
+            if (result instanceof OresFuture<?>) return context.env().asGuestValue(result);
+            // A guest-owned Channel can be deliberately exported to an
+            // embedding host only with the explicit JAVA_INTEROP capability.
+            // Ordinary sandboxed contexts must not gain a mutable channel
+            // alias merely by returning one from a public source function.
+            if (result instanceof dev.oreslang.runtime.ChannelRuntime.Channel<?>) {
+                context.requireCapability(
+                        dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP,
+                        "export guest channel to host");
                 return context.env().asGuestValue(result);
             }
             return result;

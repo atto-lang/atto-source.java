@@ -449,20 +449,23 @@ public final class OresContext implements AutoCloseable {
             }
             closeOwner = Thread.currentThread();
             try {
-                // Actor-owned finalizers may still need the VM CONTROL scheduler,
-                // async workers, imported code, network or native I/O. Never
-                // retire those dependencies before actor quiescence is proven.
+                // Three-way shutdown ordering:
+                // (1) seal HTTP admissions and request transport/actor aborts;
+                // (2) finalize the actors while their guest CONTROL and HTTP
+                // carrier dependencies remain available;
+                // (3) physically drain HTTP and retire the remaining runtime.
+                // A synchronous http.close() BEFORE actors.close() can wait
+                // forever on a persistent actor that only its runtime's stop
+                // lifecycle can finalize. The reverse ordering can strand an
+                // actor still awaiting its HTTP exchange's cancellation.
+                http.beginContextShutdown();
                 actors.close();
-                vm.close();
-                // An async carrier may still own an entered Truffle context
-                // even after its Future was cancelled. Its executor shutdown
-                // is a physical-exit barrier, not merely Future.isDone().
-                asyncRuntime.close();
-
-                // Physical guest and host carriers are now retired. Only then
-                // revoke the remaining external resources and linked code.
-                nativeIo.close();
                 http.close();
+                vm.close();
+
+                // A settled/cancelled Future is not physical worker exit.
+                asyncRuntime.close();
+                nativeIo.close();
                 synchronized (this) {
                     linkedCodeUnits.clear();
                     linkedImportResolutions.clear();

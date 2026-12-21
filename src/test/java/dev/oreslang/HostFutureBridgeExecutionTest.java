@@ -92,7 +92,7 @@ final class HostFutureBridgeExecutionTest {
         for (int iteration = 0; iteration < 32; iteration++) {
             ConcurrentOutput output = new ConcurrentOutput();
             try (Context context = Context.newBuilder(OresLanguage.ID)
-                    .allowAllAccess(true).out(output).build()) {
+                    .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
                 Source guest = Source.newBuilder(OresLanguage.ID, PROGRAM,
                         "host-bridged-future.ores")
                         .mimeType(OresLanguage.MIME_TYPE).build();
@@ -127,7 +127,7 @@ final class HostFutureBridgeExecutionTest {
             throws Exception {
         ConcurrentOutput output = new ConcurrentOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(true).out(output).build()) {
+                .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Value parsed = context.parse(Source.newBuilder(OresLanguage.ID,
                     PROGRAM, "forged-host-bridge.ores")
                     .mimeType(OresLanguage.MIME_TYPE).build());
@@ -148,7 +148,7 @@ final class HostFutureBridgeExecutionTest {
             throws Exception {
         ConcurrentOutput output = new ConcurrentOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(true).out(output).build()) {
+                .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Value parsed = context.parse(Source.newBuilder(OresLanguage.ID,
                     PROGRAM, "invalid-host-bridge.ores")
                     .mimeType(OresLanguage.MIME_TYPE).build());
@@ -200,7 +200,7 @@ final class HostFutureBridgeExecutionTest {
             throws Exception {
         ConcurrentOutput output = new ConcurrentOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(true).out(output).build()) {
+                .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Value parsed = context.parse(Source.newBuilder(OresLanguage.ID,
                     PROGRAM, "sync-side-effect-rejection.ores")
                     .mimeType(OresLanguage.MIME_TYPE).build());
@@ -220,7 +220,7 @@ final class HostFutureBridgeExecutionTest {
             throws Exception {
         ConcurrentOutput output = new ConcurrentOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(true).out(output).build()) {
+                .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Value parsed = context.parse(Source.newBuilder(OresLanguage.ID,
                     PROGRAM, "host-bridge-generator-rejection.ores")
                     .mimeType(OresLanguage.MIME_TYPE).build());
@@ -238,7 +238,7 @@ final class HostFutureBridgeExecutionTest {
     void rejectingSyncFunctionDoesNotLeaveStaleHostCapture()
             throws Exception {
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(true).build()) {
+                .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).build()) {
             Value parsed = context.parse(Source.newBuilder(OresLanguage.ID,
                     PROGRAM, "host-bridged-sync.ores")
                     .mimeType(OresLanguage.MIME_TYPE).build());

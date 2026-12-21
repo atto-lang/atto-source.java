@@ -152,7 +152,7 @@ final class SourcePendingCleanupExecutionTest {
     void cancellationWaitsForTwoGenuinelyPendingCleanupFuturesInLifoOrder() throws Exception {
         SafeOutput output = new SafeOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                     .allowAllAccess(true).out(output).build()) {
+                     .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Started started = start(context, NESTED_PENDING_CLEANUP);
             OresFuture<?> task = started.task();
             ChannelRuntime.Channel<Integer> startGate = started.startGate();
@@ -208,7 +208,7 @@ final class SourcePendingCleanupExecutionTest {
                 """;
         SafeOutput output = new SafeOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                     .allowAllAccess(true).out(output).build()) {
+                     .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Started started = start(context, source);
             OresFuture<?> task = started.task();
             ChannelRuntime.Channel<Integer> cleanupGate = started.finallyGate();
@@ -253,7 +253,7 @@ final class SourcePendingCleanupExecutionTest {
                 """;
         SafeOutput output = new SafeOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                     .allowAllAccess(true).out(output).build()) {
+                     .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Started started = start(context, source);
             awaitOutput(output, "armed");
             awaitChannelRegistration(started.startGate());
@@ -287,7 +287,7 @@ final class SourcePendingCleanupExecutionTest {
                 """;
         SafeOutput output = new SafeOutput();
         try (Context context = Context.newBuilder(OresLanguage.ID)
-                     .allowAllAccess(true).out(output).build()) {
+                     .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
             Started started = start(context, source);
             awaitOutput(output, "armed");
             awaitChannelRegistration(started.startGate());
@@ -313,7 +313,7 @@ final class SourcePendingCleanupExecutionTest {
         for (int iteration = 0; iteration < 16; iteration++) {
             SafeOutput output = new SafeOutput();
             try (Context context = Context.newBuilder(OresLanguage.ID)
-                    .allowAllAccess(true).out(output).build()) {
+                    .allowAllAccess(true).arguments(OresLanguage.ID, dev.oreslang.runtime.IsolatePolicy.developer().withCapabilities(dev.oreslang.runtime.IsolatePolicy.Capability.JAVA_INTEROP).applicationArguments(dev.oreslang.runtime.ExecutionProfile.serverJit())).out(output).build()) {
                 Started started = start(context, NESTED_PENDING_CLEANUP);
                 awaitOutput(output, "armed");
                 assertTrue(started.task().cancel(false),
