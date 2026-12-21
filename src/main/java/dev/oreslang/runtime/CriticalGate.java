@@ -327,6 +327,35 @@ public final class CriticalGate {
         }
     }
 
+    /** Seal this domain permanently, revoking every grant except preserved tickets. */
+    void sealDomain(java.util.Set<Ticket> preserved) {
+        java.util.List<Ticket> revoke = new java.util.ArrayList<>();
+        synchronized (COORDINATOR) {
+            if (domainClosed) return;
+            domainClosed = true;
+            if (owner != null && !preserved.contains(owner)) revoke.add(owner);
+            for (Ticket reader : readers.keySet()) {
+                if (!preserved.contains(reader)) revoke.add(reader);
+            }
+            for (Ticket waiter : waiters) {
+                if (!preserved.contains(waiter)) revoke.add(waiter);
+            }
+            for (Ticket ticket : revoke) {
+                ticket.closed = true;
+                ticket.granted = false;
+                if (owner == ticket) owner = null;
+                if (ticket.mode == Mode.READ) readers.remove(ticket);
+                waiters.remove(ticket);
+                WAITING_ON.remove(ticket.logicalOwner, this);
+            }
+        }
+        for (Ticket ticket : revoke) {
+            ticket.admitted.failFromRuntime(
+                    new CancellationException("critical domain closed"));
+            if (ticket.synchronousWaiter != null) ticket.synchronousWaiter.countDown();
+        }
+    }
+
     public int activeReaderCount() {
         synchronized (COORDINATOR) { return readers.size(); }
     }

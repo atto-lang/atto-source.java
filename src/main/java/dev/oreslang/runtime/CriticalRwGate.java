@@ -1,5 +1,6 @@
 package dev.oreslang.runtime;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -15,6 +16,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * that domain share FIFO queues, reader cohorts and deadlock detection.</p>
  */
 public final class CriticalRwGate implements AutoCloseable {
+    /**
+     * Runtime-owned logical execution whose terminal notification is fenced to
+     * the complete guest-turn unwind. A foreign close may request cancellation,
+     * but it must not free a granted permit while that guest code is live.
+     * Detached host tickets deliberately do not implement this protocol.
+     */
+    interface FencedLogicalOwner {
+        void cancelAndReleaseAfterUnwind(Runnable release);
+    }
     public static final int MAX_WAITERS = CriticalGate.MAX_WAITERS;
     public static final int MAX_ACTIVE_READERS = CriticalGate.MAX_ACTIVE_READERS;
     public enum Mode { READ, WRITE }
@@ -39,6 +49,7 @@ public final class CriticalRwGate implements AutoCloseable {
         private boolean requested;
         private boolean closed;
         private boolean completionAttached;
+        private boolean externalCloseRequested;
         private Object ownerDomain;
 
         private Ticket(Mode mode) {
@@ -51,6 +62,8 @@ public final class CriticalRwGate implements AutoCloseable {
 
         private void registerOwner(Object identity) {
             synchronized (this) {
+                if (CriticalRwGate.this.closed)
+                    throw new IllegalStateException("RW gate is closed");
                 if (requested || closed)
                     throw new IllegalStateException("RW ticket already requested or closed");
                 synchronized (OWNER_LOCK) {
@@ -130,9 +143,53 @@ public final class CriticalRwGate implements AutoCloseable {
 
         @Override
         public void close() {
+            FencedLogicalOwner owner = null;
+            synchronized (this) {
+                if (closed || externalCloseRequested) return;
+                // Synchronous host entry has no scheduler unwind barrier. An
+                // unrelated host thread cannot prove the owner's critical
+                // region has exited.
+                if (underlying.isHeld() && ownerDomain instanceof Thread thread
+                        && thread != Thread.currentThread()) {
+                    throw new IllegalStateException(
+                            "foreign thread cannot release a live synchronous critical permit");
+                }
+                // A compiler-owned logical task or actor may hold this permit
+                // while guest instructions are executing on another carrier.
+                // In that case close is a cancellation request, not release.
+                if (underlying.isHeld()
+                        && ownerDomain instanceof FencedLogicalOwner fenced
+                        && ownerDomain != OresScheduler.currentTaskDomain()
+                        && ownerDomain != ActorRuntime.currentActorExecutionDomain()) {
+                    externalCloseRequested = true;
+                    owner = fenced;
+                }
+            }
+            if (owner != null) {
+                owner.cancelAndReleaseAfterUnwind(this::finishClose);
+                return;
+            }
+            finishClose();
+        }
+
+        private void closeAfterOwnerUnwind() {
+            FencedLogicalOwner owner = null;
+            synchronized (this) {
+                if (closed || externalCloseRequested) return;
+                if (underlying.isHeld() && ownerDomain instanceof FencedLogicalOwner fenced) {
+                    externalCloseRequested = true;
+                    owner = fenced;
+                }
+            }
+            if (owner != null) owner.cancelAndReleaseAfterUnwind(this::finishClose);
+            else finishClose();
+        }
+
+        private void finishClose() {
             synchronized (this) {
                 if (closed) return;
                 closed = true;
+                externalCloseRequested = false;
             }
             try { underlying.close(); }
             finally {
@@ -165,13 +222,45 @@ public final class CriticalRwGate implements AutoCloseable {
 
     @Override
     public void close() {
-        List<Ticket> revoked;
+        List<Ticket> snapshot;
         synchronized (this) {
             if (closed) return;
             closed = true;
-            revoked = List.copyOf(tickets);
+            snapshot = List.copyOf(tickets);
         }
-        engine.closeAll();
-        for (Ticket ticket : revoked) ticket.close();
+        java.util.Set<CriticalGate.Ticket> preserved =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        java.util.Map<Ticket, FencedLogicalOwner> deferred =
+                new java.util.IdentityHashMap<>();
+        for (Ticket ticket : snapshot) {
+            synchronized (ticket) {
+                if (ticket.closed || !ticket.requested
+                        || !ticket.underlying.isHeld()) continue;
+                if (ticket.ownerDomain instanceof FencedLogicalOwner fenced) {
+                    preserved.add(ticket.underlying);
+                    deferred.put(ticket, fenced);
+                } else if (ticket.ownerDomain instanceof Thread) {
+                    preserved.add(ticket.underlying);
+                }
+            }
+        }
+        // Seal the shared legacy/RW domain, revoking every queued waiter and
+        // un-fenced grant. Pending waiters cannot execute guest code and may
+        // be revoked now. Active logical task/actor owners are deferred to
+        // their terminal unwind barrier; a synchronous host thread keeps its
+        // grant until it exits the lexical critical region and closes itself.
+        engine.sealDomain(preserved);
+        for (Ticket ticket : snapshot) {
+            if (deferred.containsKey(ticket)) {
+                deferred.get(ticket).cancelAndReleaseAfterUnwind(ticket::finishClose);
+            } else {
+                boolean heldThread;
+                synchronized (ticket) {
+                    heldThread = !ticket.closed && ticket.underlying.isHeld()
+                            && ticket.ownerDomain instanceof Thread;
+                }
+                if (!heldThread) ticket.finishClose();
+            }
+        }
     }
 }

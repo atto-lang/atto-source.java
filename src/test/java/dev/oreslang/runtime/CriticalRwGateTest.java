@@ -176,6 +176,54 @@ final class CriticalRwGateTest {
     }
 
     @Test
+    void cancellingExecutingTaskDoesNotReleaseCriticalWriteBeforeUnwind()
+            throws Exception {
+        CriticalRwGate gate = new CriticalRwGate();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch allowReturn = new CountDownLatch(1);
+        AtomicReference<CriticalRwGate.Ticket> owning = new AtomicReference<>();
+        try (OresScheduler scheduler = new OresScheduler(1)) {
+            OresFuture<Integer> task = scheduler.start(resume -> {
+                var legacy = gate.newCriticalTicket();
+                owning.set(legacy);
+                legacy.enterAsync();
+                entered.countDown();
+                if (!allowReturn.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("test-owned carrier was not released");
+                }
+                return OresScheduler.done(7);
+            });
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            owning.get().releaseOnCompletion(task);
+            var nextReader = gate.newTicket(CriticalRwGate.Mode.READ);
+            OresFuture<Void> waiting = nextReader.enterAsync();
+            assertFalse(waiting.isDone());
+
+            // Cancellation is requested, but it cannot settle or revoke the
+            // writer until the running guest turn has completely unwound.
+            assertFalse(task.cancel(false), "active execution cannot be cancelled inline");
+            assertTrue(owning.get().isHeld(), "writer permit released during guest execution");
+            assertFalse(task.isDone(), "task completion published before carrier unwind");
+            assertFalse(nextReader.isHeld(), "reader overlapped live cancelled writer");
+
+            allowReturn.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while ((!task.isCancelled() || owning.get().isHeld() || !nextReader.isHeld())
+                    && System.nanoTime() < deadline) Thread.yield();
+            // Future settlement publishes the terminal bit BEFORE delivering
+            // runtime completion callbacks. Observe the actual ownership
+            // release, not merely task.isDone() in that intermediate window.
+            assertTrue(task.isCancelled(), "pending cancellation must publish on carrier unwind");
+            assertFalse(owning.get().isHeld(), "cancelled writer ticket was not cleaned up");
+            assertTrue(nextReader.isHeld(), "reader did not enter after carrier exit");
+            nextReader.close();
+        } finally {
+            allowReturn.countDown();
+            gate.close();
+        }
+    }
+
+    @Test
     void cancellingSchedulerTaskRevokesContendedRwAdmission() throws Exception {
         CriticalRwGate gate = new CriticalRwGate();
         var writer = gate.newTicket(CriticalRwGate.Mode.WRITE);
@@ -197,7 +245,17 @@ final class CriticalRwGateTest {
             var ticket = queued.get();
             ticket.releaseOnCompletion(task);
             assertEquals(1, gate.queuedCount());
-            assertTrue(task.cancel(false));
+            // The task may still be completing its initial carrier turn.
+            // cancel(false) is then deferred until the carrier unwinds.
+            task.cancel(false);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while ((!task.isCancelled() || gate.queuedCount() != 0)
+                    && System.nanoTime() < deadline) Thread.yield();
+            // OresFuture publishes terminal state before invoking its runtime
+            // completion waiters. Permit revocation must be observed itself,
+            // even after task.isCancelled() becomes true.
+            assertTrue(task.isCancelled(),
+                    "scheduler cancellation must eventually publish after carrier unwind");
             assertEquals(0, gate.queuedCount(),
                     "cancelling the scheduler owner must retract pending admission");
             assertFalse(ticket.isHeld());
@@ -205,6 +263,209 @@ final class CriticalRwGateTest {
             writer.close();
         }
         assertFalse(gate.hasWriter());
+    }
+
+    @Test
+    void gateShutdownCannotRevokeActiveSchedulerWriterBeforeUnwind()
+            throws Exception {
+        CriticalRwGate gate = new CriticalRwGate();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch exitGuest = new CountDownLatch(1);
+        AtomicReference<CriticalRwGate.Ticket> currentWriter = new AtomicReference<>();
+        try (OresScheduler scheduler = new OresScheduler(2)) {
+            OresFuture<Integer> task = scheduler.start(resume -> {
+                var writer = gate.newCriticalTicket();
+                currentWriter.set(writer);
+                writer.enterAsync();
+                entered.countDown();
+                if (!exitGuest.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("scheduler writer exit never signaled");
+                }
+                assertTrue(writer.isHeld(), "gate.close revoked live guest writer");
+                return OresScheduler.done(5);
+            });
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var writer = currentWriter.get();
+                writer.releaseOnCompletion(task);
+                var waiting = gate.newTicket(CriticalRwGate.Mode.READ);
+                var admission = waiting.enterAsync();
+                assertFalse(admission.isDone());
+                int before = CriticalRwGate.waitingLogicalDomains();
+
+                gate.close();
+                gate.close();
+                assertTrue(writer.isHeld(), "gate shutdown must retain writer until unwind");
+                assertFalse(task.isDone(), "task settled before current guest turn exited");
+                assertTrue(admission.isDone(), "gate shutdown did not revoke queued waiter");
+                assertFalse(waiting.isHeld(), "closed gate must not admit stale reader");
+                assertEquals(before - 1, CriticalRwGate.waitingLogicalDomains());
+                assertEquals(0, gate.queuedCount());
+                assertThrows(IllegalStateException.class, gate::newCriticalTicket);
+
+                exitGuest.countDown();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while ((!task.isCancelled() || writer.isHeld())
+                        && System.nanoTime() < deadline) Thread.yield();
+                assertTrue(task.isCancelled(), "closed gate must cancel owning logical task");
+                assertFalse(writer.isHeld(), "unwound scheduler owner leaked writer");
+                assertFalse(gate.hasWriter());
+            } finally {
+                exitGuest.countDown();
+            }
+        } finally {
+            exitGuest.countDown();
+            gate.close();
+        }
+    }
+
+    @Test
+    void gateShutdownRetainsHostWriterUntilHostLeavesLexicalRegion()
+            throws Exception {
+        CriticalRwGate gate = new CriticalRwGate();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch leave = new CountDownLatch(1);
+        AtomicReference<CriticalRwGate.Ticket> writerRef = new AtomicReference<>();
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        Thread owner = Thread.ofPlatform().name("gate-close-host-owner").start(() -> {
+            var writer = gate.newCriticalTicket();
+            try {
+                writer.enterSync();
+                writerRef.set(writer);
+                entered.countDown();
+                if (!leave.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("host lexical exit never signaled");
+                }
+                assertTrue(writer.isHeld(), "gate closed while synchronous host still executing");
+            } catch (Throwable failure) {
+                error.set(failure);
+            } finally {
+                writer.close();
+            }
+        });
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var writer = writerRef.get();
+            var reader = gate.newTicket(CriticalRwGate.Mode.READ);
+            var pending = reader.enterAsync();
+            assertFalse(pending.isDone());
+            gate.close();
+            assertTrue(writer.isHeld(), "gate shutdown revoked live host writer");
+            assertTrue(pending.isDone());
+            assertFalse(reader.isHeld(), "closed gate admitted stale read");
+            assertThrows(IllegalStateException.class, gate::newCriticalTicket);
+            leave.countDown();
+            owner.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(owner.isAlive());
+            assertNull(error.get());
+            assertFalse(writer.isHeld());
+            assertFalse(gate.hasWriter());
+            assertEquals(0, gate.queuedCount());
+        } finally {
+            leave.countDown();
+            owner.join(TimeUnit.SECONDS.toMillis(5));
+            gate.close();
+        }
+    }
+
+    @Test
+    void foreignHostCannotReleaseLiveSynchronousOwnerTicket() throws Exception {
+        CriticalRwGate gate = new CriticalRwGate();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch leave = new CountDownLatch(1);
+        AtomicReference<CriticalRwGate.Ticket> active = new AtomicReference<>();
+        AtomicReference<Throwable> hostFailure = new AtomicReference<>();
+        Thread owner = Thread.ofPlatform().name("rw-host-owner").start(() -> {
+            var writer = gate.newCriticalTicket();
+            try {
+                writer.enterSync();
+                active.set(writer);
+                entered.countDown();
+                if (!leave.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("host guest turn did not finish");
+                }
+            } catch (Throwable failure) {
+                hostFailure.set(failure);
+            } finally {
+                writer.close();
+            }
+        });
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            var writer = active.get();
+            var reader = gate.newTicket(CriticalRwGate.Mode.READ);
+            reader.enterAsync();
+            assertFalse(reader.isHeld());
+            var failure = assertThrows(IllegalStateException.class, writer::close);
+            assertTrue(failure.getMessage().contains("foreign thread"));
+            assertTrue(writer.isHeld(), "external host close released live writer");
+            assertFalse(reader.isHeld(), "reader overlapped host-owned writer");
+            leave.countDown();
+            owner.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(owner.isAlive());
+            assertNull(hostFailure.get());
+            assertTrue(reader.isHeld(), "reader must enter after owner exits");
+            reader.close();
+        } finally {
+            leave.countDown();
+            owner.join(TimeUnit.SECONDS.toMillis(5));
+            gate.close();
+        }
+    }
+
+    @Test
+    void foreignCloseCannotReleaseRunningSchedulerWriterBeforeCarrierUnwind()
+            throws Exception {
+        CriticalRwGate gate = new CriticalRwGate();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch exitGuest = new CountDownLatch(1);
+        AtomicReference<CriticalRwGate.Ticket> active = new AtomicReference<>();
+        try (OresScheduler scheduler = new OresScheduler(2)) {
+            OresFuture<Integer> task = scheduler.start(resume -> {
+                var writer = gate.newCriticalTicket();
+                active.set(writer);
+                writer.enterAsync();
+                entered.countDown();
+                if (!exitGuest.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("guest writer was never released");
+                }
+                assertTrue(writer.isHeld(),
+                        "foreign cancellation released WRITE while guest was executing");
+                return OresScheduler.done(9);
+            });
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var writer = active.get();
+                writer.releaseOnCompletion(task);
+                var nextReader = gate.newTicket(CriticalRwGate.Mode.READ);
+                nextReader.enterAsync();
+                assertFalse(nextReader.isHeld());
+
+                // This call is made on the host, not by the owning scheduler
+                // continuation. It must cancel the owner and defer release.
+                writer.close();
+                writer.close();
+                assertTrue(writer.isHeld(), "foreign close released active WRITE");
+                assertFalse(task.isDone(), "task completed before guest unwind");
+                assertFalse(nextReader.isHeld(), "reader overtook live writer");
+                exitGuest.countDown();
+
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while ((!task.isCancelled() || writer.isHeld() || !nextReader.isHeld())
+                        && System.nanoTime() < deadline) Thread.yield();
+                assertTrue(task.isCancelled(), "foreign close must cancel owning task");
+                assertFalse(writer.isHeld(), "writer ticket leaked after task terminal");
+                assertTrue(nextReader.isHeld(), "reader was not admitted after unwind");
+                nextReader.close();
+                assertEquals(0, gate.queuedCount());
+                assertEquals(0, gate.activeReaderCount());
+            } finally {
+                exitGuest.countDown();
+            }
+        } finally {
+            exitGuest.countDown();
+            gate.close();
+        }
     }
 
     @Test
