@@ -1,5 +1,7 @@
 name: Constructor publication checks
 on:
+  push:
+    branches: ['codex/progressive-correctness-publication-v1']
   pull_request:
     paths:
       - 'src/test/java/dev/oreslang/ConstructorLoopClosure*.java'
@@ -16,7 +18,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Exercise production constructor state
         run: |
           git rev-parse HEAD
@@ -24,7 +26,7 @@ jobs:
           java -cp "$RUNNER_TEMP/flow" dev.oreslang.ConstructorLoopClosureOracle
       - name: Check and execute publication controls
         run: |
-          export JAVA_HOME="$JAVA_HOME_25_X64"
+          export JAVA_HOME="${JAVA_HOME_25_X64:?Java 25 required}"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
           mvn -B -ntp -Dtest=ConstructorLoopClosureTest,ProgressivePublicationTest test
