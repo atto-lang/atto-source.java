@@ -987,7 +987,8 @@ public final class TypeChecker {
                     && !method.isStatic() && method.name().equals("handle_state")) {
                 throw new IllegalArgumentException("handle_state is a sealed actor intrinsic");
             }
-            if (method.annotations().stream().anyMatch(a -> a.name().equals("$critical$"))) {
+            if (method.annotations().stream().anyMatch(a -> a.name().equals("$critical$"))
+                    && !(klass.serial() && !method.isStatic())) {
                 throw new IllegalArgumentException("source critical method requires scheduler ticket and continuation lowering");
             }
             if (klass.actorKind() != Ast.ActorKind.NONE
