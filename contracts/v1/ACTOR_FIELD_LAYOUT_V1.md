@@ -34,11 +34,26 @@ No JSON whitespace, platform endianness, host pointer, reference identity,
 process salt, or physical allocator address participates in this hash.
 
 Sample descriptor:
-```ores
+```atto
 define actor Counter as
   let count: int = 5;
   let offset: int = 7;
   fnc add(int by): int {
+     // better to use the handle_state hooks for safe read/writes to actor state
+    self.count = self.count + by;
+    return self.count + self.offset;
+  }
+end
+
+// better like so:
+
+define actor Counter as
+  state {
+   let count: int = 5;
+   let offset: int = 7;
+  }
+  fnc add(int by): int {
+     // better to use the handle_state hooks for safe read/writes to actor state
     self.count = self.count + by;
     return self.count + self.offset;
   }
