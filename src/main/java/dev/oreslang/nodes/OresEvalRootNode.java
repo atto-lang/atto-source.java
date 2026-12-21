@@ -1158,7 +1158,8 @@ public final class OresEvalRootNode extends RootNode {
                         // is held: the guard is a no-yield critical region.
                         if (!untrusted && checkDue
                                 && !guardEnv.hasLiveMutexGuards()
-                                && cooperationQuantum.shouldCooperateAtCheck()) {
+                                && (OresScheduler.watchdogCooperationRequested()
+                                    || cooperationQuantum.shouldCooperateAtCheck())) {
                             context.recordSourceLoopCooperate();
                             cooperate(next);
                             return;
