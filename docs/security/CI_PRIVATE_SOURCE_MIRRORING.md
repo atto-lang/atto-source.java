@@ -90,6 +90,14 @@ subtree must equal the same reviewed complete-tree SHA. Only checkout-root `.git
 metadata may be omitted; nested Git metadata or source symlinks are rejected.
 `GIT_*` environment overrides, Git replacement objects, and caller-provided global/system Git configuration cannot redirect this provenance check.
 
+The candidate's checkout root must contain a real `.git` directory, not a
+symlink or a linked-worktree `.git` pointer file. The provenance gate refuses
+Git discovery from a parent repository when the checkout's Git metadata is
+missing. The publisher also checks the expected commit/tree against GitHub's
+authenticated original private-source commit object before any destination
+write.
+
+
 **Required independent gate:** the publisher now denies any transfer unless
 GitHub reports source `main` as protected and permits inspection of its branch
 protection rules. It requires code-owner review, stale-review dismissal, at

@@ -34,6 +34,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         (self.source / "hello.ores").write_text("pub fnc main(): int { return 42; }\n")
         self.protected_policy = b"trusted/ci\n"
         self.main_protected = True
+        self.main_sha = A
         self.protection_rules = {
             "required_pull_request_reviews": {
                 "require_code_owner_reviews": True,
@@ -359,10 +360,13 @@ class DestinationBoundPublisherTests(unittest.TestCase):
                         full_name=pub.SOURCE_REPOSITORY, visibility="private",
                         private=True, archived=False, disabled=False)
         if route == "repos/" + pub.SOURCE_REPOSITORY + "/branches/main":
-            return {"protected": self.main_protected}
+            return {"protected": self.main_protected,
+                    "commit": {"sha": self.main_sha}}
         if route == "repos/" + pub.SOURCE_REPOSITORY + "/branches/main/protection":
             return self.protection_rules
-        if route == pub.PROTECTED_POLICY_ROUTE:
+        if (route == pub.PROTECTED_POLICY_ROUTE or
+                route == pub.PROTECTED_POLICY_ROUTE.replace(
+                    "?ref=main", "?ref=" + self.main_sha)):
             raw = self.protected_policy
             return dict(type="file", encoding="base64", size=len(raw),
                         content=base64.b64encode(raw).decode("ascii"),
@@ -1136,6 +1140,46 @@ class DestinationBoundPublisherTests(unittest.TestCase):
         self.assertEqual({name: int(repo_id) for name, repo_id in listed},
                          pub.PINNED_DESTINATION_IDS)
 
+    def test_candidate_id_pin_is_not_local_policy_approval(self):
+        candidate = "ores-dummy-org-oreslang-stack/ores-dummy-org-oreslang-stack-infra"
+        self.approval.write_text("# intentionally no private CI destinations\n")
+        with patch.object(pub, "gh_api", side_effect=AssertionError(
+                "no network/API call allowed for denied policy")):
+            with self.assertRaisesRegex(pub.Denied, "approval was revoked or absent"):
+                pub.checked_policy_fingerprint(self.root, candidate)
+        self.assertEqual([], self.route_calls)
+
+    def test_candidate_destination_requires_separate_policy_approval(self):
+        candidate = ("ores-dummy-org-oreslang-stack/"
+                     "ores-dummy-org-oreslang-stack-infra")
+        self.assertEqual(pub.PINNED_DESTINATION_IDS[candidate], 1412142815)
+        # The immutable-ID pin alone grants no export permission. A missing
+        # protected-branch policy must reject BEFORE any repository or Git
+        # API call, including the first upload.
+        with patch.object(pub, "require_preflight",
+                          side_effect=pub.Denied("destination not approved")):
+            with self.assertRaisesRegex(pub.Denied, "not approved"):
+                self.publish(repo=candidate)
+        self.assertEqual(self.route_calls, [])
+
+    def test_candidate_destination_replacement_id_denied_before_write(self):
+        candidate = ("ores-dummy-org-oreslang-stack/"
+                     "ores-dummy-org-oreslang-stack-infra")
+        expected_id = pub.PINNED_DESTINATION_IDS[candidate]
+        self.assertEqual(expected_id, 1412142815)
+        for invalid_id in (expected_id + 1, None, str(expected_id), False):
+            with self.subTest(repo_id=invalid_id):
+                self.route_calls.clear()
+                metadata = {
+                    "id": invalid_id, "full_name": candidate,
+                    "visibility": "private", "private": True,
+                    "archived": False, "disabled": False
+                }
+                with patch.object(pub, "gh_api", return_value=metadata):
+                    with self.assertRaisesRegex(pub.Denied, "numeric identity"):
+                        pub.checked_repo(candidate)
+                self.assertEqual(self.route_calls, [])
+
     def test_same_slug_but_different_destination_id_aborts_before_upload(self):
         self.destination_ids = [987654321]
         with self.assertRaisesRegex(pub.Denied, "numeric identity"):
@@ -1590,10 +1634,7 @@ class DestinationBoundPublisherTests(unittest.TestCase):
             (candidate / "outside.ores").write_text("private data")
             with patch.object(pub, "gh_api", side_effect=self.fake_api):
                 with self.assertRaisesRegex(pub.Denied, "trusted checkout"):
-                    pub.publish("trusted/ci", outside, "ci/oreslang-test", self.root, A)
-        finally:
-            (outside / "outside.ores").unlink()
-            outside.rmdir()
+                    pub.publish("trusted/ci", candidate, "ci/oreslang-test", self.root, A)
         self.assertFalse(any(m == "POST" for m, _, _ in self.route_calls))
 
     def test_python_preflight_never_executes_checkout_controlled_bash(self):

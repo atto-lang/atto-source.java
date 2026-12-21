@@ -415,6 +415,10 @@ def checked_source_main_protection():
     branch = gh_api(f"repos/{SOURCE_REPOSITORY}/branches/main")
     if branch.get("protected") is not True:
         raise Denied("source main branch is not protected")
+    commit_data = branch.get("commit")
+    if not isinstance(commit_data, dict):
+        raise Denied("protected source main lacks an immutable commit identity")
+    protected_sha = valid_sha(commit_data.get("sha"))
     rules = gh_api(f"repos/{SOURCE_REPOSITORY}/branches/main/protection")
     reviews = rules.get("required_pull_request_reviews")
     checks = rules.get("required_status_checks")
@@ -456,16 +460,26 @@ def checked_source_main_protection():
         entry = rules.get(setting)
         if not isinstance(entry, dict) or entry.get("enabled") is not False:
             raise Denied("source main permits unsafe history or deletion changes")
+    return protected_sha
 
 
-def checked_protected_main_policy(local_fingerprint):
-    """Deny approvals present only in an unreviewed local working tree/PR.
+def checked_protected_main_policy(local_fingerprint, pinned_main_sha=None):
+    """Check protected source-main policy at an immutable SHA and live main.
 
-    GitHub's source-repository protected main is independently authoritative;
-    no checkout-controlled ref, environment variable, or destination response
-    is permitted to replace it. This must be rechecked before every write.
+    The immutable read prevents a moving main ref from silently authorizing a
+    different revision. The live read additionally detects changed approvals.
+    Both blobs must byte-match the trusted source checkout.
     """
-    metadata = gh_api(PROTECTED_POLICY_ROUTE)
+    if pinned_main_sha is not None:
+        valid_sha(pinned_main_sha)
+        checked_policy_response(
+            gh_api(PROTECTED_POLICY_ROUTE.replace("?ref=main", "?ref=" + pinned_main_sha)),
+            local_fingerprint)
+    checked_policy_response(gh_api(PROTECTED_POLICY_ROUTE), local_fingerprint)
+
+
+def checked_policy_response(metadata, local_fingerprint):
+    """Fail closed on missing/malformed policy bytes, length, or Git blob SHA."""
     encoded = metadata.get("content")
     length = metadata.get("size")
     if (metadata.get("type") != "file"
@@ -489,6 +503,7 @@ def checked_protected_main_policy(local_fingerprint):
     ).hexdigest()
     if reported_sha != actual_sha:
         raise Denied("protected main policy blob integrity mismatch")
+
 
 
 def collect_source(root, trusted_root, *, omit_checkout_metadata=False):
@@ -552,7 +567,7 @@ def collect_source(root, trusted_root, *, omit_checkout_metadata=False):
                                        follow_symlinks=False)
                 except OSError as exc:
                     raise Denied("source Git metadata cannot be inspected") from exc
-                if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
+                if not stat.S_ISDIR(metadata.st_mode):
                     raise Denied("source Git metadata must not be a symlink or special file")
                 continue
             if (name in (".", "..")
@@ -736,9 +751,8 @@ def publish(repository, source, branch, trusted_root, source_commit):
                           {"path": PREFIX, "mode": "040000", "type": "tree",
                            "sha": isolated_sha}]})
     new_tree_sha = valid_sha(new_tree.get("sha"))
-    # Re-fetch the root tree: a valid SHA returned from POST is insufficient.
-    checked_repo(repository)
-    verify_published_root_tree(repository, new_tree_sha, isolated_sha, base_tree)
+    authorize_write()
+    verify_private_ci_root_tree(repository, new_tree_sha, isolated_sha)
     authorize_write()
     commit = gh_api(f"repos/{repository}/git/commits", method="POST", payload={
         "message": ("ci: source snapshot from approved private Oreslang checkout\n\n"
@@ -746,22 +760,15 @@ def publish(repository, source, branch, trusted_root, source_commit):
         "tree": new_tree_sha, "parents": [base_sha]
     })
     commit_sha = valid_sha(commit.get("sha"))
-    checked_repo(repository)
-    verify_published_commit(repository, commit_sha, new_tree_sha, base_sha)
+    authorize_write()
+    verify_private_ci_commit(repository, commit_sha, new_tree_sha, base_sha)
     authorize_write()
     # CREATE a new CI ref, never UPDATE an existing branch, tag, or main.
     created = gh_api(f"repos/{repository}/git/refs", method="POST", payload={
         "ref": "refs/heads/" + branch, "sha": commit_sha
     })
-    created_object = created.get("object")
-    if (created.get("ref") != "refs/heads/" + branch
-            or not isinstance(created_object, dict)
-            or created_object.get("type") != "commit"
-            or created_object.get("sha") != commit_sha):
-        raise Denied("GitHub did not confirm creation of exact isolated CI commit ref")
-    # A valid create-ref acknowledgement alone is not confirmed GitHub state.
-    checked_repo(repository)
-    verify_created_snapshot_ref(repository, branch, commit_sha)
+    authorize_write()
+    verify_private_ci_ref(repository, branch, commit_sha, created)
     return commit_sha, len(files)
 
 
