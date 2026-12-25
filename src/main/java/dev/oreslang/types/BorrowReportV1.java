@@ -465,6 +465,15 @@ public final class BorrowReportV1 {
                 else read(owner(receiver.name()));
                 return;
             }
+            if (e instanceof Ast.CallExpr call) {
+                // A nested call: its result is a detached Copy value.
+                Ast.FunctionDecl callee = call(call);
+                if (callee.returnType() == null || callee.returnType().isBorrow()
+                        || !isCopy.test(callee.returnType())) {
+                    throw new Unsupported("non-Copy call result inside an expression");
+                }
+                return;
+            }
             if (e instanceof Ast.BinaryExpr bin) {
                 copyOperands(bin.left(), true);
                 copyOperands(bin.right(), true);
