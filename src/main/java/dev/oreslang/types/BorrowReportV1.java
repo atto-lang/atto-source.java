@@ -123,12 +123,13 @@ public final class BorrowReportV1 {
         private final Map<Ast.BindingStmt, String> aliases;
         private final Map<String, Integer> owners = new HashMap<>();
         private final Map<Integer, Boolean> copy = new HashMap<>();
-        /** Borrow locals: name -> {loan, owner}. */
+        /** Borrow locals: name -> {loan, owner, mutable (0|1)}. */
         private final Map<String, int[]> loans = new LinkedHashMap<>();
         private final Map<String, Integer> lastUse = new HashMap<>();
         private final List<String> ops = new ArrayList<>();
         private int nextOwner = 1;
         private int nextLoan = 1;
+        private boolean returnsCopy;
 
         Lowering(Predicate<Ast.TypeRef> isCopy, Map<String, Ast.FunctionDecl> functions,
                  Set<String> classes, Map<Ast.BindingStmt, String> aliases) {
@@ -149,15 +150,20 @@ public final class BorrowReportV1 {
             if (body.isEmpty() || !(body.getLast() instanceof Ast.ReturnStmt)) {
                 throw new Unsupported("body must end in a single return statement");
             }
+            returnsCopy = fn.returnType() != null && !fn.returnType().isBorrow() && isCopy.test(fn.returnType());
             for (Ast.Param p : fn.parameters()) {
-                if (p.structural() || p.type() == null || p.type().isBorrow()) {
-                    throw new Unsupported("structural or borrowed parameter");
+                if (p.structural() || p.type() == null) {
+                    throw new Unsupported("structural or untyped parameter");
+                }
+                if (p.type().isBorrow()) {
+                    borrowedParameter(p.name(), p.type().mutableBorrow());
+                    continue;
                 }
                 boolean c = isCopy.test(p.type());
                 if (!c && !p.consuming()) {
-                    // A non-take! move-only parameter is an implicit borrow in
-                    // the callee; borrowed formals are not modeled yet.
-                    throw new Unsupported("implicitly borrowed move-only parameter");
+                    // A non-take! move-only formal is an implicit shared borrow.
+                    borrowedParameter(p.name(), false);
+                    continue;
                 }
                 define(p.name(), c);
             }
@@ -170,6 +176,12 @@ public final class BorrowReportV1 {
                     binding(binding);
                 } else if (stmt instanceof Ast.ReturnStmt ret && i == body.size() - 1) {
                     returned(ret);
+                } else if (stmt instanceof Ast.ExprStmt expression
+                        && expression.expression() instanceof Ast.CallExpr call) {
+                    Ast.FunctionDecl callee = call(call);
+                    // A discarded owned result is a temporary owner dropped at exit.
+                    if (callee.returnType() != null && !callee.returnType().isBorrow()
+                            && !isCopy.test(callee.returnType())) define("$discarded" + i, false);
                 } else {
                     throw new Unsupported(stmt.getClass().getSimpleName() + " outside " + PROFILE);
                 }
@@ -193,7 +205,7 @@ public final class BorrowReportV1 {
                     int owner = owner(y.name());
                     int loan = nextLoan++;
                     emit("{\"op\":\"Borrow\",\"owner\":" + owner + ",\"loan\":" + loan + ",\"kind\":\"Shared\"}");
-                    loans.put(b.name(), new int[] {loan, owner});
+                    loans.put(b.name(), new int[] {loan, owner, 0});
                     return;
                 }
                 if (rt.operation().equals("take")) {
@@ -221,7 +233,7 @@ public final class BorrowReportV1 {
                 if (created.type() == null || !classes.contains(created.type().name())) {
                     throw new Unsupported("constructor of a non-local class");
                 }
-                for (Ast.Expr argument : created.arguments()) copyOperands(argument);
+                for (Ast.Expr argument : created.arguments()) copyOperands(argument, false);
                 define(b.name(), isCopy.test(created.type()));
                 return;
             }
@@ -230,7 +242,7 @@ public final class BorrowReportV1 {
                 define(b.name(), callee.returnType() != null && isCopy.test(callee.returnType()));
                 return;
             }
-            copyOperands(e);
+            copyOperands(e, b.declaredType() != null && !b.declaredType().isBorrow() && isCopy.test(b.declaredType()));
             if (b.declaredType() != null && !isCopy.test(b.declaredType())) {
                 throw new Unsupported("non-Copy declared type for a scalar initializer");
             }
@@ -257,10 +269,10 @@ public final class BorrowReportV1 {
             }
             if (e instanceof Ast.NewExpr created && created.type() != null
                     && classes.contains(created.type().name())) {
-                for (Ast.Expr argument : created.arguments()) copyOperands(argument);
+                for (Ast.Expr argument : created.arguments()) copyOperands(argument, false);
                 return;
             }
-            copyOperands(e);
+            copyOperands(e, returnsCopy);
         }
 
         /** Direct call of a top-level function; returns the callee. */
@@ -276,8 +288,28 @@ public final class BorrowReportV1 {
             for (int i = 0; i < call.arguments().size(); i++) {
                 Ast.Param p = callee.parameters().get(i);
                 Ast.Expr a = call.arguments().get(i);
-                if (p.type() == null || p.type().isBorrow() || p.structural()) {
-                    throw new Unsupported("borrowed or structural formal");
+                if (p.type() == null || p.structural()) {
+                    throw new Unsupported("structural or untyped formal");
+                }
+                if (p.type().isBorrow()) {
+                    // Explicit &C / &mut C formal: a temporary loan for the call,
+                    // or a reborrow through an existing borrow local.
+                    boolean mutable = p.type().mutableBorrow();
+                    Ast.Expr target = a instanceof Ast.RuntimeCallExpr rt && rt.operation().equals("borrow")
+                            && rt.arguments().size() == 1 ? rt.arguments().getFirst() : a;
+                    if (!(target instanceof Ast.NameExpr y)) throw new Unsupported("borrowed argument is not a name");
+                    if (loans.containsKey(y.name())) {
+                        throughLoan(y.name(), mutable);
+                    } else {
+                        temporary.add(borrow(owner(y.name()), mutable));
+                    }
+                    continue;
+                }
+                if (a instanceof Ast.NameExpr y && loans.containsKey(y.name())) {
+                    // Passing a borrow local on to a borrowing formal is a use of the loan.
+                    if (p.consuming() || isCopy.test(p.type())) throw new Unsupported("borrow local consumed");
+                    throughLoan(y.name(), false);
+                    continue;
                 }
                 if (a instanceof Ast.RuntimeCallExpr rt && rt.arguments().size() == 1
                         && rt.arguments().getFirst() instanceof Ast.NameExpr y) {
@@ -294,33 +326,61 @@ public final class BorrowReportV1 {
                     else if (p.consuming()) consume(owner);
                     else temporary.add(borrow(owner)); // implicit borrow! of an argument
                 } else {
-                    copyOperands(a);
+                    copyOperands(a, isCopy.test(p.type()));
                 }
             }
             for (int loan : temporary) emit("{\"op\":\"EndBorrow\",\"loan\":" + loan + "}");
             return callee;
         }
 
-        /** Scalar expression: only Copy reads are ownership-relevant. */
-        private void copyOperands(Ast.Expr e) {
+        /**
+         * Scalar expression: only Copy reads are ownership-relevant. A field
+         * read {@code x.f} is admitted only where the value is known to be
+         * Copy ({@code scalar}), so it can never be a hidden partial move.
+         */
+        private void copyOperands(Ast.Expr e, boolean scalar) {
             if (e instanceof Ast.LiteralExpr) return;
             if (e instanceof Ast.NameExpr name) {
-                if (loans.containsKey(name.name())) throw new Unsupported("use of a borrow local");
+                if (loans.containsKey(name.name())) throw new Unsupported("borrow local used as a value");
                 int owner = owner(name.name());
                 if (!copy.get(owner)) throw new Unsupported("move-only operand in a scalar expression");
                 read(owner);
                 return;
             }
+            if (e instanceof Ast.MemberExpr member && scalar
+                    && member.receiver() instanceof Ast.NameExpr receiver) {
+                if (loans.containsKey(receiver.name())) throughLoan(receiver.name(), false);
+                else read(owner(receiver.name()));
+                return;
+            }
             if (e instanceof Ast.BinaryExpr bin) {
-                copyOperands(bin.left());
-                copyOperands(bin.right());
+                copyOperands(bin.left(), true);
+                copyOperands(bin.right(), true);
                 return;
             }
             if (e instanceof Ast.UnaryExpr un) {
-                copyOperands(un.operand());
+                copyOperands(un.operand(), true);
                 return;
             }
             throw new Unsupported(e.getClass().getSimpleName() + " outside " + PROFILE);
+        }
+
+        /** A formal received by borrow: a loan on caller-owned storage. */
+        private void borrowedParameter(String name, boolean mutable) {
+            // The synthetic owner stands for the caller's storage. It is marked
+            // Copy so the drop plan never frees it in this function.
+            int owner = define("$caller:" + name, true);
+            int loan = nextLoan++;
+            emit("{\"op\":\"Borrow\",\"owner\":" + owner + ",\"loan\":" + loan + ",\"kind\":\""
+                    + (mutable ? "Mutable" : "Shared") + "\"}");
+            loans.put(name, new int[] {loan, owner, mutable ? 1 : 0});
+        }
+
+        private void throughLoan(String name, boolean write) {
+            int[] l = loans.get(name);
+            if (write && l[2] == 0) throw new Unsupported("write through a shared borrow local");
+            emit("{\"op\":\"" + (write ? "WriteThrough" : "ReadThrough") + "\",\"owner\":" + l[1]
+                    + ",\"loan\":" + l[0] + "}");
         }
 
         private void endLoansLastUsedAt(int statement) {
@@ -334,9 +394,12 @@ public final class BorrowReportV1 {
             }
         }
 
-        private int borrow(int owner) {
+        private int borrow(int owner) { return borrow(owner, false); }
+
+        private int borrow(int owner, boolean mutable) {
             int loan = nextLoan++;
-            emit("{\"op\":\"Borrow\",\"owner\":" + owner + ",\"loan\":" + loan + ",\"kind\":\"Shared\"}");
+            emit("{\"op\":\"Borrow\",\"owner\":" + owner + ",\"loan\":" + loan + ",\"kind\":\""
+                    + (mutable ? "Mutable" : "Shared") + "\"}");
             return loan;
         }
 

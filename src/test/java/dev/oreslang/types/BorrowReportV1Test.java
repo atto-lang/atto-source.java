@@ -45,9 +45,25 @@ class BorrowReportV1Test {
     }
 
     @Test
+    void borrowedFormalsAreLoansOnCallerStorageAndFieldReadsGoThroughThem() {
+        String report = BorrowReportV1.report(CLASS
+                + "fnc get(C c): int { return c.x; }\n"
+                + "pub fnc main(): int { val c = new C(); val n = get(c); return c.x + n; }\n", "b.atto", SHA);
+        String get = line(report, "get");
+        // Implicitly borrowed formal: synthetic Copy owner (never dropped here) + shared loan.
+        assertTrue(get.contains("{\"op\":\"Init\",\"owner\":1,\"copy\":true,\"send\":false}"), get);
+        assertTrue(get.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), get);
+        assertTrue(get.contains("{\"op\":\"ReadThrough\",\"owner\":1,\"loan\":1}"), get);
+        String main = line(report, "main");
+        // Implicit borrow! of the argument for the call only.
+        assertTrue(main.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), main);
+        assertTrue(main.contains("{\"op\":\"EndBorrow\",\"loan\":1}"), main);
+    }
+
+    @Test
     void outsideTheProfileFailsClosedWithAReason() {
         String report = BorrowReportV1.report(CLASS
-                + "pub fnc main(): int { val c = new C(); return c.x; }\n", "p.atto", SHA);
+                + "pub fnc main(): int { val int n = 3; while n > 0 { val c = new C(); } return n; }\n", "p.atto", SHA);
         String main = line(report, "main");
         assertTrue(main.contains("\"mirUnavailable\":"), main);
         assertFalse(main.contains("\"mir\":{"), main);
