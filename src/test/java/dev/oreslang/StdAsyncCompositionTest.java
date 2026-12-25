@@ -396,6 +396,204 @@ final class StdAsyncCompositionTest {
                 """));
     }
 
+    /** Channel stage: out-of-order completion, in-order output, output closed at end of input. */
+    @Test
+    void channelStageWritesResultsInInputOrderAndClosesOutput() throws Exception {
+        assertEquals("2 4 6 8 10 |count=5|closed=true", run("""
+                susp fnc dbl(int x): int {
+                  let mut int spins = 0;
+                  while spins < (6 - x) * 2 {
+                    rt cooperate;
+                    spins = spins + 1;
+                  }
+                  return x * 2;
+                }
+                pub susp fnc main(): void {
+                  val Channel<int> input = Channel.new<int>(2);
+                  val Channel<int> output = Channel.new<int>(1);
+                  let Future<void> producer = task {
+                    let mut int i = 1;
+                    while i <= 5 {
+                      writech input, i;
+                      i = i + 1;
+                    }
+                    input.close();
+                    return;
+                  };
+                  val Future<int> stage = Future.map_limit(input, 2, dbl, output);
+                  let mut int n = 0;
+                  while n < 5 {
+                    stdio.stdout.write(readch output);
+                    stdio.stdout.write(" ");
+                    n = n + 1;
+                  }
+                  await producer;
+                  stdio.stdout.write("|count=");
+                  stdio.stdout.write(await stage);
+                  stdio.stdout.write("|closed=");
+                  stdio.stdout.write(output.is_closed());
+                }
+                """));
+    }
+
+    /** Two stages a -> dbl -> b -> inc -> c. */
+    @Test
+    void chainedChannelStagesFormAPipeline() throws Exception {
+        assertEquals("3 5 7 9 |4,4|closed=true", run("""
+                susp fnc dbl(int x): int { rt cooperate; return x * 2; }
+                susp fnc inc(int x): int { rt cooperate; return x + 1; }
+                pub susp fnc main(): void {
+                  val Channel<int> a = Channel.new<int>(1);
+                  val Channel<int> b = Channel.new<int>(1);
+                  val Channel<int> c = Channel.new<int>(1);
+                  let Future<void> producer = task {
+                    let mut int i = 1;
+                    while i <= 4 {
+                      writech a, i;
+                      i = i + 1;
+                    }
+                    a.close();
+                    return;
+                  };
+                  val Future<int> first = Future.map_limit(a, 3, dbl, b);
+                  val Future<int> second = Future.map_limit(b, 2, inc, c);
+                  let mut int n = 0;
+                  while n < 4 {
+                    stdio.stdout.write(readch c);
+                    stdio.stdout.write(" ");
+                    n = n + 1;
+                  }
+                  await producer;
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(await first);
+                  stdio.stdout.write(",");
+                  stdio.stdout.write(await second);
+                  stdio.stdout.write("|closed=");
+                  stdio.stdout.write(c.is_closed());
+                }
+                """));
+    }
+
+    /** First worker failure cancels the in-flight sibling, which retires before the stage fails. */
+    @Test
+    void channelStageFailFastRetiresInFlightWorkThenClosesOutput() throws Exception {
+        assertEquals("cleanup|[Err(Error{message=bad item})]|closed=true", run("""
+                susp fnc work(int x): int {
+                  if x == 1; do
+                    defer stdio.stdout.write("cleanup|");
+                    loop { rt cooperate; }
+                  fi
+                  rt cooperate;
+                  if x == 2; do throw! Error("bad item"); fi
+                  return x;
+                }
+                pub susp fnc main(): void {
+                  val Channel<int> input = Channel.new<int>(8);
+                  val Channel<int> output = Channel.new<int>(8);
+                  let mut int i = 1;
+                  while i <= 5 {
+                    writech input, i;
+                    i = i + 1;
+                  }
+                  input.close();
+                  val Future<int> stage = Future.map_limit(input, 2, work, output);
+                  stdio.stdout.write(await Future.all_settled([stage]));
+                  stdio.stdout.write("|closed=");
+                  stdio.stdout.write(output.is_closed());
+                }
+                """));
+    }
+
+    /** No consumer: limit (2) + output capacity (1) items are taken; the producer then stalls. */
+    @Test
+    void channelStageBackpressuresItsProducer() throws Exception {
+        assertEquals("produced=3", run("""
+                // Nobody reads `output` (capacity 1). With limit 2 the stage may hold at most
+                // 2 items in flight plus 1 buffered result: the rendezvous producer must stall
+                // after 3 items instead of the stage buffering everything.
+                define class Produced as
+                  pub let int count = 0;
+                end
+                susp fnc id(int x): int { rt cooperate; return x; }
+                pub susp fnc main(): void {
+                  val produced = SharedMutex.new(new Produced());
+                  val Channel<int> input = Channel.new<int>(0);
+                  val Channel<int> output = Channel.new<int>(1);
+                  let Future<void> producer = task {
+                    let mut int i = 1;
+                    while i <= 10 {
+                      writech input, i;
+                      block {
+                        val g = produced.lock();
+                        g.count = g.count + 1;
+                      }
+                      i = i + 1;
+                    }
+                    return;
+                  };
+                  val Future<int> stage = Future.map_limit(input, 2, id, output);
+                  let mut int spins = 0;
+                  while spins < 200 {
+                    rt cooperate;
+                    spins = spins + 1;
+                  }
+                  block {
+                    val g = produced.lock();
+                    stdio.stdout.write("produced=");
+                    stdio.stdout.write(g.count);
+                  }
+                  producer.cancel();
+                  await producer.get_done();
+                }
+                """));
+    }
+
+    /** The awaiting task owns the stage it started: children unwind and output closes before get_done. */
+    @Test
+    void cancellingTheParentRetiresAndClosesTheChannelStageFirst() throws Exception {
+        assertEquals("dd#cancelled|closed=true", run("""
+                susp fnc spin(int x): int {
+                  defer stdio.stdout.write("d");
+                  loop { rt cooperate; }
+                  return x;
+                }
+                pub susp fnc main(): void {
+                  val Channel<int> input = Channel.new<int>(8);
+                  val Channel<int> output = Channel.new<int>(8);
+                  writech input, 1;
+                  writech input, 2;
+                  writech input, 3;
+                  let Future<void> parent = task {
+                    val n = await Future.map_limit(input, 2, spin, output);
+                    stdio.stdout.write("never");
+                    return;
+                  };
+                  let mut int i = 0;
+                  while i < 30 {
+                    rt cooperate;
+                    i = i + 1;
+                  }
+                  parent.cancel();
+                  stdio.stdout.write(await parent.get_done());
+                  stdio.stdout.write("|closed=");
+                  stdio.stdout.write(output.is_closed());
+                }
+                """));
+    }
+
+    @Test
+    void channelStageRejectsNonChannelEndsStatically() {
+        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+                susp fnc id(int x): int { return x; }
+                pub susp fnc main(): void {
+                  val Channel<int> input = Channel.new<int>(1);
+                  stdio.stdout.write(await Future.map_limit(input, 2, id, 7));
+                }
+                """));
+        assertTrue(rejected.getMessage().contains("Future.map_limit output must be a Channel"),
+                rejected.getMessage());
+    }
+
     private static String run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(

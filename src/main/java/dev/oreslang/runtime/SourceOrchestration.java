@@ -132,6 +132,16 @@ public final class SourceOrchestration {
         return step;
     }
 
+    /**
+     * Structured ownership for a runtime-started operation: cancelling the
+     * tracked Task that is running now cancels {@code handle}. The link is
+     * released once {@code handle} physically retires.
+     */
+    public static void cancelWithCurrentTask(TaskHandle<?> handle, String reason) {
+        AutoCloseable link = TaskHandle.onCurrentTaskCancellation(() -> handle.cancel(reason));
+        if (link != null) handle.getDone().whenCompleteRuntime((value, failure) -> closeQuietly(link));
+    }
+
     /** Evaluator access to the package-private current-task cancellation hook. */
     public static AutoCloseable onCurrentTaskCancellation(Runnable hook) {
         return TaskHandle.onCurrentTaskCancellation(hook);

@@ -2969,83 +2969,267 @@ public final class OresEvalRootNode extends RootNode {
             OresScheduler current = OresScheduler.current();
             OresScheduler scheduler = current != null ? current : context.vm().rootScheduler();
             return dev.oreslang.runtime.SourceOrchestration.mapLimit(
-                    scheduler, items, limit, item -> new OresScheduler.CleanupAwareTask<>() {
-                        private int pc;
-                        private AutoCloseable ownedLink;
-                        // Source tasks started by THIS child's worker invocation.
-                        private final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> owned =
-                                new ArrayList<>();
-                        private boolean unwinding;
-                        private Object value;
+                    scheduler, items, limit, item -> newWorkerChild(operation, item, argumentsFor, worker));
+        }
 
-                        @Override
-                        public OresScheduler.Step<Object> resume(OresScheduler.Resume resume) {
-                            if (!unwinding && resume.failure() instanceof java.util.concurrent.CancellationException
-                                    && OresScheduler.cancellationCleanupTurn()) {
-                                // Authenticated cancellation: cancel what we own and
-                                // wait for it to physically retire before finishing.
-                                unwinding = true;
-                                closeLink();
-                                for (var callee : owned) callee.cancel("map_limit child cancelled");
-                                return awaitOwnedRetirement(null);
-                            }
-                            if (unwinding) return awaitOwnedRetirement(null);
-                            if (pc == 0) {
-                                pc = 1;
-                                Invokable callee = worker != null ? worker : (Invokable) item;
-                                java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> previous =
-                                        OWNED_CALLEE_SINK.get();
-                                OWNED_CALLEE_SINK.set(owned::add);
-                                Object produced;
-                                try {
-                                    produced = invoke(invokableInvocation(callee, argumentsFor.apply(item)));
-                                } finally {
-                                    if (previous == null) OWNED_CALLEE_SINK.remove();
-                                    else OWNED_CALLEE_SINK.set(previous);
-                                }
-                                if (!(produced instanceof OresFuture<?> pending)) {
-                                    pc = 2;
-                                    return awaitOwnedRetirement(produced);
-                                }
-                                dev.oreslang.runtime.TaskHandle<?> handle =
-                                        SourceTaskHandles.lookup(pending);
-                                if (handle != null) {
-                                    ownedLink = dev.oreslang.runtime.SourceOrchestration
-                                            .onCurrentTaskCancellation(
-                                                    () -> handle.cancel("map_limit sibling cancelled"));
-                                }
-                                return OresScheduler.await(pending);
-                            }
-                            if (pc == 1) {
-                                pc = 2;
-                                closeLink();
-                                if (resume.failure() != null) throw sourceFailure(resume.failure());
-                                return awaitOwnedRetirement(resume.value());
-                            }
-                            if (pc == 2) return awaitOwnedRetirement(value);
-                            throw new IllegalStateException(operation + " child resumed after completion");
-                        }
+        /**
+         * std.async channel stage: `Future.map_limit(input, limit, worker, output)`.
+         * Reads `input` lazily, keeps at most `limit` owned worker children in
+         * flight, writes their results to `output` in INPUT order (awaiting each
+         * write: a slow consumer backpressures the stage, and a full stage stops
+         * reading so the producer is backpressured too), and when `input` is
+         * closed and drained closes `output` and resolves with the item count.
+         * The first worker failure, or cancellation, stops reading, cancels the
+         * in-flight children, waits for their physical retirement, closes
+         * `output` and fails (or cancels) the stage. An item already read when
+         * the stage aborts is dropped: a committed channel read cannot be undone.
+         */
+        private OresFuture<Object> startChannelMapLimit(
+                ChannelRuntime.Channel<Object> input,
+                Object rawLimit,
+                Invokable worker,
+                ChannelRuntime.Channel<Object> output) {
+            final String operation = "Future.map_limit";
+            if (!(rawLimit instanceof Long requested)) {
+                throw new IllegalArgumentException(operation + " limit must be an int");
+            }
+            if (requested < 1 || requested > 65_536) {
+                throw new IllegalArgumentException(
+                        operation + ": limit must be between 1 and 65536, got " + requested);
+            }
+            if (input == output) {
+                throw new IllegalArgumentException(operation + ": input and output must be distinct channels");
+            }
+            if (ActorRuntime.inActorExecution()) {
+                throw new IllegalStateException(operation + " is not yet admitted inside actor turns");
+            }
+            final int limit = (int) (long) requested;
+            OresScheduler current = OresScheduler.current();
+            OresScheduler scheduler = current != null ? current : context.vm().rootScheduler();
+            OresScheduler.CleanupAwareTask<Object> coordinator = new OresScheduler.CleanupAwareTask<>() {
+                private final java.util.ArrayDeque<dev.oreslang.runtime.TaskHandle<Object>> inflight =
+                        new java.util.ArrayDeque<>();
+                private final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> started = new ArrayList<>();
+                private OresFuture<Object> pendingRead;
+                private OresFuture<Void> pendingWrite;
+                private boolean inputDone;
+                private long count;
+                private Throwable failure;
+                private boolean aborting;
+                private boolean cancelled;
+                private boolean abortStarted;
 
-                        /** Finish only after every owned callee has physically retired. */
-                        private OresScheduler.Step<Object> awaitOwnedRetirement(Object result) {
-                            if (!unwinding) value = result;
-                            for (var callee : owned) {
-                                if (!callee.getDone().isDone()) return OresScheduler.await(callee.getDone());
-                            }
-                            return OresScheduler.done(unwinding ? null : value);
-                        }
-
-                        private void closeLink() {
-                            AutoCloseable link = ownedLink;
-                            ownedLink = null;
-                            if (link == null) return;
+                @Override
+                public OresScheduler.Step<Object> resume(OresScheduler.Resume resume) {
+                    if (!aborting && resume.failure() instanceof java.util.concurrent.CancellationException
+                            && OresScheduler.cancellationCleanupTurn()) {
+                        aborting = true;
+                        cancelled = true;
+                    }
+                    if (aborting) return abort();
+                    while (true) {
+                        if (pendingWrite != null) {
+                            if (!pendingWrite.isDone()) return waitAny(pendingWrite);
                             try {
-                                link.close();
-                            } catch (Exception ignored) {
-                                // Cancellation subscriptions do not throw.
+                                pendingWrite.join();
+                            } catch (RuntimeException written) {
+                                failure = OresFuture.unwrap(written);
+                                aborting = true;
+                                return abort();
+                            }
+                            pendingWrite = null;
+                            inflight.poll();
+                            count++;
+                            continue;
+                        }
+                        for (var child : inflight) {
+                            OresFuture<Object> result = child.result();
+                            if (result.isDone() && result.isCompletedExceptionally()) {
+                                failure = childFailure(result);
+                                aborting = true;
+                                return abort();
                             }
                         }
-                    });
+                        var head = inflight.peek();
+                        if (head != null && head.result().isDone()) {
+                            Object value = head.result().join();
+                            if (value == null) {
+                                failure = new IllegalArgumentException(
+                                        operation + " worker produced void; a channel stage forwards a value per item");
+                                aborting = true;
+                                return abort();
+                            }
+                            pendingWrite = output.writeAsync(value);
+                            continue;
+                        }
+                        if (pendingRead != null && pendingRead.isDone()) {
+                            OresFuture<Object> read = pendingRead;
+                            pendingRead = null;
+                            try {
+                                Object item = read.join();
+                                var child = scheduler.startTracked(newWorkerChild(operation, item,
+                                        java.util.Collections::singletonList, worker));
+                                inflight.add(child);
+                                started.add(child);
+                            } catch (RuntimeException readFailure) {
+                                Throwable cause = OresFuture.unwrap(readFailure);
+                                if (cause instanceof ChannelRuntime.ChannelClosedException) {
+                                    inputDone = true;
+                                } else {
+                                    failure = cause;
+                                    aborting = true;
+                                    return abort();
+                                }
+                            }
+                            continue;
+                        }
+                        if (!inputDone && pendingRead == null && inflight.size() < limit) {
+                            pendingRead = input.readAsync();
+                            continue;
+                        }
+                        if (inputDone && inflight.isEmpty()) {
+                            for (var child : started) {
+                                if (!child.getDone().isDone()) return OresScheduler.await(child.getDone());
+                            }
+                            output.close();
+                            return OresScheduler.done(count);
+                        }
+                        ArrayList<OresFuture<?>> waits = new ArrayList<>(inflight.size() + 1);
+                        if (pendingRead != null) waits.add(pendingRead);
+                        for (var child : inflight) waits.add(child.result());
+                        return waitAny(waits.toArray(OresFuture<?>[]::new));
+                    }
+                }
+
+                private Throwable childFailure(OresFuture<Object> result) {
+                    try {
+                        result.join();
+                        return new IllegalStateException(operation + " child failed without a cause");
+                    } catch (RuntimeException failed) {
+                        return OresFuture.unwrap(failed);
+                    }
+                }
+
+                private OresScheduler.Step<Object> waitAny(OresFuture<?>... futures) {
+                    if (futures.length == 1) return OresScheduler.await(futures[0]);
+                    return OresScheduler.await(OresFutures.race(List.of(futures)));
+                }
+
+                /** Cancel what is in flight, retire it, close output, then report. */
+                private OresScheduler.Step<Object> abort() {
+                    if (!abortStarted) {
+                        abortStarted = true;
+                        for (var child : inflight) child.cancel("channel map_limit stage aborted");
+                        if (pendingRead != null) pendingRead.cancel(false);
+                        if (pendingWrite != null && !pendingWrite.isDone()) pendingWrite.cancel(false);
+                    }
+                    for (var child : started) {
+                        if (!child.getDone().isDone()) return OresScheduler.await(child.getDone());
+                    }
+                    output.close();
+                    if (cancelled || failure == null) return OresScheduler.done(null);
+                    throw sourceFailure(failure);
+                }
+            };
+            dev.oreslang.runtime.TaskHandle<Object> stage = scheduler.startTracked(coordinator);
+            // `await Future.map_limit(input, ...)` owns the stage it starts: the
+            // awaiting task cancels it and waits for its retirement (atto-spec#935).
+            java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> owner =
+                    OWNED_CALLEE_SINK.get();
+            if (owner != null) owner.accept(stage);
+            dev.oreslang.runtime.SourceOrchestration.cancelWithCurrentTask(
+                    stage, "channel map_limit parent task cancelled");
+            return stage.result();
+        }
+
+        /**
+         * One owned std.async worker child: invokes the worker (or the
+         * zero-argument step itself) on its own first turn, owns any source
+         * callee that invocation starts, and retires owned callees before it
+         * finishes, including on authenticated cancellation (atto-spec#935).
+         */
+        private OresScheduler.CleanupAwareTask<Object> newWorkerChild(
+                String operation,
+                Object item,
+                java.util.function.Function<Object, List<?>> argumentsFor,
+                Invokable worker) {
+            return new OresScheduler.CleanupAwareTask<>() {
+                    private int pc;
+                    private AutoCloseable ownedLink;
+                    // Source tasks started by THIS child's worker invocation.
+                    private final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> owned =
+                            new ArrayList<>();
+                    private boolean unwinding;
+                    private Object value;
+
+                    @Override
+                    public OresScheduler.Step<Object> resume(OresScheduler.Resume resume) {
+                        if (!unwinding && resume.failure() instanceof java.util.concurrent.CancellationException
+                                && OresScheduler.cancellationCleanupTurn()) {
+                            // Authenticated cancellation: cancel what we own and
+                            // wait for it to physically retire before finishing.
+                            unwinding = true;
+                            closeLink();
+                            for (var callee : owned) callee.cancel("map_limit child cancelled");
+                            return awaitOwnedRetirement(null);
+                        }
+                        if (unwinding) return awaitOwnedRetirement(null);
+                        if (pc == 0) {
+                            pc = 1;
+                            Invokable callee = worker != null ? worker : (Invokable) item;
+                            java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> previous =
+                                    OWNED_CALLEE_SINK.get();
+                            OWNED_CALLEE_SINK.set(owned::add);
+                            Object produced;
+                            try {
+                                produced = invoke(invokableInvocation(callee, argumentsFor.apply(item)));
+                            } finally {
+                                if (previous == null) OWNED_CALLEE_SINK.remove();
+                                else OWNED_CALLEE_SINK.set(previous);
+                            }
+                            if (!(produced instanceof OresFuture<?> pending)) {
+                                pc = 2;
+                                return awaitOwnedRetirement(produced);
+                            }
+                            dev.oreslang.runtime.TaskHandle<?> handle =
+                                    SourceTaskHandles.lookup(pending);
+                            if (handle != null) {
+                                ownedLink = dev.oreslang.runtime.SourceOrchestration
+                                        .onCurrentTaskCancellation(
+                                                () -> handle.cancel("map_limit sibling cancelled"));
+                            }
+                            return OresScheduler.await(pending);
+                        }
+                        if (pc == 1) {
+                            pc = 2;
+                            closeLink();
+                            if (resume.failure() != null) throw sourceFailure(resume.failure());
+                            return awaitOwnedRetirement(resume.value());
+                        }
+                        if (pc == 2) return awaitOwnedRetirement(value);
+                        throw new IllegalStateException(operation + " child resumed after completion");
+                    }
+
+                    /** Finish only after every owned callee has physically retired. */
+                    private OresScheduler.Step<Object> awaitOwnedRetirement(Object result) {
+                        if (!unwinding) value = result;
+                        for (var callee : owned) {
+                            if (!callee.getDone().isDone()) return OresScheduler.await(callee.getDone());
+                        }
+                        return OresScheduler.done(unwinding ? null : value);
+                    }
+
+                    private void closeLink() {
+                        AutoCloseable link = ownedLink;
+                        ownedLink = null;
+                        if (link == null) return;
+                        try {
+                            link.close();
+                        } catch (Exception ignored) {
+                            // Cancellation subscriptions do not throw.
+                        }
+                    }
+            };
         }
 
         private OresFuture<Object> chainFuture(
@@ -12984,13 +13168,19 @@ public final class OresEvalRootNode extends RootNode {
                     };
                     // std.async: owned, bounded, input-ordered fan-out of LAZY work.
                     case "map_limit" -> (Invokable) args -> {
-                        if (args.size() != 3) {
+                        if (args.size() != 3 && args.size() != 4) {
                             throw new IllegalArgumentException(
-                                    "Future.map_limit expects (items, limit, worker)");
+                                    "Future.map_limit expects (items, limit, worker) or (input, limit, worker, output)");
                         }
                         if (!(args.get(2) instanceof Invokable worker)) {
                             throw new IllegalArgumentException(
                                     "Future.map_limit worker must be callable");
+                        }
+                        if (args.size() == 4) {
+                            return startChannelMapLimit(
+                                    requireChannel(args.get(0), "Future.map_limit input"),
+                                    args.get(1), worker,
+                                    requireChannel(args.get(3), "Future.map_limit output"));
                         }
                         return startMapLimit("Future.map_limit",
                                 asSequence(args.get(0)), args.get(1),

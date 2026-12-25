@@ -74,6 +74,30 @@ must reach that callee and finish its cleanup before retirement. The parent
 cancellation and suspending callee fixtures check this path. Stored external
 Futures still need independent ownership proof before cancellation.
 
+## Channel stage
+
+`Future.map_limit(input: Channel<T>, limit, worker, output: Channel<U>): Future<int>`
+is a streaming pipeline stage, like Pekko `mapAsync(parallelism)`:
+
+- It reads `input` lazily and keeps at most `limit` worker children in flight.
+- It writes results to `output` in input order and awaits each write. A slow
+  consumer backpressures the stage, and a full stage stops reading, so the
+  producer is backpressured too: at most `limit` items plus `output`'s capacity
+  are ever taken.
+- When `input` is closed and drained and every child has retired, it closes
+  `output` and resolves with the item count. Stages chain:
+  `a -> map_limit -> b -> map_limit -> c`.
+- The first worker failure, or cancellation, stops reading, cancels in-flight
+  children, waits for them to retire, closes `output`, then fails or cancels.
+  An item already read is dropped (at-most-once).
+- `await Future.map_limit(input, ...)` owns the stage: cancelling the
+  awaiting task retires the stage and closes `output` before `get_done`. A
+  stage stored and awaited later is only cancellation-linked; see the open
+  question on atto-spec#935.
+- Known gap: guest code has no end-of-stream-aware channel read. A closed,
+  drained channel makes `readch` and `try readch` raise. `Stream.from_ch` /
+  `next(): Option<T>` is the planned fix.
+
 ## Mapping to the conformance plan (atto-platform-conformance#2328)
 
 | ID | Covered by |

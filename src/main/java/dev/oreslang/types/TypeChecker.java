@@ -6029,8 +6029,25 @@ public final class TypeChecker {
                                         new Named("Result", List.of(value, Unknown.INSTANCE)))));
                     }
                     case "map_limit" -> {
+                        if (args.size() == 4) {
+                            // Channel stage: (input: Channel<T>, limit, worker, output: Channel<U>) -> Future<int>
+                            for (int at : new int[] {0, 3}) {
+                                Type channel = args.get(at);
+                                if (channel != Unknown.INSTANCE
+                                        && !(channel instanceof Named named && named.name().equals("Channel"))) {
+                                    throw new IllegalArgumentException(op + (at == 0 ? " input" : " output")
+                                            + " must be a Channel; got " + channel);
+                                }
+                            }
+                            requireAsyncLimit(op, args.get(1));
+                            if (!(args.get(2) instanceof Types.Function) && args.get(2) != Unknown.INSTANCE) {
+                                throw new IllegalArgumentException(op + " worker must be callable; got " + args.get(2));
+                            }
+                            return new Named("Future", List.of(Primitive.INT));
+                        }
                         if (args.size() != 3) {
-                            throw new IllegalArgumentException(op + " expects (items, limit, worker)");
+                            throw new IllegalArgumentException(
+                                    op + " expects (items, limit, worker) or (input, limit, worker, output)");
                         }
                         if (!(args.get(0) instanceof ListType) && args.get(0) != Unknown.INSTANCE) {
                             throw new IllegalArgumentException(op + " items must be a List; got " + args.get(0));
