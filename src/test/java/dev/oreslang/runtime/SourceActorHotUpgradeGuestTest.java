@@ -84,6 +84,73 @@ final class SourceActorHotUpgradeGuestTest {
             }
             """;
 
+    /** v2 adds a constant-initialized field and reports both: a derived migration. */
+    private static final String V2_CONSTANT_FIELD = """
+            define actor Counter as
+              let int count;
+              let int bonus = 1000;
+
+              on_start(): void {
+                self.count = 999;
+                return;
+              }
+
+              receive(ActorMail<int> mail): void {
+                self.count = self.count + mail.value;
+                self.send(self.count + self.bonus);
+                return;
+              }
+            end
+
+            pub routine main(): void {
+              return;
+            }
+            """;
+
+    /** Each of these v2 schema changes needs more than a derived migration. */
+    private static final String[][] REFUSED_SCHEMA_CHANGES = {
+            {"non-constant initializer", """
+                    define actor Counter as
+                      let int count;
+                      let int bonus = 500 + 500;
+                      receive(ActorMail<int> mail): void {
+                        self.count = self.count + mail.value;
+                        self.send(self.count);
+                        return;
+                      }
+                    end
+                    pub routine main(): void { return; }
+                    """, "compile-time constant initializer"},
+            {"removed field", """
+                    define actor Counter as
+                      let int total;
+                      on_start(): void {
+                        self.total = 0;
+                        return;
+                      }
+                      receive(ActorMail<int> mail): void {
+                        self.total = self.total + mail.value;
+                        self.send(self.total);
+                        return;
+                      }
+                    end
+                    pub routine main(): void { return; }
+                    """, "removed field count"},
+            {"retyped field", """
+                    define actor Counter as
+                      let bool count;
+                      on_start(): void {
+                        self.count = false;
+                        return;
+                      }
+                      receive(ActorMail<int> mail): void {
+                        self.send(mail.value);
+                        return;
+                      }
+                    end
+                    pub routine main(): void { return; }
+                    """, "retyped int -> bool"}};
+
     private static long nextOutput(ActorRuntime.ActorRef<Object> ref) throws Exception {
         var step = ref.outputs().next().get(10, TimeUnit.SECONDS);
         assertFalse(step.done(), "actor output stream ended unexpectedly");
@@ -157,6 +224,61 @@ final class SourceActorHotUpgradeGuestTest {
             assertTrue(ref.isAlive());
         } finally {
             shutDown(context, spawned);
+        }
+    }
+
+    @Test
+    void aConstantInitializedNewFieldMigratesAndCarriesTheOldState() throws Exception {
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> spawned = null;
+        try {
+            Linked linked = link(context, V2_CONSTANT_FIELD);
+            var v1 = linked.v1().upgradeIdentity("Counter");
+            var v2 = linked.v2().upgradeIdentity("Counter");
+            assertEquals("atto.actor.state.v1|Counter|0:count:int:mut|", v1.stateDescriptor(),
+                    "LLVM-identical state_schema_canonical");
+            assertEquals("atto.actor.state.v1|Counter|0:count:int:mut|1:bonus:int:mut|", v2.stateDescriptor());
+            assertEquals(java.util.Set.of("bonus"), v2.constantInitializedFields());
+            assertNotEquals(v1.stateSchemaSha256(), v2.stateSchemaSha256());
+
+            ActorRuntime.ActorRef<Object> ref = linked.runtime().actors().spawnCodeActor(
+                    ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+            spawned = ref;
+            ref.ready().get(10, TimeUnit.SECONDS);
+            ref.send(2L);
+            assertEquals(7L, nextOutput(ref), "v1: 5 + 2");
+
+            ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.sourceCheckpoint(linked.v2()))
+                    .get(10, TimeUnit.SECONDS);
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, result.outcome(), result::toString);
+
+            ref.send(3L);
+            assertEquals(1010L, nextOutput(ref), "carried count 7 + 3, plus initialized bonus 1000");
+        } finally {
+            shutDown(context, spawned);
+        }
+    }
+
+    @Test
+    void schemaChangesBeyondADerivedMigrationAreRefusedBeforeTheFreeze() throws Exception {
+        for (String[] change : REFUSED_SCHEMA_CHANGES) {
+            Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+            ActorRuntime.ActorRef<Object> spawned = null;
+            try {
+                Linked linked = link(context, change[1]);
+                ActorRuntime.ActorRef<Object> ref = linked.runtime().actors().spawnCodeActor(
+                        ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+                spawned = ref;
+                ref.ready().get(10, TimeUnit.SECONDS);
+                IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                        () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(linked.v2())), change[0]);
+                assertTrue(refused.getMessage().contains(change[2]),
+                        change[0] + ": " + refused.getMessage());
+                ref.send(1L);
+                assertEquals(6L, nextOutput(ref), change[0] + ": v1 still serving");
+            } finally {
+                shutDown(context, spawned);
+            }
         }
     }
 

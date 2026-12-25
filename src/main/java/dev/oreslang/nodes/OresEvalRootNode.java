@@ -885,33 +885,135 @@ public final class OresEvalRootNode extends RootNode {
         // ---- In-place source actor hot upgrade (ActorUpgrade.sourceCheckpoint) ----
 
         /**
-         * Code identity: this linked unit's program. State schema: the actor's
-         * effective persistent fields (v1 scalars only). DATA ABI: the
-         * receive(ActorMail<T>) parameter and result types. CONTROL contract:
-         * declared kind, serial receive, teardown hook and child-failure policy
-         * (source actors escalate; no source supervisor lowering yet).
+         * Code identity: this linked unit's program. The three compatibility
+         * identities hash the same canonical strings as LLVM's
+         * AttoActorCodeImageV1.hpp:
+         * <ul>
+         *   <li>state: {@code atto.actor.state.v1|T|i:name:type:mut|let|} over
+         *       effective fields (inherited first), {@code let} fields spelled
+         *       {@code mut}, scalar types {@code int}, {@code bool}, {@code String};</li>
+         *   <li>DATA: {@code atto.actor.protocol.v1|T|on_message(P)->R};</li>
+         *   <li>CONTROL: the runtime-root v1 contract, plus Java-only suffixes
+         *       for actor kind, serial receive and a {@code tear_down} hook.</li>
+         * </ul>
+         * Java hashes with SHA-256; only Java executors are compared here.
          */
         @Override
         public ActorRuntime.SourceUpgradeIdentity upgradeIdentity(String actorTypeName) {
             Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
-            String tag = actorTypeName + "#" + klass.actorKind();
             Ast.MethodDecl receive = findMethod(klass, CallableSelector.instance("receive", 1));
             if (receive == null || receive.parameters().size() != 1) {
                 throw new IllegalStateException("source actor '" + actorTypeName
                         + "' requires exactly one receive parameter");
             }
             Ast.MethodDecl teardown = findMethod(klass, CallableSelector.instance("tear_down", 0));
+            Ast.TypeRef mail = receive.parameters().getFirst().type();
+            Ast.TypeRef payload = mail != null && "ActorMail".equals(mail.name())
+                    && mail.arguments().size() == 1 ? mail.arguments().getFirst() : mail;
+            Ast.TypeRef result = receive.returnType();
+            String protocol = "atto.actor.protocol.v1|" + actorTypeName + "|on_message("
+                    + canonicalUpgradeType(payload) + ")->"
+                    + (result == null || "void".equals(result.name()) ? "void" : canonicalUpgradeType(result));
+            String control = "atto.actor.control.v1|parent=runtime-root|child=" + actorTypeName
+                    + "|emits=ready,stopped,panic|accepts=init,stop|restart=new-incarnation"
+                    + "|java.kind=" + klass.actorKind()
+                    + (klass.actorConcurrency().serialReceive() ? "|java.serial" : "")
+                    + (teardown != null ? "|java.tear_down" : "");
+            String descriptor = canonicalStateDescriptor(actorTypeName, klass);
             return new ActorRuntime.SourceUpgradeIdentity(
                     SourceActorCheckpointCodecV1.digest("atto-source-actor-code-v1\n"
                             + codeUnitId + "\n" + program),
-                    SourceActorCheckpointCodecV1.schemaSha256(tag, checkpointFields(klass)),
-                    SourceActorCheckpointCodecV1.digest("atto-source-actor-message-v1\n" + tag + "\n"
-                            + canonicalUpgradeType(receive.parameters().getFirst().type()) + "\n"
-                            + canonicalUpgradeType(receive.returnType()) + "\n"),
-                    SourceActorCheckpointCodecV1.digest("atto-source-actor-control-v1\n" + tag + "\n"
-                            + "serial_receive=" + klass.actorConcurrency().serialReceive() + "\n"
-                            + "tear_down=" + (teardown != null) + "\n"
-                            + "child_failure=escalate\n"));
+                    SourceActorCheckpointCodecV1.digest(descriptor),
+                    SourceActorCheckpointCodecV1.digest(protocol),
+                    SourceActorCheckpointCodecV1.digest(control),
+                    descriptor,
+                    constantInitializedFields(klass));
+        }
+
+        /** LLVM-identical {@code state_schema_canonical} for this actor. */
+        private String canonicalStateDescriptor(String actorTypeName, Ast.ClassDecl klass) {
+            StringBuilder out = new StringBuilder("atto.actor.state.v1|").append(actorTypeName).append('|');
+            int index = 0;
+            for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
+                String type = switch (checkpointScalarType(field.type())) {
+                    case "string" -> "String";
+                    default -> checkpointScalarType(field.type());
+                };
+                out.append(index++).append(':').append(field.name()).append(':').append(type).append(':')
+                        .append(field.bindingKind() == Ast.BindingKind.LET ? "mut" : "let").append('|');
+            }
+            return out.toString();
+        }
+
+        /** Fields whose declared initializer is a compile-time literal of the field's type. */
+        private java.util.Set<String> constantInitializedFields(Ast.ClassDecl klass) {
+            java.util.Set<String> constant = new java.util.LinkedHashSet<>();
+            for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
+                if (isConstantInitializer(field.initializer(), checkpointScalarType(field.type()))) {
+                    constant.add(field.name());
+                }
+            }
+            return constant;
+        }
+
+        private static boolean isConstantInitializer(Ast.Expr initializer, String scalarType) {
+            Ast.Expr literal = initializer instanceof Ast.UnaryExpr unary && "-".equals(unary.operator())
+                    && "int".equals(scalarType) ? unary.operand() : initializer;
+            if (!(literal instanceof Ast.LiteralExpr value)) return false;
+            return switch (scalarType) {
+                case "int" -> value.value() instanceof Long || value.value() instanceof Integer;
+                case "bool" -> value.value() instanceof Boolean;
+                case "string" -> value.value() instanceof String;
+                default -> false;
+            };
+        }
+
+        /**
+         * Derived schema migration (AttoActorStateMigratorV1, LLVM #2145 rules):
+         * carry same name and type, initialize new fields from constant
+         * initializers only, refuse remove, rename and retype. v1 fields are
+         * scalars, so no linear/resource field can be defaulted or reclassified.
+         */
+        @Override
+        public ActorRuntime.ActorOwnedGuestState migrateActorState(
+                String actorTypeName,
+                String fromStateDescriptor,
+                byte[] snapshot,
+                ActorRuntime.ActorContext<Object> actorContext) {
+            Objects.requireNonNull(actorContext, "actorContext");
+            Objects.requireNonNull(snapshot, "snapshot");
+            if (actorContext.codeImage().orElse(null) != codeImage()) {
+                throw new SecurityException(
+                        "source actor migration must run under the candidate code image");
+            }
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            requireSupportedActorExecutionPolicy(klass);
+            var from = dev.oreslang.runtime.AttoActorStateMigratorV1.Descriptor.parse(fromStateDescriptor);
+            List<SourceActorCheckpointCodecV1.Field> oldFields = new ArrayList<>();
+            for (var field : from.fields()) {
+                oldFields.add(new SourceActorCheckpointCodecV1.Field(
+                        field.name(), "String".equals(field.type()) ? "string" : field.type()));
+            }
+            LinkedHashMap<String, Object> oldValues = SourceActorCheckpointCodecV1.decode(oldFields, snapshot);
+            var result = dev.oreslang.runtime.AttoActorStateMigratorV1.migrate(
+                    fromStateDescriptor, canonicalStateDescriptor(actorTypeName, klass), oldValues,
+                    constantInitializedFields(klass), java.util.Set.of());
+            if (result.status() != dev.oreslang.runtime.AttoActorStateMigratorV1.Status.OK) {
+                throw new IllegalStateException("source actor state migration refused ("
+                        + result.status() + "/" + result.status().code + "): " + result.detail());
+            }
+            LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
+            OresObject object = new OresObject(this, klass, fields);
+            for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
+                if (result.carried().containsKey(field.name())) {
+                    fields.put(field.name(), result.carried().get(field.name()));
+                } else if (result.initialize().contains(field.name())) {
+                    fields.put(field.name(), eval(field.initializer(), new Env(null, false, klass, object)));
+                } else {
+                    throw new IllegalStateException("migration left field " + field.name() + " unset");
+                }
+            }
+            return new SourceActorState(actorContext.self().id(), actorTypeName, object);
         }
 
         @Override

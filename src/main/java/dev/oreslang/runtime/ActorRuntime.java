@@ -3562,6 +3562,23 @@ public final class ActorRuntime implements AutoCloseable {
             throw new UnsupportedOperationException(
                     "actor executor does not support state restore");
         }
+
+        /**
+         * Rebuild actor-owned state from a checkpoint produced under an older
+         * state schema ({@code fromStateDescriptor}, the installed executor's
+         * canonical descriptor). The candidate applies the derived migration
+         * of {@link AttoActorStateMigratorV1}: carry same name and type,
+         * initialize new fields from compile-time constant initializers, and
+         * refuse everything else. It must not run {@code on_start}.
+         */
+        default ActorOwnedGuestState migrateActorState(
+                String actorTypeName,
+                String fromStateDescriptor,
+                byte[] snapshot,
+                ActorContext<Object> context) throws Exception {
+            throw new UnsupportedOperationException(
+                    "actor executor does not support state migration");
+        }
     }
 
     /**
@@ -3569,12 +3586,20 @@ public final class ActorRuntime implements AutoCloseable {
      * its persistent state schema, its DATA message ABI, and its CONTROL
      * contract with its supervisor (child-failure and teardown hooks). Each is
      * a lowercase SHA-256 hex string.
+     *
+     * <p>An executor that supports schema-changing upgrades also declares its
+     * canonical state descriptor ({@code atto.actor.state.v1|T|i:name:type:mut|let|},
+     * byte-identical to LLVM's {@code state_schema_canonical}) and the new-field
+     * names whose initializer is a compile-time constant. Without them, any
+     * schema change is refused.</p>
      */
     public record SourceUpgradeIdentity(
             String codeSha256,
             String stateSchemaSha256,
             String messageAbiSha256,
-            String controlContractSha256) {
+            String controlContractSha256,
+            String stateDescriptor,
+            Set<String> constantInitializedFields) {
         public SourceUpgradeIdentity {
             for (String digest : new String[]{
                     codeSha256, stateSchemaSha256, messageAbiSha256, controlContractSha256}) {
@@ -3583,13 +3608,52 @@ public final class ActorRuntime implements AutoCloseable {
                             "hot-upgrade identity requires lowercase SHA-256 hex digests");
                 }
             }
+            if (stateDescriptor != null) AttoActorStateMigratorV1.Descriptor.parse(stateDescriptor);
+            constantInitializedFields = constantInitializedFields == null
+                    ? Set.of() : Set.copyOf(constantInitializedFields);
         }
 
-        /** Null when compatible, else the first mismatching identity's name. */
+        /** Same-schema-only identity: no descriptor, so schema changes are refused. */
+        public SourceUpgradeIdentity(String codeSha256, String stateSchemaSha256,
+                                     String messageAbiSha256, String controlContractSha256) {
+            this(codeSha256, stateSchemaSha256, messageAbiSha256, controlContractSha256, null, Set.of());
+        }
+
+        /** True when the candidate's state needs a migration rather than a plain restore. */
+        boolean migratesStateTo(SourceUpgradeIdentity candidate) {
+            return !stateSchemaSha256.equals(candidate.stateSchemaSha256);
+        }
+
+        /** Null when compatible, else the first mismatching identity, with a reason. */
         String incompatibilityWith(SourceUpgradeIdentity candidate) {
-            if (!stateSchemaSha256.equals(candidate.stateSchemaSha256)) return "state schema";
             if (!messageAbiSha256.equals(candidate.messageAbiSha256)) return "DATA message ABI";
             if (!controlContractSha256.equals(candidate.controlContractSha256)) return "CONTROL contract";
+            if (!migratesStateTo(candidate)) return null;
+            if (stateDescriptor == null || candidate.stateDescriptor == null) {
+                return "state schema (no canonical state descriptor for a derived migration)";
+            }
+            var from = AttoActorStateMigratorV1.Descriptor.parse(stateDescriptor);
+            var to = AttoActorStateMigratorV1.Descriptor.parse(candidate.stateDescriptor);
+            if (!from.actorType().equals(to.actorType())) return "state schema (actor type changed)";
+            List<AttoActorStateMigratorV1.Step> steps = AttoActorStateMigratorV1.plan(from, to).steps();
+            // Removal and retype first: a rename is a removal plus a new field,
+            // and the removal is the real reason it cannot be derived.
+            for (AttoActorStateMigratorV1.Step step : steps) {
+                if (step instanceof AttoActorStateMigratorV1.Drop drop) {
+                    return "state schema (removed field " + drop.name() + " needs an explicit drop)";
+                }
+                if (step instanceof AttoActorStateMigratorV1.NeedsHandler retype) {
+                    return "state schema (field " + retype.name() + " retyped "
+                            + retype.oldType() + " -> " + retype.newType() + " needs a handler)";
+                }
+            }
+            for (AttoActorStateMigratorV1.Step step : steps) {
+                if (step instanceof AttoActorStateMigratorV1.Initialize init
+                        && !candidate.constantInitializedFields.contains(init.name())) {
+                    return "state schema (new field " + init.name()
+                            + " has no compile-time constant initializer)";
+                }
+            }
             return null;
         }
     }
@@ -11580,6 +11644,8 @@ public final class ActorRuntime implements AutoCloseable {
             ActorContext<Object> sourceContext = (ActorContext<Object>) (ActorContext<?>) context;
             try {
                 requireCompatibleSourceCandidate(previous, candidate);
+                SourceUpgradeIdentity installedIdentity = previous.upgradeIdentity(codeActorType);
+                boolean migrates = installedIdentity.migratesStateTo(candidate.upgradeIdentity(codeActorType));
                 Objects.requireNonNull(previousState, "source actor state");
                 byte[] checkpoint = Objects.requireNonNull(
                         previous.snapshotActorState(codeActorType, previousState, sourceContext),
@@ -11601,8 +11667,10 @@ public final class ActorRuntime implements AutoCloseable {
                         return Optional.of(candidateImage);
                     }
                 };
-                restored = Objects.requireNonNull(
-                        candidate.restoreActorState(codeActorType, checkpoint.clone(), restoreContext),
+                restored = Objects.requireNonNull(migrates
+                                ? candidate.migrateActorState(codeActorType,
+                                        installedIdentity.stateDescriptor(), checkpoint.clone(), restoreContext)
+                                : candidate.restoreActorState(codeActorType, checkpoint.clone(), restoreContext),
                         "restored source actor state");
                 if (!ref.id().equals(restored.ownerActorId())) {
                     throw new SecurityException("restored source actor state names a different owner");
