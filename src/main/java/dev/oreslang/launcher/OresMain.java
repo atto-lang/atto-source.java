@@ -493,11 +493,13 @@ public final class OresMain {
 
         if (checkOnly) {
             try {
-                LinkedProgramRunner.validate(
+                var build = LinkedProgramRunner.validate(
                         path,
                         System.getenv(),
                         policy,
                         permissionCheckMode, strictStandaloneAtto);
+                ImportCycleWarnings.forGraph(build.initializationGroups(),
+                        id -> build.units().get(id).dependencies()).forEach(System.err::println);
             } catch (Exception error) {
                 System.err.println(formatCheckDiagnostic(path, error));
                 return 1;
