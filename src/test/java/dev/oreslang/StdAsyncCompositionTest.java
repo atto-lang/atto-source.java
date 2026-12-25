@@ -339,6 +339,63 @@ final class StdAsyncCompositionTest {
                 """));
     }
 
+    /** A direct-style susp call is a value, not a Future: rejected before execution. */
+    @Test
+    void observingOperationsRejectNonFutureListsStatically() {
+        for (String op : new String[] {"all_settled", "any"}) {
+            PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+                    susp fnc one(): int { return 1; }
+                    pub susp fnc main(): void {
+                      stdio.stdout.write(await Future.%s([one()]));
+                    }
+                    """.formatted(op)));
+            assertTrue(rejected.getMessage().contains("Future." + op + " expects List<Future<T>>; got List<"),
+                    rejected.getMessage());
+            assertFalse(rejected.getMessage().contains("delivered twice"), rejected.getMessage());
+        }
+    }
+
+    @Test
+    void parallelLimitRejectsAListOfValuesStatically() {
+        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+                susp fnc one(): int { return 1; }
+                pub susp fnc main(): void {
+                  stdio.stdout.write(await Future.parallel_limit([one()], 1));
+                }
+                """));
+        assertTrue(rejected.getMessage().contains("steps must be zero-argument callables"),
+                rejected.getMessage());
+        assertFalse(rejected.getMessage().contains("delivered twice"), rejected.getMessage());
+    }
+
+    @Test
+    void mapLimitRejectsANonIntLimitAndANonListInputStatically() {
+        PolyglotException limit = assertThrows(PolyglotException.class, () -> run("""
+                susp fnc dbl(int x): int { return x * 2; }
+                pub susp fnc main(): void {
+                  stdio.stdout.write(await Future.map_limit([1], "2", dbl));
+                }
+                """));
+        assertTrue(limit.getMessage().contains("limit must be an int"), limit.getMessage());
+        PolyglotException items = assertThrows(PolyglotException.class, () -> run("""
+                susp fnc dbl(int x): int { return x * 2; }
+                pub susp fnc main(): void {
+                  stdio.stdout.write(await Future.map_limit(3, 2, dbl));
+                }
+                """));
+        assertTrue(items.getMessage().contains("items must be a List"), items.getMessage());
+    }
+
+    @Test
+    void mapLimitAcceptsANamedSuspWorkerInItsSuspendingSlot() throws Exception {
+        assertEquals("[2, 4, 6]", run("""
+                susp fnc dbl(int x): int { rt cooperate; return x * 2; }
+                pub susp fnc main(): void {
+                  stdio.stdout.write(await Future.map_limit([1, 2, 3], 2, dbl));
+                }
+                """));
+    }
+
     private static String run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(

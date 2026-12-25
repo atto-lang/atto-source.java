@@ -5964,6 +5964,101 @@ public final class TypeChecker {
                         ? new Named("Future", List.of(new ListType(value)))
                         : new Named("Future", List.of(value));
             }
+            // std.async (atto-spec language/std-async-composition-v1). Reject
+            // ill-typed inputs here, before any guest code runs: a direct-style
+            // `susp fnc` call evaluates to its value, never to a Future.
+            if (call.callee() instanceof Ast.MemberExpr asyncCall
+                    && asyncCall.receiver() instanceof Ast.NameExpr asyncFactory
+                    && asyncFactory.name().equals("Future")
+                    && env.lookup("Future") == null
+                    && switch (asyncCall.member()) {
+                        case "all_settled", "any", "map_limit", "parallel_limit" -> true;
+                        default -> false;
+                    }) {
+                String op = "Future." + asyncCall.member();
+                if (call.typeArgumentsPresent()) {
+                    throw new IllegalArgumentException(op + " does not accept call-site type arguments");
+                }
+                List<Type> args = new ArrayList<>(call.arguments().size());
+                for (int index = 0; index < call.arguments().size(); index++) {
+                    Ast.Expr argument = call.arguments().get(index);
+                    // The map_limit worker is a declared SUSPENDING slot
+                    // (EFFECT-010): a named susp fnc is admitted here without
+                    // reifying it into an effect-erasing Function value.
+                    if (index == 2 && asyncCall.member().equals("map_limit")
+                            && argument instanceof Ast.NameExpr workerName
+                            && env.lookup(workerName.name()) == null) {
+                        Ast.FunctionDecl worker = findSingleFunction(workerName.name());
+                        if (worker != null && worker.suspends()
+                                && worker.actorKind() == Ast.ActorKind.NONE
+                                && worker.kind() != Ast.CallableKind.ROUTINE
+                                && worker.genericParameters().isEmpty()) {
+                            if (worker.parameters().size() != 1) {
+                                throw new IllegalArgumentException(op + " worker '" + worker.name()
+                                        + "' must take exactly one parameter");
+                            }
+                            args.add(Unknown.INSTANCE);
+                            continue;
+                        }
+                    }
+                    args.add(deref(typeOf(argument, env, generics, self)));
+                }
+                switch (asyncCall.member()) {
+                    case "all_settled", "any" -> {
+                        if (args.size() != 1) {
+                            throw new IllegalArgumentException(op + " expects exactly one list of Future values");
+                        }
+                        if (!(args.getFirst() instanceof ListType list)) {
+                            throw new IllegalArgumentException(op + " expects List<Future<T>>; got " + args.getFirst());
+                        }
+                        Type child = list.element();
+                        Type value;
+                        if (child == Unknown.INSTANCE) {
+                            value = Unknown.INSTANCE;
+                        } else if (child instanceof Named named && named.name().equals("Future")
+                                && named.arguments().size() == 1) {
+                            value = named.arguments().getFirst();
+                        } else {
+                            throw new IllegalArgumentException(op + " expects List<Future<T>>; got List<" + child
+                                    + ">. A susp fnc call is direct-style; create Futures with task { }");
+                        }
+                        // The Err side carries an Error or the #cancelled marker.
+                        return asyncCall.member().equals("any")
+                                ? new Named("Future", List.of(value))
+                                : new Named("Future", List.of(new ListType(
+                                        new Named("Result", List.of(value, Unknown.INSTANCE)))));
+                    }
+                    case "map_limit" -> {
+                        if (args.size() != 3) {
+                            throw new IllegalArgumentException(op + " expects (items, limit, worker)");
+                        }
+                        if (!(args.get(0) instanceof ListType) && args.get(0) != Unknown.INSTANCE) {
+                            throw new IllegalArgumentException(op + " items must be a List; got " + args.get(0));
+                        }
+                        requireAsyncLimit(op, args.get(1));
+                        if (!(args.get(2) instanceof Types.Function) && args.get(2) != Unknown.INSTANCE) {
+                            throw new IllegalArgumentException(op + " worker must be callable; got " + args.get(2));
+                        }
+                        return new Named("Future", List.of(new ListType(Unknown.INSTANCE)));
+                    }
+                    default -> {
+                        if (args.size() != 2) {
+                            throw new IllegalArgumentException(op + " expects (steps, limit)");
+                        }
+                        if (!(args.get(0) instanceof ListType list)) {
+                            if (args.get(0) != Unknown.INSTANCE) {
+                                throw new IllegalArgumentException(op + " steps must be a List; got " + args.get(0));
+                            }
+                        } else if (list.element() != Unknown.INSTANCE
+                                && !(list.element() instanceof Types.Function)) {
+                            throw new IllegalArgumentException(op + " steps must be zero-argument callables; got List<"
+                                    + list.element() + ">. A started Future is already running (use Future.all)");
+                        }
+                        requireAsyncLimit(op, args.get(1));
+                        return new Named("Future", List.of(new ListType(Unknown.INSTANCE)));
+                    }
+                }
+            }
             // Stage-one AttoLang guest atomic: only signed i64, sequentially
             // consistent, with compiler-checked methods. Never infer a shared
             // pointer or capability from merely seeing the Atomic name.
@@ -10024,6 +10119,13 @@ public final class TypeChecker {
                 && bodyReturn != Primitive.VOID
                 && !definitelyReturns(lambda.blockBody())) {
             throw new IllegalArgumentException("non-void block lambda must explicitly return on every path");
+        }
+    }
+
+    /** std.async limits are ints; a non-positive literal is rejected at runtime. */
+    private static void requireAsyncLimit(String op, Type limit) {
+        if (limit != Primitive.INT && limit != Unknown.INSTANCE) {
+            throw new IllegalArgumentException(op + " limit must be an int; got " + limit);
         }
     }
 
