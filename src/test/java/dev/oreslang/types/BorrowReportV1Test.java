@@ -74,6 +74,16 @@ class BorrowReportV1Test {
     }
 
     @Test
+    void methodCallsBorrowTheReceiverAfterTheArguments() {
+        String report = BorrowReportV1.report(
+                "define class C as pub let int x = 1; pub get(): int { return self.x; } end\n"
+                + "pub fnc main(): int { val c = new C(); return c.get(); }\n", "c.atto", SHA);
+        String main = line(report, "main");
+        assertTrue(main.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), main);
+        assertTrue(main.contains("{\"op\":\"EndBorrow\",\"loan\":1}"), main);
+    }
+
+    @Test
     void outsideTheProfileFailsClosedWithAReason() {
         String report = BorrowReportV1.report(CLASS
                 + "pub fnc main(): int { val int n = 3; while n > 0 { val c = new C(); } return n; }\n", "p.atto", SHA);

@@ -67,12 +67,12 @@ public final class BorrowReportV1 {
 
         Map<String, Ast.FunctionDecl> functions = new LinkedHashMap<>();
         Set<String> duplicated = new HashSet<>();
-        Set<String> classes = new HashSet<>();
+        Map<String, Ast.ClassDecl> classes = new HashMap<>();
         for (Ast.ModuleDecl module : typed.program().modules()) {
             for (Ast.Decl declaration : module.declarations()) {
                 if (declaration instanceof Ast.FunctionDecl fn
                         && functions.putIfAbsent(fn.name(), fn) != null) duplicated.add(fn.name());
-                if (declaration instanceof Ast.ClassDecl cls) classes.add(cls.name());
+                if (declaration instanceof Ast.ClassDecl cls) classes.put(cls.name(), cls);
             }
         }
 
@@ -120,7 +120,9 @@ public final class BorrowReportV1 {
     private static final class Lowering {
         private final Predicate<Ast.TypeRef> isCopy;
         private final Map<String, Ast.FunctionDecl> functions;
-        private final Set<String> classes;
+        private final Map<String, Ast.ClassDecl> classes;
+        /** Static type of each named local, when known (method receivers). */
+        private final Map<String, Ast.TypeRef> types = new HashMap<>();
         private final Map<Ast.BindingStmt, String> aliases;
         private final Map<String, Integer> owners = new HashMap<>();
         private final Map<Integer, Boolean> copy = new HashMap<>();
@@ -138,7 +140,7 @@ public final class BorrowReportV1 {
         private boolean returnsCopy;
 
         Lowering(Predicate<Ast.TypeRef> isCopy, Map<String, Ast.FunctionDecl> functions,
-                 Set<String> classes, Map<Ast.BindingStmt, String> aliases) {
+                 Map<String, Ast.ClassDecl> classes, Map<Ast.BindingStmt, String> aliases) {
             this.isCopy = isCopy;
             this.functions = functions;
             this.classes = classes;
@@ -159,6 +161,8 @@ public final class BorrowReportV1 {
                 if (p.structural() || p.type() == null) {
                     throw new Unsupported("structural or untyped parameter");
                 }
+                types.put(p.name(), p.type().isBorrow()
+                        ? (p.type().arguments().size() == 1 ? p.type().arguments().getFirst() : null) : p.type());
                 if (p.type().isBorrow()) {
                     borrowedParameter(p.name(), p.type().mutableBorrow());
                     continue;
@@ -207,10 +211,10 @@ public final class BorrowReportV1 {
                     return true;
                 } else if (stmt instanceof Ast.ExprStmt expression
                         && expression.expression() instanceof Ast.CallExpr call) {
-                    Ast.FunctionDecl callee = call(call);
+                    Ast.TypeRef result = call(call);
                     // A discarded owned result is a temporary owner, dropped at scope end.
-                    if (callee.returnType() != null && !callee.returnType().isBorrow()
-                            && !isCopy.test(callee.returnType())) define("$discarded" + nextOwner, false);
+                    if (result != null && !result.isBorrow()
+                            && !isCopy.test(result)) define("$discarded" + nextOwner, false);
                 } else if (stmt instanceof Ast.IfStmt conditional) {
                     if (ifStatement(conditional)) {
                         if (i != stmts.size() - 1) throw new Unsupported("unreachable statements after return");
@@ -307,10 +311,12 @@ public final class BorrowReportV1 {
             }
             Ast.Expr e = b.initializer();
             if (e == null) throw new Unsupported("binding without initializer");
+            if (b.declaredType() != null) types.put(b.name(), b.declaredType());
             if (e instanceof Ast.RuntimeCallExpr rt && rt.arguments().size() == 1
                     && rt.arguments().getFirst() instanceof Ast.NameExpr y) {
                 if (rt.operation().equals("borrow")) {
                     int owner = owner(y.name());
+                    types.putIfAbsent(b.name(), types.get(y.name()));
                     int loan = nextLoan++;
                     emit("{\"op\":\"Borrow\",\"owner\":" + owner + ",\"loan\":" + loan + ",\"kind\":\"Shared\"}");
                     loans.put(b.name(), new int[] {loan, owner, 0});
@@ -318,6 +324,7 @@ public final class BorrowReportV1 {
                 }
                 if (rt.operation().equals("take")) {
                     int from = owner(y.name());
+                    types.putIfAbsent(b.name(), types.get(y.name()));
                     if (copy.get(from)) throw new Unsupported("take! of a Copy value");
                     int into = fresh(b.name(), false);
                     emit("{\"op\":\"Move\",\"from\":" + from + ",\"into\":" + into + "}");
@@ -329,6 +336,7 @@ public final class BorrowReportV1 {
             }
             if (e instanceof Ast.NameExpr y && !loans.containsKey(y.name())) {
                 int from = owner(y.name());
+                types.putIfAbsent(b.name(), types.get(y.name()));
                 if (copy.get(from)) {
                     read(from);
                     define(b.name(), true);
@@ -342,16 +350,18 @@ public final class BorrowReportV1 {
                 return;
             }
             if (e instanceof Ast.NewExpr created) {
-                if (created.type() == null || !classes.contains(created.type().name())) {
+                if (created.type() == null || !classes.containsKey(created.type().name())) {
                     throw new Unsupported("constructor of a non-local class");
                 }
+                types.put(b.name(), created.type());
                 for (Ast.Expr argument : created.arguments()) copyOperands(argument, false);
                 define(b.name(), isCopy.test(created.type()));
                 return;
             }
             if (e instanceof Ast.CallExpr call) {
-                Ast.FunctionDecl callee = call(call);
-                define(b.name(), callee.returnType() != null && isCopy.test(callee.returnType()));
+                Ast.TypeRef result = call(call);
+                define(b.name(), result != null && isCopy.test(result));
+                if (result != null) types.putIfAbsent(b.name(), result);
                 return;
             }
             copyOperands(e, b.declaredType() != null && !b.declaredType().isBorrow() && isCopy.test(b.declaredType()));
@@ -380,26 +390,49 @@ public final class BorrowReportV1 {
                 return;
             }
             if (e instanceof Ast.NewExpr created && created.type() != null
-                    && classes.contains(created.type().name())) {
+                    && classes.containsKey(created.type().name())) {
                 for (Ast.Expr argument : created.arguments()) copyOperands(argument, false);
                 return;
             }
             copyOperands(e, returnsCopy);
         }
 
-        /** Direct call of a top-level function; returns the callee. */
-        private Ast.FunctionDecl call(Ast.CallExpr call) {
-            if (!(call.callee() instanceof Ast.NameExpr name) || call.typeArgumentsPresent()) {
-                throw new Unsupported("indirect, method or generic call");
+        /**
+         * A direct call of a top-level function, or of a method of a local
+         * class on a named receiver. Returns the result type (null: none).
+         */
+        private Ast.TypeRef call(Ast.CallExpr call) {
+            if (call.typeArgumentsPresent()) throw new Unsupported("generic call");
+            if (call.callee() instanceof Ast.NameExpr name) {
+                Ast.FunctionDecl callee = functions.get(name.name());
+                if (callee == null || callee.parameters().size() != call.arguments().size()) {
+                    throw new Unsupported("call of an unknown function or arity mismatch");
+                }
+                List<Integer> temporary = arguments(callee.parameters(), call.arguments());
+                for (int loan : temporary) emit("{\"op\":\"EndBorrow\",\"loan\":" + loan + "}");
+                return callee.returnType();
             }
-            Ast.FunctionDecl callee = functions.get(name.name());
-            if (callee == null || callee.parameters().size() != call.arguments().size()) {
-                throw new Unsupported("call of an unknown function or arity mismatch");
+            if (call.callee() instanceof Ast.MemberExpr member
+                    && member.receiver() instanceof Ast.NameExpr receiver) {
+                Ast.MethodDecl method = method(receiver.name(), member.member(), call.arguments().size());
+                List<Integer> temporary = arguments(method.parameters(), call.arguments());
+                // Two-phase receiver borrow: arguments are evaluated first, as in
+                // the production checker (receiver reads in arguments are allowed).
+                boolean mutating = mutatesReceiver(method);
+                if (loans.containsKey(receiver.name())) throughLoan(receiver.name(), mutating);
+                else temporary.add(borrow(owner(receiver.name()), mutating));
+                for (int loan : temporary) emit("{\"op\":\"EndBorrow\",\"loan\":" + loan + "}");
+                return method.returnType();
             }
+            throw new Unsupported("indirect call");
+        }
+
+        /** Arguments against formals; returns the temporary loans to end after the call. */
+        private List<Integer> arguments(List<Ast.Param> formals, List<Ast.Expr> actuals) {
             List<Integer> temporary = new ArrayList<>();
-            for (int i = 0; i < call.arguments().size(); i++) {
-                Ast.Param p = callee.parameters().get(i);
-                Ast.Expr a = call.arguments().get(i);
+            for (int i = 0; i < actuals.size(); i++) {
+                Ast.Param p = formals.get(i);
+                Ast.Expr a = actuals.get(i);
                 if (p.type() == null || p.structural()) {
                     throw new Unsupported("structural or untyped formal");
                 }
@@ -441,8 +474,40 @@ public final class BorrowReportV1 {
                     copyOperands(a, isCopy.test(p.type()));
                 }
             }
-            for (int loan : temporary) emit("{\"op\":\"EndBorrow\",\"loan\":" + loan + "}");
-            return callee;
+            return temporary;
+        }
+
+        /** The unique method of a local, non-generic, non-actor class without parents. */
+        private Ast.MethodDecl method(String receiver, String name, int arity) {
+            Ast.TypeRef type = types.get(receiver);
+            Ast.ClassDecl cls = type == null ? null : classes.get(type.name());
+            if (cls == null || cls.actorKind() != Ast.ActorKind.NONE || !cls.genericParameters().isEmpty()
+                    || !cls.parents().isEmpty() || !type.arguments().isEmpty()) {
+                throw new Unsupported("method call on a receiver of unknown or non-local class");
+            }
+            Ast.MethodDecl found = null;
+            for (Ast.MethodDecl m : cls.methods()) {
+                if (!m.name().equals(name)) continue;
+                if (found != null) throw new Unsupported("overloaded method");
+                found = m;
+            }
+            if (found == null || found.parameters().size() != arity || found.isStatic() || found.isAbstract()
+                    || found.async() || found.suspends() || found.structural()
+                    || !found.genericParameters().isEmpty() || !found.effects().isEmpty()) {
+                throw new Unsupported("unsupported method target");
+            }
+            return found;
+        }
+
+        /** The production checker's receiver rule (OwnershipChecker method calls). */
+        private static boolean mutatesReceiver(Ast.MethodDecl m) {
+            if (m.explicitReceiverType() != null) {
+                if (!m.explicitReceiverType().isBorrow()) throw new Unsupported("by-value method receiver");
+                return m.explicitReceiverType().isBorrow() && m.explicitReceiverType().mutableBorrow();
+            }
+            return dev.oreslang.ast.AnnotationExpander.isGeneratedFromJsonSetter(m)
+                    || m.annotations().stream().noneMatch(a -> a.name().equals("$ReadonlySelf"))
+                    && OwnershipChecker.assignsSelfField(m.body());
         }
 
         /**
@@ -467,9 +532,9 @@ public final class BorrowReportV1 {
             }
             if (e instanceof Ast.CallExpr call) {
                 // A nested call: its result is a detached Copy value.
-                Ast.FunctionDecl callee = call(call);
-                if (callee.returnType() == null || callee.returnType().isBorrow()
-                        || !isCopy.test(callee.returnType())) {
+                Ast.TypeRef result = call(call);
+                if (result == null || result.isBorrow()
+                        || !isCopy.test(result)) {
                     throw new Unsupported("non-Copy call result inside an expression");
                 }
                 return;
