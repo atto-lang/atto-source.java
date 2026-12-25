@@ -68,6 +68,9 @@ public final class TaskCaptureNames {
             visitExpr(s.expression(), locals, names);
         } else if (stmt instanceof Ast.DeferStmt s) {
             visitExpr(s.expression(), locals, names);
+        } else if (stmt instanceof Ast.CriticalStmt s) {
+            visitExpr(new Ast.NameExpr(s.gateName()), locals, names);
+            visitBody(s.body(), locals, names);
         } else if (stmt instanceof Ast.BlockStmt s) {
             visitBody(s.body(), locals, names);
         } else if (stmt instanceof Ast.TaskScopeStmt s) {

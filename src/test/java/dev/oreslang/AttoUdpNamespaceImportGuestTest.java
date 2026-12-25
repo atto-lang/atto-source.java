@@ -34,11 +34,11 @@ final class AttoUdpNamespaceImportGuestTest {
                 import module Udp from "./udp.atto";
                 pub async routine main(): int {
                   val socket = await Udp.bind_loopback(0);
-                  val local_port = socket.local_port();
+                  val int local_port = socket.local_port();
                   val sent = await socket.send_to(local_port, [42, 0, 255]);
                   val packet = await socket.recv_from(16);
                   val received = packet.bytes();
-                  val source_port = packet.source_port();
+                  val int source_port = packet.source_port();
                   await socket.close();
                   if sent != 3 then return 1; fi
                   if source_port != local_port then return 2; fi

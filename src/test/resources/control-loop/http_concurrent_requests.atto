@@ -1,0 +1,59 @@
+define actor Upload as
+  receive(ActorMail<String> mail): void {
+    val request = http.claim(mail.value);
+    val pending_body = request.body_text();
+    stdio.println("upload-waiting");
+    val body = await pending_body;
+    await request.respond(200, "text/plain", body);
+    self.end();
+    return;
+  }
+end
+
+define isoactor Health as
+  receive(ActorMail<String> mail): void {
+    val request = http.claim(mail.value);
+    await process.sleep_async(10);
+    await request.respond(200, "text/plain", "healthy");
+    self.end();
+    return;
+  }
+end
+
+pub async routine main(): void {
+  val server = http.listen("127.0.0.1", 0, 8, 1024, 15000);
+  val upload = http.handler("Upload");
+  val health = http.handler("Health");
+  val Array<Fnc<void(borrow HttpExchange)>> hooks = new Array<Fnc<void(borrow HttpExchange)>>();
+  hooks.add(|borrow HttpExchange request| -> {
+    request.set_header("X-Atto-Path", request.target);
+    return;
+  });
+  stdio.println(server.port);
+  loop {
+    val request = await server.accept();
+    for (const hook of hooks) {
+      hook(rt borrow request);
+    }
+    if request.target == "/upload" && request.method == "POST"; then
+      upload.dispatch(request);
+    elif request.target == "/health" && request.method == "GET"; then
+      health.dispatch(request);
+    elif request.target == "/stop" && request.method == "POST"; then
+      await request.respond(200, "text/plain", "stopping");
+      break;
+    else
+      await request.respond(404, "text/plain", "not found");
+    fi
+  }
+  await server.shutdown(1000);
+  stdio.println("http-stopped:", server.active);
+
+  val expiring = http.listen("127.0.0.1", 0, 1, 1024, 500);
+  stdio.println(expiring.port);
+  val unanswered = await expiring.accept();
+  val completion = unanswered.completion;
+  stdio.println("expired:", await completion);
+  await expiring.shutdown(0);
+  return;
+}

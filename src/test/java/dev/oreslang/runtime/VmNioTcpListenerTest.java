@@ -71,8 +71,8 @@ final class VmNioTcpListenerTest {
                             awaitDrained(server2.writeBytesAsync(List.of(74L))));
                     assertEquals(74, peer2.getInputStream().read());
 
-                    assertEquals(1, vm.nioReactorCount(),
-                            "all VM listeners must share one selector reactor");
+                    assertEquals(0, vm.nioReactorCount(),
+                            "all VM listeners must share the carrier-owned selector");
                 } finally {
                     server1.closeAsync().get(5, TimeUnit.SECONDS);
                     server2.closeAsync().get(5, TimeUnit.SECONDS);
