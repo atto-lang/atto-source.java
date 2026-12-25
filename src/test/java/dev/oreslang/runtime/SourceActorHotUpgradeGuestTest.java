@@ -259,6 +259,109 @@ final class SourceActorHotUpgradeGuestTest {
         }
     }
 
+    /** Golden case 2: a let -> val flip changes the descriptor but still carries. */
+    private static final String V2_FLIPPED_MUTABILITY = """
+            define actor Counter as
+              val int count;
+
+              receive(ActorMail<int> mail): void {
+                self.send(self.count + mail.value);
+                return;
+              }
+            end
+
+            pub routine main(): void {
+              return;
+            }
+            """;
+
+    /** Golden case 8: the actor type is gone from the candidate. */
+    private static final String V2_OTHER_ACTOR_TYPE = """
+            define actor Gauge as
+              let int count;
+
+              on_start(): void {
+                self.count = 0;
+                return;
+              }
+
+              receive(ActorMail<int> mail): void {
+                self.send(mail.value);
+                return;
+              }
+            end
+
+            pub routine main(): void {
+              return;
+            }
+            """;
+
+    @Test
+    void aMutabilityFlipChangesTheDescriptorButCarriesTheField() throws Exception {
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> spawned = null;
+        try {
+            Linked linked = link(context, V2_FLIPPED_MUTABILITY);
+            assertEquals("atto.actor.state.v1|Counter|0:count:int:let|",
+                    linked.v2().upgradeIdentity("Counter").stateDescriptor());
+            ActorRuntime.ActorRef<Object> ref = linked.runtime().actors().spawnCodeActor(
+                    ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+            spawned = ref;
+            ref.ready().get(10, TimeUnit.SECONDS);
+            ref.send(4L);
+            assertEquals(9L, nextOutput(ref), "v1: 5 + 4");
+            assertEquals(ActorUpgrade.Outcome.COMMITTED,
+                    ref.upgrade(ActorUpgrade.sourceCheckpoint(linked.v2())).get(10, TimeUnit.SECONDS).outcome());
+            ref.send(1L);
+            assertEquals(10L, nextOutput(ref), "carried count 9 + 1");
+        } finally {
+            shutDown(context, spawned);
+        }
+    }
+
+    @Test
+    void aCandidateWithoutTheActorTypeIsRefusedAndV1KeepsServing() throws Exception {
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> spawned = null;
+        try {
+            Linked linked = link(context, V2_OTHER_ACTOR_TYPE);
+            ActorRuntime.ActorRef<Object> ref = linked.runtime().actors().spawnCodeActor(
+                    ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+            spawned = ref;
+            ref.ready().get(10, TimeUnit.SECONDS);
+            assertThrows(RuntimeException.class,
+                    () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(linked.v2())));
+            ref.send(1L);
+            assertEquals(6L, nextOutput(ref), "v1 still serving");
+        } finally {
+            shutDown(context, spawned);
+        }
+    }
+
+    @Test
+    void crossBackendImageIdsAreFnv1a64OfLlvmCanonicalStrings() throws Exception {
+        assertEquals(0xcbf29ce484222325L, ActorRuntime.SourceUpgradeIdentity.fnv1a64(""));
+        assertEquals(0xaf63dc4c8601ec8cL, ActorRuntime.SourceUpgradeIdentity.fnv1a64("a"));
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        try {
+            Linked linked = link(context, V2);
+            var ids = linked.v1().crossBackendImageIds("Counter");
+            assertEquals(ActorRuntime.SourceUpgradeIdentity.fnv1a64(
+                    "atto.actor.state.v1|Counter|0:count:int:mut|"), ids.stateSchemaId());
+            assertEquals(ActorRuntime.SourceUpgradeIdentity.fnv1a64(
+                    "atto.actor.protocol.v1|Counter|on_message(int)->void"), ids.protocolId());
+            assertEquals(ActorRuntime.SourceUpgradeIdentity.fnv1a64(
+                    "atto.actor.control.v1|parent=runtime-root|child=Counter"
+                            + "|emits=ready,stopped,panic|accepts=init,stop|restart=new-incarnation"),
+                    ids.controlId(), "shared CONTROL id excludes Java-only suffixes");
+            assertEquals(ids, linked.v2().crossBackendImageIds("Counter"), "code-only change keeps all three ids");
+            assertEquals(ids.stateSchemaId(),
+                    linked.v1().upgradeIdentity("Counter").stateSchemaId().orElseThrow());
+        } finally {
+            shutDown(context, null);
+        }
+    }
+
     @Test
     void schemaChangesBeyondADerivedMigrationAreRefusedBeforeTheFreeze() throws Exception {
         for (String[] change : REFUSED_SCHEMA_CHANGES) {

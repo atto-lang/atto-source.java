@@ -907,15 +907,8 @@ public final class OresEvalRootNode extends RootNode {
                         + "' requires exactly one receive parameter");
             }
             Ast.MethodDecl teardown = findMethod(klass, CallableSelector.instance("tear_down", 0));
-            Ast.TypeRef mail = receive.parameters().getFirst().type();
-            Ast.TypeRef payload = mail != null && "ActorMail".equals(mail.name())
-                    && mail.arguments().size() == 1 ? mail.arguments().getFirst() : mail;
-            Ast.TypeRef result = receive.returnType();
-            String protocol = "atto.actor.protocol.v1|" + actorTypeName + "|on_message("
-                    + canonicalUpgradeType(payload) + ")->"
-                    + (result == null || "void".equals(result.name()) ? "void" : canonicalUpgradeType(result));
-            String control = "atto.actor.control.v1|parent=runtime-root|child=" + actorTypeName
-                    + "|emits=ready,stopped,panic|accepts=init,stop|restart=new-incarnation"
+            String protocol = canonicalProtocol(actorTypeName, receive);
+            String control = canonicalSharedControl(actorTypeName)
                     + "|java.kind=" + klass.actorKind()
                     + (klass.actorConcurrency().serialReceive() ? "|java.serial" : "")
                     + (teardown != null ? "|java.tear_down" : "");
@@ -928,6 +921,37 @@ public final class OresEvalRootNode extends RootNode {
                     SourceActorCheckpointCodecV1.digest(control),
                     descriptor,
                     constantInitializedFields(klass));
+        }
+
+        @Override
+        public ActorRuntime.CrossBackendImageIds crossBackendImageIds(String actorTypeName) {
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            Ast.MethodDecl receive = findMethod(klass, CallableSelector.instance("receive", 1));
+            if (receive == null || receive.parameters().size() != 1) {
+                throw new IllegalStateException("source actor '" + actorTypeName
+                        + "' requires exactly one receive parameter");
+            }
+            return ActorRuntime.CrossBackendImageIds.of(
+                    canonicalStateDescriptor(actorTypeName, klass),
+                    canonicalProtocol(actorTypeName, receive),
+                    canonicalSharedControl(actorTypeName));
+        }
+
+        /** LLVM-identical {@code protocol_canonical}: receive(ActorMail<P>) is on_message(P). */
+        private static String canonicalProtocol(String actorTypeName, Ast.MethodDecl receive) {
+            Ast.TypeRef mail = receive.parameters().getFirst().type();
+            Ast.TypeRef payload = mail != null && "ActorMail".equals(mail.name())
+                    && mail.arguments().size() == 1 ? mail.arguments().getFirst() : mail;
+            Ast.TypeRef result = receive.returnType();
+            return "atto.actor.protocol.v1|" + actorTypeName + "|on_message("
+                    + canonicalUpgradeType(payload) + ")->"
+                    + (result == null || "void".equals(result.name()) ? "void" : canonicalUpgradeType(result));
+        }
+
+        /** LLVM-identical {@code supervisor_protocol_canonical} (runtime-root v1 contract). */
+        private static String canonicalSharedControl(String actorTypeName) {
+            return "atto.actor.control.v1|parent=runtime-root|child=" + actorTypeName
+                    + "|emits=ready,stopped,panic|accepts=init,stop|restart=new-incarnation";
         }
 
         /** LLVM-identical {@code state_schema_canonical} for this actor. */

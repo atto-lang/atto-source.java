@@ -3538,6 +3538,17 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         /**
+         * LLVM-equal image ids (FNV-1a-64 over the canonical state, DATA
+         * protocol and CONTROL contract strings of AttoActorCodeImageV1.hpp),
+         * for deploy records and telemetry that compare across backends. The
+         * CONTROL id uses the shared v1 string without Java-only suffixes.
+         */
+        default CrossBackendImageIds crossBackendImageIds(String actorTypeName) {
+            throw new UnsupportedOperationException(
+                    "actor executor declares no cross-backend image ids");
+        }
+
+        /**
          * Bounded, deterministic checkpoint of actor-owned state. Runs on the
          * actor's own turn with generation N drained; must not perform I/O,
          * suspend, or serialize identities, capabilities, refs or handles.
@@ -3619,6 +3630,27 @@ public final class ActorRuntime implements AutoCloseable {
             this(codeSha256, stateSchemaSha256, messageAbiSha256, controlContractSha256, null, Set.of());
         }
 
+        /**
+         * LLVM-equal {@code state_schema_id}: FNV-1a-64 over the canonical state
+         * descriptor, as in AttoActorCodeImageV1.hpp. For deploy records and
+         * cohort telemetry that compare images across backends; empty when
+         * this executor declares no descriptor.
+         */
+        public java.util.OptionalLong stateSchemaId() {
+            return stateDescriptor == null
+                    ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(fnv1a64(stateDescriptor));
+        }
+
+        /** FNV-1a-64 (offset 0xcbf29ce484222325, prime 0x100000001b3) over UTF-8 bytes. */
+        public static long fnv1a64(String canonical) {
+            long hash = 0xcbf29ce484222325L;
+            for (byte b : canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+                hash ^= (b & 0xffL);
+                hash *= 0x100000001b3L;
+            }
+            return hash;
+        }
+
         /** True when the candidate's state needs a migration rather than a plain restore. */
         boolean migratesStateTo(SourceUpgradeIdentity candidate) {
             return !stateSchemaSha256.equals(candidate.stateSchemaSha256);
@@ -3655,6 +3687,16 @@ public final class ActorRuntime implements AutoCloseable {
                 }
             }
             return null;
+        }
+    }
+
+    /** LLVM-equal {@code state_schema_id}, {@code protocol_id} and CONTROL contract id. */
+    public record CrossBackendImageIds(long stateSchemaId, long protocolId, long controlId) {
+        public static CrossBackendImageIds of(String stateCanonical, String protocolCanonical,
+                                              String controlCanonical) {
+            return new CrossBackendImageIds(SourceUpgradeIdentity.fnv1a64(stateCanonical),
+                    SourceUpgradeIdentity.fnv1a64(protocolCanonical),
+                    SourceUpgradeIdentity.fnv1a64(controlCanonical));
         }
     }
 
