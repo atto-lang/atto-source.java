@@ -137,6 +137,13 @@ public final class OresMain {
             System.out.flush();
             return System.out.checkError() ? 1 : 0;
         }
+        if (args.length > 0 && args[0].equals("--instrument-capabilities")) {
+            if (args.length != 1) throw new UsageException("usage: --instrument-capabilities");
+            String manifest = dev.oreslang.compiler.AttoToolHooksCapabilitiesV1.manifest("java-checked-v1");
+            System.out.writeBytes(manifest.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : 0;
+        }
         if (args.length > 0 && args[0].equals("--index-facts-v1")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
                 throw new UsageException("usage: --index-facts-v1 source.atto logical/unit/path.atto");
