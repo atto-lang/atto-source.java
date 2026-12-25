@@ -37,7 +37,7 @@ import java.util.function.Predicate;
  */
 public final class BorrowReportV1 {
     public static final String SCHEMA = "atto-borrow-backend-report-v1";
-    public static final String PROFILE = "java-straight-line-v1";
+    public static final String PROFILE = "java-structured-v1";
     private static final int MAX_INSTRUCTIONS = 4096;
     private static final int MAX_WALK = 100_000;
     private static final int MAX_BLOCKS = 1024;
