@@ -1,0 +1,31 @@
+name: Proxy stream credit ledger host reference
+on:
+  push:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java'
+      - 'tools/formal-standalone/ProxyStreamCredit*Harness.java'
+      - '.github/workflows/proxy-stream-credit-ledger.yml'
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java'
+      - 'tools/formal-standalone/ProxyStreamCredit*Harness.java'
+      - '.github/workflows/proxy-stream-credit-ledger.yml'
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          mkdir -p /tmp/credit-classes
+          javac -Xlint:all -Werror -d /tmp/credit-classes src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java tools/formal-standalone/ProxyStreamCreditLedgerV1Harness.java tools/formal-standalone/ProxyStreamCreditSessionHarness.java
+          java -cp /tmp/credit-classes dev.oreslang.runtime.ProxyStreamCreditLedgerV1Harness
+          java -cp /tmp/credit-classes dev.oreslang.runtime.ProxyStreamCreditSessionHarness
