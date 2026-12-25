@@ -1,4 +1,6 @@
-// std/io -- compiler-owned Atto byte I/O primitives (no foreign-language implementation).
+// Shared AttoLang std source: stdlib/std/policy/io.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// std/io -- Atto byte I/O primitives (no foreign-language implementation).
 // Import target: std/io (or atto.std/io for disambiguation).
 //
 // This milestone implements memory-backed I/O and a bounded single-owner byte pipe.
