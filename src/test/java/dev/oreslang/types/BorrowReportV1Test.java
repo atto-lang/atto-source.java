@@ -61,6 +61,19 @@ class BorrowReportV1Test {
     }
 
     @Test
+    void branchesAreStructuredBlocksWithScopeEndReleases() {
+        String report = BorrowReportV1.report(CLASS
+                + "pub fnc main(): int { val int n = 1; if n > 0 then val c = new C(); "
+                + "if n > 1 then val d = take! c; fi fi return n; }\n", "i.atto", SHA);
+        String main = line(report, "main");
+        assertTrue(main.contains("\"mir\":{"), main);
+        // d is dropped at its scope end; c was consumed on only one inner path.
+        assertTrue(main.contains("{\"op\":\"Drop\",\"owner\":3}"), main);
+        assertTrue(main.contains("{\"op\":\"DropIfOwned\",\"owner\":2}"), main);
+        assertTrue(main.contains("\"successors\":[1,2]"), main);
+    }
+
+    @Test
     void outsideTheProfileFailsClosedWithAReason() {
         String report = BorrowReportV1.report(CLASS
                 + "pub fnc main(): int { val int n = 3; while n > 0 { val c = new C(); } return n; }\n", "p.atto", SHA);

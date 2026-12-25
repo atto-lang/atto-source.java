@@ -40,6 +40,7 @@ public final class BorrowReportV1 {
     public static final String PROFILE = "java-straight-line-v1";
     private static final int MAX_INSTRUCTIONS = 4096;
     private static final int MAX_WALK = 100_000;
+    private static final int MAX_BLOCKS = 1024;
 
     /** Result of the check-only production lane. */
     record Checked(List<String> order, String failure, Predicate<Ast.TypeRef> isCopy) { }
@@ -115,7 +116,7 @@ public final class BorrowReportV1 {
         Unsupported(String reason) { super(reason, null, false, false); }
     }
 
-    /** Straight-line lowering of one function to canonical MIR (one block). */
+    /** Structured lowering of one function to canonical MIR. */
     private static final class Lowering {
         private final Predicate<Ast.TypeRef> isCopy;
         private final Map<String, Ast.FunctionDecl> functions;
@@ -125,8 +126,13 @@ public final class BorrowReportV1 {
         private final Map<Integer, Boolean> copy = new HashMap<>();
         /** Borrow locals: name -> {loan, owner, mutable (0|1)}. */
         private final Map<String, int[]> loans = new LinkedHashMap<>();
-        private final Map<String, Integer> lastUse = new HashMap<>();
-        private final List<String> ops = new ArrayList<>();
+        private final List<List<String>> blocks = new ArrayList<>();
+        private final List<List<Integer>> successors = new ArrayList<>();
+        private int current = -1;
+        private int instructions;
+        /** Owners consumed (moved or dropped) on every / on some path to this point. */
+        private final Set<Integer> must = new HashSet<>();
+        private final Set<Integer> may = new HashSet<>();
         private int nextOwner = 1;
         private int nextLoan = 1;
         private boolean returnsCopy;
@@ -147,9 +153,7 @@ public final class BorrowReportV1 {
                 throw new Unsupported("async, actor, generic or effectful callable outside " + PROFILE);
             }
             List<Ast.Stmt> body = fn.body();
-            if (body.isEmpty() || !(body.getLast() instanceof Ast.ReturnStmt)) {
-                throw new Unsupported("body must end in a single return statement");
-            }
+            newBlock();
             returnsCopy = fn.returnType() != null && !fn.returnType().isBorrow() && isCopy.test(fn.returnType());
             for (Ast.Param p : fn.parameters()) {
                 if (p.structural() || p.type() == null) {
@@ -167,30 +171,134 @@ public final class BorrowReportV1 {
                 }
                 define(p.name(), c);
             }
-            for (int i = 0; i < body.size(); i++) {
-                for (String name : referencedNames(body.get(i))) lastUse.put(name, i);
+            // Parameters' loans are scoped to the whole body.
+            Set<String> parameterLoans = new HashSet<>(loans.keySet());
+            if (!lowerList(body, parameterLoans, false)) {
+                throw new Unsupported("a path falls off the end without a return");
             }
-            for (int i = 0; i < body.size(); i++) {
-                Ast.Stmt stmt = body.get(i);
+            return mir(gitSha, sourceSha, functionId);
+        }
+
+        /**
+         * Lower one lexical statement list. Returns true when every path through
+         * it has returned. {@code ownLoans} are the borrow locals whose scope is
+         * this list. A nested ({@code scoped}) list releases its own owners at
+         * its end: Drop, or DropIfOwned when consumed on only some paths. Owners
+         * of the function body are released by the canonical exit drops instead.
+         */
+        private boolean lowerList(List<Ast.Stmt> stmts, Set<String> ownLoans, boolean scoped) {
+            Map<String, Integer> lastUse = new HashMap<>();
+            for (int i = 0; i < stmts.size(); i++) {
+                for (String name : referencedNames(stmts.get(i))) lastUse.put(name, i);
+            }
+            List<Integer> ownOwners = new ArrayList<>();
+            for (int i = 0; i < stmts.size(); i++) {
+                Ast.Stmt stmt = stmts.get(i);
+                Set<String> before = new HashSet<>(loans.keySet());
+                int ownersBefore = nextOwner;
                 if (stmt instanceof Ast.BindingStmt binding) {
                     binding(binding);
-                } else if (stmt instanceof Ast.ReturnStmt ret && i == body.size() - 1) {
+                } else if (stmt instanceof Ast.ReturnStmt ret) {
+                    if (i != stmts.size() - 1) throw new Unsupported("unreachable statements after return");
                     returned(ret);
+                    // Every loan still live on this path ends before the exit.
+                    for (int[] live : loans.values()) emit("{\"op\":\"EndBorrow\",\"loan\":" + live[0] + "}");
+                    emit("{\"op\":\"Return\"}");
+                    return true;
                 } else if (stmt instanceof Ast.ExprStmt expression
                         && expression.expression() instanceof Ast.CallExpr call) {
                     Ast.FunctionDecl callee = call(call);
-                    // A discarded owned result is a temporary owner dropped at exit.
+                    // A discarded owned result is a temporary owner, dropped at scope end.
                     if (callee.returnType() != null && !callee.returnType().isBorrow()
-                            && !isCopy.test(callee.returnType())) define("$discarded" + i, false);
+                            && !isCopy.test(callee.returnType())) define("$discarded" + nextOwner, false);
+                } else if (stmt instanceof Ast.IfStmt conditional) {
+                    if (ifStatement(conditional)) {
+                        if (i != stmts.size() - 1) throw new Unsupported("unreachable statements after return");
+                        return true;
+                    }
                 } else {
                     throw new Unsupported(stmt.getClass().getSimpleName() + " outside " + PROFILE);
                 }
-                endLoansLastUsedAt(i);
+                for (String name : loans.keySet()) if (!before.contains(name)) ownLoans.add(name);
+                for (int o = ownersBefore; o < nextOwner; o++) if (!copy.get(o)) ownOwners.add(o);
+                endLoansLastUsedAt(i, lastUse, ownLoans);
             }
-            for (int[] live : loans.values()) emit("{\"op\":\"EndBorrow\",\"loan\":" + live[0] + "}");
+            endLoansLastUsedAt(Integer.MAX_VALUE, Map.of(), ownLoans);
+            if (scoped) {
+                for (int k = ownOwners.size() - 1; k >= 0; k--) {
+                    int o = ownOwners.get(k);
+                    if (must.contains(o)) continue;
+                    emit("{\"op\":\"" + (may.contains(o) ? "DropIfOwned" : "Drop") + "\",\"owner\":" + o + "}");
+                    must.add(o);
+                    may.add(o);
+                }
+            }
+            return false;
+        }
+
+        /** if / else-if / else as a structured CFG. True when every arm returns. */
+        private boolean ifStatement(Ast.IfStmt conditional) {
+            Map<String, Integer> savedOwners = new HashMap<>(owners);
+            Map<String, int[]> savedLoans = new LinkedHashMap<>(loans);
+            List<Integer> ends = new ArrayList<>();
+            List<Set<Integer>> endMust = new ArrayList<>();
+            List<Set<Integer>> endMay = new ArrayList<>();
+            List<List<Ast.Stmt>> arms = new ArrayList<>();
+            for (Ast.IfBranch branch : conditional.branches()) {
+                copyOperands(branch.condition(), true);
+                int test = current; // before newBlock(), which moves current
+                int thenBlock = newBlock();
+                int elseBlock = newBlock();
+                successors.get(test).add(thenBlock);
+                successors.get(test).add(elseBlock);
+                arms.add(branch.body());
+                Set<Integer> mustAtTest = new HashSet<>(must);
+                Set<Integer> mayAtTest = new HashSet<>(may);
+                current = thenBlock;
+                if (!lowerList(branch.body(), new HashSet<>(), true)) {
+                    ends.add(current);
+                    endMust.add(new HashSet<>(must));
+                    endMay.add(new HashSet<>(may));
+                }
+                owners.clear();
+                owners.putAll(savedOwners);
+                loans.clear();
+                loans.putAll(savedLoans);
+                must.clear();
+                must.addAll(mustAtTest);
+                may.clear();
+                may.addAll(mayAtTest);
+                current = elseBlock;
+            }
+            if (!lowerList(conditional.elseBody(), new HashSet<>(), true)) {
+                ends.add(current);
+                endMust.add(new HashSet<>(must));
+                endMay.add(new HashSet<>(may));
+            }
+            owners.clear();
+            owners.putAll(savedOwners);
             loans.clear();
-            emit("{\"op\":\"Return\"}");
-            return mir(gitSha, sourceSha, functionId);
+            loans.putAll(savedLoans);
+            if (ends.isEmpty()) return true;
+            int join = newBlock();
+            must.clear();
+            must.addAll(endMust.getFirst());
+            may.clear();
+            for (int k = 0; k < ends.size(); k++) {
+                successors.get(ends.get(k)).add(join);
+                must.retainAll(endMust.get(k));
+                may.addAll(endMay.get(k));
+            }
+            current = join;
+            return false;
+        }
+
+        private int newBlock() {
+            if (blocks.size() >= MAX_BLOCKS) throw new Unsupported("block budget exceeded");
+            blocks.add(new ArrayList<>());
+            successors.add(new ArrayList<>());
+            current = blocks.size() - 1;
+            return current;
         }
 
         private void binding(Ast.BindingStmt b) {
@@ -213,6 +321,8 @@ public final class BorrowReportV1 {
                     if (copy.get(from)) throw new Unsupported("take! of a Copy value");
                     int into = fresh(b.name(), false);
                     emit("{\"op\":\"Move\",\"from\":" + from + ",\"into\":" + into + "}");
+                    must.add(from);
+                    may.add(from);
                     return;
                 }
                 throw new Unsupported("runtime operation '" + rt.operation() + "'");
@@ -226,6 +336,8 @@ public final class BorrowReportV1 {
                     // The production checker consumes a move-only name here.
                     int into = fresh(b.name(), false);
                     emit("{\"op\":\"Move\",\"from\":" + from + ",\"into\":" + into + "}");
+                    must.add(from);
+                    may.add(from);
                 }
                 return;
             }
@@ -383,11 +495,13 @@ public final class BorrowReportV1 {
                     + ",\"loan\":" + l[0] + "}");
         }
 
-        private void endLoansLastUsedAt(int statement) {
+        /** End this list's own loans whose last use is at or before {@code statement}. */
+        private void endLoansLastUsedAt(int statement, Map<String, Integer> lastUse, Set<String> ownLoans) {
             var it = loans.entrySet().iterator();
             while (it.hasNext()) {
                 var entry = it.next();
-                if (lastUse.getOrDefault(entry.getKey(), -1) <= statement) {
+                if (ownLoans.contains(entry.getKey())
+                        && lastUse.getOrDefault(entry.getKey(), -1) <= statement) {
                     emit("{\"op\":\"EndBorrow\",\"loan\":" + entry.getValue()[0] + "}");
                     it.remove();
                 }
@@ -428,34 +542,48 @@ public final class BorrowReportV1 {
         private void read(int owner) { emit("{\"op\":\"Read\",\"owner\":" + owner + "}"); }
 
         /** Consumed by a callee or moved out to the caller (rs convention). */
-        private void consume(int owner) { emit("{\"op\":\"Drop\",\"owner\":" + owner + "}"); }
+        private void consume(int owner) {
+            emit("{\"op\":\"Drop\",\"owner\":" + owner + "}");
+            must.add(owner);
+            may.add(owner);
+        }
 
         private void emit(String op) {
-            if (ops.size() >= MAX_INSTRUCTIONS) throw new Unsupported("instruction budget exceeded");
-            ops.add(op);
+            if (++instructions > MAX_INSTRUCTIONS) throw new Unsupported("instruction budget exceeded");
+            blocks.get(current).add(op);
         }
 
         private String mir(String gitSha, String sourceSha, long functionId) {
-            StringBuilder instructions = new StringBuilder();
+            StringBuilder out = new StringBuilder();
             StringBuilder ids = new StringBuilder();
-            for (int i = 0; i < ops.size(); i++) {
-                int id = i + 1;
-                String op = ops.get(i);
-                String effect = op.equals("{\"op\":\"Return\"}") ? "Control" : "Ownership";
-                if (i > 0) {
-                    instructions.append(',');
-                    ids.append(',');
+            int id = 0;
+            for (int b = 0; b < blocks.size(); b++) {
+                if (b > 0) out.append(',');
+                out.append("{\"id\":").append(b).append(",\"instructions\":[");
+                List<String> ops = blocks.get(b);
+                for (int i = 0; i < ops.size(); i++) {
+                    id++;
+                    String op = ops.get(i);
+                    String effect = op.equals("{\"op\":\"Return\"}") ? "Control" : "Ownership";
+                    if (i > 0) out.append(',');
+                    if (id > 1) ids.append(',');
+                    // The source node id is the instruction ordinal. It is not an
+                    // authenticated AST NodeId (the Java AST has no positions here).
+                    out.append("{\"instructionId\":").append(id).append(",\"sourceNodeId\":").append(id)
+                            .append(",\"effect\":\"").append(effect).append("\",\"op\":").append(op).append('}');
+                    ids.append(id);
                 }
-                // The source node id is the instruction ordinal. It is not an
-                // authenticated AST NodeId (the Java AST has no positions here).
-                instructions.append("{\"instructionId\":").append(id).append(",\"sourceNodeId\":").append(id)
-                        .append(",\"effect\":\"").append(effect).append("\",\"op\":").append(op).append('}');
-                ids.append(id);
+                out.append("],\"successors\":[");
+                List<Integer> next = successors.get(b);
+                for (int k = 0; k < next.size(); k++) {
+                    if (k > 0) out.append(',');
+                    out.append(next.get(k));
+                }
+                out.append("]}");
             }
             return "{\"version\":\"atto-borrow-mir-v1\",\"producer\":{\"compilerGitSha\":" + json(gitSha)
                     + ",\"sourceSha256\":" + json(sourceSha) + ",\"sourceUnitId\":1,\"functionId\":" + functionId
-                    + "},\"entry\":0,\"expectedInstructionIds\":[" + ids + "],\"blocks\":[{\"id\":0,\"instructions\":["
-                    + instructions + "],\"successors\":[]}]}";
+                    + "},\"entry\":0,\"expectedInstructionIds\":[" + ids + "],\"blocks\":[" + out + "]}";
         }
     }
 
