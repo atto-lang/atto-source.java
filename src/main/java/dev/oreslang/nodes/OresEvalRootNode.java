@@ -3009,7 +3009,6 @@ public final class OresEvalRootNode extends RootNode {
             OresScheduler.CleanupAwareTask<Object> coordinator = new OresScheduler.CleanupAwareTask<>() {
                 private final java.util.ArrayDeque<dev.oreslang.runtime.TaskHandle<Object>> inflight =
                         new java.util.ArrayDeque<>();
-                private final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> started = new ArrayList<>();
                 private OresFuture<Object> pendingRead;
                 private OresFuture<Void> pendingWrite;
                 private boolean inputDone;
@@ -3021,15 +3020,25 @@ public final class OresEvalRootNode extends RootNode {
 
                 @Override
                 public OresScheduler.Step<Object> resume(OresScheduler.Resume resume) {
-                    if (!aborting && resume.failure() instanceof java.util.concurrent.CancellationException
+                    if (resume.failure() instanceof java.util.concurrent.CancellationException
                             && OresScheduler.cancellationCleanupTurn()) {
                         aborting = true;
                         cancelled = true;
                     }
                     if (aborting) return abort();
                     while (true) {
-                        if (pendingWrite != null) {
-                            if (!pendingWrite.isDone()) return waitAny(pendingWrite);
+                        // Checked first, so a failure is seen even while a full
+                        // output blocks the pending write.
+                        for (var child : inflight) {
+                            if (!child.getDone().isDone()) continue;
+                            Throwable childFailure = retiredFailure(child);
+                            if (childFailure != null) {
+                                failure = childFailure;
+                                aborting = true;
+                                return abort();
+                            }
+                        }
+                        if (pendingWrite != null && pendingWrite.isDone()) {
                             try {
                                 pendingWrite.join();
                             } catch (RuntimeException written) {
@@ -3042,16 +3051,10 @@ public final class OresEvalRootNode extends RootNode {
                             count++;
                             continue;
                         }
-                        for (var child : inflight) {
-                            OresFuture<Object> result = child.result();
-                            if (result.isDone() && result.isCompletedExceptionally()) {
-                                failure = childFailure(result);
-                                aborting = true;
-                                return abort();
-                            }
-                        }
+                        // A slot is held until its child has physically retired
+                        // AND its result has been accepted by the output.
                         var head = inflight.peek();
-                        if (head != null && head.result().isDone()) {
+                        if (pendingWrite == null && head != null && head.getDone().isDone()) {
                             Object value = head.result().join();
                             if (value == null) {
                                 failure = new IllegalArgumentException(
@@ -3070,7 +3073,6 @@ public final class OresEvalRootNode extends RootNode {
                                 var child = scheduler.startTracked(newWorkerChild(operation, item,
                                         java.util.Collections::singletonList, worker));
                                 inflight.add(child);
-                                started.add(child);
                             } catch (RuntimeException readFailure) {
                                 Throwable cause = OresFuture.unwrap(readFailure);
                                 if (cause instanceof ChannelRuntime.ChannelClosedException) {
@@ -3088,31 +3090,32 @@ public final class OresEvalRootNode extends RootNode {
                             continue;
                         }
                         if (inputDone && inflight.isEmpty()) {
-                            for (var child : started) {
-                                if (!child.getDone().isDone()) return OresScheduler.await(child.getDone());
-                            }
                             output.close();
                             return OresScheduler.done(count);
                         }
-                        ArrayList<OresFuture<?>> waits = new ArrayList<>(inflight.size() + 1);
+                        // Wait only on UNSETTLED work: a retired non-head child
+                        // would complete the race at once and spin the stage.
+                        ArrayList<OresFuture<?>> waits = new ArrayList<>(inflight.size() + 2);
+                        if (pendingWrite != null) waits.add(pendingWrite);
                         if (pendingRead != null) waits.add(pendingRead);
-                        for (var child : inflight) waits.add(child.result());
-                        return waitAny(waits.toArray(OresFuture<?>[]::new));
+                        for (var child : inflight) {
+                            if (!child.getDone().isDone()) waits.add(child.getDone());
+                        }
+                        waits.removeIf(OresFuture::isDone);
+                        if (waits.isEmpty()) continue; // settled since the checks above
+                        return waits.size() == 1 ? OresScheduler.await(waits.getFirst())
+                                : OresScheduler.await(OresFutures.race(waits));
                     }
                 }
 
-                private Throwable childFailure(OresFuture<Object> result) {
+                private Throwable retiredFailure(dev.oreslang.runtime.TaskHandle<Object> child) {
                     try {
-                        result.join();
-                        return new IllegalStateException(operation + " child failed without a cause");
+                        child.getDone().join();
+                        child.result().join();
+                        return null;
                     } catch (RuntimeException failed) {
                         return OresFuture.unwrap(failed);
                     }
-                }
-
-                private OresScheduler.Step<Object> waitAny(OresFuture<?>... futures) {
-                    if (futures.length == 1) return OresScheduler.await(futures[0]);
-                    return OresScheduler.await(OresFutures.race(List.of(futures)));
                 }
 
                 /** Cancel what is in flight, retire it, close output, then report. */
@@ -3123,7 +3126,7 @@ public final class OresEvalRootNode extends RootNode {
                         if (pendingRead != null) pendingRead.cancel(false);
                         if (pendingWrite != null && !pendingWrite.isDone()) pendingWrite.cancel(false);
                     }
-                    for (var child : started) {
+                    for (var child : inflight) {
                         if (!child.getDone().isDone()) return OresScheduler.await(child.getDone());
                     }
                     output.close();

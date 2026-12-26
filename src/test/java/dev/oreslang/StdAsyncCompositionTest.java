@@ -594,6 +594,49 @@ final class StdAsyncCompositionTest {
                 rejected.getMessage());
     }
 
+    /** A full output must not hide a later worker's failure from the stage. */
+    @Test
+    void channelStageSeesAFailureWhileItsOutputIsFull() throws Exception {
+        assertEquals("[Err(Error{message=late})]|closed=true", run("""
+                susp fnc work(int x): int {
+                  if x == 1; do return x; fi
+                  let mut int i = 0;
+                  while i < 50 {
+                    rt cooperate;
+                    i = i + 1;
+                  }
+                  throw! Error("late");
+                }
+                pub susp fnc main(): void {
+                  val Channel<int> input = Channel.new<int>(2);
+                  val Channel<int> output = Channel.new<int>(0);
+                  writech input, 1;
+                  writech input, 2;
+                  input.close();
+                  val Future<int> stage = Future.map_limit(input, 2, work, output);
+                  stdio.stdout.write(await Future.all_settled([stage]));
+                  stdio.stdout.write("|closed=");
+                  stdio.stdout.write(output.is_closed());
+                }
+                """));
+    }
+
+    /** Empty input: no worker runs, output still closes, count is 0. */
+    @Test
+    void channelStageWithEmptyInputClosesItsOutput() throws Exception {
+        assertEquals("0|closed=true", run("""
+                susp fnc id(int x): int { return x; }
+                pub susp fnc main(): void {
+                  val Channel<int> input = Channel.new<int>(1);
+                  val Channel<int> output = Channel.new<int>(1);
+                  input.close();
+                  stdio.stdout.write(await Future.map_limit(input, 3, id, output));
+                  stdio.stdout.write("|closed=");
+                  stdio.stdout.write(output.is_closed());
+                }
+                """));
+    }
+
     private static String run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Source source = Source.newBuilder(
