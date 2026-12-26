@@ -10,8 +10,8 @@
       "output": "library/alloc/arena.atto",
       "source_sha256": "13f7fd67252dc907e3c14c7f4f43f9ad71d932ac64680f6563e0118fd9445f6b",
       "extension": "vendor/atto-stdlib/extensions/alloc/arena.atto.inc",
-      "extension_sha256": "9238c22f0da0098c7b27ced67caa593be0cab63e50dce61a49fc0d97994c2edf",
-      "output_sha256": "c1f3dc84f0feeca0c949b542a28a606f9ccafb9ec331437dbfcc1f4e4ad14b45"
+      "extension_sha256": "644f0a7371a523095852be597adbe26d7de91912e8fa5be0acd39acb48337bd1",
+      "output_sha256": "26c24e11a470b7c2ea186073922568871dd6ebd9d77d4d16c0f23fbb9b0fef4d"
     },
     {
       "source": "stdlib/core/cmp.atto",
@@ -73,13 +73,13 @@
       "source": "stdlib/alloc/secure.atto",
       "output": "library/alloc/secure.atto",
       "source_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517",
-      "output_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517"
+      "output_sha256": "e9334e24dec1afd9f176cc4b4d8afd13355cbc823057460436ed87088039ca0c"
     },
     {
       "source": "stdlib/alloc/stats.atto",
       "output": "library/alloc/stats.atto",
       "source_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45",
-      "output_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45"
+      "output_sha256": "9fbb349c15a5f0e38e8bcc1a5577aaa507459ae3d72ae05024da6a9df8511a90"
     }
   ]
 }

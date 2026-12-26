@@ -81,7 +81,7 @@ define module actor_heap as
       if incarnation < 1 || capacity_words < 1 ||
          capacity_words > 1048576 || max_blocks < 1 ||
          max_blocks > 1048576; do
-        rt fail("actor_heap: invalid incarnation or quota");
+        throw! Error("actor_heap: invalid incarnation or quota");
       fi
       self.incarnation = incarnation;
       self.capacity_words = capacity_words;

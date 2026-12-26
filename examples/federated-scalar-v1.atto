@@ -1,7 +1,7 @@
 // Synthetic arithmetic parity guest; not production federated training.
 fnc verify(bool condition, String label): void {
   if !condition; do
-    rt fail("FED-SCALAR-FAIL|" + label);
+    throw! Error("FED-SCALAR-FAIL|" + label);
   fi
   stdio.stdout.println("FED-SCALAR-PASS|" + label);
 }

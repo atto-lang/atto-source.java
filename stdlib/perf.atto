@@ -53,7 +53,7 @@ define module Perf as
 
     pub constructor(int capacity) {
       if capacity < 1 || capacity > 65536; do
-        rt fail("Perf.Buffer: capacity must be 1..65536");
+        throw! Error("Perf.Buffer: capacity must be 1..65536");
       fi
       self.capacity = capacity;
     }

@@ -2343,7 +2343,7 @@ public final class OresEvalRootNode extends RootNode {
                     if (countedGuestPlan != null) {
                         runCountedGuest(this, countedGuestPlan, params);
                     } else {
-                        runBlock(this, body, params, this::finishSourceFlow);
+                        runCallableBlock(this, function, body, params, this::finishSourceFlow);
                     }
                 } else if (!cancellationUnwinding
                         && resume.failure() instanceof java.util.concurrent.CancellationException
@@ -3535,6 +3535,11 @@ public final class OresEvalRootNode extends RootNode {
                                                 target,
                                                 seen));
                     }
+                    // A compiler intrinsic runs its body in this evaluator and
+                    // never parks; its arguments were already checked above.
+                    if (!namedImports.containsKey(name.name())
+                            && !hasFunctionFamily(name.name())
+                            && isSynchronousIntrinsicName(name.name())) return false;
                     // An unresolved name can be a local or formal first-class
                     // callable. Its body may belong to a different code unit.
                     // Without a checked direct target we cannot prove that
@@ -3542,6 +3547,23 @@ public final class OresEvalRootNode extends RootNode {
                     // This is a scheduling decision, not a source-level
                     // async effect or an implicit await of a declared Future.
                     return true;
+                }
+                if (call.callee() instanceof Ast.LambdaExpr immediate) {
+                    // An immediately invoked literal (e.g. a block-bodied
+                    // select arm) has a known body, unlike a dynamic callee.
+                    if (!seen.add(immediate)) return true;
+                    try {
+                        if (immediate.expressionBody() != null) {
+                            return expressionContainsPotentialSuspension(immediate.expressionBody(), seen);
+                        }
+                        for (Ast.Stmt stmt : immediate.blockBody()) {
+                            if (containsSourceLoop(stmt)
+                                    || statementContainsPotentialSuspension(stmt, seen)) return true;
+                        }
+                        return false;
+                    } finally {
+                        seen.remove(immediate);
+                    }
                 }
                 return true;
             }
@@ -6380,15 +6402,26 @@ public final class OresEvalRootNode extends RootNode {
                 continuation.accept(task, List.copyOf(values), null);
                 return;
             }
+            Ast.Expr argument = expressions.get(index);
+            boolean spread = argument instanceof Ast.SpreadExpr;
             evalSuspendableExpr(
                     task,
-                    expressions.get(index),
+                    argument instanceof Ast.SpreadExpr expanded ? expanded.expression() : argument,
                     env,
                     (t, value, failure) -> {
                         if (failure != null) {
                             continuation.accept(t, List.of(), failure);
                         } else {
-                            values.add(value);
+                            if (spread) {
+                                try {
+                                    values.addAll(expandArgumentSequence(value, "argument spread"));
+                                } catch (RuntimeException | Error invalid) {
+                                    continuation.accept(t, List.of(), invalid);
+                                    return;
+                                }
+                            } else {
+                                values.add(value);
+                            }
                             t.dispatchImmediateSourceCallback(
                                     () -> evalSuspendableArgumentAt(
                                             t, expressions, env, values,
@@ -6915,6 +6948,16 @@ public final class OresEvalRootNode extends RootNode {
                             continuation.accept(t, null, failure);
                             return;
                         }
+                        if (runtime.operation().equals("recover")) {
+                            try {
+                                registerRecoverHandler(value, env);
+                            } catch (RuntimeException | Error invalid) {
+                                continuation.accept(t, null, invalid);
+                                return;
+                            }
+                            continuation.accept(t, null, null);
+                            return;
+                        }
                         try {
                             continuation.accept(
                                     t,
@@ -6970,7 +7013,7 @@ public final class OresEvalRootNode extends RootNode {
             task.inlineSuspendsDepth++;
             final boolean[] delivered = { false };
             try {
-                runBlock(task, function.body(), params, (owner, flow) -> {
+                runCallableBlock(task, function, function.body(), params, (owner, flow) -> {
                     if (owner != task) {
                         throw new SecurityException(
                                 "suspends continuation resumed on a different SourceTask");
@@ -7066,6 +7109,22 @@ public final class OresEvalRootNode extends RootNode {
             // caller's logical depth instead of adding one.
             // And/Or/Xor intrinsics keep their short-circuit order when an operand
             // is itself a resumable call (e.g. a helper containing a loop).
+            if (isBooleanIntrinsicCall(call, env) && call.arguments().size() == 1
+                    && !call.typeArgumentsPresent()) {
+                String intrinsic = booleanIntrinsicName(call, env);
+                evalSuspendableExpr(task, call.arguments().getFirst(), env, (t, value, failure) -> {
+                    if (failure != null) { continuation.accept(t, null, failure); return; }
+                    boolean folded;
+                    try {
+                        folded = foldBooleanAggregate(intrinsic, value);
+                    } catch (RuntimeException invalid) {
+                        continuation.accept(t, null, invalid);
+                        return;
+                    }
+                    continuation.accept(t, folded, null);
+                });
+                return;
+            }
             if (isBooleanIntrinsicCall(call, env) && call.arguments().size() >= 2
                     && !call.typeArgumentsPresent()) {
                 evalSuspendableBooleanOperands(task, booleanIntrinsicName(call, env),
@@ -8536,6 +8595,67 @@ public final class OresEvalRootNode extends RootNode {
                 }
             }
             throw failure;
+        }
+
+        /**
+         * Heap-continuation counterpart of the recover boundary in
+         * callFunctionBodyUnchecked. Defers have already run when the body
+         * delivers its flow; cancellation unwinding is never recoverable.
+         */
+        private void runCallableBlock(
+                SourceTask task,
+                Ast.FunctionDecl function,
+                List<Ast.Stmt> body,
+                Env params,
+                SourceFlowCont continuation) {
+            if (function == null || !registersRecover(body)) {
+                runBlock(task, body, params, continuation);
+                return;
+            }
+            List<Object> handlers = new ArrayList<>();
+            params.define(RECOVER_SLOT, handlers, Ast.BindingKind.VAL);
+            runBlock(task, body, params, (owner, flow) -> {
+                if (flow.kind() != SourceFlowKind.THROW || owner.cancellationUnwinding
+                        || !(OresFuture.unwrap(flow.failure()) instanceof RuntimeException failure)
+                        || !recoverEligible(failure)) {
+                    continuation.accept(owner, flow);
+                    return;
+                }
+                runSuspendableRecoverHandlers(
+                        owner, handlers, handlers.size() - 1, failure, params, continuation);
+            });
+        }
+
+        /** Newest-first, with each handler free to suspend; see runRecoverHandlers. */
+        private void runSuspendableRecoverHandlers(
+                SourceTask task,
+                List<Object> handlers,
+                int index,
+                RuntimeException failure,
+                Env env,
+                SourceFlowCont continuation) {
+            if (index < 0) {
+                continuation.accept(task, SourceFlow.throwing(failure));
+                return;
+            }
+            Map<String, Object> cursorFields = new LinkedHashMap<>();
+            cursorFields.put("next", (Invokable) ignored -> { throw new RecoveryCursorNext(); });
+            Invocation invocation = invokableInvocation(
+                    (Invokable) handlers.get(index),
+                    List.of(guestErrorValue(failure), new ReadonlyRecordValue(cursorFields)));
+            // A handler literal never declares a Future: a future here is its own
+            // suspended body, whose result becomes this function's result.
+            completeSourceInvocation(task, invocation, false, env,
+                    (owner, value, handlerFailure) -> {
+                        if (handlerFailure == null) {
+                            continuation.accept(owner, SourceFlow.returning(value));
+                        } else if (OresFuture.unwrap(handlerFailure) instanceof RecoveryCursorNext) {
+                            runSuspendableRecoverHandlers(
+                                    owner, handlers, index - 1, failure, env, continuation);
+                        } else {
+                            continuation.accept(owner, SourceFlow.throwing(handlerFailure));
+                        }
+                    });
         }
 
         private boolean methodContainsPotentialSuspension(
@@ -10123,6 +10243,13 @@ public final class OresEvalRootNode extends RootNode {
             return null;
         }
 
+        private static boolean isSynchronousIntrinsicName(String name) {
+            return isBooleanIntrinsicName(name) || switch (name) {
+                case "Some", "None", "Ok", "Err", "print", "to_string" -> true;
+                default -> false;
+            };
+        }
+
         private static boolean isBooleanIntrinsicName(String name) {
             return name.equals("And") || name.equals("Or") || name.equals("Xor");
         }
@@ -10136,12 +10263,7 @@ public final class OresEvalRootNode extends RootNode {
             List<Ast.Expr> arguments = call.arguments();
 
             if (arguments.size() == 1) {
-                Object aggregate = eval(arguments.getFirst(), env);
-                if (aggregate instanceof List<?> list) return foldBooleanValues(name, list);
-                if (aggregate instanceof Object[] array) {
-                    return foldBooleanValues(name, java.util.Arrays.asList(array));
-                }
-                throw new IllegalArgumentException(name + " arity 1 selects the List<bool> overload");
+                return foldBooleanAggregate(name, eval(arguments.getFirst(), env));
             }
 
             if (arguments.size() < 2) {
@@ -10197,6 +10319,14 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 default -> throw new IllegalStateException("unknown boolean intrinsic " + name);
             };
+        }
+
+        private boolean foldBooleanAggregate(String name, Object aggregate) {
+            if (aggregate instanceof List<?> list) return foldBooleanValues(name, list);
+            if (aggregate instanceof Object[] array) {
+                return foldBooleanValues(name, java.util.Arrays.asList(array));
+            }
+            throw new IllegalArgumentException(name + " arity 1 selects the List<bool> overload");
         }
 
         private void evalSuspendableBooleanOperands(SourceTask task, String name, List<Ast.Expr> operands,

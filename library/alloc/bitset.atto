@@ -10,7 +10,7 @@ define module bitset as
 
     pub constructor(int bit_count) {
       if bit_count < 0 || bit_count > 1048576; do
-        rt fail("bitset: bit_count outside 0..1048576");
+        throw! Error("bitset: bit_count outside 0..1048576");
       fi
       self.bits = bit_count;
       let mut int word_count = 0;

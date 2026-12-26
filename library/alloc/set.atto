@@ -11,7 +11,7 @@ define pub class BoundedIntSet as
 
   pub constructor(int domain_size) {
     if domain_size < 1 || domain_size > 65536; do
-      rt fail("alloc/set: domain must be 1..65536");
+      throw! Error("alloc/set: domain must be 1..65536");
     fi
     self.domain = domain_size;
     for (let int i = 0; i < domain_size; i = i + 1) do
@@ -99,7 +99,7 @@ define pub class BoundedIntSet as
                          (operation eq 2 && a && !b) ||
                          (operation eq 3 && (a neq b));
       if include; do
-        if !result.insert(i); do rt fail("alloc/set: inconsistent fresh set"); fi
+        if !result.insert(i); do throw! Error("alloc/set: inconsistent fresh set"); fi
       fi
     done
     return result;
@@ -183,12 +183,12 @@ define pub class BoundedIntSet as
   // failure follows the existing alloc provider contract; no partial result.
   pub symmetric_difference(borrow BoundedIntSet other): BoundedIntSet {
     if self.domain neq other.capacity(); do
-      rt fail("alloc/set: symmetric difference domain mismatch");
+      throw! Error("alloc/set: symmetric difference domain mismatch");
     fi
     let mut BoundedIntSet result = new BoundedIntSet(self.domain);
     for (let int i = 0; i < self.domain; i = i + 1) do
       if self.contains(i) neq other.contains(i); do
-        if !result.insert(i); do rt fail("alloc/set: inconsistent fresh set"); fi
+        if !result.insert(i); do throw! Error("alloc/set: inconsistent fresh set"); fi
       fi
     done
     return result;
@@ -217,7 +217,7 @@ define pub class IntHashSet as
 
   pub constructor(int capacity) {
     if capacity < 1 || capacity > 65536; do
-      rt fail("alloc/set: hash capacity must be 1..65536");
+      throw! Error("alloc/set: hash capacity must be 1..65536");
     fi
     self.limit = capacity;
     for (let int i = 0; i < capacity; i = i + 1) do
@@ -301,7 +301,7 @@ define pub class IntHashSet as
   pub symmetric_difference_with_capacity(borrow IntHashSet other, int capacity): IntHashSet {
     // Reject nonsensical bounds before even scanning the operands.
     if capacity < 1 || capacity > 65536; do
-      rt fail("alloc/set: symmetric difference capacity exceeded");
+      throw! Error("alloc/set: symmetric difference capacity exceeded");
     fi
     let int required = self.symmetric_difference_size(rt borrow other);
     return self.materialize_xor(rt borrow other, capacity, required);
@@ -311,14 +311,14 @@ define pub class IntHashSet as
   // public entry points. Do not repeat the potentially costly intersection.
   materialize_xor(borrow IntHashSet other, int capacity, int required): IntHashSet {
     if capacity < 1 || capacity > 65536 || required < 0 || required > capacity; do
-      rt fail("alloc/set: symmetric difference capacity exceeded");
+      throw! Error("alloc/set: symmetric difference capacity exceeded");
     fi
     let mut IntHashSet result = new IntHashSet(capacity);
     for (let int i = 0; i < self.limit; i = i + 1) do
       if self.states.get(i) eq 1; do
         let int key = self.keys.get(i);
         if !other.contains(key); do
-          if !result.insert(key); do rt fail("alloc/set: inconsistent fresh hash set"); fi
+          if !result.insert(key); do throw! Error("alloc/set: inconsistent fresh hash set"); fi
         fi
       fi
     done
@@ -326,11 +326,11 @@ define pub class IntHashSet as
       if other.states.get(i) eq 1; do
         let int key = other.keys.get(i);
         if !self.contains(key); do
-          if !result.insert(key); do rt fail("alloc/set: inconsistent fresh hash set"); fi
+          if !result.insert(key); do throw! Error("alloc/set: inconsistent fresh hash set"); fi
         fi
       fi
     done
-    if result.len() neq required; do rt fail("alloc/set: inconsistent hash set cardinality"); fi
+    if result.len() neq required; do throw! Error("alloc/set: inconsistent hash set cardinality"); fi
     return result;
   }
 

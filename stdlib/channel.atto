@@ -14,7 +14,7 @@ define module channel as
   // Do not silently implement "unbounded" as a very large bounded queue.
   pub fnc bounded<T>(int capacity): Channel<T> {
     if capacity < 0; do
-      rt fail("std/channel: capacity must be nonnegative");
+      throw! Error("std/channel: capacity must be nonnegative");
     fi
     return Channel.new<T>(capacity);
   }

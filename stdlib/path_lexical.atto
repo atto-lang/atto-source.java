@@ -286,7 +286,7 @@ define module path as
                 int name_start, int name_length, int ext_start, int stem_size,
                 int parent, bool canonical, bool portable) {
       if depth < 0; do
-        rt fail("std/path: invalid relative path");
+        throw! Error("std/path: invalid relative path");
       fi
       self.spelling = spelling;
       self.windows = windows;
@@ -337,7 +337,7 @@ define module path as
   pub fnc relative_path(String spelling, bool windows): Path {
     let int depth = normalized_depth(spelling, windows);
     if depth < 0; do
-      rt fail("std/path: invalid relative path");
+      throw! Error("std/path: invalid relative path");
     fi
     let mut Array<int> starts = new Array<int>();
     let mut Array<int> lengths = new Array<int>();

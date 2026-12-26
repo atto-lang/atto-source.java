@@ -84,7 +84,7 @@ define module data_pool as
          authority_scope_id == "" || tenant_scope_id == "" ||
          security_profile_id == "" || protocol_scope_id == "" ||
          lane < 1 || lane > 5; do
-        rt fail("data_pool: invalid pool partition metadata");
+        throw! Error("data_pool: invalid pool partition metadata");
       fi
       self.driver_id = driver_id;
       self.endpoint_group = endpoint_group;
@@ -118,7 +118,7 @@ define module data_pool as
       if max_attempts < 1 || max_attempts > 16 ||
          base_delay_ms < 1 || base_delay_ms > 60000 ||
          max_delay_ms < base_delay_ms || max_delay_ms > 120000; do
-        rt fail("data_pool: invalid retry policy");
+        throw! Error("data_pool: invalid retry policy");
       fi
       self.max_attempts = max_attempts;
       self.base_delay_ms = base_delay_ms;

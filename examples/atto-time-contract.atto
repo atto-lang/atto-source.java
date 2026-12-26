@@ -3,7 +3,7 @@
 import module time from "std/time";
 
 fnc check(bool condition, String name): void {
-  if !condition; do rt fail("TIME-FAIL|" + name); fi
+  if !condition; do throw! Error("TIME-FAIL|" + name); fi
   stdio.println("TIME-PASS|" + name);
 }
 

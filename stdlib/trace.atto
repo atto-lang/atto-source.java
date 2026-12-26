@@ -39,7 +39,7 @@ define module Trace as
 
     pub constructor(int capacity) {
       if capacity < 1 || capacity > 65536; do
-        rt fail("Trace.Buffer: capacity must be 1..65536");
+        throw! Error("Trace.Buffer: capacity must be 1..65536");
       fi
       self.capacity = capacity;
     }

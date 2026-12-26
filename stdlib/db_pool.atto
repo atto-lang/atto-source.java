@@ -22,7 +22,7 @@ define module db_pool as
          max_queued_bytes < 1 || max_queued_bytes > 1073741824 ||
          max_request_bytes < 1 || max_request_bytes > max_queued_bytes ||
          pipeline_depth < 1 || pipeline_depth > 256; do
-        rt fail("db_pool: invalid bounded pool limits");
+        throw! Error("db_pool: invalid bounded pool limits");
       fi
       self.max_connections = max_connections;
       self.max_requests = max_requests;
@@ -54,7 +54,7 @@ define module db_pool as
       if max_requests < 1 || max_requests > 65536 ||
          max_bytes < 1 || max_bytes > 1073741824 ||
          max_request_bytes < 1 || max_request_bytes > max_bytes; do
-        rt fail("db_pool: invalid admission budget");
+        throw! Error("db_pool: invalid admission budget");
       fi
       self.max_requests = max_requests;
       self.max_bytes = max_bytes;
@@ -114,7 +114,7 @@ define module db_pool as
 
     pub constructor(int depth) {
       if depth < 1 || depth > 256; do
-        rt fail("db_pool: pipeline depth outside 1..256");
+        throw! Error("db_pool: pipeline depth outside 1..256");
       fi
       self.depth = depth;
     }
@@ -198,7 +198,7 @@ define module db_pool as
     pub constructor(int generation, int request_id, int reserved_bytes) {
       if generation < 1 || request_id < 1 ||
          reserved_bytes < 1 || reserved_bytes > 1073741824; do
-        rt fail("db_pool: invalid request receipt");
+        throw! Error("db_pool: invalid request receipt");
       fi
       self.generation = generation;
       self.request_id = request_id;

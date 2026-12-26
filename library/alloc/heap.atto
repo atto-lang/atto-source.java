@@ -52,7 +52,7 @@ define module heap as
     let mut bool sealed = false;
 
     pub constructor(int quota_bytes) {
-      if quota_bytes < 0 then rt fail("alloc/heap: negative quota"); fi
+      if quota_bytes < 0 then throw! Error("alloc/heap: negative quota"); fi
       self.limit = quota_bytes;
     }
 

@@ -91,7 +91,7 @@ define pub class Layout as
 
   pub constructor(int bytes, int alignment) {
     if !valid_layout(bytes, alignment); do
-      rt fail("alloc/allocator: invalid layout");
+      throw! Error("alloc/allocator: invalid layout");
     fi
     self.bytes = bytes;
     self.alignment = alignment;
@@ -172,7 +172,7 @@ define pub class ReservationLedger as
 
   pub constructor(int capacity, int budget) {
     if capacity < 1 || capacity > 4096 || budget < 0; do
-      rt fail("alloc/allocator: invalid reservation capacity or budget");
+      throw! Error("alloc/allocator: invalid reservation capacity or budget");
     fi
     self.limit = capacity;
     self.quota = budget;

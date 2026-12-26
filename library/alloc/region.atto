@@ -44,7 +44,7 @@ define module region as
 
     pub constructor(int owner_id, int owner_generation) {
       if owner_id <= 0 || owner_generation <= 0 then
-        rt fail("alloc/region: invalid owner");
+        throw! Error("alloc/region: invalid owner");
       fi
       self.owner = owner_id;
       self.incarnation = owner_generation;

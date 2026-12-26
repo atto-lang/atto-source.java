@@ -15,7 +15,7 @@ define pub class DropStack as
 
   pub constructor(int max_entries) {
     if max_entries < 1 || max_entries > 65536; do
-      rt fail("alloc/drop: capacity must be 1..65536");
+      throw! Error("alloc/drop: capacity must be 1..65536");
     fi
     self.limit = max_entries;
     for (let int i = 0; i < max_entries; i = i + 1) do
