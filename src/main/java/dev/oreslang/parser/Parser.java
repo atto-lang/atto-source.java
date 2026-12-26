@@ -954,6 +954,32 @@ public final class Parser {
                 exports.add(parseExport());
                 continue;
             }
+            if (isContextualIdentifier("impl") && checkNext(IDENT)) {
+                Token head = advance();
+                String owner = consumeTypeDeclarationName("expected impl class name");
+                consume(AS, "expected 'as' after impl owner");
+                do {
+                    if (!isContextualIdentifier("mtd") && !(check(PUB)
+                            && current + 1 < tokens.size() && tokens.get(current + 1).lexeme().equals("mtd"))) {
+                        throw error(peek(), "impl requires an instance mtd");
+                    }
+                    Modifiers member = parseModifiers();
+                    if (!matchContextualIdentifier("mtd")) throw error(peek(), "expected mtd");
+                    int start = current;
+                    Ast.MethodDecl method = parseMethod(
+                            List.of(new Ast.Annotation("$ReadonlySelf", List.of())), member);
+                    for (int i = start; i + 1 < current && tokens.get(i).type() != LBRACE
+                            && tokens.get(i).type() != DOUBLE_COLON; i++) {
+                        if (tokens.get(i).type() == LPAREN && (tokens.get(i + 1).type() == SELF
+                                || tokens.get(i + 1).type() == MUT)) {
+                            throw error(tokens.get(i), "impl already supplies the receiver");
+                        }
+                    }
+                    outOfLineMethods.computeIfAbsent(owner, ignored -> new ArrayList<>()).add(method);
+                    outOfLineHeads.putIfAbsent(owner, head);
+                } while (!match(END));
+                continue;
+            }
             List<Ast.Annotation> annotations = parseAnnotations();
             Modifiers modifiers = parseModifiers();
 
