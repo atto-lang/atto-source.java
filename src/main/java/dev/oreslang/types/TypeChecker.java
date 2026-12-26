@@ -5393,6 +5393,14 @@ public final class TypeChecker {
                             env, generics, self);
                 }
             }
+            if (call.callee() instanceof Ast.MemberExpr streamMethod
+                    && STREAM_OPERATORS.contains(streamMethod.member())
+                    && deref(typeOf(streamMethod.receiver(), env, generics, self)) instanceof Named stream
+                    && stream.name().equals("Stream") && stream.arguments().size() == 1
+                    && isBuiltinStreamName("Stream")) {
+                return checkStreamOperator(call, stream.arguments().getFirst(),
+                        streamMethod.member(), env, generics, self);
+            }
             if (canonicalStdoutCall(call, env)) {
                 if (call.typeArgumentsPresent() || call.arguments().size() != 1
                         || call.arguments().getFirst() instanceof Ast.SpreadExpr
@@ -13130,6 +13138,93 @@ public final class TypeChecker {
      * V1 intentionally rejects non-scalar payloads because the generic core
      * implementation uses get/add and has no proven affine transfer contract.
      */
+    private static final Set<String> STREAM_OPERATORS =
+            Set.of("map", "filter", "take", "skip", "flat_map", "fold", "collect");
+
+    /** Lazy Stream adapters and bounded terminals (iterator-stream-lazy-v1). */
+    private Type checkStreamOperator(
+            Ast.CallExpr call, Type element, String operation,
+            Env env, Set<String> generics, Type self) {
+        final String op = "Stream." + operation;
+        if (call.typeArgumentsPresent()) {
+            throw new IllegalArgumentException(op + " does not accept call-site type arguments");
+        }
+        if (call.arguments().stream().anyMatch(argument ->
+                argument instanceof Ast.SpreadExpr || argument instanceof Ast.NamedArgExpr)) {
+            throw new IllegalArgumentException(op + " requires positional arguments");
+        }
+        int arity = operation.equals("fold") ? 2 : 1;
+        if (call.arguments().size() != arity) {
+            throw new IllegalArgumentException(op + " expects "
+                    + (arity == 2 ? "an initial value and a callback" : "exactly one argument"));
+        }
+        Type stream = new Named("Stream", List.of(element));
+        if (Set.of("take", "skip", "collect").contains(operation)) {
+            Type count = deref(typeOf(call.arguments().getFirst(), env, generics, self));
+            if (count != Primitive.INT && count != Unknown.INSTANCE) {
+                throw new IllegalArgumentException(op + " requires an int; got " + count);
+            }
+            return operation.equals("collect")
+                    ? new Named("Future", List.of(new Named("Result",
+                            List.of(new ListType(element), Unknown.INSTANCE))))
+                    : stream;
+        }
+        Ast.Expr source = call.arguments().get(arity - 1);
+        Type accumulator = arity == 2 ? streamValueType(
+                deref(typeOf(call.arguments().getFirst(), env, generics, self))) : null;
+        Type callbackType = arity == 1 && source instanceof Ast.LambdaExpr lambda
+                ? inferSumLambda(lambda, element, false, env, generics, self, op)
+                : typeOf(source, env, generics, self);
+        // Calling an async generator only constructs its lazy iterator.
+        boolean generatorCallback = operation.equals("flat_map")
+                && source instanceof Ast.NameExpr generatorName
+                && env.lookup(generatorName.name()) == null
+                && findSingleFunction(generatorName.name()) instanceof Ast.FunctionDecl declared
+                && declared.generator();
+        if (!(callbackType instanceof Function callback) || (callback.async() && !generatorCallback)
+                || callback.mutableParameters().contains(true)
+                || callback.parameters().size() != arity) {
+            throw new IllegalArgumentException("E_STREAM_CALLBACK_EFFECT: " + op
+                    + " requires a synchronous, non-mutating " + arity + "-argument callable");
+        }
+        requireAssignable(element, callback.parameters().get(arity - 1), op + " callback element");
+        Type result = streamValueType(deref(callback.result()));
+        if (operation.equals("filter")) {
+            if (result != Primitive.BOOL) {
+                throw new IllegalArgumentException(op + " predicate must return bool; got " + result);
+            }
+            return stream;
+        }
+        if (operation.equals("fold")) {
+            requireAssignable(accumulator, callback.parameters().getFirst(), op + " accumulator parameter");
+            requireAssignable(result, accumulator, op + " callback result");
+            return new Named("Future", List.of(accumulator));
+        }
+        if (containsUnknown(result) || result == Primitive.VOID
+                || containsChannelBorrow(result, new LinkedHashSet<>(), Map.of())) {
+            throw new IllegalArgumentException(op + " callback must return a known, owned, non-void value; got " + result);
+        }
+        if (operation.equals("flat_map")) {
+            if (result instanceof Named layer && layer.arguments().size() == 1
+                    && (layer.name().equals("Stream") || layer.name().equals("AsyncIterator"))) {
+                return new Named("Stream", List.of(layer.arguments().getFirst()));
+            }
+            throw new IllegalArgumentException(op
+                    + " callback must return Stream<U> or AsyncIterator<U>; got " + result);
+        }
+        if (result instanceof Named future && future.name().equals("Future")) {
+            throw new IllegalArgumentException("E_STREAM_CALLBACK_EFFECT: " + op
+                    + " callback must not return a Future; use Future.map_limit for asynchronous work");
+        }
+        return new Named("Stream", List.of(result));
+    }
+
+    private static Type streamValueType(Type type) {
+        if (type instanceof StringLiteral) return Primitive.STRING;
+        if (type instanceof dev.oreslang.types.Types.BoolLiteral) return Primitive.BOOL;
+        return type;
+    }
+
     private Type checkNativeCollectionCombinator(
             Ast.CallExpr call, ListType source, String operation,
             Env env, Set<String> generics, Type self) {

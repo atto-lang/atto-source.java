@@ -118,6 +118,35 @@ for await const v of it {
 - The lease covers one Stream value. Direct `readch` calls, or a second Stream
   over the same channel, compete for items.
 
+### Operators
+
+```atto
+val total = await Stream.from_ch(ch)
+    .filter(|int x| -> x > 0)
+    .map(|int x| -> x * 2)
+    .take(100)
+    .fold(0, |int acc, int x| -> acc + x);
+```
+
+| Operator | Result | Notes |
+| --- | --- | --- |
+| `map(f)`, `filter(p)` | `Stream` | One callback per item it inspects |
+| `take(n)`, `skip(n)` | `Stream` | `take` never pulls past `n` |
+| `flat_map(f)` | `Stream` | `f` returns a `Stream` or `AsyncIterator`; one layer, in order |
+| `fold(init, f)` | `Future<A>` | Sequential |
+| `collect(max_items)` | `Future<Result<List<T>, E>>` | Too many items is an `Err`, never a cut-off list |
+
+- Adapters are lazy: nothing is read and no callback runs before the first pull.
+- All stages run in one cancellable task per pull, with at most one item in transit.
+- Callbacks must be synchronous. For asynchronous work use the `map_limit` stage.
+- A callback failure is sticky until the iterator is closed. `fold` and `collect`
+  close the source before they settle, and fail if a callback fails.
+- Derived Streams share the source's single read lease.
+- Pipelines with operators are rejected inside actor turns. A plain
+  `async_iter()` is not.
+- `collect(max_items=n)` is not accepted yet: this backend has no named arguments
+  for built-in calls.
+
 ## Mapping to the conformance plan (atto-platform-conformance#2328)
 
 | ID | Covered by |
