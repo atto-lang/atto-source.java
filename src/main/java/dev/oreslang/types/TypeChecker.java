@@ -1208,7 +1208,9 @@ public final class TypeChecker {
                                 && !nonFunctionDeclarations.contains(name)
                                 && !builtinNames.contains(name))) {
                     throw new IllegalArgumentException(
-                            "imported name '" + name + "' conflicts with a local or builtin name");
+                            "imported name '" + name + "' conflicts with a local or builtin name"
+                                    + (builtinNames.contains(name) && !userDeclaredNames.contains(name)
+                                    ? "; this compiler reserves '" + name + "', so import it 'as' another name" : ""));
                 }
                 if (imported.kind() == Ast.ImportKind.FUNCTION && !imported.wildcard()) {
                     importedFunctions.put(name, imported);

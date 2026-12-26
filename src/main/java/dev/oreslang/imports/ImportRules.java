@@ -10,10 +10,40 @@ public final class ImportRules {
     public static final String JAVA_PREFIX = "java:";
     public static final String PACKAGE_PREFIX = "pkg:";
     public static final String NAMESPACE_PACKAGE_PREFIX = "pkg:namespace:";
+    /**
+     * Local name prefix of {@code export pub fnc x from "./y.atto";}. The parser
+     * records a re-export as an import bound to a name no source can spell, so it
+     * is a checked dependency edge that adds nothing to the file's own scope.
+     */
+    public static final String REEXPORT_PREFIX = "$reexport$";
+    private static final Pattern PACKAGE_SELECTOR = Pattern.compile(
+            "(@?[A-Za-z0-9_][A-Za-z0-9_./-]*):([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)");
     private static final Pattern JAVA_BINARY_NAME =
             Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
 
     private ImportRules() { }
+
+    /** A namespace selected from a declared package dependency. */
+    public record PackageSelector(String source, String namespace) { }
+
+    /** Null when the path is not a package namespace selector. */
+    public static PackageSelector packageSelector(String path) {
+        if (path == null || !path.startsWith(NAMESPACE_PACKAGE_PREFIX)) return null;
+        var matcher = PACKAGE_SELECTOR.matcher(path.substring(NAMESPACE_PACKAGE_PREFIX.length()));
+        if (!matcher.matches()) throw new IllegalArgumentException("malformed package namespace selector");
+        return new PackageSelector(matcher.group(1), matcher.group(2));
+    }
+
+    /** Only the package graph linker may resolve a package import; nothing falls back to a file. */
+    public static IllegalArgumentException unlinkedPackage(String path) {
+        return new IllegalArgumentException("E_NAMESPACE_LINK_REQUIRED: '"
+                + path.substring(NAMESPACE_PACKAGE_PREFIX.length())
+                + "' needs the package linker; compile the file as part of its package");
+    }
+
+    public static boolean isReexport(Ast.ImportDecl imported) {
+        return imported.namespace() != null && imported.namespace().startsWith(REEXPORT_PREFIX);
+    }
 
     public static boolean isJavaPath(String path) {
         return path != null && path.startsWith(JAVA_PREFIX);
@@ -127,8 +157,14 @@ public final class ImportRules {
         // Import grammar admission does not authorize linking. A synthetic
         // package identity must never fall through to a relative-file
         // resolver or host interop lookup.
-        if (imported.path().startsWith(NAMESPACE_PACKAGE_PREFIX)) {
-            throw new IllegalArgumentException("E_NAMESPACE_LINK_REQUIRED: namespace imports require a validated pinned multi-provider linker");
+        if (packageSelector(imported.path()) != null) {
+            // Well-formed. ImportGraph and the evaluator reject it unless the
+            // package graph linker supplied its exact source unit.
+            if (!imported.wildcard() || imported.kind() != Ast.ImportKind.ALL
+                    || imported.namespace() == null || imported.namespace().isBlank()) {
+                throw new IllegalArgumentException("a package selector binds one namespace");
+            }
+            return;
         }
         if (imported.path().startsWith(PACKAGE_PREFIX)) {
             throw new IllegalArgumentException(

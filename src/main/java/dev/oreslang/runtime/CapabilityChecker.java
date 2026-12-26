@@ -41,10 +41,13 @@ public final class CapabilityChecker {
         this.permissionCheckMode = permissionCheckMode;
         for (Ast.ImportDecl imported : program.imports()) {
             ImportRules.validate(imported);
+            if (ImportRules.isReexport(imported)) continue; // binds no name in this file
             if (imported.wildcard()) {
                 importedRoots.add(imported.namespace());
             } else {
                 importedRoots.addAll(imported.names());
+                // Code calls an aliased import by its local name.
+                for (String name : imported.names()) importedRoots.add(ImportRules.localName(imported, name));
             }
             if (!ImportRules.isJavaPath(imported.path())) continue;
             String className = ImportRules.javaClassName(imported.path());

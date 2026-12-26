@@ -113,6 +113,20 @@ final class UntrustedActorTest {
     }
 
     @Test
+    void importedCodeKeepsThatRuleUnderEveryLocalName() {
+        for (String[] each : new String[][] {
+                {"import fnc run from './plugin.atto';", "run()"},
+                {"import fnc run as go from './plugin.atto';", "go()"},
+                {"import default as plugin from pkg '@acme/bar/baz';", "plugin.run()"}}) {
+            Ast.Program program = Parser.parse(each[0] + "\npub untrusted actor fnc worker() : void {\n  "
+                    + each[1] + ";\n  return;\n}\n");
+            assertTrue(assertThrows(SecurityException.class,
+                    () -> CapabilityChecker.check(program, IsolatePolicy.developer()), each[0])
+                    .getMessage().contains("effect metadata"), each[0]);
+        }
+    }
+
+    @Test
     void capabilityFacadesCannotBeLaunderedThroughAliases() {
         Ast.Program program = Parser.parse("""
                 pub untrusted actor fnc worker() : void {
