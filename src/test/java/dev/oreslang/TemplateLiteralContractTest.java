@@ -161,7 +161,7 @@ final class TemplateLiteralContractTest {
                 "*/".repeat(129) + "\"x\"}`";
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> new Lexer(rejected).scan());
-        assertTrue(error.getMessage().contains("block comment nesting limit exceeded"),
+        assertTrue(error.getMessage().contains("block comment nesting exceeds 128"),
                 error::getMessage);
         // The limit is restricted to comments actually traversed in template
         // interpolations; quoted text or normal comments cannot grant tokens.

@@ -47,7 +47,19 @@ public final class Lexer {
     private int column = 1;
     private int startColumn = 1;
 
-    public Lexer(String source) { this.source = source == null ? "" : source; }
+    private final java.util.function.IntConsumer lineComment;
+
+    public Lexer(String source) { this(source, null); }
+
+    private Lexer(String source, java.util.function.IntConsumer lineComment) {
+        this.source = source == null ? "" : source;
+        this.lineComment = lineComment;
+    }
+
+    /** Report the opening slash of each line comment, including interpolation expressions. */
+    public static void visitLineComments(String source, java.util.function.IntConsumer visitor) {
+        new Lexer(source, java.util.Objects.requireNonNull(visitor)).scan();
+    }
 
     public List<Token> scan() { return scan(false); }
 
@@ -119,7 +131,10 @@ public final class Lexer {
             case '=' -> add(match('>') ? FAT_ARROW : match('=') ? EQUAL_EQUAL : EQUAL);
             case '<' -> add(match('|') ? PIPE_REVERSE : match('=') ? LTE : LT); case '>' -> add(match('=') ? GTE : GT);
             case '/' -> {
-                if (match('/')) while (peek() != '\n' && peek() != '\r' && !isAtEnd()) advance();
+                if (match('/')) {
+                    if (lineComment != null) lineComment.accept(start);
+                    while (peek() != '\n' && peek() != '\r' && !isAtEnd()) advance();
+                }
                 else if (match('*')) blockComment();
                 else add(SLASH);
             }
@@ -205,7 +220,10 @@ public final class Lexer {
             if (c == '\r') { match('\n'); newline(); }
             else if (c == '\n') newline();
             else if (c == '/' && match('*')) {
-                if (++depth > 128) throw error("block comment nesting exceeds 128");
+                if (++depth > TemplateBoundaries.MAX_BLOCK_COMMENT_NESTING) {
+                    // Both characters of the offending opener have been consumed.
+                    throw errorAt(column - 2, TemplateBoundaries.BLOCK_COMMENT_OVERFLOW);
+                }
             }
             else if (c == '*' && match('/')) depth--;
         }
@@ -254,7 +272,7 @@ public final class Lexer {
         int tokenLine = line;
         PipeTemplateText.TemplateSpan span;
         try {
-            span = PipeTemplateText.scanTemplate(source, start, 0, new TemplateBoundaries.Budget());
+            span = PipeTemplateText.scanTemplate(source, start, 0, new TemplateBoundaries.Budget(lineComment));
         } catch (IllegalArgumentException e) {
             throw error(e.getMessage());
         }
@@ -271,7 +289,8 @@ public final class Lexer {
 
     private void template() {
         int tokenLine = line;
-        int end = TemplateLiterals.closingBacktick(source, current);
+        int end = TemplateBoundaries.backtickEnd(source, current, 0,
+                new TemplateBoundaries.Budget(lineComment), false);
         String contents = source.substring(start + 1, end);
         while (current <= end) {
             char c = advance();
@@ -457,6 +476,9 @@ public final class Lexer {
     private boolean isIdentStart(int c) { return Character.isLetter(c) || c == '_' || c == 0x3007; }
     private boolean isIdentPart(int c) { return isIdentStart(c) || (c >= '0' && c <= '9'); }
     private IllegalArgumentException error(String message) {
-        return new IllegalArgumentException("Oreslang lexer error at " + line + ":" + startColumn + ": " + message);
+        return errorAt(startColumn, message);
+    }
+    private IllegalArgumentException errorAt(int errorColumn, String message) {
+        return new IllegalArgumentException("Oreslang lexer error at " + line + ":" + errorColumn + ": " + message);
     }
 }

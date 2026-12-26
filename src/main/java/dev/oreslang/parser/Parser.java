@@ -5855,12 +5855,22 @@ public final class Parser {
                 && adjacent(peek(), tokens.get(current + 1));
     }
 
+    // Decimal magnitude 2^63 is valid only with a preceding minus.
+    // Preserve the separator checks before stripping padding and grouping.
+    private static boolean isMinI64Magnitude(String literal) {
+        if (literal.startsWith("_") || literal.endsWith("_") || literal.contains("__")) return false;
+        String digits = literal.replace("_", "");
+        int first = 0;
+        while (first < digits.length() && digits.charAt(first) == '0') first++;
+        return digits.substring(first).equals("9223372036854775808");
+    }
+
     private Object conditionalReturnSelector() {
         if (match(TRUE)) return Boolean.TRUE;
         if (match(FALSE)) return Boolean.FALSE;
         boolean negative = match(MINUS);
         Token number = consume(INT, "conditional return selector requires a scalar literal");
-        if (negative && number.lexeme().equals("9223372036854775808")) return Long.MIN_VALUE;
+        if (negative && isMinI64Magnitude(number.lexeme())) return Long.MIN_VALUE;
         long value = parseSignedI64(number);
         if (!negative) return value;
         if (value == Long.MIN_VALUE) throw error(number, "conditional return selector overflows i64");
@@ -5884,10 +5894,15 @@ public final class Parser {
         }
         if (operand instanceof Ast.LiteralExpr literal && literal.value() instanceof Boolean)
             return "bool";
+        // Preserve the candidate restriction for ambiguous names and calls.
+        if (operand instanceof Ast.UnaryExpr unary && unary.operator().equals("-"))
+            return "int".equals(conditionalScalarCandidate(unary.operand(), depth + 1)) ? "int" : null;
         if (colonSwitchInteger(operand) != null) return "int";
         if (operand instanceof Ast.BinaryExpr binary) {
             return switch (binary.operator()) {
-                case "+", "-", "*", "^^" -> "int";
+                // Integer division is an int candidate in checked units. The
+                // typed binding still rejects float and legacy real division.
+                case "+", "-", "*", "/", "^^" -> "int";
                 case "eq", "neq", "<", "<=", ">", ">=", "&&", "||" -> "bool";
                 default -> null;
             };
@@ -10545,20 +10560,9 @@ public final class Parser {
         // token sequence as a single negative literal, without broadening
         // positive literal admission or accepting malformed separators.
         if (match(MINUS)) {
-            if (check(INT)) {
-                String literal = peek().lexeme();
-                // Leading zeros are legal in decimal runs. Compare the
-                // numeric magnitude, not one canonical textual spelling.
-                // Malformed separators must never be normalized into validity.
-                if (!literal.endsWith("_") && !literal.contains("__")) {
-                    String digits = literal.replace("_", "");
-                    int first = 0;
-                    while (first < digits.length() && digits.charAt(first) == '0') first++;
-                    if (digits.substring(first).equals("9223372036854775808")) {
-                        advance();
-                        return new Ast.LiteralExpr(Long.MIN_VALUE);
-                    }
-                }
+            if (check(INT) && isMinI64Magnitude(peek().lexeme())) {
+                advance();
+                return new Ast.LiteralExpr(Long.MIN_VALUE);
             }
             return new Ast.UnaryExpr("-", parseUnary());
         }

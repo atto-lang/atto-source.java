@@ -3827,6 +3827,23 @@ public final class TypeChecker {
                     }
                 }
             }
+            // Capture direct Ok payload provenance before installing the new name.
+            // trap preserves an existing Result. Neither erased INT nor an alias
+            // alone proves that the original payload had source width int.
+            boolean exactOkInt = false;
+            if (strictAttoEquality && binding.kind() != Ast.BindingKind.LET
+                    && binding.declaredType() == null && !namedInference
+                    && declared instanceof Named sum && sum.name().equals("Result")
+                    && sum.arguments().size() == 2 && sum.arguments().getFirst() == Primitive.INT) {
+                Ast.Expr init = binding.initializer() instanceof Ast.TrapExpr trap
+                        ? trap.expression() : binding.initializer();
+                exactOkInt = init instanceof Ast.CallExpr ok && ok.origin() == Ast.CallOrigin.DIRECT
+                        && !ok.typeArgumentsPresent() && ok.arguments().size() == 1
+                        && ok.callee() instanceof Ast.NameExpr ctor && ctor.name().equals("Ok")
+                        && "int".equals(strictNumericSource(ok.arguments().getFirst(), env));
+            }
+            boolean exactSumInt = strictAttoEquality && binding.kind() != Ast.BindingKind.LET
+                    && exactSumIntInitializer(binding, env);
             // Capture provenance in the initializer's lexical environment before
             // the new binding can shadow an outer name. A Channel factory or
             // a known numeric Channel alias preserves its exact payload tag.
@@ -3853,6 +3870,8 @@ public final class TypeChecker {
             }
             if (exactAggregate) env.lookup(binding.name()).setExactAggregate(true);
             env.lookup(binding.name()).strictRecordWidths = Map.copyOf(recordWidths);
+            env.lookup(binding.name()).exactOkInt = exactOkInt;
+            env.lookup(binding.name()).exactSumInt = exactSumInt;
             env.lookup(binding.name()).strictTupleWidths = Map.copyOf(tupleWidths);
             if (strictAttoEquality) {
                 Ast.TypeRef sourceType = binding.declaredType();
@@ -8056,6 +8075,10 @@ public final class TypeChecker {
                     env.restoreInitialization(before);
                     Env armEnv = new Env(env);
                     checkPattern(arm.pattern(), subject, armEnv, generics, self);
+                    boolean exactTrappedInt = strictAttoEquality && subject instanceof Named sum
+                            && sum.name().equals("Result") && sum.arguments().size() == 2
+                            && sum.arguments().getFirst() == Primitive.INT
+                            && bindTrappedIntPayload(valueMatch.subject(), arm, env, armEnv);
                     narrowSubjectName(valueMatch.subject(), arm.pattern(), armEnv, generics, self);
                     if (arm.guard() != null) {
                         requireAssignable(
@@ -8118,7 +8141,7 @@ public final class TypeChecker {
                             // A direct explicitly typed arm-local binding has passed its
                             // own strict initializer check in this exact lexical scope.
                             Ast.Expr value = arm.value();
-                            boolean eligible = exactIntMatchArmValue(value, arm, armEnv);
+                            boolean eligible = exactTrappedInt || exactIntMatchArmValue(value, arm, armEnv);
                             allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv));
                         }
                         // The arm contributes its checked declared type to the
@@ -13789,7 +13812,65 @@ public final class TypeChecker {
         return false;
     }
 
+    // Check the initializer before binding its name. An Option<int> annotation
+    // alone cannot distinguish Some(i32) from Some(int) after type erasure.
+    private boolean exactSumIntInitializer(Ast.BindingStmt binding, Env env) {
+        Ast.TypeRef type = binding.declaredType();
+        if (type == null || type.isBorrow() || type.inferArguments()) return false;
+        boolean option = type.name().equals("Option") && type.arguments().size() == 1;
+        boolean result = type.name().equals("Result") && type.arguments().size() == 2;
+        if (!option && !result) return false;
+        Ast.TypeRef payload = type.arguments().getFirst();
+        if (payload.isBorrow() || !"int".equals(strictNumericName(payload))) return false;
+        return exactSumIntBranch(binding.initializer(), option, env);
+    }
+
+    private boolean exactSumIntBranch(Ast.Expr init, boolean option, Env env) {
+        // Even a constant condition must not hide an incompatible source width.
+        if (init instanceof Ast.ConditionalExpr branch) {
+            return exactSumIntBranch(branch.whenTrue(), option, env)
+                    && exactSumIntBranch(branch.whenFalse(), option, env);
+        }
+        if (option && init instanceof Ast.NameExpr name && name.name().equals("None")) return true;
+        if (!(init instanceof Ast.CallExpr call) || call.origin() != Ast.CallOrigin.DIRECT
+                || call.typeArgumentsPresent() || call.arguments().size() != 1
+                || !(call.callee() instanceof Ast.NameExpr ctor)) return false;
+        // Err and None carry no success payload that could conflict with int.
+        if (!option && ctor.name().equals("Err")) return true;
+        return ctor.name().equals(option ? "Some" : "Ok")
+                && "int".equals(strictNumericSource(call.arguments().getFirst(), env));
+    }
+
+    // trap on a direct unwrap preserves the declared success width. Resolve
+    // the receiver outside the arm so pattern names cannot shadow its source.
+    private boolean bindTrappedIntPayload(Ast.Expr subject, Ast.MatchValueArm arm, Env env, Env armEnv) {
+        if (arm.guard() != null || !arm.prefixStatements().isEmpty()
+                || !(arm.value() instanceof Ast.NameExpr returned)
+                || !(subject instanceof Ast.TrapExpr trap)
+                || !(trap.expression() instanceof Ast.CallExpr call)
+                || call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent()
+                || !call.arguments().isEmpty()
+                || !(call.callee() instanceof Ast.MemberExpr member) || !member.member().equals("unwrap")
+                || !(member.receiver() instanceof Ast.NameExpr receiver)
+                || !(arm.pattern() instanceof Ast.ConstructorPattern ctor) || !ctor.constructor().equals("Ok")
+                || ctor.arguments().size() != 1
+                || !(ctor.arguments().getFirst() instanceof Ast.BindingPattern payload)
+                || !returned.name().equals(payload.name())
+                || !armEnv.bindings.containsKey(payload.name())) return false;
+        Env.Binding source = env.lookup(receiver.name());
+        if (source == null || !source.exactSumInt) return false;
+        armEnv.defineStrictSourceType(payload.name(), Ast.TypeRef.simple("int"));
+        return true;
+    }
+
     private String strictNumericSource(Ast.Expr expr, Env env) {
+        if (expr instanceof Ast.CallExpr call && call.origin() == Ast.CallOrigin.DIRECT
+                && !call.typeArgumentsPresent() && call.arguments().isEmpty()
+                && call.callee() instanceof Ast.MemberExpr member && member.member().equals("unwrap")
+                && member.receiver() instanceof Ast.NameExpr receiver) {
+            Env.Binding local = env.lookup(receiver.name());
+            if (local != null && local.exactOkInt) return "int";
+        }
         if (expr instanceof Ast.ClosedRecurExpr) return "int";
         if (expr instanceof Ast.LiteralExpr lit) {
             if (lit.value() instanceof Long) return "int";
@@ -17550,6 +17631,8 @@ public final class TypeChecker {
             private boolean exactAggregate;
             private Ast.TypeRef closedCallableSource;
             private Map<String, String> strictRecordWidths = Map.of();
+            private boolean exactOkInt;
+            private boolean exactSumInt;
             private Map<Integer, String> strictTupleWidths = Map.of();
 
             private Binding(Type type, Ast.BindingKind kind, Set<String> uninitializedFields) {

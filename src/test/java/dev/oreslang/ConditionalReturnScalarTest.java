@@ -19,6 +19,21 @@ final class ConditionalReturnScalarTest {
         }
     }
 
+    @Test void signedMinimumSelectorsMatchOrdinaryDecimalLiterals() {
+        for (String marker : new String[]{"^?=", "return?="}) {
+            for (String literal : new String[]{"-09223372036854775808", "-9_223_372_036_854_775_808",
+                    "-00_9_223_372_036_854_775_808"}) {
+                assertEquals(Long.MIN_VALUE, run("pub fnc main(): int { " + marker + literal
+                        + " -9223372036854775808; return 1; }"));
+            }
+            for (String literal : new String[]{"09223372036854775808", "-09223372036854775809",
+                    "-0__9223372036854775808", "-09223372036854775808_"}) {
+                assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                        "pub fnc main(): int { " + marker + literal + " 42; return 1; }"));
+            }
+        }
+    }
+
     @Test void implicitIntegerAliases() {
         for (String marker : new String[]{"^?", "return?"}) {
             assertEquals(-42, run("pub fnc main(): int { "+marker+" 0; "+marker+" -42; return 1; }"));
@@ -29,6 +44,32 @@ final class ConditionalReturnScalarTest {
         for (String marker : new String[]{"^?", "return?"}) {
             assertEquals(42, run("fnc choose(): bool { "+marker+" false; "+marker+" true; return false; } "
                     +"pub fnc main(): int { if choose() then return 42; fi return 1; }"));
+        }
+    }
+
+    @Test void implicitNegatedIntegerExpressions() {
+        for (String marker : new String[]{"^?", "return?"}) {
+            String prefix = "// oreslang:checked-i64-v1\npub fnc main(): int { " + marker + " ";
+            assertEquals(-2, run(prefix + "-(7 / 3); return 17; }"));
+            assertEquals(17, run(prefix + "-(1 / 3); return 17; }"));
+            assertEquals(42, run(prefix + "-(-(40 + 2)); return 17; }"));
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(prefix + "-true; return 17; }"));
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(prefix + "-x; return 17; }"));
+            assertThrows(RuntimeException.class, () -> run(prefix + "-(1.5 + 2.5); return 17; }"));
+        }
+    }
+
+    @Test void implicitDivisionUsesCheckedIntegerSemantics() {
+        String checked = "// oreslang:checked-i64-v1\n";
+        for (String marker : new String[]{"^?", "return?"}) {
+            String prefix = "pub fnc main(): int { " + marker + " ";
+            String divide = prefix + "-7 / 3; return 9; }";
+            assertEquals(-2, run(checked + divide));
+            assertEquals(9, run(checked + prefix + "1 / 3; return 9; }"));
+            assertEquals(42, run(checked + prefix + "false ? 1 / 0 : 42; return 1; }"));
+            assertEquals(42, run(checked + prefix + "42; " + marker + " 1 / 0; return 1; }"));
+            assertThrows(RuntimeException.class, () -> run(divide));
+            assertThrows(RuntimeException.class, () -> run(checked + prefix + "1.5 / 2; return 1; }"));
         }
     }
 
