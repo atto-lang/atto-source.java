@@ -1,5 +1,7 @@
 package dev.oreslang.runtime;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -14,15 +16,55 @@ import java.util.concurrent.atomic.AtomicReference;
  * still compete for items; this is work sharing, not broadcast.</p>
  */
 public final class ChannelStream<T> {
+    private static final int MAX_STAGES = 256;
     private final ChannelRuntime.Channel<T> channel;
-    private final AtomicReference<ChannelIterator<T>> lease = new AtomicReference<>();
+    /** Shared by every Stream derived from the same from_ch call. */
+    private final AtomicReference<ChannelIterator<T>> lease;
+    private final List<StreamPipeline.Stage> stages;
 
     public ChannelStream(ChannelRuntime.Channel<T> channel) {
-        this.channel = Objects.requireNonNull(channel, "channel");
+        this(Objects.requireNonNull(channel, "channel"), new AtomicReference<>(), List.of());
+    }
+
+    private ChannelStream(ChannelRuntime.Channel<T> channel,
+            AtomicReference<ChannelIterator<T>> lease, List<StreamPipeline.Stage> stages) {
+        this.channel = channel;
+        this.lease = lease;
+        this.stages = stages;
+    }
+
+    /** A new lazy descriptor; reads nothing and runs no callback. */
+    public ChannelStream<T> with(StreamPipeline.Stage stage) {
+        if (stages.size() == MAX_STAGES) {
+            throw new IllegalArgumentException("Stream pipeline exceeds " + MAX_STAGES + " stages");
+        }
+        ArrayList<StreamPipeline.Stage> next = new ArrayList<>(stages);
+        next.add(Objects.requireNonNull(stage, "stage"));
+        return new ChannelStream<>(channel, lease, List.copyOf(next));
+    }
+
+    public boolean hasStages() {
+        return !stages.isEmpty();
+    }
+
+    /** Acquire the lease and start this Stream's pipeline over it. */
+    public AsyncPull<?> iterate(OresScheduler scheduler) {
+        ChannelIterator<T> source = asyncIter();
+        return stages.isEmpty() ? source : new StreamPipeline(scheduler, source, stages);
+    }
+
+    public TaskHandle<Object> fold(OresScheduler scheduler, Object initial, StreamPipeline.Callback callback) {
+        return new StreamPipeline(scheduler, asyncIter(), stages).fold(initial, callback);
+    }
+
+    public TaskHandle<Object> collect(OresScheduler scheduler, long maxItems,
+            java.util.function.Function<List<Object>, Object> success,
+            java.util.function.LongFunction<Object> overflow) {
+        return new StreamPipeline(scheduler, asyncIter(), stages).collect(maxItems, success, overflow);
     }
 
     /** Acquire the exclusive read lease; it is released by closing the iterator. */
-    public ChannelIterator<T> asyncIter() {
+    private ChannelIterator<T> asyncIter() {
         ChannelIterator<T> iterator = new ChannelIterator<>(this);
         if (!lease.compareAndSet(null, iterator)) {
             throw new IllegalStateException(
