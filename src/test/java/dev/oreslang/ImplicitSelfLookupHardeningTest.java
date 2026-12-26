@@ -404,7 +404,7 @@ final class ImplicitSelfLookupHardeningTest {
 
     @Test
     void baseTypedParameterObservesActualOverrideAndInheritedSibling() throws Exception {
-        String program = """
+        String template = """
                 define class Base as
                   pub pick(): int { return 1; }
                   pub pick(int n): int { return n + 1; }
@@ -414,13 +414,18 @@ final class ImplicitSelfLookupHardeningTest {
                 end
                 fnc score(Base item): int { return item.pick() + item.pick(39); }
                 pub routine main(): void {
-                  stdio.stdout.write(score(new Base()));
-                  stdio.stdout.write(score(new Child()));
-                  stdio.stdout.write(score(new Base()));
+                  stdio.stdout.write(score(new %s()));
+                  stdio.stdout.write(score(new %s()));
+                  stdio.stdout.write(score(new %s()));
                 }
                 """;
+        String program = template.formatted("Base", "Child", "Base");
         TypeChecker.check(Parser.parse(program));
         assertEquals("414241", run(program));
+        // Exercise the same sites with the override encountered first.
+        String reversed = template.formatted("Child", "Base", "Child");
+        TypeChecker.check(Parser.parse(reversed));
+        assertEquals("424142", run(reversed));
     }
 
     private static String run(String program) throws Exception {
