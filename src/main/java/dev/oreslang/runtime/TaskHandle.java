@@ -136,6 +136,22 @@ public final class TaskHandle<T> {
                 && context.token().isCancelled();
     }
 
+    /**
+     * Runtime-only: run {@code hook} once if the CURRENT tracked Task (the one
+     * whose turn is executing on this thread) is cancelled. This observes the
+     * caller's cancellation; it grants no authority over the caller. Returns
+     * null when no tracked Task owns this turn (untracked or root work), in
+     * which case there is no parent cancellation to propagate.
+     */
+    static AutoCloseable onCurrentTaskCancellation(Runnable hook) {
+        Objects.requireNonNull(hook, "hook");
+        CancellationContext context = CURRENT_CANCELLATION.get();
+        if (context == null || context.taskDomain() != OresScheduler.currentTaskDomain()) {
+            return null;
+        }
+        return context.token().onRevoke(hook);
+    }
+
     /** Compiler/host safepoint only: never call while holding guest locks. */
     static void checkCurrentCancellationCheckpoint() {
         if (!currentCancellationRequested()) return;

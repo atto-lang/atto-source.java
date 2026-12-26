@@ -55,6 +55,7 @@ public final class OresFutures {
         AtomicInteger remaining = new AtomicInteger(children.size());
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture.RuntimeWaiterRegistration registration =
                     children.get(index).whenCompleteRuntimeCancellable((value, failure) -> {
@@ -114,6 +115,7 @@ public final class OresFutures {
         });
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture<T> child = children.get(index);
             OresFuture.RuntimeWaiterRegistration registration =
@@ -163,6 +165,7 @@ public final class OresFutures {
         AtomicInteger remaining = new AtomicInteger(children.size());
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture.RuntimeWaiterRegistration registration =
                     children.get(index).whenCompleteRuntimeCancellable((value, failure) -> {
@@ -210,6 +213,169 @@ public final class OresFutures {
         List<OresFuture<T>> children =
                 normalize(awaitables, "Futures.all_settled_detailed");
         return FutureCombinators.allSettled(children);
+    }
+
+    /**
+     * Guest all_settled: wait for every input and report each one, in input
+     * order, through {@code view}. Unlike {@link #allSettledDetailed}, a
+     * failure for which {@code escapes} returns true (panic, authority or
+     * other untrappable failure) is NEVER converted to a settled value: it
+     * fails the aggregate immediately, exactly as an un-trapped await would.
+     *
+     * <p>Only a runtime-authenticated cancelled input is reported as
+     * CANCELLED; a CancellationException thrown as an ordinary value is not.
+     * The view runs on the completing producer thread and must be pure,
+     * allocation-bounded Java: it may not run guest code. Observation only:
+     * borrowed inputs are never cancelled.</p>
+     */
+    public static <T, R> OresFuture<List<R>> settle(
+            List<?> awaitables,
+            java.util.function.Predicate<Throwable> escapes,
+            java.util.function.Function<FutureCombinators.Outcome<T>, R> view) {
+        Objects.requireNonNull(escapes, "escapes");
+        Objects.requireNonNull(view, "view");
+        List<OresFuture<T>> children = normalize(awaitables, "Future.all_settled");
+        AtomicReferenceArray<OresFuture.RuntimeWaiterRegistration> waiters =
+                new AtomicReferenceArray<>(children.size());
+        OresFuture<List<R>> result = new OresFuture<>(() -> detachAll(waiters));
+        if (children.isEmpty()) {
+            result.completeFromRuntime(List.of());
+            return result;
+        }
+        AtomicReferenceArray<R> settled = new AtomicReferenceArray<>(children.size());
+        AtomicInteger remaining = new AtomicInteger(children.size());
+        for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
+            int slot = index;
+            OresFuture<T> child = children.get(index);
+            OresFuture.RuntimeWaiterRegistration registration =
+                    child.whenCompleteRuntimeCancellable((value, failure) -> {
+                        if (result.isDone()) {
+                            detachAll(waiters);
+                            return;
+                        }
+                        FutureCombinators.Outcome<T> outcome;
+                        if (failure == null) {
+                            outcome = new FutureCombinators.Outcome<>(
+                                    FutureCombinators.Status.SUCCESS, value, null);
+                        } else {
+                            Throwable cause = OresFuture.unwrap(failure);
+                            if (child.isCancelled()) {
+                                outcome = new FutureCombinators.Outcome<>(
+                                        FutureCombinators.Status.CANCELLED, null, cause);
+                            } else if (escapes.test(cause)) {
+                                if (result.failFromRuntime(cause)) detachAll(waiters);
+                                return;
+                            } else {
+                                outcome = new FutureCombinators.Outcome<>(
+                                        FutureCombinators.Status.FAILURE, null, cause);
+                            }
+                        }
+                        R item;
+                        try {
+                            item = view.apply(outcome);
+                        } catch (RuntimeException | Error viewFailure) {
+                            if (result.failFromRuntime(viewFailure)) detachAll(waiters);
+                            return;
+                        }
+                        settled.set(slot, item);
+                        if (remaining.decrementAndGet() == 0) {
+                            ArrayList<R> ordered = new ArrayList<>(children.size());
+                            for (int i = 0; i < children.size(); i++) ordered.add(settled.get(i));
+                            result.completeFromRuntime(Collections.unmodifiableList(ordered));
+                            detachAll(waiters);
+                        }
+                    });
+            waiters.set(slot, registration);
+            if (result.isDone()) {
+                OresFuture.RuntimeWaiterRegistration raced = waiters.getAndSet(slot, null);
+                if (raced != null) raced.detach();
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Guest any: the first SUCCESS wins (input-order tie-break for inputs that
+     * are already settled). Ordinary failures and authenticated cancellations
+     * are skipped; an escaping failure (panic, authority) fails the aggregate
+     * immediately rather than being hidden behind a later success. If every
+     * input is cancelled the aggregate is cancelled; otherwise when every input
+     * has failed it fails with {@link AllFailedException}. Empty input is
+     * rejected. Observation only: losing inputs are never cancelled.
+     */
+    public static <T> OresFuture<T> firstSuccess(
+            List<?> awaitables, java.util.function.Predicate<Throwable> escapes) {
+        Objects.requireNonNull(escapes, "escapes");
+        List<OresFuture<T>> children = normalize(awaitables, "Future.any");
+        if (children.isEmpty()) {
+            throw new IllegalArgumentException("Future.any requires at least one future");
+        }
+        int n = children.size();
+        AtomicReferenceArray<OresFuture.RuntimeWaiterRegistration> waiters =
+                new AtomicReferenceArray<>(n);
+        OresFuture<T> result = new OresFuture<>(() -> detachAll(waiters));
+        AtomicInteger remaining = new AtomicInteger(n);
+        AtomicInteger cancellations = new AtomicInteger();
+        for (int index = 0; index < n; index++) {
+            if (result.isDone()) break;
+            int slot = index;
+            OresFuture<T> child = children.get(index);
+            OresFuture.RuntimeWaiterRegistration registration =
+                    child.whenCompleteRuntimeCancellable((value, failure) -> {
+                        if (result.isDone()) {
+                            detachAll(waiters);
+                            return;
+                        }
+                        if (failure == null) {
+                            if (result.completeFromRuntime(value)) detachAll(waiters);
+                            return;
+                        }
+                        Throwable cause = OresFuture.unwrap(failure);
+                        if (child.isCancelled()) {
+                            cancellations.incrementAndGet();
+                        } else if (escapes.test(cause)) {
+                            if (result.failFromRuntime(cause)) detachAll(waiters);
+                            return;
+                        }
+                        if (remaining.decrementAndGet() != 0) return;
+                        boolean won = cancellations.get() == n
+                                ? result.cancel(false)
+                                : result.failFromRuntime(new AllFailedException(
+                                        n, n - cancellations.get(), cancellations.get()));
+                        if (won) detachAll(waiters);
+                    });
+            waiters.set(slot, registration);
+            if (result.isDone()) {
+                OresFuture.RuntimeWaiterRegistration raced = waiters.getAndSet(slot, null);
+                if (raced != null) raced.detach();
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Every Future.any input finished without success. An ordinary, trappable
+     * failure: it deliberately carries no cause chain, so a cancelled or host
+     * cause cannot leak authority or make the aggregate untrappable.
+     */
+    public static final class AllFailedException extends RuntimeException {
+        private final int inputs;
+        private final int failures;
+        private final int cancellations;
+
+        AllFailedException(int inputs, int failures, int cancellations) {
+            super("Future.any: none of " + inputs + " futures succeeded ("
+                    + failures + " failed, " + cancellations + " cancelled)",
+                    null, false, false);
+            this.inputs = inputs;
+            this.failures = failures;
+            this.cancellations = cancellations;
+        }
+
+        public int inputs() { return inputs; }
+        public int failures() { return failures; }
+        public int cancellations() { return cancellations; }
     }
 
     private static void detachAll(
