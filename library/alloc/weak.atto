@@ -12,7 +12,7 @@ define pub class WeakKey as
 
   pub constructor(int domain, int slot, int generation) {
     if domain < 1 || slot < 0 || generation < 1; do
-      rt fail("alloc/weak: invalid weak key");
+      throw! Error("alloc/weak: invalid weak key");
     fi
     self.domain = domain;
     self.slot = slot;

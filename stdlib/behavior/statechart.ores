@@ -29,19 +29,19 @@ pub fnc validate(&Chart chart): void {
   val int edges = chart.sources.size;
 
   if count < 1 | count > 256 {
-    rt fail("Statechart: invalid state count");
+    throw! Error("Statechart: invalid state count");
   } fi
   if chart.parent_index.size != count {
-    rt fail("Statechart: parent/state cardinality mismatch");
+    throw! Error("Statechart: parent/state cardinality mismatch");
   } fi
   if edges > 1024 | chart.event_keys.size != edges | chart.targets.size != edges {
-    rt fail("Statechart: invalid transition tables");
+    throw! Error("Statechart: invalid transition tables");
   } fi
 
   for (let i = 0; i < count; i = i + 1) {
     for (let j = 0; j < i; j = j + 1) {
       if chart.states.get(i) eq chart.states.get(j) {
-        rt fail("Statechart: duplicate state Symbol");
+        throw! Error("Statechart: duplicate state Symbol");
       } fi
     }
 
@@ -50,12 +50,12 @@ pub fnc validate(&Chart chart): void {
     let hops = 0;
     while cursor != -1 {
       if cursor < 0 | cursor >= count {
-        rt fail("Statechart: unknown parent index");
+        throw! Error("Statechart: unknown parent index");
       } fi
       cursor = chart.parent_index.get(cursor);
       hops = hops + 1;
       if hops > count {
-        rt fail("Statechart: cyclic parent hierarchy");
+        throw! Error("Statechart: cyclic parent hierarchy");
       } fi
     }
   }
@@ -63,12 +63,12 @@ pub fnc validate(&Chart chart): void {
   for (let i = 0; i < edges; i = i + 1) {
     if index_of(chart.states, chart.sources.get(i)) == -1 |
        index_of(chart.states, chart.targets.get(i)) == -1 {
-      rt fail("Statechart: unknown source or target");
+      throw! Error("Statechart: unknown source or target");
     } fi
     for (let j = 0; j < i; j = j + 1) {
       if chart.sources.get(i) eq chart.sources.get(j) {
         if chart.event_keys.get(i) eq chart.event_keys.get(j) {
-          rt fail("Statechart: duplicate state/event transition");
+          throw! Error("Statechart: duplicate state/event transition");
         } fi
       } fi
     }
@@ -100,7 +100,7 @@ pub fnc step(&Chart chart, Symbol active, Symbol event): Symbol {
     } fi
   }
   if cursor == -1 {
-    rt fail("Statechart: active state is undeclared");
+    throw! Error("Statechart: active state is undeclared");
   } fi
 
   while cursor != -1 {

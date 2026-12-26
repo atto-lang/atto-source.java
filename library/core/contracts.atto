@@ -11,24 +11,24 @@ define module contracts as
   }
   pub fnc requires(bool condition, String message): void {
     if !condition; do
-      rt fail(message);
+      throw! Error(message);
     fi
     return;
   }
   pub fnc ensures(bool condition, String message): void {
     if !condition; do
-      rt fail(message);
+      throw! Error(message);
     fi
     return;
   }
   pub fnc invariant(bool condition, String message): void {
     if !condition; do
-      rt fail(message);
+      throw! Error(message);
     fi
     return;
   }
   pub fnc unreachable(String message): void {
-    rt fail(message);
+    throw! Error(message);
     return;
   }
 end

@@ -24,7 +24,7 @@ use namespace http;
     // Module-private: only the validating request_meta() factory constructs.
     constructor(String method, String target, int content_length) {
       if content_length < -1 || content_length > 1073741824 then
-        rt fail("invalid HTTP request metadata construction");
+        throw! Error("invalid HTTP request metadata construction");
       fi
       self.method = method;
       self.target = target;
@@ -37,7 +37,7 @@ use namespace http;
     pub val bool can_have_body;
     pub constructor(int status, bool is_head, bool is_connect) {
       if !status_valid(status) then
-        rt fail("invalid HTTP response status construction");
+        throw! Error("invalid HTTP response status construction");
       fi
       self.status = status;
       self.can_have_body = response_body_allowed(status, is_head, is_connect);
@@ -428,7 +428,7 @@ use namespace http;
 
     pub constructor(int max_bytes) {
       if max_bytes < 0 || max_bytes > 1073741824 then
-        rt fail("invalid HTTP body budget");
+        throw! Error("invalid HTTP body budget");
       fi
       self.max_bytes = max_bytes;
     }
@@ -482,7 +482,7 @@ use namespace http;
          max_header_bytes < 512 || max_header_bytes > 65536 ||
          max_redirects < 0 || max_redirects > 16 ||
          timeout_ms < 1 || timeout_ms > 600000 then
-        rt fail("invalid HTTP client limits construction");
+        throw! Error("invalid HTTP client limits construction");
       fi
       self.max_body_bytes = max_body_bytes;
       self.max_header_bytes = max_header_bytes;
@@ -519,7 +519,7 @@ use namespace http;
       if max_connections < 1 || max_connections > 65536 ||
          max_request_body_bytes < 0 || max_request_body_bytes > 1073741824 ||
          max_header_bytes < 512 || max_header_bytes > 65536 then
-        rt fail("invalid HTTP server limits construction");
+        throw! Error("invalid HTTP server limits construction");
       fi
       self.max_connections = max_connections;
       self.max_request_body_bytes = max_request_body_bytes;

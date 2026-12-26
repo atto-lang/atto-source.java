@@ -459,12 +459,12 @@ final class CoreAssertTest {
     }
 
     @Test void failurePrimitiveChecksMessageTypeAndArity() {
-        for (String expression : new String[]{"rt fail(1)", "rt fail()", "rt fail(\"a\", \"b\")"}) {
+        for (String expression : new String[]{"throw! 1", "throw! Error()", "rt fail(\"removed\")"}) {
             assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(
                     "pub fnc main(): void { " + expression + "; return; }"));
         }
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck("""
-            pub fnc main(): void { rt fail("ordinary failure"); return; }
+            pub fnc main(): void { throw! Error("ordinary failure"); return; }
             """));
     }
 }

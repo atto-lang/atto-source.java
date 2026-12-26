@@ -29,7 +29,7 @@ define module linked_list as
         return index;
       fi
       if self.values.size >= 1048576; do
-        rt fail("linked_list: node quota exceeded");
+        throw! Error("linked_list: node quota exceeded");
       fi
       let int index = self.values.size;
       self.values.add(value);

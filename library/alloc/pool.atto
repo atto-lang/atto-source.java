@@ -31,7 +31,7 @@ define pub class SlotPool as
 
   pub constructor(int capacity) {
     if capacity < 1 || capacity > 65536; do
-      rt fail("alloc/pool: capacity must be 1..65536");
+      throw! Error("alloc/pool: capacity must be 1..65536");
     fi
     self.limit = capacity;
     for (let i = 0; i < capacity; i++) do

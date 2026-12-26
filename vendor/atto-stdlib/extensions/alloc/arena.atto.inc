@@ -44,7 +44,7 @@
     let mut bool sealed = false;
 
     pub constructor(int quota_bytes) {
-      if quota_bytes < 0 then rt fail("alloc/arena: negative quota"); fi
+      if quota_bytes < 0 then throw! Error("alloc/arena: negative quota"); fi
       self.quota = quota_bytes;
     }
 

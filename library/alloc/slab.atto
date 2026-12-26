@@ -43,7 +43,7 @@ define module slab as
     pub constructor(int domain, int limit) {
       self.owner_token = new OwnerToken();
       if domain < 1 || limit < 1 || limit > 1048576; do
-        rt fail("slab: invalid domain or bounded capacity");
+        throw! Error("slab: invalid domain or bounded capacity");
       fi
       self.domain = domain;
       self.limit = limit;

@@ -119,10 +119,10 @@ pub define class Buffer as
 
   pub constructor(int capacity, int threshold) {
     if capacity < 1 || capacity > 4096; do
-      rt fail("Log.Buffer: capacity must be 1..4096");
+      throw! Error("Log.Buffer: capacity must be 1..4096");
     fi
     if !valid_threshold(threshold); do
-      rt fail("Log.Buffer: invalid threshold");
+      throw! Error("Log.Buffer: invalid threshold");
     fi
     self.capacity = capacity;
     self.threshold = threshold;
@@ -179,7 +179,7 @@ pub define class Buffer as
 
   pub peek() -> LogEntry {
     if self.head >= self.items.size; do
-      rt fail("Log.Buffer: peek of empty queue");
+      throw! Error("Log.Buffer: peek of empty queue");
     fi
     return self.items.get(self.head);
   }

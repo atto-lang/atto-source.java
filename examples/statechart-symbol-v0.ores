@@ -13,28 +13,28 @@ pub routine main(): void {
   validate(&chart);
   val Symbol after_start = step(&chart, #idle, #start);
   if !(after_start eq #busy) {
-    rt fail("statechart failed to start");
+    throw! Error("statechart failed to start");
   } fi
 
   // The nearest leaf rule overrides the ancestor #running/#stop rule.
   val Symbol leaf_wins = step(&chart, after_start, #stop);
   if !(leaf_wins eq #paused) {
-    rt fail("leaf override failed");
+    throw! Error("leaf override failed");
   } fi
 
   val Symbol resumed = step(&chart, leaf_wins, #resume);
   if !(resumed eq #busy) {
-    rt fail("resumption failed");
+    throw! Error("resumption failed");
   } fi
 
   // An unhandled event stutters, without emitting any side effect.
   if !(step(&chart, resumed, #no_such_event) eq #busy) {
-    rt fail("unhandled event should stutter");
+    throw! Error("unhandled event should stutter");
   } fi
 
   // Different logical instances of the same #symbol select the same rule.
   if !(step(&chart, #busy, #pause) eq #paused) {
-    rt fail("symbol-key equality failed");
+    throw! Error("symbol-key equality failed");
   } fi
 
   stdio.println("STATECHART_GUEST_PASS");

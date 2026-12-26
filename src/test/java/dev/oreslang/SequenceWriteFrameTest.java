@@ -22,11 +22,12 @@ final class SequenceWriteFrameTest {
         Fixture() throws ReflectiveOperationException {
             Class<?> type = Class.forName("dev.oreslang.nodes.OresEvalRootNode$Evaluator");
             var constructor = type.getDeclaredConstructor(Ast.Program.class, OresContext.class,
-                    String.class, long.class, boolean.class);
+                    String.class, long.class, boolean.class,
+                    dev.oreslang.types.TypeChecker.BufferedStdioParkingProof.class);
             constructor.setAccessible(true);
             // Import-free checked program. The list branch needs neither context nor Env.
             evaluator = constructor.newInstance(OresCompiler.parseAndTypeCheckNumericProfile(
-                    "pub fnc main(): void { return; }", true), null, "sequence-frame.atto", 0L, true);
+                    "pub fnc main(): void { return; }", true), null, "sequence-frame.atto", 0L, true, null);
             var methods = Arrays.stream(type.getDeclaredMethods())
                     .filter(m -> m.getName().equals("assignIndexValue") && m.getParameterCount() == 5)
                     .toList();

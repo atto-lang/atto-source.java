@@ -18,7 +18,7 @@ define module reflect as
 
     pub constructor(String name, int type_id) {
       if name == "" || type_id <= 0; do
-        rt fail("std/reflect: invalid field descriptor");
+        throw! Error("std/reflect: invalid field descriptor");
       fi
       self.name = name;
       self.type_id = type_id;
@@ -36,7 +36,7 @@ define module reflect as
 
     pub constructor(int type_id, String name, int kind) {
       if type_id <= 0 || name == "" || !valid_kind(kind); do
-        rt fail("std/reflect: invalid type descriptor");
+        throw! Error("std/reflect: invalid type descriptor");
       fi
       self.type_id = type_id;
       self.name = name;
