@@ -472,6 +472,14 @@ public final class OresEvalRootNode extends RootNode {
             private final IdentityHashMap<Ast.FunctionDecl, Boolean> active =
                     new IdentityHashMap<>();
             private int nestedInvocations;
+
+            private static RoutineFrameState inheriting(Set<Ast.FunctionDecl> ancestry) {
+                RoutineFrameState state = new RoutineFrameState();
+                for (Ast.FunctionDecl routine : ancestry) state.active.put(routine, Boolean.TRUE);
+                // The owning turn, not a nested invoke, retires this state.
+                state.nestedInvocations = 1;
+                return state;
+            }
         }
         private static final ThreadLocal<RoutineFrameState> ACTIVE_ROUTINES = new ThreadLocal<>();
         private static final Object UNINITIALIZED_FIELD = new Object();
@@ -2214,6 +2222,10 @@ public final class OresEvalRootNode extends RootNode {
             // charged at launch; a `task {}` block starts a new stack at 0.
             private int logicalDepth;
             private int logicalQuota = dev.oreslang.runtime.LogicalStackQuota.heapFrames();
+            // Routines active in the logical caller. The thread-local state is
+            // released when the launching invoke returns its future, so a
+            // call-launched task must carry it to keep routines non-reentrant.
+            private Set<Ast.FunctionDecl> routineAncestry = Set.of();
             private Ast.Expr pendingTailReturn;
 
             @Override
@@ -2224,9 +2236,14 @@ public final class OresEvalRootNode extends RootNode {
                         dev.oreslang.runtime.TaskContext.install(taskContext);
                 dev.oreslang.runtime.LogicalStackQuota.HeapTurn heapTurn =
                         dev.oreslang.runtime.LogicalStackQuota.enterHeapTurn(logicalDepth, logicalQuota);
+                RoutineFrameState previousRoutines = ACTIVE_ROUTINES.get();
+                if (routineAncestry.isEmpty()) ACTIVE_ROUTINES.remove();
+                else ACTIVE_ROUTINES.set(RoutineFrameState.inheriting(routineAncestry));
                 try {
                     return resumeTurn(resume);
                 } finally {
+                    if (previousRoutines == null) ACTIVE_ROUTINES.remove();
+                    else ACTIVE_ROUTINES.set(previousRoutines);
                     dev.oreslang.runtime.LogicalStackQuota.exitHeapTurn(heapTurn);
                     // Bindings entered/exited during this turn stay with the task.
                     taskContext = dev.oreslang.runtime.TaskContext.current();
@@ -2671,6 +2688,15 @@ public final class OresEvalRootNode extends RootNode {
         private void chargeHeapCallFrame(SourceTask task) {
             task.logicalQuota = dev.oreslang.runtime.LogicalStackQuota.heapCallQuota();
             task.logicalDepth = dev.oreslang.runtime.LogicalStackQuota.chargeHeapCall();
+            boolean detached = task.function != null ? task.function.async()
+                    : task.method != null && task.method.async();
+            RoutineFrameState callers = ACTIVE_ROUTINES.get();
+            if (!detached && callers != null && !callers.active.isEmpty()) {
+                Set<Ast.FunctionDecl> ancestry =
+                        java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+                ancestry.addAll(callers.active.keySet());
+                task.routineAncestry = ancestry;
+            }
         }
 
         private OresFuture<Object> startSourceFunctionTask(
