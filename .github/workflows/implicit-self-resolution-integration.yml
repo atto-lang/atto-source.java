@@ -11,6 +11,13 @@ on:
       - src/test/java/dev/oreslang/ImplicitSelfLookupHardeningTest.java
       - src/test/java/dev/oreslang/ImplicitSelfMethodLookupTest.java
       - src/test/resources/implicit-self/**
+  push:
+    branches: ['dispatch/**']
+    paths:
+      - .github/workflows/implicit-self-resolution-integration.yml
+      - src/test/java/dev/oreslang/ImplicitSelfLookupHardeningTest.java
+      - src/test/java/dev/oreslang/ImplicitSelfMethodLookupTest.java
+      - src/test/resources/implicit-self/**
   workflow_dispatch:
 
 permissions:
