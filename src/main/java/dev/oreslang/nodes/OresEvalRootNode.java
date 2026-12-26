@@ -5325,8 +5325,8 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
-        private GeneratorRuntime.AsyncGenerator<?> sourceAsyncGenerator(Object value, Env env) {
-            if (value instanceof GeneratorRuntime.AsyncGenerator<?> generator) return generator;
+        private dev.oreslang.runtime.AsyncPull<?> sourceAsyncGenerator(Object value, Env env) {
+            if (value instanceof dev.oreslang.runtime.AsyncPull<?> iterator) return iterator;
             if (value instanceof ActorRuntime.ActorOutputStream<?> rawOutputs) {
                 @SuppressWarnings("unchecked")
                 ActorRuntime.ActorOutputStream<Object> outputs =
@@ -5412,7 +5412,7 @@ public final class OresEvalRootNode extends RootNode {
         private void runAsyncForOf(SourceTask task, Object value, Env env,
                 List<Ast.Stmt> body, java.util.function.BiConsumer<Env, Object> bind,
                 SourceFlowCont continuation) {
-            GeneratorRuntime.AsyncGenerator<?> generator = sourceAsyncGenerator(value, env);
+            dev.oreslang.runtime.AsyncPull<?> generator = sourceAsyncGenerator(value, env);
             SourceOwnedClose closer = new SourceOwnedClose(
                     (java.util.function.Supplier<OresFuture<Void>>) generator::closeAsync);
             SourceCleanupFrame registered = task.registerSourceCleanup(
@@ -5443,7 +5443,7 @@ public final class OresEvalRootNode extends RootNode {
                             failure == null ? flow : mergeCleanupFailure(flow, failure)));
         }
 
-        private void runAsyncForOfIteration(SourceTask task, GeneratorRuntime.AsyncGenerator<?> generator,
+        private void runAsyncForOfIteration(SourceTask task, dev.oreslang.runtime.AsyncPull<?> generator,
                 SourceOwnedClose closer, Env env, List<Ast.Stmt> body,
                 java.util.function.BiConsumer<Env, Object> bind,
                 SourceFlowCont continuation) {
@@ -10808,6 +10808,8 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("SelectPlan")) return new SelectPlanFactory(this, false);
                 if (name.name().equals("DynamicSelectPlan")) return new SelectPlanFactory(this, true);
                 if (name.name().equals("Future")) return FutureFactory.INSTANCE;
+                if (name.name().equals("Stream") && findClass("Stream") == null
+                        && !modules.containsKey("Stream")) return StreamFactory.INSTANCE;
                 if (name.name().equals("BooleanOps") && !modules.containsKey("BooleanOps")) {
                     return BooleanOpsNamespace.INSTANCE;
                 }
@@ -13215,7 +13217,22 @@ public final class OresEvalRootNode extends RootNode {
                     default -> throw new IllegalArgumentException("unknown Iterator member " + name);
                 };
             }
-            if (receiver instanceof GeneratorRuntime.AsyncGenerator<?> generator) {
+            if (receiver instanceof dev.oreslang.runtime.ChannelStream<?> stream) {
+                return switch (name) {
+                    case "async_iter" -> (Invokable) args -> { requireZero(args, "Stream.async_iter"); return stream.asyncIter(); };
+                    default -> throw new IllegalArgumentException("unknown Stream member " + name);
+                };
+            }
+            if (receiver instanceof StreamFactory) {
+                return switch (name) {
+                    case "from_ch" -> (Invokable) args -> {
+                        requireOne(args, "Stream.from_ch");
+                        return new dev.oreslang.runtime.ChannelStream<>(requireChannel(args.getFirst(), "Stream.from_ch"));
+                    };
+                    default -> throw new IllegalArgumentException("unknown Stream member " + name);
+                };
+            }
+            if (receiver instanceof dev.oreslang.runtime.AsyncPull<?> generator) {
                 return switch (name) {
                     case "next" -> (Invokable) args -> { requireZero(args, "AsyncIterator.next"); return generator.nextStep(); };
                     case "close" -> (Invokable) args -> { requireZero(args, "AsyncIterator.close"); return generator.closeAsync(); };
@@ -14693,7 +14710,7 @@ public final class OresEvalRootNode extends RootNode {
                         iterator.name());
                 return asyncIterableValues(callMethod(object, iterator, List.of()), env);
             }
-            if (!(value instanceof GeneratorRuntime.AsyncGenerator<?> generator)) {
+            if (!(value instanceof dev.oreslang.runtime.AsyncPull<?> generator)) {
                 return asyncSynchronousIterableValues(value, env);
             }
 
@@ -14723,7 +14740,8 @@ public final class OresEvalRootNode extends RootNode {
 
                 @Override
                 public void close() {
-                    generator.close();
+                    if (generator instanceof GeneratorRuntime.AsyncGenerator<?> owned) owned.close();
+                    else AsyncRuntime.await(generator.closeAsync());
                 }
             }
             return new AsyncPullIterable();
@@ -15108,7 +15126,8 @@ public final class OresEvalRootNode extends RootNode {
             if (name.equals("Result")) return value instanceof ResultValue;
             if (name.equals("Array") || name.equals("List")) return value instanceof List<?>;
             if (name.equals("Generator") || name.equals("Iterator")) return value instanceof GeneratorRuntime.Generator<?>;
-            if (name.equals("AsyncGenerator") || name.equals("AsyncIterator")) return value instanceof GeneratorRuntime.AsyncGenerator<?>;
+            if (name.equals("AsyncGenerator") || name.equals("AsyncIterator")) return value instanceof dev.oreslang.runtime.AsyncPull<?>;
+            if (name.equals("Stream") && findClass("Stream") == null) return value instanceof dev.oreslang.runtime.ChannelStream<?>;
             if (name.equals("IteratorResult")) return value instanceof GeneratorRuntime.Step<?>;
             if (name.equals("HttpClientResponse"))
                 return value instanceof OutboundHttpRequest.Response;
@@ -15166,7 +15185,8 @@ public final class OresEvalRootNode extends RootNode {
             if (value instanceof ActorRuntime.ActorOutput<?>) return "ActorOutput";
             if (value instanceof ActorRuntime.ActorOutputStream<?>) return "ActorOutputStream";
             if (value instanceof GeneratorRuntime.Generator<?>) return "Iterator";
-            if (value instanceof GeneratorRuntime.AsyncGenerator<?>) return "AsyncIterator";
+            if (value instanceof dev.oreslang.runtime.AsyncPull<?>) return "AsyncIterator";
+            if (value instanceof dev.oreslang.runtime.ChannelStream<?>) return "Stream";
             if (value instanceof GeneratorRuntime.Step<?>) return "IteratorResult";
             if (value instanceof OutboundHttpRequest.Response) return "HttpClientResponse";
             if (value instanceof OutboundHttpRequest.Body) return "HttpClientBody";
@@ -16812,6 +16832,7 @@ public final class OresEvalRootNode extends RootNode {
     }
 
     private enum FutureFactory { INSTANCE }
+    private enum StreamFactory { INSTANCE }
     /**
      * Set only while a std.async owning child (map_limit / parallel_limit)
      * synchronously invokes its worker. A source function task started during

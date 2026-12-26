@@ -94,9 +94,29 @@ is a streaming pipeline stage, like Pekko `mapAsync(parallelism)`:
   awaiting task retires the stage and closes `output` before `get_done`. A
   stage stored and awaited later is only cancellation-linked; see the open
   question on atto-spec#935.
-- Known gap: guest code has no end-of-stream-aware channel read. A closed,
-  drained channel makes `readch` and `try readch` raise. `Stream.from_ch` /
-  `next(): Option<T>` is the planned fix.
+- To read a stage's output until it ends, use a Stream (below). `readch` and
+  `try readch` still raise on a closed, drained channel.
+
+## Streams
+
+```atto
+val it = Stream.from_ch(output).async_iter();
+for await const v of it {
+  process(v);
+}
+```
+
+- `Stream.from_ch(ch): Stream<T>` is a view, not a buffer. Nothing is read until
+  it is pulled, so channel backpressure is unchanged.
+- `async_iter(): AsyncIterator<T>` takes the exclusive read lease. A second call
+  fails with `E_STREAM_LEASE` until the first iterator is closed.
+- `next(): Future<IteratorResult<T>>` has `.done` and `.value`. An item that is
+  `None` is data, never the end. Overlapping pulls fail with `E_CONCURRENT_PULL`.
+- Closing the iterator, leaving `for await` early or cancelling the reader
+  cancels only the pending read. The borrowed channel stays open.
+- An iterator cannot be captured by another task. Pass the channel instead.
+- The lease covers one Stream value. Direct `readch` calls, or a second Stream
+  over the same channel, compete for items.
 
 ## Mapping to the conformance plan (atto-platform-conformance#2328)
 
