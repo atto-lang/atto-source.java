@@ -45,10 +45,12 @@ Oreslang source identity remains filesystem/path based. The manifest does not
 create a Java-style package namespace and source files do not need a top-level
 `module` declaration.
 
+Another package is imported by name, never by path: see [Packages](#packages).
+
 Resolution order is:
 
 1. `./foo` and `../foo`: only relative to the importing file.
-2. Absolute source path: exactly that path.
+2. `+src/foo`: relative to the project root. Absolute paths are rejected.
 3. Bare path such as `pkg/http`: each `source.roots` entry in order.
 4. Each `source.import_paths` entry in order.
 5. Each `ORESLANG_PATH` entry in order.
@@ -83,6 +85,46 @@ accidental dependency injection from a leading/trailing separator or `::`.
 The compiler records the resolved target for every loaded import and reuses
 that exact mapping during static linking and runtime linking. Compilation and
 execution therefore cannot disagree about which file a bare import names.
+
+## Packages
+
+A `[package]` table describes a package. The rules are
+`language/package-dependencies-v1.md` in atto-spec.
+
+```toml
+[package]
+name = "@acme/bar/app"
+version = "1.0.0"
+
+[dependencies]
+"@acme/bar/baz" = { path = "../baz" }
+"@acme/net/http" = "1.4.2"
+
+[namespaces]
+default = "src/lib.atto"
+tools = "src/tools.atto"
+```
+
+```atto
+import tools from pkg '@acme/bar/baz';
+import default as baz from pkg '@acme/bar/baz';
+```
+
+A version dependency needs an `atto.lock` next to the root manifest and a
+vendored copy whose SHA-256 matches it. The compiler never downloads packages,
+and it checks every package before it parses any of their sources.
+`ORESLANG_PATH` and environment variables do not apply inside a dependency.
+
+A namespace is one file. To publish other files, re-export from it:
+
+```atto
+export pub fnc twice, add as plus from './math.atto';
+export pub class Point from './point.atto';
+```
+
+Not supported yet: namespaces that span several files, `import pkg '...' as x`,
+renaming a re-exported class, and re-exporting other declaration kinds.
+Aliases may not be names this compiler reserves, such as `http` or `net`.
 
 ## Library profile
 

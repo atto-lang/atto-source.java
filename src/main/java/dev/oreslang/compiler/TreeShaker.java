@@ -1640,6 +1640,7 @@ public final class TreeShaker {
         }
 
         private boolean importIsUsed(Ast.ImportDecl imported) {
+            if (dev.oreslang.imports.ImportRules.isReexport(imported)) return true; // used by importers
             if (imported.namespace() != null && !imported.namespace().isBlank()) {
                 return externalBindings.contains(imported.namespace());
             }

@@ -867,6 +867,12 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalStateException(
                         "linked code image identity changed for " + codeUnitId);
             }
+            for (Ast.ImportDecl imported : program.imports()) {
+                if (ImportRules.packageSelector(imported.path()) != null
+                        && context.resolvedLinkedImport(codeUnitId, imported.path()) == null) {
+                    throw ImportRules.unlinkedPackage(imported.path());
+                }
+            }
             linkedCodeImage = image;
             context.registerLinkedCodeUnit(codeUnitId, this);
             if (startupPhase == StartupPhase.CREATED) startupPhase = StartupPhase.LINKED;
@@ -13881,7 +13887,19 @@ public final class OresEvalRootNode extends RootNode {
             return false;
         }
 
+        /** The {@code export pub <kind> name from ...} binding of this unit, or null. */
+        private ImportedBinding reexport(Ast.ImportKind kind, String name) {
+            ImportedBinding bound = namedImports.get(ImportRules.REEXPORT_PREFIX + name);
+            return bound != null && (kind == Ast.ImportKind.ALL || kind == bound.declaration().kind())
+                    ? bound : null;
+        }
+
         private Invocation prepareImportedInvocation(Ast.ImportKind kind, String name, List<Object> args) {
+            ImportedBinding reexported = reexport(kind, name);
+            if (reexported != null && reexported.declaration().kind() == Ast.ImportKind.FUNCTION) {
+                return importedTarget(reexported.declaration()).prepareImportedInvocation(
+                        Ast.ImportKind.FUNCTION, reexported.sourceName(), args);
+            }
             Ast.FunctionDecl fn = findFunction(name, args.size());
             if (fn == null || fn.visibility() != Ast.Visibility.PUBLIC
                     || !isPubliclyExportableDeclaration(fn)) {
@@ -13912,6 +13930,11 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object exportValue(Ast.ImportKind kind, String name) {
+            ImportedBinding reexported = reexport(kind, name);
+            if (reexported != null) {
+                return importedTarget(reexported.declaration())
+                        .exportValue(reexported.declaration().kind(), reexported.sourceName());
+            }
             return switch (kind) {
                 case FUNCTION -> {
                     Ast.FunctionDecl fn = findSingleFunction(name);

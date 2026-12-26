@@ -6,6 +6,7 @@ import dev.oreslang.compiler.IncrementalCompiler;
 import dev.oreslang.compiler.PackageLayout;
 import dev.oreslang.compiler.SourceUnitDiagnosticException;
 import dev.oreslang.config.OresProjectConfig;
+import dev.oreslang.config.PackageGraph;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.interop.MixedInteropBridge;
 import dev.oreslang.interop.MixedJavaCompiler;
@@ -172,8 +173,12 @@ public final class LinkedProgramRunner {
             OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
             projectConfig.requireStdJavaBackend();
             if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
-            else collectImportClosure(entry, units, projectConfig, importResolutions,
-                    new SourceAdmissionBudget(), 0);
+            else {
+                PackageGraph packages = PackageGraph.load(projectConfig);
+                collectImportClosure(entry, units, projectConfig, packages,
+                        packages == null ? null : packages.root(), importResolutions,
+                        new SourceAdmissionBudget(), 0);
+            }
         }
         ensureJavaEntryContainsOres(entry, units);
 
@@ -403,8 +408,12 @@ public final class LinkedProgramRunner {
             OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
             projectConfig.requireStdJavaBackend();
             if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
-            else collectImportClosure(entry, units, projectConfig, importResolutions,
-                    new SourceAdmissionBudget(), 0);
+            else {
+                PackageGraph packages = PackageGraph.load(projectConfig);
+                collectImportClosure(entry, units, projectConfig, packages,
+                        packages == null ? null : packages.root(), importResolutions,
+                        new SourceAdmissionBudget(), 0);
+            }
         }
         ensureJavaEntryContainsOres(entry, units);
         boolean hasJavaSource = units.values().stream().anyMatch(MixedSourceUnit::hasJavaSource);
@@ -654,6 +663,8 @@ public final class LinkedProgramRunner {
             Path unit,
             Map<String, MixedSourceUnit> units,
             OresProjectConfig projectConfig,
+            PackageGraph packages,
+            PackageGraph.Node owner,
             Map<String, Map<String, String>> importResolutions,
             SourceAdmissionBudget budget,
             int depth) throws IOException {
@@ -671,6 +682,7 @@ public final class LinkedProgramRunner {
 
         BoundedSourceReader.ReadResult source = BoundedSourceReader.readWithByteCount(normalized);
         budget.admit(source.byteCount(), depth);
+        if (packages != null && owner != packages.root()) owner.requireVerified(normalized, source.text());
         MixedSourceUnit mixed = MixedSourceUnit.parse(normalized, source.text());
         units.put(id, mixed);
         if (!mixed.hasOresSource()) return;
@@ -716,6 +728,19 @@ public final class LinkedProgramRunner {
                                 + imported.path());
             }
 
+            ImportRules.PackageSelector selector = ImportRules.packageSelector(imported.path());
+            if (selector != null) {
+                if (packages == null) {
+                    throw new IllegalArgumentException("E_PACKAGE_UNDECLARED: importing '" + selector.source()
+                            + "' needs a " + OresProjectConfig.ATTO_MANIFEST_NAME + " that lists it in [dependencies]");
+                }
+                PackageGraph.Selection selected = packages.select(owner, selector.source(), selector.namespace());
+                recordImportResolution(importResolutions, id, imported.path(), unitId(selected.file()));
+                collectImportClosure(selected.file(), units, selected.owner().config(), packages,
+                        selected.owner(), importResolutions, budget, depth + 1);
+                continue;
+            }
+
             String raw = imported.path().replace('\\', '/');
             java.util.Optional<Path> target = projectConfig.resolveImport(normalized, imported.path());
             if (target.isEmpty()) {
@@ -736,7 +761,7 @@ public final class LinkedProgramRunner {
 
             String targetId = unitId(resolvedTarget);
             recordImportResolution(importResolutions, id, imported.path(), targetId);
-            collectImportClosure(resolvedTarget, units, projectConfig, importResolutions,
+            collectImportClosure(resolvedTarget, units, projectConfig, packages, owner, importResolutions,
                     budget, depth + 1);
         }
     }

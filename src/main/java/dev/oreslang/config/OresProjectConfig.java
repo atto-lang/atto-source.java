@@ -167,7 +167,7 @@ public final class OresProjectConfig {
         if (schemaVersion == null
                 && ATTO_MANIFEST_NAME.equals(absoluteManifest.getFileName().toString())) {
             String packageName = toml.getString("package.name");
-            if (packageName == null || !packageName.matches("[a-z0-9][a-z0-9-]*")) {
+            if (packageName == null || !PackageGraph.validName(packageName)) {
                 throw new IllegalArgumentException(
                         ATTO_MANIFEST_NAME + " requires schema_version = \"1\" or validated [package].name");
             }

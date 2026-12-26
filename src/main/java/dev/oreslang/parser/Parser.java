@@ -905,8 +905,15 @@ public final class Parser {
         List<Ast.ExportDecl> exports = new ArrayList<>();
         // File exports can appear before imports as well as after them.
         while (true) {
-            if (match(IMPORT)) { Ast.ImportDecl imported = parseImport(); if (imported != null) imports.add(imported); }
-            else if (match(EXPORT)) exports.add(parseExport());
+            if (match(IMPORT)) {
+                if (packageSelectionAhead()) {
+                    imports.addAll(parsePackageSelection());
+                    continue;
+                }
+                Ast.ImportDecl imported = parseImport();
+                if (imported != null) imports.add(imported);
+            }
+            else if (match(EXPORT)) parseExport(exports, imports);
             else break;
         }
 
@@ -951,7 +958,7 @@ public final class Parser {
         while (!check(EOF)) {
             rejectUnsupportedAcceleratorSyntax();
             if (match(EXPORT)) {
-                exports.add(parseExport());
+                parseExport(exports, imports);
                 continue;
             }
             List<Ast.Annotation> annotations = parseAnnotations();
@@ -1289,6 +1296,10 @@ public final class Parser {
         if (!rootDeclarations.isEmpty()) {
             modules.add(new Ast.ModuleDecl(ROOT_MODULE, List.of(), List.of(), rootDeclarations));
         }
+        if (modules.isEmpty() && imports.stream().anyMatch(dev.oreslang.imports.ImportRules::isReexport)) {
+            // A facade file may do nothing but publish other files' declarations.
+            modules.add(new Ast.ModuleDecl(ROOT_MODULE, List.of(), List.of(), List.of()));
+        }
         if (modules.isEmpty()) throw error(peek(), "a source file must define at least one module or top-level declaration");
         if (!omittableParams.isEmpty()) {
             List<Ast.ModuleDecl> expanded = new ArrayList<>(modules.size());
@@ -1326,7 +1337,7 @@ public final class Parser {
     }
 
     /** `export pub Foo;` and `export pub[pkg] class Bar;` are file-level declarations. */
-    private Ast.ExportDecl parseExport() {
+    private void parseExport(List<Ast.ExportDecl> exports, List<Ast.ImportDecl> imports) {
         Token at = previous();
         consume(PUB, "export requires 'pub' visibility");
         Ast.ExportScope scope = Ast.ExportScope.PUBLIC;
@@ -1346,8 +1357,43 @@ public final class Parser {
         else if (match(TRAIT)) kind = Ast.ExportKind.TRAIT;
         else if (match(TYPE)) kind = Ast.ExportKind.TYPE;
         String name = consume(IDENT, "expected a declaration name after export").lexeme();
+        if (check(AS) || check(COMMA) || check(FROM)) {
+            parseReexport(name, scope, kind, at, imports);
+            return;
+        }
         consume(SEMICOLON, "export declaration requires ';'");
-        return new Ast.ExportDecl(name, scope, kind);
+        exports.add(new Ast.ExportDecl(name, scope, kind));
+    }
+
+    /** {@code export pub fnc a, b as c from "./impl.atto";} after its first name. */
+    private void parseReexport(String name, Ast.ExportScope scope, Ast.ExportKind kind, Token at,
+                               List<Ast.ImportDecl> imports) {
+        if (kind == null) throw error(at, "a re-export names its kind: export pub fnc " + name + " from ...");
+        if (scope != Ast.ExportScope.PUBLIC) throw error(at, "this compiler cannot re-export with pub[pkg] yet");
+        if (kind != Ast.ExportKind.FNC && kind != Ast.ExportKind.CLASS) {
+            throw error(at, "this compiler re-exports only fnc and class declarations");
+        }
+        java.util.LinkedHashMap<String, String> published = new java.util.LinkedHashMap<>();
+        while (true) {
+            String as = match(AS) ? consume(IDENT, "expected a published name after 'as'").lexeme() : name;
+            if (kind == Ast.ExportKind.CLASS && !as.equals(name)) {
+                throw error(previous(), "this compiler cannot rename a re-exported class yet");
+            }
+            String prior = published.putIfAbsent(as, name);
+            if (prior != null && !prior.equals(name)) throw error(previous(), "'" + as + "' is re-exported twice");
+            if (!match(COMMA)) break;
+            name = consume(IDENT, "expected a declaration name after ','").lexeme();
+        }
+        consume(FROM, "expected 'from' in re-export");
+        String path = consume(STRING, "expected a quoted file path in re-export").lexeme();
+        if (!isFileSource(path)) throw error(previous(), "a re-export names a file of the same package");
+        consume(SEMICOLON, "re-export requires ';'");
+        Ast.ImportKind imported = kind == Ast.ExportKind.FNC ? Ast.ImportKind.FUNCTION : Ast.ImportKind.CLASS;
+        published.forEach((as, source) -> {
+            var reexport = new Ast.ImportDecl(imported, List.of(source), false,
+                    dev.oreslang.imports.ImportRules.REEXPORT_PREFIX + as, path);
+            if (!imports.contains(reexport)) imports.add(reexport); // an exact repeat changes nothing
+        });
     }
 
     /** Validate after all declarations, so placement never changes binding. */
@@ -1439,6 +1485,75 @@ public final class Parser {
 
     private boolean isStdImport(String local, String intrinsic) {
         return intrinsic.equals(stdImports.get(local)) && !declaredRootCallable(local);
+    }
+
+    /** At {@code [namespace|ns] a.b as c, default as d from pkg}? Consumes nothing. */
+    private boolean packageSelectionAhead() {
+        int at = current;
+        if (typeAt(at) == NAMESPACE || typeAt(at) == IDENT && tokens.get(at).lexeme().equals("ns")
+                && (typeAt(at + 1) == IDENT || typeAt(at + 1) == DEFAULT)) at++;
+        else if (typeAt(at) == IDENT && typeAt(at + 1) == FROM && typeAt(at + 3) == STRING
+                && STD_PACKAGES.containsKey(tokens.get(at + 3).lexeme())) return false;
+        while (true) {
+            if (typeAt(at) != IDENT && typeAt(at) != DEFAULT) return false;
+            at++;
+            while (typeAt(at) == DOT && typeAt(at + 1) == IDENT) at += 2;
+            if (typeAt(at) == AS) {
+                if (typeAt(at + 1) != IDENT) return false;
+                at += 2;
+            }
+            if (typeAt(at) == FROM) {
+                return typeAt(at + 1) == IDENT && tokens.get(at + 1).lexeme().equals("pkg");
+            }
+            if (typeAt(at) != COMMA) return false;
+            at++;
+        }
+    }
+
+    private Token.Type typeAt(int index) {
+        return index < tokens.size() ? tokens.get(index).type() : EOF;
+    }
+
+    private static final java.util.regex.Pattern PACKAGE_SOURCE = java.util.regex.Pattern.compile(
+            "@[a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_-]*){2}(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*"
+                    + "|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*");
+
+    private List<Ast.ImportDecl> parsePackageSelection() {
+        if (!match(NAMESPACE) && peek().lexeme().equals("ns") && typeAt(current + 1) != FROM
+                && typeAt(current + 1) != AS && typeAt(current + 1) != DOT && typeAt(current + 1) != COMMA) advance();
+        java.util.LinkedHashMap<String, String> selected = new java.util.LinkedHashMap<>();
+        do {
+            String name;
+            String alias;
+            if (match(DEFAULT)) {
+                name = "default";
+                consume(AS, "'import default' needs 'as <name>'; the package path never supplies a name");
+                alias = consumeImportAlias("expected a name for the default namespace");
+            } else {
+                name = alias = consumeImportAlias("expected imported namespace");
+                while (match(DOT)) {
+                    alias = consumeImportAlias("expected namespace segment after '.'");
+                    name += "." + alias;
+                }
+                if (name.length() > 512) throw error(previous(), "namespace selector too long");
+                if (match(AS)) alias = consumeImportAlias("expected namespace alias");
+            }
+            if (selected.putIfAbsent(alias, name) != null) {
+                throw error(previous(), "duplicate local import binding '" + alias + "'");
+            }
+        } while (match(COMMA));
+        consume(FROM, "expected 'from' in namespace import");
+        advance(); // pkg
+        String source = consume(STRING, "expected a quoted package name after 'pkg'").lexeme();
+        if (source.length() > 1024 || source.contains("..") || source.endsWith(".")
+                || !PACKAGE_SOURCE.matcher(source).matches()) {
+            throw error(previous(), "invalid package source '" + source + "'");
+        }
+        consume(SEMICOLON, "expected ';' after namespace import");
+        List<Ast.ImportDecl> result = new ArrayList<>();
+        selected.forEach((alias, name) -> result.add(new Ast.ImportDecl(Ast.ImportKind.ALL, List.of(), true, alias,
+                dev.oreslang.imports.ImportRules.NAMESPACE_PACKAGE_PREFIX + source + ":" + name)));
+        return result;
     }
 
     private Ast.ImportDecl parseImport() {

@@ -20,8 +20,11 @@ final class PackageNamespaceImportSyntaxTest {
         var b=first("import namespace bar.shop.cart from \"checkout\";");
         assertEquals("cart",b.namespace());assertEquals("pkg:namespace:checkout:bar.shop.cart",b.path());
         assertEquals(b,first("import namespace bar.shop.cart as cart from pkg 'checkout';"));
-        var e=assertThrows(IllegalArgumentException.class,()->ImportRules.validate(a));
-        assertTrue(e.getMessage().startsWith("E_NAMESPACE_LINK_REQUIRED:"));
+        ImportRules.validate(a); // well-formed, but only a linker can resolve it
+        assertEquals(new ImportRules.PackageSelector("checkout","billing"),ImportRules.packageSelector(a.path()));
+        var e=assertThrows(IllegalArgumentException.class,()->new dev.oreslang.compiler.IncrementalCompiler().compile(java.util.Map.of(
+            "main.atto","import namespace billing from pkg 'checkout';\npub routine main(): void { return; }\n")));
+        assertTrue(e.getMessage().contains("E_NAMESPACE_LINK_REQUIRED:"),e.getMessage());
         assertThrows(IllegalArgumentException.class,()->first("import * as x from 'pkg:namespace:checkout:billing';"));
         assertThrows(IllegalArgumentException.class,()->first("import pkg 'namespace:checkout:billing' as x;"));
         assertThrows(IllegalArgumentException.class,()->first("import * as x from pkg 'namespace:checkout:billing';"));
