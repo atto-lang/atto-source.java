@@ -3514,7 +3514,7 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (call.callee() instanceof Ast.NameExpr name
                         && !functionNameBoundLocally(name.name())) {
-                    ImportedBinding sourceImport = namedImports.get(name.name());
+                    ImportedBinding sourceImport = unshadowedImport(name.name());
                     if (sourceImport != null
                             && sourceImport.declaration().kind() == Ast.ImportKind.FUNCTION) {
                         // The imported body is in another evaluator, not the
@@ -7255,7 +7255,7 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (call.callee() instanceof Ast.NameExpr name
                     && env.lookup(name.name()) == Env.MISSING) {
-                ImportedBinding sourceImport = namedImports.get(name.name());
+                ImportedBinding sourceImport = unshadowedImport(name.name());
                 if (sourceImport != null
                         && sourceImport.declaration().kind() == Ast.ImportKind.FUNCTION) {
                     evalSuspendableArguments(
@@ -9584,6 +9584,16 @@ public final class OresEvalRootNode extends RootNode {
             }
         }
 
+        /**
+         * The import a bare name selects. A file-root function of the same name
+         * wins, as the type checker already decided; imports::name still
+         * reaches the import.
+         */
+        private ImportedBinding unshadowedImport(String name) {
+            return functions.containsKey(Parser.ROOT_MODULE + "." + name)
+                    ? null : namedImports.get(name);
+        }
+
         private ImportedBinding namedImportedFnc(String name) {
             if (hostFunctionImports.containsKey(name)) return null;
             ImportedBinding bound = namedImports.get(name);
@@ -9929,7 +9939,7 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             if (call.callee() instanceof Ast.NameExpr importedName) {
-                ImportedBinding directImport = namedImports.get(importedName.name());
+                ImportedBinding directImport = unshadowedImport(importedName.name());
                 if (directImport != null
                         && directImport.declaration().kind() == Ast.ImportKind.FUNCTION) {
                     List<Object> args = evaluateArguments(call.arguments(), env);

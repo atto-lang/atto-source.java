@@ -29,7 +29,7 @@ final class PackageNamespaceImportSyntaxTest {
     }
     @Test void namespaceSelectorMalformedAndAliasCollisionReject(){
         for(String bad:List.of("import namespace a..b from 'checkout';","import namespace a. from 'checkout';",
-            "import namespace a from '../checkout';","import namespace a from 'java:java.lang.System';",
+            "import namespace a from pkg '../checkout';","import namespace a.b from '../checkout';","import namespace a from 'java:java.lang.System';",
             "import namespace __root__ from 'checkout';","import namespace a as __root__ from 'checkout';",
             "import namespace a from 'checkout'","import namespace a from '';",
             "import namespace a as x from 'checkout'; import namespace b as x from 'checkout';")){

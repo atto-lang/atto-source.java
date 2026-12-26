@@ -200,8 +200,10 @@ final class AttoImportEnvironmentTest {
         assertEquals(helper.toRealPath(), config.resolveImport(entry, "+/src/helper").orElseThrow());
         assertThrows(IllegalArgumentException.class,
                 () -> config.resolveImport(entry, "+/../outside"));
+        // static-imports-v2: "+src/helper" is canonical, "+/src/helper" is legacy.
+        assertEquals(helper.toRealPath(), config.resolveImport(entry, "+src/helper").orElseThrow());
         assertThrows(IllegalArgumentException.class,
-                () -> config.resolveImport(entry, "+src/helper"));
+                () -> config.resolveImport(entry, "+../outside"));
     }
 
     @Test
