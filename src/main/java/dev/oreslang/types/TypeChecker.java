@@ -945,8 +945,15 @@ public final class TypeChecker {
         for (Map.Entry<String, Ast.FunctionDecl> entry : linkedImportFunctions.entrySet()) {
             String local = entry.getKey();
             Ast.FunctionDecl fn = entry.getValue();
-            if (fn == null || !local.equals(fn.name())
-                    || !checker.importedFunctions.containsKey(local)
+            if (fn != null && !local.equals(fn.name())) {
+                // import fnc a as b: check calls to b against a's signature.
+                fn = new Ast.FunctionDecl(local, fn.kind(), fn.visibility(), fn.async(),
+                        fn.suspends(), fn.generator(), fn.structural(), fn.nonLexical(),
+                        fn.trapped(), fn.actorKind(), fn.genericParameters(), fn.parameters(),
+                        fn.returnType(), fn.annotations(), fn.body(), fn.genericSpecs(),
+                        fn.effects());
+            }
+            if (fn == null || !checker.importedFunctions.containsKey(local)
                     || fn.visibility() != Ast.Visibility.PUBLIC
                     || !linkableSignature(fn, linkedClasses.keySet())) continue;
             checker.putFunctionSlot(Parser.IMPORTS_NAMESPACE + "." + local, fn);
@@ -1195,6 +1202,8 @@ public final class TypeChecker {
                 if (localNames.contains(name) && !stdModuleShadowsBuiltin
                         && !(imported.kind() == Ast.ImportKind.FUNCTION
                                 && !imported.wildcard()
+                                // An explicit alias is a declaration of that name.
+                                && imported.namespace() == null
                                 && rootFunctions.contains(name)
                                 && !nonFunctionDeclarations.contains(name)
                                 && !builtinNames.contains(name))) {

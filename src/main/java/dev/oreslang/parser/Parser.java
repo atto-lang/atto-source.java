@@ -1461,7 +1461,14 @@ public final class Parser {
         // namespace and package identity in a reserved, non-filesystem tag.
         // ImportRules still rejects execution until a validated graph linker
         // explicitly consumes this selector.
-        if (match(NAMESPACE)) {
+        // "ns" is a contextual synonym: "import ns from ..." still binds ns.
+        boolean namespaceKind = match(NAMESPACE);
+        if (!namespaceKind && check(IDENT) && "ns".equals(peek().lexeme())
+                && current + 1 < tokens.size() && tokens.get(current + 1).type() == IDENT) {
+            advance();
+            namespaceKind = true;
+        }
+        if (namespaceKind) {
             String selected=consumeImportAlias("expected imported namespace");
             String last=selected;
             while(match(DOT)){
@@ -1469,10 +1476,21 @@ public final class Parser {
                 selected += "."+last;
                 if(selected.length()>512)throw error(previous(),"namespace selector too long");
             }
-            String alias=match(AS)?consumeImportAlias("expected namespace alias"):last;
+            boolean aliased=match(AS);
+            String alias=aliased?consumeImportAlias("expected namespace alias"):last;
             consume(FROM,"expected 'from' in namespace import");
-            if(check(IDENT)&&"pkg".equals(peek().lexeme()))advance();
-            String identity=consume(STRING,"expected quoted package identity").lexeme();
+            Ast.ImportDecl library = parseLibraryNamespace(last, alias);
+            if (library != null) return library;
+            boolean packageSource=check(IDENT)&&"pkg".equals(peek().lexeme());
+            if(packageSource)advance();
+            String identity=consume(STRING,"expected quoted import source").lexeme();
+            if (!packageSource && isFileSource(identity)) {
+                // A file supplies one public view, bound under the requested name.
+                if (!aliased && !last.equals(selected))
+                    throw error(previous(), "a dotted namespace from a file needs 'as <name>'");
+                consume(SEMICOLON, "expected ';' after namespace import");
+                return new Ast.ImportDecl(Ast.ImportKind.ALL, List.of(), true, alias, identity);
+            }
             if(!identity.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")||identity.contains("..")||identity.endsWith("."))
                 throw error(previous(),"invalid namespace package alias");
             consume(SEMICOLON,"expected ';' after namespace import");
@@ -1510,15 +1528,31 @@ public final class Parser {
                     namespace, packageImportPath(identity));
         }
 
+        // import core.num; and import core.num as n;
+        if (check(IDENT) && isLibraryLayer(peek().lexeme()) && current + 1 < tokens.size()
+                && tokens.get(current + 1).type() == DOT) {
+            String path = libraryPath(parseLibraryName());
+            String unit = path.substring(path.indexOf('/') + 1);
+            String alias = match(AS) ? consumeImportAlias("expected namespace alias") : unit;
+            consume(SEMICOLON, "expected ';' after library import");
+            return new Ast.ImportDecl(Ast.ImportKind.MODULE, List.of(unit), false,
+                    alias.equals(unit) ? null : alias, path);
+        }
+
         // Canonical compact static namespace import:
         //   import http from "std/http.atto";
         // Equivalent to import * as http from "std/http.atto".
         // A namespace is a checked linker binding, NEVER a runtime object,
         // and this sugar cannot grant a host or package capability.
         if (check(IDENT) && current + 1 < tokens.size()
-                && tokens.get(current + 1).type() == FROM) {
-            String alias = consumeImportAlias("expected import namespace alias");
+                && (tokens.get(current + 1).type() == FROM
+                || (tokens.get(current + 1).type() == AS && current + 3 < tokens.size()
+                && tokens.get(current + 3).type() == FROM))) {
+            String selected = consumeImportAlias("expected import namespace alias");
+            String alias = match(AS) ? consumeImportAlias("expected namespace alias") : selected;
             consume(FROM, "expected 'from' in namespace import");
+            Ast.ImportDecl library = parseLibraryNamespace(selected, alias);
+            if (library != null) return library;
             boolean packageSelector = check(IDENT) && "pkg".equals(peek().lexeme());
             if (packageSelector) advance();
             String path = consume(STRING, "expected quoted namespace source").lexeme();
@@ -1581,6 +1615,52 @@ public final class Parser {
         if (isPackage) path = packageImportPath(path);
         consume(SEMICOLON, "expected ';' after import");
         return new Ast.ImportDecl(kind, names, wildcard, namespace, path);
+    }
+
+    private static boolean isLibraryLayer(String name) {
+        return name.equals("core") || name.equals("alloc") || name.equals("std");
+    }
+
+    private static boolean isFileSource(String source) {
+        return source.startsWith("./") || source.startsWith("../") || source.startsWith("+");
+    }
+
+    /** Reads {@code layer.unit}. */
+    private String parseLibraryName() {
+        String layer = consume(IDENT, "expected library layer").lexeme();
+        consume(DOT, "expected '.' after library layer");
+        return layer + "." + consume(IDENT, "expected library unit").lexeme();
+    }
+
+    /** {@code core.num} and {@code "core.num"} name the same unit as {@code "atto.core/num"}. */
+    private String libraryPath(String name) {
+        int dot = name.indexOf('.');
+        String unit = name.substring(dot + 1);
+        if (!unit.matches("[a-z][a-z0-9_]{0,63}"))
+            throw error(previous(), "invalid library unit '" + name + "'");
+        return "atto." + name.substring(0, dot) + "/" + unit;
+    }
+
+    /**
+     * Parses a compiler-owned source after {@code from}, or returns null and
+     * consumes nothing when the source is a file or a package.
+     */
+    private Ast.ImportDecl parseLibraryNamespace(String selected, String alias) {
+        String name;
+        if (check(IDENT) && isLibraryLayer(peek().lexeme())) {
+            name = parseLibraryName();
+        } else if (check(STRING) && peek().lexeme().matches("(core|alloc|std)\\.[^/]*")) {
+            name = advance().lexeme();
+        } else {
+            return null;
+        }
+        String path = libraryPath(name);
+        String unit = path.substring(path.indexOf('/') + 1);
+        if (!selected.equals(unit))
+            throw error(previous(), "library '" + name + "' has no namespace '" + selected + "'");
+        consume(SEMICOLON, "expected ';' after library import");
+        return new Ast.ImportDecl(Ast.ImportKind.MODULE, List.of(unit), false,
+                alias.equals(unit) ? null : alias, path);
     }
 
     private String consumeImportAlias(String message) {
