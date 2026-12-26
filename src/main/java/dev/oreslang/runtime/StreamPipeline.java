@@ -34,7 +34,9 @@ public final class StreamPipeline implements AsyncPull<Object> {
     private static final Object YIELD_TURN = new Object();
 
     private final OresScheduler scheduler;
+    /** Exactly one of these is the upstream. */
     private final AsyncPull<?> source;
+    private final CombinedStreams combined;
     private final List<Stage> stages;
     private final long[] remaining;
     private final AsyncPull<?>[] inner;
@@ -55,8 +57,18 @@ public final class StreamPipeline implements AsyncPull<Object> {
     private Throwable failure;
 
     StreamPipeline(OresScheduler scheduler, AsyncPull<?> source, List<Stage> stages) {
+        this(scheduler, Objects.requireNonNull(source, "source"), null, stages);
+    }
+
+    StreamPipeline(OresScheduler scheduler, CombinedStreams combined, List<Stage> stages) {
+        this(scheduler, null, Objects.requireNonNull(combined, "combined"), stages);
+    }
+
+    private StreamPipeline(OresScheduler scheduler, AsyncPull<?> source,
+            CombinedStreams combined, List<Stage> stages) {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
-        this.source = Objects.requireNonNull(source, "source");
+        this.source = source;
+        this.combined = combined;
         this.stages = List.copyOf(stages);
         this.remaining = new long[stages.size()];
         this.inner = new AsyncPull<?>[stages.size()];
@@ -90,12 +102,19 @@ public final class StreamPipeline implements AsyncPull<Object> {
                         continue;
                     }
                     waitingFrom = from;
-                    waiting = (from < 0 ? source : inner[from]).nextStep();
+                    if (from >= 0 || combined == null) waiting = (from < 0 ? source : inner[from]).nextStep();
                 }
-                if (!waiting.isDone()) return waiting;
-                OresFuture<?> settled = waiting;
-                waiting = null;
-                GeneratorRuntime.Step<?> step = (GeneratorRuntime.Step<?>) settled.join();
+                GeneratorRuntime.Step<?> step;
+                if (waiting == null) {
+                    Object polled = combined.poll();
+                    if (polled instanceof OresFuture<?>) return polled;
+                    step = (GeneratorRuntime.Step<?>) polled;
+                } else {
+                    if (!waiting.isDone()) return waiting;
+                    OresFuture<?> settled = waiting;
+                    waiting = null;
+                    step = (GeneratorRuntime.Step<?>) settled.join();
+                }
                 if (step.done()) {
                     if (waitingFrom < 0) {
                         finished = true;
@@ -208,6 +227,7 @@ public final class StreamPipeline implements AsyncPull<Object> {
             waiting.cancel(false);
             waiting = null;
         }
+        if (combined != null) combined.interrupt();
     }
 
     private OresFuture<?> unretiredCallee() {
@@ -313,7 +333,8 @@ public final class StreamPipeline implements AsyncPull<Object> {
         for (int i = inner.length - 1; i >= 0; i--) {
             if (inner[i] != null) closes.add(inner[i].closeAsync());
         }
-        closes.add(source.closeAsync());
+        if (combined == null) closes.add(source.closeAsync());
+        else combined.closeInto(closes);
         OresFutures.<Void>allSettled(closes).whenCompleteRuntime((settled, failed) -> {
             Throwable first = failed;
             if (settled != null) {

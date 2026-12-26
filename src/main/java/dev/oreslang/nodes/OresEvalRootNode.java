@@ -13253,6 +13253,13 @@ public final class OresEvalRootNode extends RootNode {
                         requireOne(args, "Stream.from_ch");
                         return new dev.oreslang.runtime.ChannelStream<>(requireChannel(args.getFirst(), "Stream.from_ch"));
                     };
+                    case "merge" -> (Invokable) args -> {
+                        requireOne(args, "Stream.merge");
+                        return dev.oreslang.runtime.ChannelStream.merge(
+                                requireStreams(asSequence(args.getFirst()), "Stream.merge"));
+                    };
+                    case "zip" -> (Invokable) args -> dev.oreslang.runtime.ChannelStream.zip(
+                            requireStreams(args, "Stream.zip"), TupleList::new);
                     default -> throw new IllegalArgumentException("unknown Stream member " + name);
                 };
             }
@@ -13674,7 +13681,18 @@ public final class OresEvalRootNode extends RootNode {
 
         /** A bare channel iterator starts no task, so actors may still use it. */
         private OresScheduler streamScheduler(String operation, dev.oreslang.runtime.ChannelStream<?> stream) {
-            return stream.hasStages() ? terminalScheduler(operation + " with operators") : null;
+            return stream.needsScheduler() ? terminalScheduler(operation + " with operators") : null;
+        }
+
+        private static List<dev.oreslang.runtime.ChannelStream<?>> requireStreams(List<?> values, String operation) {
+            ArrayList<dev.oreslang.runtime.ChannelStream<?>> streams = new ArrayList<>(values.size());
+            for (Object value : values) {
+                if (!(value instanceof dev.oreslang.runtime.ChannelStream<?> stream)) {
+                    throw new IllegalArgumentException(operation + " requires Stream values");
+                }
+                streams.add(stream);
+            }
+            return streams;
         }
 
         private static long streamCount(List<Object> args, String operation) {
