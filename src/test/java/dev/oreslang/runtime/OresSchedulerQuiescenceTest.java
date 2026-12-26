@@ -467,6 +467,45 @@ final class OresSchedulerQuiescenceTest {
         assertTrue(((java.util.Set<?>) tasksField.get(scheduler)).isEmpty());
     }
 
+    @Test
+    void closeRetiresAResumptionReturnedByTheCarrierQueue() throws Exception {
+        CountDownLatch awaitingRead = new CountDownLatch(1);
+        CountDownLatch blockerStarted = new CountDownLatch(1);
+        CountDownLatch releaseBlocker = new CountDownLatch(1);
+        AtomicInteger resumed = new AtomicInteger();
+        AtomicInteger retired = new AtomicInteger();
+        try (var channel = new ChannelRuntime.Channel<Integer>(0);
+                OresScheduler scheduler = new OresScheduler(1)) {
+            OresFuture<Integer> channelRead = channel.readAsync();
+            OresFuture<Integer> reader = scheduler.start(resume -> {
+                if (resume.initial()) {
+                    awaitingRead.countDown();
+                    return OresScheduler.await(channelRead);
+                }
+                return OresScheduler.done(resumed.incrementAndGet());
+            }, retired::incrementAndGet);
+            try {
+                assertTrue(awaitingRead.await(3, TimeUnit.SECONDS));
+                scheduler.start(resume -> {
+                    blockerStarted.countDown();
+                    releaseBlocker.await();
+                    return OresScheduler.done(0);
+                });
+                assertTrue(blockerStarted.await(3, TimeUnit.SECONDS));
+                assertEquals(1, channelRead.pendingRuntimeWaiterCount());
+                assertTrue(channel.tryWrite(42));
+
+                scheduler.close();
+                assertTrue(reader.isCancelled());
+                assertEquals(0, resumed.get());
+                assertEquals(1, retired.get(), "discarded resume must release its reservation");
+                assertFalse(scheduler.hasIncompleteCleanup());
+            } finally {
+                releaseBlocker.countDown();
+            }
+        }
+    }
+
 
     @Test
     void shutdownFinishesTaskCancellationWhenFutureWaiterStallsItsHook()

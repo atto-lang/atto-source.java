@@ -3,6 +3,7 @@ package dev.oreslang.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,6 +20,38 @@ import org.junit.jupiter.api.Test;
  * uncommitted writes when a channel is closed.</p>
  */
 final class ChannelPendingWriterFairnessTest {
+
+    @Test
+    void directBufferedTransfersDeferToTheCoordinatorForWaitersAndClose() {
+        var channel = new ChannelRuntime.Channel<Integer>(1);
+        assertNull(channel.tryTakeBufferedUncontended());
+        assertTrue(channel.tryPutBufferedUncontended(10));
+        assertFalse(channel.tryPutBufferedUncontended(99));
+
+        OresFuture<Void> older = channel.writeAsync(20);
+        assertNull(channel.tryTakeBufferedUncontended());
+        assertFalse(older.isDone());
+        assertEquals(10, channel.readAsync().join());
+        older.join();
+
+        channel.close();
+        assertFalse(channel.tryPutBufferedUncontended(99));
+        assertEquals(20, channel.tryTakeBufferedUncontended());
+        assertNull(channel.tryTakeBufferedUncontended());
+        CompletionException closed = assertThrows(CompletionException.class, channel.readAsync()::join);
+        assertInstanceOf(ChannelRuntime.ChannelClosedException.class, closed.getCause());
+        assertEquals(0, channel.pendingRegistrations());
+
+        var waitingReader = new ChannelRuntime.Channel<Integer>(1);
+        OresFuture<Integer> reader = waitingReader.readAsync();
+        assertFalse(waitingReader.tryPutBufferedUncontended(42));
+        waitingReader.writeAsync(42).join();
+        assertEquals(42, reader.join());
+
+        var rendezvous = new ChannelRuntime.Channel<Integer>(0);
+        assertFalse(rendezvous.tryPutBufferedUncontended(42));
+        assertNull(rendezvous.tryTakeBufferedUncontended());
+    }
 
     @Test
     void pendingBufferedWritersAdmitInRegistrationOrder() {

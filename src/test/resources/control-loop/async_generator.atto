@@ -1,0 +1,28 @@
+pub async gen* values(): AsyncIterator<int> {
+  val int total = 19;
+  try {
+    stdio.println("first-yield");
+    yield total;
+    stdio.println("producer-resumed");
+    await process.sleep_async(10);
+    yield total + 4;
+    stdio.println("unexpected third pull");
+  } finally {
+    stdio.println("producer-cleanup");
+  }
+  return;
+}
+
+pub async routine main(): void {
+  val AsyncIterator<int> stream = values();
+  val IteratorResult<int> first = await stream.next();
+  stdio.println("consumer-progress");
+  rt cooperate;
+  stdio.println("consumer-cooperated");
+  await process.sleep_async(10);
+  val IteratorResult<int> second = await stream.next();
+  await stream.close();
+  val IteratorResult<int> terminal = await stream.next();
+  stdio.println("result:", first.value.unwrap(), "|", second.value.unwrap(), "|", terminal.done);
+  return;
+}

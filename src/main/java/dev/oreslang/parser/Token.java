@@ -10,6 +10,7 @@ public record Token(Type type, String lexeme, int line, int column, char stringQ
         INT,
         FLOAT,
         IMAG,
+        DURATION,
         STRING,
         TEMPLATE_LITERAL,
         SYMBOL_LITERAL,

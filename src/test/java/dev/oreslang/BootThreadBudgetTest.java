@@ -12,10 +12,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Boot thread budget for one Oreslang context: two CONTROL workers, no actor
- * carriers until an actor exists, and at most the turn watchdog on top once
- * code has run. Counts only threads this context created (diffed by id), so
- * other contexts alive in the same JVM do not affect it.
+ * Boot thread budget for one Oreslang context: two CONTROL workers and the
+ * configured ROOT workers. Actor and I/O carriers start on demand. Counts
+ * only threads this context created (diffed by id).
  */
 @Timeout(60)
 final class BootThreadBudgetTest {
@@ -48,7 +47,11 @@ final class BootThreadBudgetTest {
     }
 
     @Test
-    void contextBootsWithTwoControlWorkersAndNoActorCarriers() throws Exception {
+    void contextBootsWithControlAndRootWorkersOnly() throws Exception {
+        int rootWorkers = Integer.getInteger("ores.runtime.root.parallelism",
+                Math.min(2, Runtime.getRuntime().availableProcessors()));
+        int bootBudget = 2 + rootWorkers;
+
         // Warm once so one-time Truffle/JVM service threads are in the baseline.
         try (Context warm = Context.newBuilder("ores").allowAllAccess(false).build()) {
             assertEquals(42L, warm.eval(Source.newBuilder("ores", MAIN, "warm.ores").build()).asLong());
@@ -58,13 +61,15 @@ final class BootThreadBudgetTest {
             context.initialize("ores");
             Map<String, Integer> boot = newOresThreads(baseline);
             assertEquals(2, boot.getOrDefault("ores-control-plane-#", 0), "CONTROL workers at boot: " + boot);
+            assertEquals(rootWorkers, boot.getOrDefault("ores-root-process-#", 0),
+                    "ROOT workers at boot: " + boot);
             assertEquals(0, actorCarriers(boot), "actor carriers at boot: " + boot);
-            assertTrue(total(boot) <= 3, "Oreslang threads at boot: " + boot);
+            assertEquals(bootBudget, total(boot), "Oreslang threads at boot: " + boot);
 
             assertEquals(42L, context.eval(Source.newBuilder("ores", MAIN, "main.ores").build()).asLong());
             Map<String, Integer> ran = newOresThreads(baseline);
             assertEquals(0, actorCarriers(ran), "a program without actors started actor carriers: " + ran);
-            assertTrue(total(ran) <= 3, "Oreslang threads after main: " + ran);
+            assertTrue(total(ran) <= bootBudget, "Oreslang threads after main: " + ran);
         }
     }
 }

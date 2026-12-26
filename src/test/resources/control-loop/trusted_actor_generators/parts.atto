@@ -1,0 +1,8 @@
+define module parts as
+  pub async gen* values(int value): AsyncIterator<int> {
+    yield value;
+    await process.sleep_async(8);
+    yield value + 1;
+    return;
+  }
+end
