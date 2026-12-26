@@ -147,6 +147,25 @@ val total = await Stream.from_ch(ch)
 - `collect(max_items=n)` is not accepted yet: this backend has no named arguments
   for built-in calls.
 
+### Combining Streams
+
+```atto
+val events = Stream.merge([Stream.from_ch(clicks), Stream.from_ch(keys)]);
+val rows = Stream.zip(Stream.from_ch(ids), Stream.from_ch(names));   // Stream<(int, string)>
+```
+
+- `Stream.merge([a, b, ...])` takes 1 to 64 Streams of one element type and yields
+  whichever is ready, rotating so that no ready source starves. It ends when all
+  sources end.
+- `Stream.zip(a, b, ...)` takes 2 to 64 Streams and yields tuples. It pulls left to
+  right, one source at a time, and ends with the shortest.
+- A failure in any source fails the combined Stream.
+- While it waits, `merge` keeps one pull open per source, so it can hold up to one
+  item per source. Closing it then drops those items.
+- When `zip` ends or closes partway through a row, the items already taken for that
+  row are dropped.
+- Cancelling the consumer revokes the open pulls. The channels stay open.
+
 ## Mapping to the conformance plan (atto-platform-conformance#2328)
 
 | ID | Covered by |
