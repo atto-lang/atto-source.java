@@ -7048,6 +7048,9 @@ public final class Parser {
     private boolean explicitLocalUpdateHere() {
         if (!check(IDENT) || !peek().lexeme().equals("set")) return false;
         if (checkNext(IDENT) || checkNext(BANG)) return true;
+        // `set self.field ...`: a field write always names its receiver.
+        if (checkNext(SELF) && current + 2 < tokens.size()
+                && tokens.get(current + 2).type() == DOT) return true;
         if (current + 2 >= tokens.size()) return false;
         Token first = tokens.get(current + 1);
         Token second = tokens.get(current + 2);
@@ -7062,37 +7065,77 @@ public final class Parser {
         String op = null;
         if (matchAdjacentPair(PLUS)) op = "+";
         else if (matchAdjacentPair(MINUS)) op = "-";
-        String name = consume(IDENT, "explicit update requires a local binding name").lexeme();
-        Ast.NameExpr target = new Ast.NameExpr(name);
+        Ast.Expr target = parseExplicitUpdatePlace();
         Ast.Expr value;
         if (op != null) {
-            value = new Ast.BinaryExpr(op, new Ast.NameExpr(name), new Ast.LiteralExpr(1L));
+            value = new Ast.BinaryExpr(op, copyUpdatePlace(target), new Ast.LiteralExpr(1L));
         } else if (matchAdjacentPair(PLUS)) {
-            value = new Ast.BinaryExpr("+", new Ast.NameExpr(name), new Ast.LiteralExpr(1L));
+            value = new Ast.BinaryExpr("+", copyUpdatePlace(target), new Ast.LiteralExpr(1L));
         } else if (matchAdjacentPair(MINUS)) {
-            value = new Ast.BinaryExpr("-", new Ast.NameExpr(name), new Ast.LiteralExpr(1L));
+            value = new Ast.BinaryExpr("-", copyUpdatePlace(target), new Ast.LiteralExpr(1L));
         } else if ((check(PLUS) || check(MINUS) || check(STAR) || check(SLASH))
                 && checkNext(EQUAL) && adjacent(peek(), tokens.get(current + 1))) {
             op = advance().lexeme();
             consume(EQUAL, "expected contiguous compound update");
-            value = new Ast.BinaryExpr(op, new Ast.NameExpr(name), parseExpression());
+            value = new Ast.BinaryExpr(op, copyUpdatePlace(target), parseExpression());
         } else if (isAdjacentReturnFirstArrow()) {
             if (bang) throw error(peek(), "E_OWNERSHIP: set! does not admit a transfer arrow");
             advance(); // <
             advance(); // -
-            // Nonliteral scalar transfer reuses the proven independent-value
-            // copy!! lane (int/bool only). Keep the declaration arrow pilot
-            // unchanged; no affine or nominal transfer is granted here.
             Ast.Expr rhs = parseExpression();
-            value = rhs instanceof Ast.LiteralExpr literal
-                    && (literal.value() instanceof Long || literal.value() instanceof Boolean)
-                    ? rhs : new Ast.RuntimeCallExpr("copy!!", List.of(rhs));
+            if (target instanceof Ast.MemberExpr) {
+                // `set place <- value` on a field is simple reassignment
+                // (atto-spec spec/27-optional-and-named-arguments.md): it
+                // lowers to the same AssignExpr as the legacy `self.f = v`,
+                // so the existing field-assignment type, mutability and
+                // ownership checks own write authority. No transfer is implied.
+                value = rhs;
+            } else {
+                // Nonliteral scalar transfer reuses the proven independent-value
+                // copy!! lane (int/bool only). Keep the declaration arrow pilot
+                // unchanged; no affine or nominal transfer is granted here.
+                value = rhs instanceof Ast.LiteralExpr literal
+                        && (literal.value() instanceof Long || literal.value() instanceof Boolean)
+                        ? rhs : new Ast.RuntimeCallExpr("copy!!", List.of(rhs));
+            }
         } else {
             consume(EQUAL, "expected '=' or explicit update operator");
             value = parseExpression();
         }
         if (wrapped) consume(RPAREN, "expected ')' after explicit update");
         return new Ast.AssignExpr(target, value);
+    }
+
+    // The place of an explicit update: a local (`set x ...`), a field of an
+    // explicit receiver (`set self.f ...`, `set obj.f.g ...`). Field writes
+    // must name their receiver; a bare `set f` never reaches a field, and the
+    // type checker rejects it with a `set self.f` hint when `f` is a field.
+    // Only identifiers and `.member` steps are admitted, so the place is
+    // side-effect free and may be re-read by `++`, `--` and `op=` forms.
+    private Ast.Expr parseExplicitUpdatePlace() {
+        Ast.Expr place;
+        if (match(SELF)) {
+            if (!check(DOT)) {
+                throw error(previous(), "explicit update requires a place; write `set self.field <- value`");
+            }
+            place = new Ast.NameExpr("self");
+        } else {
+            place = new Ast.NameExpr(
+                    consume(IDENT, "explicit update requires a local binding name or a `self.field` place").lexeme());
+        }
+        while (check(DOT) && checkNext(IDENT)) {
+            advance(); // .
+            place = new Ast.MemberExpr(place, advance().lexeme());
+        }
+        if (check(DOT)) throw error(peek(), "explicit update place must be a field name after '.'");
+        return place;
+    }
+
+    private static Ast.Expr copyUpdatePlace(Ast.Expr place) {
+        if (place instanceof Ast.MemberExpr member) {
+            return new Ast.MemberExpr(copyUpdatePlace(member.receiver()), member.member());
+        }
+        return new Ast.NameExpr(((Ast.NameExpr) place).name());
     }
 
     private Ast.Expr parseForUpdate() {
