@@ -38,10 +38,12 @@ test "$(git hash-object --no-filters contracts/v1/fixtures/actor-pubsub-try-publ
 # empty suites; we additionally inspect the exact suite reports below.
 suites=(
   dev.oreslang.SourceActorPubSubExecutionTest
+  dev.oreslang.PubSubGuestIsolationGateTest
   dev.oreslang.CanonicalSuspendsPubSubGuestTest
   dev.oreslang.ChannelCallableTransportTest
   dev.oreslang.runtime.ActorPubSubV1ContractTest
   dev.oreslang.runtime.ActorPubSubConcurrencyTest
+  dev.oreslang.runtime.ActorGroupMembershipMonitorTest
   dev.oreslang.runtime.ActorPubSubAdversarialAdmissionTest
   dev.oreslang.runtime.ActorPubSubUnsignedSequenceTest
   dev.oreslang.runtime.SourceActorPubSubTest
@@ -78,6 +80,18 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 expected = {
+    "dev.oreslang.runtime.ActorGroupMembershipMonitorTest": {
+        "snapshotOverflowsResyncsAndFencesOldGrantAfterLeaveRejoin",
+        "otherMemberCannotUseMonitorAndGroupCloseReclaimsCredit",
+        "parallelMembershipChurnOverflowsButResyncReturnsExactRevision",
+        "monitorCreditsArePerActorAcrossIndependentGroups",
+        "monitorTokenAndNestedTokenCannotBeSentOrSharedAsData",
+    },
+    "dev.oreslang.PubSubGuestIsolationGateTest": {
+        "twoConcurrentGraalContextsWithSameGroupAndTopicNamesStayIsolated",
+        "deniedActorAuthorizationDoesNotPoisonFreshPositiveGuestContext",
+        "multiGroupLeaveAndRejoinScenariosRemainContextLocal",
+    },
     "dev.oreslang.CanonicalSuspendsPubSubGuestTest": {
         "canonicalSuspendsSourceMatchesPinnedFormalFixture",
         "canonicalSuspendsFncExecutesThroughGraalPolyglot",
