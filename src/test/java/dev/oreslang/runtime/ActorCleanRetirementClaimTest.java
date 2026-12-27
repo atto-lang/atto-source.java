@@ -69,4 +69,65 @@ final class ActorCleanRetirementClaimTest {
             assertTrue(retired.tryClaimCleanRetirement(retired.address()));
         }
     }
+
+    @Test
+    void hostClaimWaitsForCleanupAndCannotBeReplayed() throws Exception {
+        exerciseBlockedExit(false);
+    }
+
+    @Test
+    void failedCleanupNeverPublishesClaimEvenAfterBarrier() throws Exception {
+        exerciseBlockedExit(true);
+    }
+
+    private static void exerciseBlockedExit(boolean failCleanup) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            runtime.setActorExitHook(domain -> {
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("test cleanup release timed out");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                if (failCleanup) throw new IllegalStateException("injected cleanup failure");
+            });
+            var ref = runtime.<Integer>spawn(() -> (message, context) -> {});
+            ref.getReady().get(5, TimeUnit.SECONDS);
+            var address = ref.address();
+            var stale = new ActorRuntime.ActorAddress(address.runtimeId(), address.actorId(),
+                    address.generation() + 1, address.kind(), address.transport());
+            try (var pool = Executors.newFixedThreadPool(4)) {
+                try {
+                    var stopping = pool.submit(() -> ref.stop());
+                    assertTrue(entered.await(5, TimeUnit.SECONDS));
+                    assertFalse(ref.awaitTermination(0, TimeUnit.NANOSECONDS));
+                    var early = pool.submit(() -> ref.tryClaimCleanRetirement(address));
+                    var wrong = pool.submit(() -> ref.tryClaimCleanRetirement(stale));
+                    assertFalse(early.get(5, TimeUnit.SECONDS));
+                    assertFalse(wrong.get(5, TimeUnit.SECONDS));
+                    release.countDown();
+                    stopping.get(5, TimeUnit.SECONDS);
+                    assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+                    assertFalse(ref.tryClaimCleanRetirement(stale));
+
+                    var start = new CountDownLatch(1);
+                    var first = pool.submit(() -> { start.await(); return ref.tryClaimCleanRetirement(address); });
+                    var second = pool.submit(() -> { start.await(); return ref.tryClaimCleanRetirement(address); });
+                    start.countDown();
+                    int winners = (first.get(5, TimeUnit.SECONDS) ? 1 : 0)
+                            + (second.get(5, TimeUnit.SECONDS) ? 1 : 0);
+                    assertEquals(failCleanup ? 0 : 1, winners);
+                    assertFalse(ref.tryClaimCleanRetirement(address));
+                    if (failCleanup) assertTrue(ref.failure().isPresent());
+                } finally {
+                    release.countDown();
+                }
+            }
+        }
+    }
 }

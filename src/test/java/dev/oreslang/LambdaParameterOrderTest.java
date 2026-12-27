@@ -269,7 +269,8 @@ final class LambdaParameterOrderTest {
                         IllegalArgumentException.class,
                         () -> Parser.parseVersionedAtto(source, version),
                         "Atto v" + version + " must require |...| for function expressions");
-                assertTrue(rejected.getMessage().contains("E_LAMBDA_PIPES"),
+                assertTrue(rejected.getMessage().contains(source.contains("fnc(int x)")
+                                ? "E_RETURN_ANNOTATION" : "E_LAMBDA_PIPES"),
                         "unexpected rejection phase: " + rejected.getMessage());
             }
             assertDoesNotThrow(() -> Parser.parseVersionedAtto(

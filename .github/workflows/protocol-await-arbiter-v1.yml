@@ -1,0 +1,30 @@
+name: Java host protocol await arbiter
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ProtocolSessionLedgerV1.java'
+      - 'src/test/java/dev/oreslang/runtime/Protocol*java'
+      - '.github/workflows/protocol-await-arbiter-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute standalone host regressions
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          mkdir -p /tmp/ledger
+          javac -Xlint:all -Werror -d /tmp/ledger 'src/main/java/dev/oreslang/runtime/ProtocolSessionLedgerV1.java' src/test/java/dev/oreslang/runtime/ProtocolSessionLedgerV1Smoke.java 'src/test/java/dev/oreslang/runtime/ProtocolAwaitArbiterV1Test.java'
+          for mode in '' '-Xint'; do
+            java $mode -cp /tmp/ledger dev.oreslang.runtime.ProtocolSessionLedgerV1Smoke
+            java $mode -cp /tmp/ledger dev.oreslang.runtime.ProtocolAwaitArbiterV1Test
+          done

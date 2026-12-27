@@ -292,16 +292,17 @@ public final class OresProjectConfig {
             }
         }
         if (expanded.startsWith("+")) {
-            if (!expanded.startsWith("+/")) {
-                throw new IllegalArgumentException("project-root source imports require canonical +/ prefix");
-            }
             return Optional.of(resolveProjectRootSource(importer, expanded));
         }
         String unix = expanded.replace('\\', '/');
         Path raw = Path.of(unix);
         if (raw.isAbsolute()) {
+            if (!importPath.contains("${")) {
+                throw new IllegalArgumentException("absolute import paths are not portable; "
+                        + "use a relative ./ or ../ path or a project-root + path");
+            }
             Optional<Path> selected = existingSource(raw);
-            if (importPath.contains("${")) {
+            {
                 // Env-derived absolute paths are NOT unrestricted reads.
                 // The source must be owned by the importing project, or by an
                 // explicit manifest import path. Never let ambient paths grant
@@ -317,7 +318,15 @@ public final class OresProjectConfig {
         if (unix.startsWith(".")) {
             Path parent = importer.toAbsolutePath().normalize().getParent();
             if (parent == null) parent = Path.of("").toAbsolutePath().normalize();
-            return existingSource(parent.resolve(raw).normalize());
+            if (expanded.indexOf('\\') >= 0) {
+                throw new IllegalArgumentException("import paths use '/', not '\\'");
+            }
+            Optional<Path> selected = existingSource(parent.resolve(raw).normalize());
+            if (selected.isPresent()) {
+                requireExactSpelling(parent, unix, selected.get());
+                requireSamePackage(importer, selected.get());
+            }
+            return selected;
         }
 
         for (Path root : searchRoots()) {
@@ -338,9 +347,10 @@ public final class OresProjectConfig {
 
     private Path resolveProjectRootSource(Path importer, String expanded) {
         if (manifestPath == null || !ATTO_MANIFEST_NAME.equals(manifestPath.getFileName().toString())) {
-            throw new IllegalArgumentException("canonical +/ source imports require nearest .atto.pkg.toml");
+            throw new IllegalArgumentException("project-root source imports require nearest .atto.pkg.toml");
         }
-        String suffix = expanded.substring(2);
+        // "+src/x" is canonical; "+/src/x" is the older spelling of the same path.
+        String suffix = expanded.substring(expanded.startsWith("+/") ? 2 : 1);
         if (suffix.isEmpty() || expanded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 4096) {
             throw new IllegalArgumentException("invalid canonical project-root import length");
         }
@@ -361,6 +371,7 @@ public final class OresProjectConfig {
         }
         Optional<Path> found = existingSource(spelled);
         if (found.isEmpty()) throw new IllegalArgumentException("project-root import source not found");
+        requireExactSpelling(projectRoot, suffix, found.get());
         Path target = checkedPhysicalSource(found.get());
         requireWithinPackage(root, target);
         requireNoNestedManifest(projectRoot.toAbsolutePath().normalize(), spelled); // logical vs logical
@@ -394,6 +405,60 @@ public final class OresProjectConfig {
         }
         throw new IllegalArgumentException(
                 "environment-derived absolute import is outside authorized project source roots");
+    }
+
+    /** A relative import may not leave the importing file's package, or enter a nested one. */
+    private static void requireSamePackage(Path importer, Path target) {
+        Path root = importer.toAbsolutePath().normalize().getParent();
+        while (root != null && !startsPackage(root)) root = root.getParent();
+        if (root == null) return; // No manifest: there is no package to leave.
+        Path logical = target.toAbsolutePath().normalize();
+        requireWithinPackage(root, logical);
+        requireNoNestedManifest(root, logical);
+        Path physicalRoot = checkedPhysicalRoot(root);
+        Path physical = checkedPhysicalSource(target);
+        requireWithinPackage(physicalRoot, physical);
+        requireNoNestedManifest(physicalRoot, physical);
+    }
+
+    private static boolean startsPackage(Path directory) {
+        return existsNoFollow(directory.resolve(ATTO_MANIFEST_NAME))
+                || existsNoFollow(directory.resolve(MANIFEST_NAME));
+    }
+
+    /**
+     * Case-insensitive filesystems open "Lib.atto" for "lib.atto", and the same
+     * source would then fail on Linux. Every spelled component must match its
+     * directory entry exactly.
+     */
+    private static void requireExactSpelling(Path base, String spelled, Path target) {
+        Path cursor = base.toAbsolutePath().normalize();
+        // Resolution folds "a/../b" to "b" without looking at "a", so do the same.
+        java.util.ArrayDeque<String> names = new java.util.ArrayDeque<>();
+        for (String part : spelled.split("/", -1)) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            if (!part.equals("..")) names.addLast(part);
+            else if (!names.isEmpty()) names.removeLast();
+            else {
+                cursor = cursor.getParent();
+                if (cursor == null) return;
+            }
+        }
+        if (names.isEmpty()) return;
+        // The last component may omit its extension.
+        names.removeLast();
+        names.addLast(target.getFileName().toString());
+        for (String name : names) {
+            try (java.util.stream.Stream<Path> entries = Files.list(cursor)) {
+                if (entries.noneMatch(entry -> entry.getFileName().toString().equals(name))) {
+                    throw new IllegalArgumentException(
+                            "import spelling differs in case from '" + name + "' on disk");
+                }
+            } catch (IOException error) {
+                throw new IllegalArgumentException("cannot verify import spelling", error);
+            }
+            cursor = cursor.resolve(name);
+        }
     }
 
     private static Path checkedPhysicalRoot(Path root) {

@@ -9,6 +9,7 @@ import dev.oreslang.compiler.TreeShaker;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.config.OresProjectConfig;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.nodes.AttoActorStateManifestV1;
 import dev.oreslang.runtime.ExecutionProfile;
 import dev.oreslang.runtime.NativeBuildMode;
 import dev.oreslang.runtime.CorePerf;
@@ -137,6 +138,13 @@ public final class OresMain {
             System.out.flush();
             return System.out.checkError() ? 1 : 0;
         }
+        if (args.length > 0 && args[0].equals("--instrument-capabilities")) {
+            if (args.length != 1) throw new UsageException("usage: --instrument-capabilities");
+            String manifest = dev.oreslang.compiler.AttoToolHooksCapabilitiesV1.manifest("java-checked-v1");
+            System.out.writeBytes(manifest.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            System.out.flush();
+            return System.out.checkError() ? 1 : 0;
+        }
         if (args.length > 0 && args[0].equals("--index-facts-v1")) {
             if (args.length != 3 || !args[1].endsWith(".atto"))
                 throw new UsageException("usage: --index-facts-v1 source.atto logical/unit/path.atto");
@@ -206,12 +214,16 @@ public final class OresMain {
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
         boolean strict = false;
         boolean strictStandaloneAtto = false;
+        boolean qualifyClosedBufferedStdio = false;
         boolean checkOnly = false;
         boolean analyzeOnly = false;
         boolean buildAnalysis = false;
         boolean requireFullGuestAot = false;
         boolean requireZeroGuestTracingGc = false;
         String reachabilityReportPath = null;
+        String actorStateManifestPath = null;
+        String upgradeFromPath = null;
+        String coverageMap = null, coverageRun = null, coverageUnit = null, coverageTest = null;
         List<String> buildDefines = new ArrayList<>();
         Set<String> buildEntryPoints = new LinkedHashSet<>();
         String mode = NativeBuildMode.defaultExecutionMode();
@@ -228,6 +240,7 @@ public final class OresMain {
             try {
                 if (arg.equals("--strict-isolate")) strict = true;
                 else if (arg.equals("--strict-atto-standalone")) strictStandaloneAtto = true;
+                else if (arg.equals("--qualify-closed-buffered-stdio-v1")) qualifyClosedBufferedStdio = true;
                 else if (arg.equals("--check")) checkOnly = true;
                 else if (arg.equals("--analyze")) analyzeOnly = true;
                 else if (arg.equals("--core-perf")) corePerf = true;
@@ -253,6 +266,15 @@ public final class OresMain {
                         throw new UsageException("--reachability-report requires a file path");
                     }
                 }
+                else if (arg.startsWith("--actor-state-manifest=")) {
+                    actorStateManifestPath = singlePath(actorStateManifestPath, arg);
+                } else if (arg.startsWith("--upgrade-from=")) {
+                    upgradeFromPath = singlePath(upgradeFromPath, arg);
+                }
+                else if (arg.startsWith("--coverage-map=")) coverageMap = singlePath(coverageMap, arg);
+                else if (arg.startsWith("--coverage-run=")) coverageRun = singlePath(coverageRun, arg);
+                else if (arg.startsWith("--coverage-unit=")) coverageUnit = singlePath(coverageUnit, arg);
+                else if (arg.startsWith("--coverage-test-id=")) coverageTest = singlePath(coverageTest, arg);
                 else if (arg.equals("--no-prompt")) {
                     // Oreslang permissions never prompt. This Deno-compatible
                     // spelling is accepted so automation can state that intent.
@@ -323,6 +345,11 @@ public final class OresMain {
             }
         }
 
+        if (qualifyClosedBufferedStdio && (strictStandaloneAtto || checkOnly || analyzeOnly
+                || buildAnalysis || filename == null || !filename.endsWith(".atto")
+                || !allowedHostClasses.isEmpty())) {
+            throw new UsageException("--qualify-closed-buffered-stdio-v1 requires an explicit standalone .atto execution without other analysis profiles or host imports");
+        }
         if (strictStandaloneAtto && (analyzeOnly || buildAnalysis)) {
             throw new UsageException("--strict-atto-standalone supports execution and --check only");
         }
@@ -330,6 +357,11 @@ public final class OresMain {
         // An invalid invocation is status 2 even when the source path is absent.
         if ((checkOnly && buildAnalysis) || (analyzeOnly && (checkOnly || buildAnalysis))) {
             throw new UsageException("--analyze, --check and --build-analysis are mutually exclusive");
+        }
+        // Any other mode would ignore the upgrade check and look like it had passed.
+        boolean actorUpgrade = actorStateManifestPath != null || upgradeFromPath != null;
+        if (actorUpgrade && (!checkOnly || strictStandaloneAtto)) {
+            throw new UsageException("--actor-state-manifest and --upgrade-from require --check");
         }
         if (reachabilityReportPath != null && !buildAnalysis) {
             throw new UsageException("--reachability-report requires --build-analysis");
@@ -486,11 +518,14 @@ public final class OresMain {
 
         if (checkOnly) {
             try {
-                LinkedProgramRunner.validate(
+                var build = LinkedProgramRunner.validate(
                         path,
                         System.getenv(),
                         policy,
                         permissionCheckMode, strictStandaloneAtto);
+                if (actorUpgrade) {
+                    return checkActorUpgrade(path, directOresSource, upgradeFromPath, actorStateManifestPath);
+                }
             } catch (Exception error) {
                 System.err.println(formatCheckDiagnostic(path, error));
                 return 1;
@@ -499,11 +534,36 @@ public final class OresMain {
         }
 
         ExecutionProfile profile = ExecutionProfile.parse(mode, platform);
+        if (qualifyClosedBufferedStdio) {
+            return LinkedProgramRunner.qualifyClosedBufferedStdio(path, directOresSource, policy,
+                    permissions, permissionCheckMode, profile, System.out, System.err);
+        }
         if (strictStandaloneAtto) {
             return LinkedProgramRunner.runStrictStandaloneAtto(
                     path, policy, permissions, permissionCheckMode, profile, allowedHostClasses,
                     System.getenv(), policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                             ? System.in : null, System.out, System.err).exitStatus();
+        }
+        boolean coverage = coverageMap != null || coverageRun != null || coverageUnit != null || coverageTest != null;
+        if (coverage) {
+            if (coverageMap == null || coverageRun == null || coverageUnit == null || coverageTest == null)
+                throw new UsageException("coverage needs --coverage-map=FILE, --coverage-run=FILE, "
+                        + "--coverage-unit=logical/path.atto and --coverage-test-id=ID together");
+            try (var session = dev.oreslang.compiler.AttoCoverageV1.open(coverageUnit)) {
+                boolean passed = false;
+                try {
+                    int status = LinkedProgramRunner.runWithExitStatus(path, policy, permissions, permissionCheckMode,
+                            profile, allowedHostClasses, System.getenv(), System.out, System.err).exitStatus();
+                    passed = true;
+                    return status;
+                } finally {
+                    var output = session.output(coverageTest, passed);
+                    if (output != null) {
+                        Files.writeString(Path.of(coverageMap), output.map());
+                        Files.writeString(Path.of(coverageRun), output.run());
+                    }
+                }
+            }
         }
         int exitStatus = (policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                 ? LinkedProgramRunner.runWithInput(
@@ -532,6 +592,40 @@ public final class OresMain {
     // Share admission policy with the linked-unit loader, including imports.
     private static String readBoundedOresSource(Path path) throws IOException {
         return dev.oreslang.runtime.BoundedSourceReader.readUtf8(path);
+    }
+
+    private static String singlePath(String prior, String option) {
+        String value = option.substring(option.indexOf('=') + 1).trim();
+        if (prior != null || value.isEmpty()) {
+            throw new UsageException(option.substring(0, option.indexOf('=')) + " requires exactly one file path");
+        }
+        return value;
+    }
+
+    /** Refuse a non-derivable actor upgrade; write the new manifest only when it is admitted. */
+    private static int checkActorUpgrade(Path path, String source, String upgradeFrom, String manifest)
+            throws IOException {
+        if (source == null) throw new IllegalArgumentException("actor upgrade check requires .atto source");
+        var actors = dev.oreslang.nodes.OresEvalRootNode.actorUpgradeIdentities(
+                OresCompiler.parseAndTypeCheck(source), path.toString(),
+                dev.oreslang.runtime.AttoCheckedI64Profile.select(source));
+        if (actors.isEmpty()) throw new IllegalArgumentException("actor upgrade check requires an actor definition");
+        if (upgradeFrom != null) {
+            List<String> refusals = AttoActorStateManifestV1.refusals(
+                    AttoActorStateManifestV1.parse(Files.readString(Path.of(upgradeFrom))), actors);
+            for (String refusal : refusals) {
+                System.err.println(formatCheckDiagnostic(path, new IllegalArgumentException(refusal)));
+            }
+            if (!refusals.isEmpty()) return 1;
+        }
+        if (manifest != null) {
+            Path output = Path.of(manifest);
+            if (Files.exists(output) && Files.isSameFile(output, path)) {
+                throw new IllegalArgumentException("actor state manifest must not overwrite source input");
+            }
+            Files.writeString(output, AttoActorStateManifestV1.render(actors));
+        }
+        return 0;
     }
 
     private static final class UsageException extends IllegalArgumentException {
@@ -627,6 +721,7 @@ public final class OresMain {
                         + "[--allow-import[=PATH,...]] [--deny-import[=PATH,...]] "
                         + "[--no-prompt] [--define=name=value ...] [--entry=symbol ...] [--reachability-report=FILE] "
                         + "[--strict-isolate] [--strict-atto-standalone] [--core-perf|--no-core-perf] [--core-debug|--no-core-debug] "
+                        + "[--qualify-closed-buffered-stdio-v1] "
                         + "[--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] [--mode=aot|jit|hybrid] "
                         + "[--platform=server|windows|macos|linux|android|ios] "
                         + "[--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "

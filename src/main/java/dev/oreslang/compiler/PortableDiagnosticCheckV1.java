@@ -69,6 +69,7 @@ public final class PortableDiagnosticCheckV1 {
                 byte[] bytes=in.readNBytes(MAX_SOURCE+1);
                 if(bytes.length>MAX_SOURCE)return io(err);
                 source=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                if(source.startsWith("\uFEFF")||source.indexOf('\0')>=0)return io(err);
             }
         } catch(java.io.IOException|IllegalArgumentException|SecurityException ex){return io(err);}
         final List<Token> tokens;

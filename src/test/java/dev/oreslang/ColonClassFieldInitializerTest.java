@@ -210,7 +210,7 @@ final class ColonClassFieldInitializerTest {
     }
 
     @Test
-    void constructorRejectsConservativeCrossBranchSecondFixedWrite() {
+    void constructorAllowsExclusiveBranchFixedWrites() {
         String ambiguous = """
                 define class Foo as
                   val int value;
@@ -223,10 +223,56 @@ final class ColonClassFieldInitializerTest {
                   }
                 end
                 """;
-        assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.checkTypes(Parser.parse(ambiguous)));
-        assertThrows(IllegalArgumentException.class,
-                () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse(ambiguous)));
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(Parser.parse(ambiguous)));
+        assertDoesNotThrow(() -> dev.oreslang.types.OwnershipChecker.check(Parser.parse(ambiguous)));
+        String afterJoin = ambiguous.replace("fi\n", "fi\n    self.value = 3;\n");
+        Ast.Program parsed = Parser.parse(afterJoin);
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.checkTypes(parsed));
+        assertThrows(IllegalArgumentException.class, () -> dev.oreslang.types.OwnershipChecker.check(parsed));
+    }
+
+    @Test
+    void constructorRejectsFixedInitializationInPotentiallyRepeatedLoopBody() {
+        for (String loop : new String[] {
+                "loop { self.value = 1; break; }",
+                "do { self.value = 1; } while (false);",
+                "for val n of [1, 2] { self.value = n; }",
+                "for (let int n = 0; n < 2; self.value = n) { n = n + 1; }"
+        }) {
+            String source = """
+                    define class Foo as
+                      val int value;
+                      constructor() {
+                        %s
+                      }
+                    end
+                    """.formatted(loop);
+            // Parser failures do not count as checker rejections.
+            Ast.Program parsed = Parser.parse(source);
+            IllegalArgumentException typeError = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.checkTypes(parsed));
+            assertTrue(typeError.getMessage().contains("initialization in a loop body"), typeError.getMessage());
+            IllegalArgumentException ownershipError = assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.types.OwnershipChecker.check(parsed));
+            assertTrue(ownershipError.getMessage().contains("initialization in a loop body"), ownershipError.getMessage());
+        }
+    }
+
+    @Test
+    void constructorPreservesOrdinaryLoopAndFixedWriteAfterLoop() {
+        String source = """
+                define class Foo as
+                  val int value;
+                  let int count = 0;
+                  constructor() {
+                    loop { self.count = 1; break; }
+                    self.value = 42;
+                  }
+                end
+                """;
+        Ast.Program parsed = Parser.parse(source);
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(parsed));
+        assertDoesNotThrow(() -> dev.oreslang.types.OwnershipChecker.check(parsed));
     }
 
     @Test

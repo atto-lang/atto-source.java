@@ -141,6 +141,7 @@ public final class AttoIndexCfgV1 {
         }
     }
     public static String emit(String source,String unit) {
+        if (!AttoIndexCfgReceiptBudget.fits(unit)) throw bad("output budget");
         if(!AttoIndexFactsV1.exactUtf8Text(source) || source.length()>1048576 ||
             source.startsWith("\uFEFF") || source.indexOf('\0')>=0 ||
             !AttoIndexFactsV1.validUnitPath(unit))
@@ -194,7 +195,7 @@ public final class AttoIndexCfgV1 {
         }
         String out="{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.java\",\"unit\":"+q(unit)+
             ",\"source_sha256\":"+q(digest(bytes))+",\"scope\":\"normal-flow-scalar-ssa\",\"functions\":"+arr(functions)+"}";
-        if(out.getBytes(StandardCharsets.UTF_8).length>1048576) throw bad("output budget");
+        if(out.getBytes(StandardCharsets.UTF_8).length>AttoIndexCfgReceiptBudget.LIMIT) throw bad("output budget");
         return out;
     }
 }

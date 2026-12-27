@@ -90,4 +90,35 @@ final class TwoTaskMutexRetirementTest {
             }
         }
     }
+    @Test void immediateSameFrameReuseLocalAndShared() {
+        for (OresMutex.Lock<int[]> mutex : java.util.List.of(
+                OresMutex.local(new int[] {0}), OresMutex.shared(new int[] {0}))) {
+            for (int i=0; i<256; i++) {
+                var first = mutex.lockAsync();
+                assertTrue(first.isDone(), "ready acquisition must not force suspension");
+                var old = first.join();
+                try (old) {
+                    old.value()[0]++;
+                    assertTrue(mutex.tryLock().isEmpty());
+                }
+                assertTrue(old.released());
+                assertThrows(IllegalStateException.class, old::value);
+                var next = mutex.lockAsync();
+                assertTrue(next.isDone(), "same-frame reacquisition must be ready");
+                try (var current = next.join()) {
+                    assertEquals(2*i+1,current.value()[0]);
+                    // Root-host release is idempotent, never releases a successor.
+                    old.release();
+                    assertFalse(current.released());
+                    assertTrue(mutex.tryLock().isEmpty());
+                    current.value()[0]++;
+                }
+                assertFalse(mutex.isPoisoned());
+            }
+            try (var finalGuard = mutex.tryLock().orElseThrow()) {
+                assertEquals(512, finalGuard.value()[0]);
+            }
+        }
+    }
+
 }

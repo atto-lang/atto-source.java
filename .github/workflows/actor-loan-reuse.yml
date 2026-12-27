@@ -1,0 +1,24 @@
+name: Actor state loan reuse (actual host)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java'
+      - 'ci/formal/ActorReadWriteLoansReuseMain.java'
+      - '.github/workflows/actor-loan-reuse.yml'
+permissions:
+  contents: read
+jobs:
+  reuse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run actual Java arbiter against same-owner stale close histories
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          "$JAVA_HOME_21_X64/bin/javac" --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/loan-reuse" src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java ci/formal/ActorReadWriteLoansReuseMain.java
+          "$JAVA_HOME_21_X64/bin/java" -ea -cp "$RUNNER_TEMP/loan-reuse" dev.oreslang.runtime.ActorReadWriteLoansReuseMain

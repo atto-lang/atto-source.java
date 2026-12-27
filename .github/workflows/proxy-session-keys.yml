@@ -1,0 +1,24 @@
+name: Proxy role-separated session keys
+on:
+  push:
+    paths: ['src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java', 'tools/formal-standalone/ProxySessionKeysHarness.java', '.github/workflows/proxy-session-keys.yml']
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java', 'tools/formal-standalone/ProxySessionKeysHarness.java', '.github/workflows/proxy-session-keys.yml']
+permissions:
+  contents: read
+jobs:
+  keys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          mkdir -p /tmp/keys
+          javac -Xlint:all -Werror -d /tmp/keys src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java tools/formal-standalone/ProxySessionKeysHarness.java
+          java -cp /tmp/keys dev.oreslang.runtime.ProxySessionKeysHarness

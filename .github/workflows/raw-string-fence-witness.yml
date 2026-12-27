@@ -1,0 +1,40 @@
+name: Raw string fence scanner witness
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/RawStringFence.java'
+      - 'src/main/java/dev/oreslang/parser/Lexer.java'
+      - 'src/test/java/dev/oreslang/parser/RawStringFenceLexerTest.java'
+      - 'verification/RawStringFenceWitness.java'
+      - '.github/workflows/raw-string-fence-witness.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/parser/RawStringFence.java'
+      - 'src/main/java/dev/oreslang/parser/Lexer.java'
+      - 'verification/RawStringFenceWitness.java'
+      - '.github/workflows/raw-string-fence-witness.yml'
+permissions:
+  contents: read
+jobs:
+  scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head scanner and independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          "$JAVA_HOME_21_X64/bin/javac" -Xlint:all -Werror -d "$work" src/main/java/dev/oreslang/parser/RawStringFence.java verification/RawStringFenceWitness.java
+          "$JAVA_HOME_21_X64/bin/java" -Xmx256m -cp "$work" dev.oreslang.parser.RawStringFenceWitness
+          "$JAVA_HOME_21_X64/bin/java" -ea -Xmx256m -cp "$work" dev.oreslang.parser.RawStringFenceWitness
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git hash-object src/main/java/dev/oreslang/parser/RawStringFence.java verification/RawStringFenceWitness.java

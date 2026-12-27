@@ -232,6 +232,20 @@ public final class OresScheduler implements AutoCloseable {
         return new StdioAdmission<>(Objects.requireNonNull(descriptor), Objects.requireNonNull(text));
     }
 
+    /** Trusted lowering boundary. Null means committed on this dispatch;
+     * a nonnull Step transfers admission to the existing scheduler owner.
+     * The caller must return that Step and retain its post-call continuation;
+     * it must never retry an already accepted record. No Future on the fast path.
+     */
+    static <T> Step<T> stdioAdmissionOrImmediate(AsyncStdioLogs descriptor, String text) {
+        requireCurrent();
+        if (currentExecutionContext() == null)
+            throw new IllegalStateException("stdio admission requires an admitted execution");
+        Objects.requireNonNull(descriptor, "descriptor");
+        Objects.requireNonNull(text, "text");
+        return descriptor.tryAdmitImmediate(text) ? null : stdioAdmission(descriptor, text);
+    }
+
     /**
      * Input delivered to a compiler-generated state machine when it starts or
      * resumes after an await.
@@ -1692,15 +1706,24 @@ public final class OresScheduler implements AutoCloseable {
                     if (observed == TERMINAL) break;
                     won = phase.compareAndSet(observed, TERMINAL);
                 } while (!won);
+                if (won) {
+                    Resume queued = pendingResume.get();
+                    // A wall timer cannot execute a source defer/finally. A
+                    // running, suspended or resumed task may still own lexical
+                    // resources even if cancellation has never been injected.
+                    // Only the winning terminal transition may classify this
+                    // deadline, under the same gate that admits retirement.
+                    boolean lexicalFramesPossible = observed == RUNNING || observed == WAITING
+                            || (observed == QUEUED && (queued == null || !queued.initial()));
+                    if (task instanceof CleanupAwareTask<?> && lexicalFramesPossible) {
+                        cleanupIncomplete.set(true);
+                        failure = new CleanupIncompleteError(
+                                "deadline terminated live source continuation; quarantine loans",
+                                failure);
+                    }
+                }
             }
             if (won) {
-                if (task instanceof CleanupAwareTask<?>
-                        && cleanupCancellationInjected.get()) {
-                    cleanupIncomplete.set(true);
-                    failure = new CleanupIncompleteError(
-                            "deadline terminated in-progress source cleanup; quarantine loans",
-                            failure);
-                }
                 pendingResume.set(null);
                 terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
             }
@@ -1791,15 +1814,16 @@ public final class OresScheduler implements AutoCloseable {
         private void retireWhenQuiescent() {
             // Never run physical retirement while a source defer/finally/FFI
             // obligation remains incomplete, or while a guest carrier runs.
-            if (cleanupIncomplete.get()) {
+            final boolean quarantine;
+            synchronized (pendingResume) {
+                quarantine = cleanupIncomplete.get();
+                if (!quarantine && (phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || !quiescenceState.compareAndSet(0, 1))) return;
+            }
+            if (quarantine) {
                 quarantineIfStopped();
                 return;
-            }
-            synchronized (pendingResume) {
-                if (phase.get() != TERMINAL
-                        || executing.get() || acceptedDispatches.get() != 0
-                        || !quiescenceState.compareAndSet(0, 1))
-                    return;
             }
             // Also retire a producer published concurrently with terminal phase
             // arbitration, after the last physical turn has fully unwound.

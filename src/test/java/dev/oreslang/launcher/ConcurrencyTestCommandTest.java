@@ -26,16 +26,23 @@ final class ConcurrencyTestCommandTest {
     @Test
     void rejectsAllSkippedOrZeroPassingTests() {
         assertFalse(ConcurrencyTestCommand.validNativeSuiteSummary(
-                "ORES_TEST|SKIP|suite/skipped|\\n"
-                + "ORES_TEST|SUMMARY|total=1|passed=0|failed=0|skipped=1|filtered=0\\n"));
+                "ORES_TEST|SKIP|suite/skipped|\n"
+                + "ORES_TEST|SUMMARY|total=1|passed=0|failed=0|skipped=1|filtered=0\n"));
         assertFalse(ConcurrencyTestCommand.validNativeSuiteSummary(
-                "ORES_TEST|SUMMARY|total=0|passed=0|failed=0|skipped=0|filtered=0\\n"));
+                "ORES_TEST|SUMMARY|total=0|passed=0|failed=0|skipped=0|filtered=0\n"));
         assertFalse(ConcurrencyTestCommand.validNativeSuiteSummary(
-                "ORES_TEST|PASS|suite/case|\\n"
-                + "ORES_TEST|SUMMARY|total=2|passed=2|failed=0|skipped=0|filtered=0\\n"));
+                "ORES_TEST|PASS|suite/case|\n"
+                + "ORES_TEST|SUMMARY|total=2|passed=2|failed=0|skipped=0|filtered=0\n"));
         assertTrue(ConcurrencyTestCommand.validNativeSuiteSummary(
-                "ORES_TEST|PASS|suite/case|\\n"
-                + "ORES_TEST|SUMMARY|total=1|passed=1|failed=0|skipped=0|filtered=0\\n"));
+                "ORES_TEST|PASS|suite/case|\n"
+                + "ORES_TEST|SUMMARY|total=1|passed=1|failed=0|skipped=0|filtered=0\n"));
+    }
+
+    @Test
+    void nativeSeededPropertySuiteExecutesThroughTestCommand() throws Exception {
+        assertEquals(0, ConcurrencyTestCommand.run(new String[]{
+                "examples/native-fuzz-testing.ores", "--trace-output=" + tmp.resolve("fuzz.trace")}));
+        assertTrue(Files.isRegularFile(tmp.resolve("fuzz.trace")));
     }
 
     @Test
