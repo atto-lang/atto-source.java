@@ -335,7 +335,7 @@ public final class ActorPipelineRouteSessionSmoke {
         ActorPipelineRouteSession.claimMailboxAdmission(publishedReply);
         reject(() -> published.restoreRejectedReturn(publishedSink, publishedReply),
                 "in-flight claimed reply was improperly restored for retry");
-        check(published.outstanding() == 3,
+        check(published.outstanding() == 4,
                 "rejected in-flight restoration altered route credits");
         ActorPipelineRouteSession.markMailboxPublished(publishedReply);
         check(ActorPipelineRouteSession.wasMailboxPublished(publishedReply),
@@ -354,6 +354,7 @@ public final class ActorPipelineRouteSessionSmoke {
                 "retired published reply was resurrected");
         published.complete(publishedRoot);
         published.complete(publishedWorker);
+        published.complete(publishedSink);
         check(published.outstanding() == 0,
                 "published reply teardown leaked route credits");
         published.advanceGeneration(24);
@@ -365,6 +366,7 @@ public final class ActorPipelineRouteSessionSmoke {
                         && successfulReply.routeId() > rejectedReply.routeId(),
                 "retry recycled an old route ID or forged origin");
         retry.complete(successfulReply);
+        retry.complete(retrySink);
         retry.complete(retryWorker);
         retry.complete(retryRoot);
         check(retry.outstanding() == 0,

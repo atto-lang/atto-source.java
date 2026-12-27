@@ -354,6 +354,9 @@ final class ActorPipelineCorrelatedMailboxRouterTest {
             @Override public void routeForwardByKey(String key, Object value) {
                 throw new UnsupportedOperationException();
             }
+            @Override public java.util.List<java.util.Map<String, Object>> routeForwardAll(Object value) {
+                throw new UnsupportedOperationException();
+            }
             @Override public void routeBackward(Object value) {
                 throw new UnsupportedOperationException();
             }

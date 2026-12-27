@@ -427,15 +427,13 @@ final class ActorPipelineRouteSession {
                 || rejected.publicationState.get() != 0
                 || original.flowId != rejected.flowId
                 || !original.actorPath.equals(rejected.actorPath)
-                || active.containsKey(original)) {
+                || !active.containsKey(original)) {
             throw new IllegalStateException(
                     "reverse routing admission cannot restore an unrelated/stale frame");
         }
         // The mailbox's rejection cleanup may already have retired the
-        // attempted child envelope. The parent must still be restorable
-        // after either pre-enqueue rejection or envelope.close() cleanup.
-        // Failed attempts always spend their distinct route ID.
-        active.put(original, Boolean.TRUE);
+        // attempted child envelope. The parent remains live across rejection;
+        // failed attempts always spend their distinct route ID.
         active.remove(rejected);
         rejected.rollbackConsumed = true;
     }

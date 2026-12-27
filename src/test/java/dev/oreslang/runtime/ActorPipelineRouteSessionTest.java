@@ -145,8 +145,8 @@ final class ActorPipelineRouteSessionTest {
             org.junit.jupiter.api.Assertions.assertTrue(
                     sinkEntered.await(5, java.util.concurrent.TimeUnit.SECONDS));
 
-            source.stop();
             releaseSource.countDown();
+            source.stop();
             org.junit.jupiter.api.Assertions.assertTrue(
                     source.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
             originTerminated.countDown();

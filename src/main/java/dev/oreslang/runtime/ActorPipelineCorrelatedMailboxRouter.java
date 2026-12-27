@@ -374,20 +374,38 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
         });
     }
 
-    /** Every recipient gets an independent admission result; earlier
-     * successes are not rolled back when a later mailbox is full or stopped. */
+    /** Guest projections hold DATA-only scalar metadata, never authority. */
+    private static Map<String, Object> guestReceipt(Admission receipt) {
+        return Map.of(
+                "edge_index", (long) receipt.edgeIndex(),
+                "target", receipt.target(),
+                "flow_id", receipt.flowId(),
+                "route_id", receipt.routeId(),
+                "admitted", receipt.admitted(),
+                "status", receipt.admitted() ? "admitted" : "rejected");
+    }
+
+    private record FanoutReports(
+            List<Admission> host, List<Map<String, Object>> guest) { }
+
+    /** Independent nontransactional branch admissions, with immutable
+     * typed guest receipts preallocated BEFORE any irreversible mailbox send. */
     List<Admission> forwardAll(M value) {
-        return deliverSelected(value, null);
+        return deliverSelected(value, null).host();
+    }
+
+    List<Map<String, Object>> forwardAllGuest(M value) {
+        return deliverSelected(value, null).guest();
     }
 
     /** Explicit selective fanout intersects the requested *names* with the
      * same immutable graph and, when configured, the current ActorGroup
      * membership. Return one receipt for each selected graph edge. */
     List<Admission> forwardSelected(Set<String> targets, M value) {
-        return deliverSelected(value, Set.copyOf(Objects.requireNonNull(targets)));
+        return deliverSelected(value, Set.copyOf(Objects.requireNonNull(targets))).host();
     }
 
-    private List<Admission> deliverSelected(M value, Set<String> requested) {
+    private FanoutReports deliverSelected(M value, Set<String> requested) {
         return inLiveGeneration(() -> {
         var frame = current();
         Objects.requireNonNull(value, "pipeline payload");
@@ -396,49 +414,68 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
         // must never strand a live, undeliverable correlation child.
         var out = selectedGroupEdges(frame.receiver(), requested);
         var result = new ArrayList<Admission>(out.size());
-        // Allocate the read-only wrapper before any live correlation frame
-        // or mailbox DATA publication. No final List.copyOf allocation
-        // occurs after successful sends have become externally visible.
+        var guestResult = new ArrayList<Map<String, Object>>(out.size());
+        // No new guest wrappers or public reports may allocate after admission.
         var completed = Collections.unmodifiableList(result);
+        var guestCompleted = Collections.unmodifiableList(guestResult);
+        var reports = new FanoutReports(completed, guestCompleted);
         var children = session.forwardSelected(frame, out);
         // Pre-materialize EVERY successful AND failed branch receipt before
         // the first mailbox send. Allocation pressure must not turn a
         // nontransactional branch rejection into loss of earlier receipts.
         List<Admission> prepared;
         List<Admission> rejected;
+        List<Map<String, Object>> guestPrepared;
+        List<Map<String, Object>> guestRejected;
         try {
             var all = new ArrayList<Admission>(children.size());
             var allRejected = new ArrayList<Admission>(children.size());
+            var allGuest = new ArrayList<Map<String, Object>>(children.size());
+            var allGuestRejected = new ArrayList<Map<String, Object>>(children.size());
             for (int i = 0; i < children.size(); i++) {
                 var child = children.get(i);
                 int edgeIndex = edges.get(out.get(i));
-                all.add(new Admission(edgeIndex, child.receiver(),
-                        child.flowId(), child.routeId(), true, null));
+                var accepted = new Admission(edgeIndex, child.receiver(),
+                        child.flowId(), child.routeId(), true, null);
+                all.add(accepted);
+                allGuest.add(guestReceipt(accepted));
                 // Even failure receipts must be allocated BEFORE the first
                 // irreversible mailbox admission. The original rejection
                 // becomes this preallocated exception's cause, without
                 // creating a fresh receipt after an earlier send succeeded.
-                allRejected.add(new Admission(edgeIndex, child.receiver(),
+                var rejectedReceipt = new Admission(edgeIndex, child.receiver(),
                         child.flowId(), child.routeId(), false,
                         new IllegalStateException(
-                                "pipeline mailbox admission rejected for " + child.receiver())));
+                                "pipeline mailbox admission rejected for " + child.receiver()));
+                allRejected.add(rejectedReceipt);
+                allGuestRejected.add(guestReceipt(rejectedReceipt));
             }
             prepared = all;
             rejected = allRejected;
+            guestPrepared = allGuest;
+            guestRejected = allGuestRejected;
         } catch (RuntimeException | Error preflight) {
             for (var unpublished : children)
                 ActorPipelineRouteSession.retireDelivered(unpublished);
             throw preflight;
         }
         int next = 0;
+        int definitelyAdmitted = 0;
+        boolean currentSendUncertain = false;
         try {
             for (; next < children.size(); next++) {
                 var child = children.get(next);
                 try {
+                    // A fatal failure inside host transport can occur AFTER
+                    // enqueue, so treat the current child as possibly live
+                    // until a scheduler-owned cleanup resolves its receipt.
+                    currentSendUncertain = true;
                     owner.sendWithPipelineFrame(targets.get(child.receiver()), value, child, this);
-                    // No allocation: ArrayList was pre-sized and the success
-                    // receipt was created before any branch publication.
+                    currentSendUncertain = false;
+                    definitelyAdmitted++;
+                    // All receipt wrappers were materialized before enqueue.
                     result.add(prepared.get(next));
+                    guestResult.add(guestPrepared.get(next));
                 } catch (RuntimeException failure) {
                     if (ActorPipelineRouteSession.wasMailboxPublished(child)) {
                         // A post-enqueue error is never a rejected branch.
@@ -454,12 +491,13 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
                     var denied = rejected.get(next);
                     denied.failure().initCause(failure);
                     result.add(denied);
+                    guestResult.add(guestRejected.get(next));
                 }
             }
             // A completed fan-out attempt consumes the authenticated source
-            // frame. Reusing it would permit duplicate/hidden fan-out batches.
+            // frame, even if individual mailbox branches were rejected.
             ActorPipelineRouteSession.retireDelivered(frame);
-            return completed;
+            return reports;
         } catch (RuntimeException | Error failure) {
             // Previously published branches retain their independent frames.
             // The current and later frames have not been published if the
@@ -514,15 +552,21 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
         try {
             owner.sendWithPipelineFrame(
                     targets.get(child.receiver()), value, child, this);
+            // The source remains live until its replacement is accepted.
+            ActorPipelineRouteSession.retireDelivered(source);
         } catch (RuntimeException rejected) {
-            if (ActorPipelineRouteSession.wasMailboxPublished(child))
+            if (ActorPipelineRouteSession.wasMailboxPublished(child)) {
+                ActorPipelineRouteSession.retireDelivered(source);
                 throw new IllegalStateException(
                         "pipeline return DATA already published; retry is unsafe", rejected);
+            }
             session.restoreRejectedReturn(source, child);
             throw rejected;
         } catch (Error fatal) {
             // A published child is owned by its envelope, not this catch.
-            if (!ActorPipelineRouteSession.wasMailboxPublished(child))
+            if (ActorPipelineRouteSession.wasMailboxPublished(child))
+                ActorPipelineRouteSession.retireDelivered(source);
+            else
                 ActorPipelineRouteSession.retireDelivered(child);
             throw fatal;
         }
@@ -555,6 +599,12 @@ final class ActorPipelineCorrelatedMailboxRouter<M>
     @SuppressWarnings("unchecked")
     public void routeForwardByKey(String key, Object value) {
         forwardByKey(key, (M) value);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> routeForwardAll(Object value) {
+        return forwardAllGuest((M) value);
     }
 
     @Override
