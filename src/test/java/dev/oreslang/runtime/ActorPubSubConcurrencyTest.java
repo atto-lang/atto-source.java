@@ -251,6 +251,325 @@ final class ActorPubSubConcurrencyTest {
         }
     }
 
+    @Test
+    void deferredChannelCommitCannotBeCancelledThroughMappedFuture() {
+        var channel = new ChannelRuntime.Channel<String>(1);
+        var read = channel.readAsync();
+        var write = ChannelRuntime.withDeferredAsyncCompletions(() -> {
+            var committed = channel.writeAsync("committed");
+            assertFalse(read.isDone());
+            assertFalse(committed.isDone());
+            assertFalse(read.cancel(false), "read already owns the committed value");
+            assertFalse(committed.cancel(false), "write already committed");
+            return committed;
+        });
+        assertEquals("committed", read.join());
+        assertTrue(write.isDone());
+        assertFalse(write.isCompletedExceptionally());
+        assertTrue(channel.tryRead().isEmpty());
+
+        var pending = channel.readAsync();
+        assertTrue(pending.cancel(false), "uncommitted mapped read remains cancellable");
+        assertTrue(channel.tryWrite("next"));
+        assertEquals("next", channel.tryRead().orElseThrow());
+    }
+
+    @Test
+    void reliableFanoutNotifiesPendingReadersOutsideMembershipFence() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var group = runtime.createActorGroup();
+            var join = group.joinCapability();
+            ActorEventBus.Topic<String> topic = group.events().topic(
+                    "callback-fence", ActorEventBus.DeliveryPolicy.RELIABLE, 2);
+            var subscribed = new CountDownLatch(2);
+            var leftRead = new AtomicReference<OresFuture<ActorEventBus.Event<String>>>();
+            var rightRead = new AtomicReference<OresFuture<ActorEventBus.Event<String>>>();
+            var left = runtime.<String>spawnShared(() -> (message, context) -> {
+                join.join();
+                leftRead.set(topic.subscribe().readAsync());
+                subscribed.countDown();
+            });
+            var right = runtime.<String>spawnShared(() -> (message, context) -> {
+                join.join();
+                rightRead.set(topic.subscribe().readAsync());
+                subscribed.countDown();
+            });
+            left.send("subscribe");
+            right.send("subscribe");
+            assertTrue(subscribed.await(5, TimeUnit.SECONDS));
+            var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+            var callbackFailure = new AtomicReference<Throwable>();
+            var callbackDone = new CountDownLatch(1);
+            try {
+                leftRead.get().whenCompleteRuntime((value, failure) -> {
+                    try {
+                        assertNull(failure);
+                        assertEquals("payload", value.value());
+                        // This other carrier must be able to acquire the
+                        // membership fence before the callback returns.
+                        worker.submit(() -> group.leave(right)).get(3, TimeUnit.SECONDS);
+                    } catch (Throwable problem) {
+                        callbackFailure.set(problem);
+                    } finally {
+                        callbackDone.countDown();
+                    }
+                });
+                var receipt = group.events().tryPublishReliableSystem(
+                        "callback-fence", "payload").orElseThrow();
+                assertEquals(2, receipt.accepted());
+                assertTrue(callbackDone.await(5, TimeUnit.SECONDS));
+                assertNull(callbackFailure.get(),
+                        "read notification ran under an outer membership lock");
+                assertTrue(receipt.completion().isDone());
+                assertFalse(receipt.completion().isCompletedExceptionally());
+                assertEquals("payload", rightRead.get().join().value(),
+                        "other already-admitted recipient must not be lost to reentrant leave");
+                assertFalse(group.contains(right));
+                assertEquals(0L, runtime.sharedMemoryBytes());
+            } finally {
+                worker.shutdownNow();
+                left.stop();
+                right.stop();
+            }
+        }
+    }
+
+    @Test
+    void leaveClosesOldEdgeBeforeCallbackCanRejoinAndSubscribe() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var group = runtime.createActorGroup();
+            var join = group.joinCapability();
+            ActorEventBus.Topic<String> topic = group.events().topic(
+                    "leave-callback", ActorEventBus.DeliveryPolicy.RELIABLE, 1);
+            var first = new AtomicReference<ActorEventBus.Subscription<String>>();
+            var second = new AtomicReference<ActorEventBus.Subscription<String>>();
+            var pending = new AtomicReference<OresFuture<ActorEventBus.Event<String>>>();
+            var failure = new AtomicReference<Throwable>();
+            var ready = new CountDownLatch(1);
+            var rejoined = new CountDownLatch(1);
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                try {
+                    if ("first".equals(message)) {
+                        join.join();
+                        first.set(topic.subscribe());
+                        pending.set(first.get().readAsync());
+                        ready.countDown();
+                    } else {
+                        second.set(topic.subscribe());
+                        rejoined.countDown();
+                    }
+                } catch (Throwable problem) {
+                    failure.compareAndSet(null, problem);
+                }
+            });
+            var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                actor.send("first");
+                assertTrue(ready.await(5, TimeUnit.SECONDS));
+                pending.get().whenCompleteRuntime((value, problem) -> {
+                    try {
+                        assertInstanceOf(ChannelRuntime.ChannelClosedException.class,
+                                OresFuture.unwrap(problem));
+                        assertTrue(first.get().closed());
+                        executor.submit(() -> group.join(actor, join))
+                                .get(3, TimeUnit.SECONDS);
+                        actor.send("second");
+                        assertTrue(rejoined.await(3, TimeUnit.SECONDS));
+                        assertTrue(second.get() != first.get(),
+                                "rejoin must receive a fresh edge");
+                    } catch (Throwable callbackFailure) {
+                        failure.compareAndSet(null, callbackFailure);
+                    }
+                });
+                group.leave(actor);
+                assertNull(failure.get());
+                assertTrue(group.contains(actor));
+                assertTrue(first.get().closed());
+                assertFalse(second.get().closed());
+                assertEquals(0, second.get().pending());
+                var receipt = group.events().tryPublishReliableSystem(
+                        "leave-callback", "fresh").orElseThrow();
+                assertEquals(1, receipt.accepted());
+                assertEquals(1, second.get().pending());
+                assertEquals(0, first.get().pending());
+                group.leave(actor);
+                assertTrue(second.get().closed());
+                assertSharedQuotaRetired(runtime);
+            } finally {
+                executor.shutdownNow();
+                actor.stop();
+            }
+        }
+    }
+
+    @Test
+    void membershipRejoinCannotResurrectPublicationAlreadyFreezing() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var group = runtime.createActorGroup();
+            var join = group.joinCapability();
+            ActorEventBus.Topic<List<String>> topic = group.events().topic(
+                    "freeze-incarnation", ActorEventBus.DeliveryPolicy.RELIABLE, 2);
+            var subscribed = new CountDownLatch(1);
+            var freezing = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var rejected = new CountDownLatch(1);
+            var fresh = new CountDownLatch(1);
+            var subscription = new AtomicReference<ActorEventBus.Subscription<List<String>>>();
+            var oldFailure = new AtomicReference<Throwable>();
+            var freshFailure = new AtomicReference<Throwable>();
+            var receipt = new AtomicReference<ActorEventBus.PublishReceipt>();
+            var firstTraversal = new java.util.concurrent.atomic.AtomicBoolean(true);
+            // Host-only payload fixture: pause precisely after authority capture
+            // and before immutable graph admission, not with a timing sleep.
+            List<String> delayed = new java.util.AbstractList<>() {
+                @Override public String get(int index) {
+                    if (index != 0) throw new IndexOutOfBoundsException(index);
+                    return "old";
+                }
+                @Override public int size() {
+                    if (firstTraversal.compareAndSet(true, false)) {
+                        freezing.countDown();
+                        try {
+                            if (!release.await(5, TimeUnit.SECONDS))
+                                throw new AssertionError("freeze release timed out");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(interrupted);
+                        }
+                    }
+                    return 1;
+                }
+            };
+            var observer = runtime.<String>spawnShared(() -> (message, context) -> {
+                join.join();
+                subscription.set(topic.subscribe());
+                subscribed.countDown();
+            });
+            var publisher = runtime.<String>spawnShared(() -> (message, context) -> {
+                if ("old".equals(message)) {
+                    try {
+                        join.join();
+                        topic.tryPublishReliable(delayed);
+                    } catch (Throwable problem) {
+                        oldFailure.set(problem);
+                    } finally {
+                        rejected.countDown();
+                    }
+                } else {
+                    try {
+                        receipt.set(topic.tryPublishReliable(List.of("fresh")).orElseThrow());
+                    } catch (Throwable problem) {
+                        freshFailure.set(problem);
+                    } finally {
+                        fresh.countDown();
+                    }
+                }
+            });
+            try {
+                observer.send("subscribe");
+                assertTrue(subscribed.await(5, TimeUnit.SECONDS));
+                publisher.send("old");
+                assertTrue(freezing.await(5, TimeUnit.SECONDS));
+                group.leave(publisher);
+                group.join(publisher, join);
+                release.countDown();
+                assertTrue(rejected.await(5, TimeUnit.SECONDS));
+                assertInstanceOf(SecurityException.class, oldFailure.get());
+                assertEquals(0, subscription.get().pending());
+                assertSharedQuotaRetired(runtime);
+                publisher.send("fresh");
+                assertTrue(fresh.await(5, TimeUnit.SECONDS));
+                assertNull(freshFailure.get());
+                assertEquals(1L, receipt.get().sequence());
+                assertEquals(1, subscription.get().pending());
+                group.leave(observer);
+                assertSharedQuotaRetired(runtime);
+            } finally {
+                release.countDown();
+                observer.stop();
+                publisher.stop();
+            }
+        }
+    }
+
+    @Test
+    void scopedSubscriptionCannotCommitAfterPublisherRevocationWinsFence() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var group = runtime.createActorGroup();
+            var join = group.joinCapability();
+            group.events().topic("scope-fence", ActorEventBus.DeliveryPolicy.RELIABLE, 1);
+            var joined = new CountDownLatch(2);
+            var attempting = new CountDownLatch(1);
+            var done = new CountDownLatch(1);
+            var problem = new AtomicReference<Throwable>();
+            var edge = new AtomicReference<ActorEventBus.Subscription<String>>();
+            var publisher = runtime.<String>spawnShared(() -> (message, context) -> {
+                join.join();
+                joined.countDown();
+            });
+            var observer = runtime.<String>spawnShared(() -> (message, context) -> {
+                if ("join".equals(message)) {
+                    join.join();
+                    joined.countDown();
+                    return;
+                }
+                attempting.countDown();
+                try {
+                    edge.set(group.events().subscribePublisher("scope-fence", publisher));
+                } catch (Throwable failure) {
+                    problem.set(failure);
+                } finally {
+                    done.countDown();
+                }
+            });
+            try {
+                publisher.send("join");
+                observer.send("join");
+                assertTrue(joined.await(5, TimeUnit.SECONDS));
+                group.withEventAdmissionMembershipFence(() -> {
+                    observer.send("subscribe");
+                    try {
+                        assertTrue(attempting.await(5, TimeUnit.SECONDS));
+                        // The observer must not publish a subscription while
+                        // this carrier owns the authoritative membership fence.
+                        assertFalse(done.await(100, TimeUnit.MILLISECONDS));
+                        group.leave(publisher);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interrupted);
+                    }
+                    return null;
+                });
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertInstanceOf(SecurityException.class, problem.get());
+                assertNull(edge.get());
+                assertEquals(0, group.events().tryPublishReliableSystem(
+                        "scope-fence", "no edge").orElseThrow().accepted());
+                assertSharedQuotaRetired(runtime);
+            } finally {
+                observer.stop();
+                publisher.stop();
+            }
+        }
+    }
+
+    /**
+     * Handler latches fire inside the active mailbox envelope; shared quota
+     * includes that envelope until its try-with-resources close. The existing
+     * latch and pending/sequence assertions still establish publication order.
+     * Require actual zero quota before continuing, with a bounded wait for
+     * physical retirement rather than assuming a latch means turn teardown.
+     */
+    private static void assertSharedQuotaRetired(ActorRuntime runtime)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (runtime.sharedMemoryBytes() != 0L && System.nanoTime() - deadline < 0L) {
+            Thread.sleep(1);
+        }
+        assertEquals(0L, runtime.sharedMemoryBytes(),
+                "all publication and active-mailbox reservations must retire");
+    }
+
     private static ActorRuntime.ActorRef<String> publisher(
             ActorRuntime runtime,
             ActorRuntime.ActorGroupJoinCapability join,

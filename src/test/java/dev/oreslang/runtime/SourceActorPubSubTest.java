@@ -168,6 +168,79 @@ final class SourceActorPubSubTest {
     }
 
     @Test
+    void facadeTryReliableFullIsNonblockingAndPreservesTopicSequence()
+            throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime();
+             SourceActorPubSub pubsub = new SourceActorPubSub(runtime)) {
+            SourceActorPubSub.Group group = pubsub.group("reliable-admission");
+            SourceActorPubSub.Topic topic =
+                    group.topic("events", "reliable", 1);
+
+            CountDownLatch subscribed = new CountDownLatch(1);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            ActorRuntime.ActorRef<String> actor = runtime.spawnShared(
+                    () -> (message, context) -> {
+                        try {
+                            if ("subscribe".equals(message)) {
+                                topic.subscribe();
+                            }
+                        } catch (Throwable problem) {
+                            failure.compareAndSet(null, problem);
+                        } finally {
+                            subscribed.countDown();
+                        }
+                    });
+
+            group.join(actor);
+            actor.send("subscribe");
+            assertTrue(subscribed.await(5, TimeUnit.SECONDS));
+            assertNull(failure.get());
+
+            java.util.Optional<ActorEventBus.PublishReceipt> first =
+                    topic.tryPublishReliable("first");
+            assertTrue(first.isPresent(), "first event must reserve the subscriber");
+            assertEquals("1", first.orElseThrow().sequenceUnsignedString());
+            assertEquals(1, first.orElseThrow().subscribers());
+
+            assertTrue(first.orElseThrow().completion().isDone(),
+                    "a successful try_publish must not await a free channel slot");
+            java.util.Optional<ActorEventBus.PublishReceipt> second =
+                    topic.tryPublishReliable("would-be-pending");
+            assertTrue(second.isEmpty(),
+                    "nonblocking try_publish must refuse pending writes at capacity one");
+
+            // The existing asynchronous publish() API retains its distinct
+            // bounded pending-writer semantics: this second publication
+            // commits sequence 2 but waits for the subscriber queue.
+            OresFuture<Void> legacyPending = topic.publish("queued-async");
+            assertFalse(legacyPending.isDone());
+            java.util.Optional<ActorEventBus.PublishReceipt> rejected =
+                    topic.tryPublishReliable("full");
+            assertTrue(rejected.isEmpty(),
+                    "try_publish cannot use asynchronous pending-writer credit");
+
+            group.leave(actor);
+            assertTrue(legacyPending.isCompletedExceptionally(),
+                    "leaving closes the subscription and cancels pending delivery");
+            java.util.Optional<ActorEventBus.PublishReceipt> afterLeave =
+                    topic.tryPublishReliable("no-members");
+            assertTrue(afterLeave.isPresent(),
+                    "zero-recipient publication still admits and takes a sequence");
+            assertEquals("3", afterLeave.orElseThrow().sequenceUnsignedString(),
+                    "Full must not consume a per-topic sequence");
+            assertEquals(0, afterLeave.orElseThrow().subscribers());
+
+            SourceActorPubSub.Topic lossy = group.topic("telemetry", "lossy", 1);
+            assertThrows(IllegalArgumentException.class,
+                    () -> lossy.tryPublishReliable("must-not-fallback"),
+                    "LOSSY is not a silent substitute for RELIABLE");
+
+            actor.stop();
+            assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void topicPolicyIsBoundedAndDefinitionIsStable() {
         try (ActorRuntime runtime = new ActorRuntime();
              SourceActorPubSub pubsub = new SourceActorPubSub(runtime)) {

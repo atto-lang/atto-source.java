@@ -10,9 +10,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -111,6 +115,67 @@ final class SourceActorPubSubExecutionTest {
     }
 
     @Test
+    void shareBangTypedTryPublishExecutesGuestWithUnsignedReceipt() throws Exception {
+        // Executed .atto guest when JUnit/Truffle CI is actually admitted.
+        // A receipt confirms atomic admission, not processing completion.
+        assertEquals("subscribed|p-1|1",
+                run(pinnedFixture("actor-pubsub-try-publish-v1.atto",
+                        "e064fa733693aa5fbd4a7d98edbe495202f2b844"), "actor-pubsub-try-publish-v1.atto"));
+    }
+
+    @Test
+    @Timeout(30)
+    void typedTryPublishFullRollsBackGuestDeliveryAndSequence() throws Exception {
+        // The separate gate prevents subscriber consumption until the
+        // second publication has been refused; no timing-based sleeps.
+        assertEquals("ready|1|full|first|2|next",
+                run(pinnedFixture("actor-pubsub-try-publish-full-rollback.atto",
+                        "fc5d1e47966c92efe04322947ae6657e8ade47f3"), "actor-pubsub-try-publish-full-rollback.atto"));
+    }
+
+    @Test
+    @Timeout(30)
+    void typedTryPublishAfterSubscriberRetirementPreservesSequence() throws Exception {
+        // Observe exact admission counts before suspension and after the
+        // subscriber has finished and its group membership has been removed.
+        assertEquals("subscribed|one|p-1|1|2|zero",
+                run(pinnedFixture("actor-pubsub-try-publish-retired-subscriber.atto",
+                        "f97363f67cd777621599af7e0b8e8ff8b35195f5"),
+                        "actor-pubsub-try-publish-retired-subscriber.atto"));
+    }
+
+    @Test
+    void typedTryPublishRefusesLossyPolicyInActualGuest() throws Exception {
+        PolyglotException denied = assertThrows(PolyglotException.class,
+                () -> run(pinnedFixture("actor-pubsub-try-publish-policy-denied.atto",
+                        "5f3d79ba763a98ff6a1daf5b85d9d6ae0cec6a41"), "actor-pubsub-policy-denied.atto"));
+        assertTrue(denied.getMessage().contains("requires a RELIABLE ActorGroup topic"),
+                denied.getMessage());
+    }
+
+    @Test
+    void directTryPublishCallWithoutShareProofCannotCompile() throws Exception {
+        String source = fixture("actor-pubsub-reject-unlowered-try-publish.atto");
+        IllegalArgumentException denied = assertThrows(
+                IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(source));
+        assertTrue(denied.getMessage().contains(
+                "Topic.try_publish requires explicit checked share! value"),
+                denied.getMessage());
+    }
+
+    @Test
+    void shareBangAttoGuestPublishesCheckedScalarOnExistingAsyncTopic() throws Exception {
+        // This actually exercises compiler+Truffle guest code on an admitted
+        // immutable scalar. It is NOT portable atomic try_publish verification.
+        assertEquals(
+                "subscribed|p-1",
+                run(pinnedFixture("actor-pubsub-share-bang-v1.atto",
+                        "00f311e2f569cf66009ba533282b63d35571853f"),
+                        "source-pubsub-share-bang-v1.atto"));
+    }
+
+    @Test
     void attolangFilenameExecutesExistingPubSubGuest() throws Exception {
         // Explicit OresLanguage ID and MIME select the guest engine. This is
         // a .atto fixture regression, NOT proof of CLI extension discovery,
@@ -151,13 +216,93 @@ final class SourceActorPubSubExecutionTest {
     }
 
     @Test
-    void portableTryPublishRejectedUntilNativeLowering() throws Exception {
+    void typedTryPublishMethodValueCannotBypassCheckedShareProof() {
+        String source = """
+                pub suspends fnc main(): void {
+                  val group = actor.group("payments");
+                  val topic = group.topic<String>("events", "reliable", 1);
+                  val publish_unchecked = topic.try_publish;
+                  val event = publish_unchecked("unshared");
+                  return;
+                }
+                """;
+        Parser.parse(source);
+        IllegalArgumentException denied = assertThrows(
+                IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(source));
+        assertTrue(denied.getMessage().contains(
+                "Topic.try_publish requires a direct checked share! call"),
+                denied.getMessage());
+    }
+
+    @Test
+    void canonicalShareBangUsesSameOwnershipAstInsidePortableTryPublish() {
+        // This uses the real compiler Parser, but is NOT a guest try_publish pass.
+        String source = """
+                pub suspends fnc main(): void {
+                  val String event = "ready";
+                  val group = actor.group("payments");
+                  val topic = group.topic<String>("events", "reliable", 1);
+                  val Result<PublishReceipt, PublishError> receipt = topic.try_publish(%s);
+                  return;
+                }
+                """;
+        Ast.Program legacy = Parser.parse(source.formatted("rt share event"));
+        assertEquals(legacy, Parser.parse(source.formatted("share! event")));
+        assertEquals(legacy, Parser.parse(source.formatted("share!event")));
+        assertThrows(RuntimeException.class,
+                () -> Parser.parse(source.formatted("share !event")),
+                "split share ! is not an ownership operator");
+
+        for (String spelling : new String[]{
+                "rt share event", "share! event", "share!event"}) {
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                    () -> OresCompiler.parseAndTypeCheck(source.formatted(spelling)),
+                    "typed try_publish should accept checked share AST: " + spelling);
+        }
+    }
+
+    @Test
+    void canonicalShareBangTypeChecksWithExistingAsyncTopicPublish() {
+        // Topic.publish is already typed; unlike portable try_publish it does
+        // NOT establish all-or-nothing synchronous RELIABLE receipt semantics.
+        String source = """
+                pub suspends fnc main(): void {
+                  val String event = "ready";
+                  val group = actor.group("payments");
+                  val topic = group.topic<String>("events", "reliable", 1);
+                  val future = topic.publish(%s);
+                  return;
+                }
+                """;
+        for (String spelling : new String[]{
+                "rt share event", "share! event", "share!event"}) {
+            org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+                    () -> OresCompiler.parseAndTypeCheck(source.formatted(spelling)),
+                    spelling);
+        }
+    }
+
+    @Test
+    void shareBangTryPublishRejectsMismatchedPayloadType() throws Exception {
+        String source = pinnedFixture("actor-pubsub-reject-unlowered-share-bang-try-publish.atto",
+                "dc33b5970301f4fbb84eea001e19b9611c0a0586");
+        Parser.parse(source);
+        IllegalArgumentException denied = assertThrows(
+                IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(source));
+        assertTrue(denied.getMessage().contains("Topic.try_publish value"),
+                denied.getMessage());
+    }
+
+    @Test
+    void portableTryPublishRejectsMissingShareProof() throws Exception {
         PolyglotException error = assertThrows(
                 PolyglotException.class,
                 () -> run(
                         fixture("actor-pubsub-reject-unlowered-try-publish.atto"),
                         "source-pubsub-try-publish-not-lowered.atto"));
-        assertTrue(error.getMessage().contains("unknown Topic callable member"),
+        assertTrue(error.getMessage().contains("Topic.try_publish requires explicit checked share! value"),
                 error.getMessage());
     }
 
@@ -303,6 +448,29 @@ final class SourceActorPubSubExecutionTest {
                         fixture("actor-pubsub-reject-nested-callable-topic.ores"),
                         "source-pubsub-nested-callable-topic-rejected.ores"));
         assertTrue(error.getMessage().contains("Topic payload"), error.getMessage());
+    }
+
+    /**
+     * Pin new share! fixtures to reviewed Git blob IDs before handing their
+     * source to the parser or Truffle guest. A zero-step runner is still NOT_EXECUTED.
+     */
+    private static String pinnedFixture(String name, String expectedSha) throws Exception {
+        Path file = Path.of("contracts", "v1", "fixtures", name);
+        for (Path component = file; component != null; component = component.getParent()) {
+            assertFalse(Files.isSymbolicLink(component),
+                    "pubsub guest fixture path contains symlink: " + component);
+        }
+        byte[] bytes;
+        try (InputStream stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            bytes = stream.readNBytes(8193);
+        }
+        assertTrue(bytes.length > 0 && bytes.length <= 8192,
+                "pubsub guest fixture must be bounded: " + name);
+        MessageDigest digest = MessageDigest.getInstance("SHA-1");
+        digest.update(("blob " + bytes.length + "\0").getBytes(StandardCharsets.US_ASCII));
+        assertEquals(expectedSha, HexFormat.of().formatHex(digest.digest(bytes)),
+                "pubsub guest fixture bytes drifted: " + name);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static String fixture(String name) throws Exception {

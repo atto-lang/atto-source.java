@@ -319,20 +319,31 @@ public final class ActorEventBus implements AutoCloseable {
     <T> Subscription<T> subscribePublisher(
             String name, ActorRuntime.ActorRef<?> publisher) {
         Objects.requireNonNull(publisher, "publisher");
-        requireOpen();
-        group.requireCurrentMember("subscribe to publisher ActorGroup events");
-        if (!runtime.isAlive(publisher)
-                || !runtime.isLiveActorAddress(publisher.address())
-                || !group.isMember(publisher.id())) {
-            throw new SecurityException("publisher must be a live member of this ActorGroup");
-        }
-        return subscribeInternal(name, publisher.address());
+        // Capture both live memberships and install the edge under one
+        // membership fence. Neither publisher nor subscriber can leave and
+        // rejoin between authorization and edge publication.
+        return ChannelRuntime.withDeferredAsyncCompletions(() ->
+                group.withEventAdmissionMembershipFence(() -> {
+                    requireOpen();
+                    group.requireCurrentMember("subscribe to publisher ActorGroup events");
+                    if (!runtime.isAlive(publisher)
+                            || !runtime.isLiveActorAddress(publisher.address())
+                            || !group.isMember(publisher.id())) {
+                        throw new SecurityException(
+                                "publisher must be a live member of this ActorGroup");
+                    }
+                    return this.<T>subscribeInternal(name, publisher.address());
+                }));
     }
 
     public <T> Subscription<T> subscribe(String name) {
-        return subscribeInternal(name, null);
+        return ChannelRuntime.withDeferredAsyncCompletions(() ->
+                group.withEventAdmissionMembershipFence(() ->
+                        this.<T>subscribeInternal(name, null)));
     }
 
+    // Called only with membership -> delivery lock ordering and deferred
+    // channel notifications. This includes the existing-edge fast path.
     private <T> Subscription<T> subscribeInternal(
             String name, ActorRuntime.ActorAddress publisherScope) {
         requireOpen();
@@ -430,7 +441,7 @@ public final class ActorEventBus implements AutoCloseable {
 
     public PublishReceipt publish(String name, Object value) {
         requireOpen();
-        ActorRuntime.ActorId publisher = group.currentMemberOrSystem("publish ActorGroup events");
+        ActorRuntime.ActorGroup.EventMembership publisher = group.captureEventMembership("publish ActorGroup events");
         return publishFrozen(
                 requirePublishableTopic(name),
                 runtime.freezeActorGroupEventPayload(value),
@@ -440,19 +451,21 @@ public final class ActorEventBus implements AutoCloseable {
     /**
      * Nonblocking, host/runtime admission primitive for RELIABLE topics only.
      * A present receipt means all current recipients passed the bounded
-     * reservation preflight; it is NOT handler acknowledgment or proof that
-     * the returned completion future has finished. Only a Full refusal maps
+     * reservation preflight with no queued/pending channel writers. In
+     * particular, an admitted receipt must not await a bounded queue slot.
+     * It is NOT a subscriber handler acknowledgment. Only Full maps
      * to Optional.empty(): revoked authority, closed topics, invalid payloads
      * and resource errors still fail explicitly and never mint a receipt.
      *
-     * Guest Topic<T>.try_publish remains intentionally unlowered until the
-     * typed Result<PublishReceipt, PublishError> and membership-grant ABI are
-     * supported. Do not expose this Optional as portable-v1 success evidence.
+     * The host Optional is a transport primitive, not the guest Result.
+     * This Java draft has a checked source-level Result lowering, but neither
+     * it nor the unsigned receipt semantics is certified until exact-head
+     * compiled guest tests execute and pass.
      */
     public Optional<PublishReceipt> tryPublishReliable(String name, Object value) {
         requireOpen();
-        ActorRuntime.ActorId publisher =
-                group.currentMemberOrSystem("try publish ActorGroup events");
+        ActorRuntime.ActorGroup.EventMembership publisher =
+                group.captureEventMembership("try publish ActorGroup events");
         return tryPublishReliableFrozen(name, value, publisher);
     }
 
@@ -464,7 +477,7 @@ public final class ActorEventBus implements AutoCloseable {
     }
 
     private Optional<PublishReceipt> tryPublishReliableFrozen(
-            String name, Object value, ActorRuntime.ActorId publisher) {
+            String name, Object value, ActorRuntime.ActorGroup.EventMembership publisher) {
         TopicState topic = requirePublishableTopic(name);
         if (topic.policy != DeliveryPolicy.RELIABLE) {
             throw new IllegalArgumentException(
@@ -475,7 +488,8 @@ public final class ActorEventBus implements AutoCloseable {
             // On Full, publishFrozen rolls back all staged reservations and
             // releases the frozen payload before returning to this caller.
             return Optional.of(publishFrozen(
-                    topic, runtime.freezeActorGroupEventPayload(value), publisher));
+                    topic, runtime.freezeActorGroupEventPayload(value), publisher,
+                    () -> { }, true));
         } catch (EventBackpressureException full) {
             return Optional.empty();
         }
@@ -499,7 +513,7 @@ public final class ActorEventBus implements AutoCloseable {
         if (Double.isNaN(candidate)) {
             throw new IllegalArgumentException("double reduction candidate cannot be NaN");
         }
-        ActorRuntime.ActorId publisher = group.currentMemberOrSystem("update ActorGroup reductions");
+        ActorRuntime.ActorGroup.EventMembership publisher = group.captureEventMembership("update ActorGroup reductions");
         DoubleReductionState reduction = requireDoubleReduction(name);
         TopicState topic = requireTopic(name);
 
@@ -592,6 +606,13 @@ public final class ActorEventBus implements AutoCloseable {
     }
 
     void closeFromGroup() {
+        ChannelRuntime.withDeferredAsyncCompletions(() -> {
+            closeFromGroupUnderCompletionFence();
+            return null;
+        });
+    }
+
+    private void closeFromGroupUnderCompletionFence() {
         if (!closed.compareAndSet(false, true)) return;
         synchronized (definitionLock) {
             for (TopicState topic : topics.values()) {
@@ -611,15 +632,50 @@ public final class ActorEventBus implements AutoCloseable {
     private PublishReceipt publishFrozen(
             TopicState topic,
             ActorRuntime.FrozenActorGroupEventPayload frozenPayload,
-            ActorRuntime.ActorId publisher) {
-        return publishFrozen(topic, frozenPayload, publisher, () -> { });
+            ActorRuntime.ActorGroup.EventMembership publisher) {
+        return publishFrozen(topic, frozenPayload, publisher, () -> { }, false);
     }
 
     private PublishReceipt publishFrozen(
             TopicState topic,
             ActorRuntime.FrozenActorGroupEventPayload frozenPayload,
-            ActorRuntime.ActorId publisher,
+            ActorRuntime.ActorGroup.EventMembership publisher,
             Runnable commitState) {
+        return publishFrozen(topic, frozenPayload, publisher, commitState, false);
+    }
+
+    private PublishReceipt publishFrozen(
+            TopicState topic,
+            ActorRuntime.FrozenActorGroupEventPayload frozenPayload,
+            ActorRuntime.ActorGroup.EventMembership publisher,
+            Runnable commitState,
+            boolean strictNonblocking) {
+        // Admission's linearization order is membership -> topic delivery.
+        // leaveId() and actor termination use the same outer membership
+        // fence before physically removing topic subscription edges.
+        // Hold it until commit/fanout finishes, so a checked publisher cannot
+        // lose membership between authority validation and delivery.
+        java.util.function.Supplier<PublishReceipt> admission = () ->
+                group.withEventAdmissionMembershipFence(() ->
+                        publishFrozenUnderMembershipFence(
+                                topic, frozenPayload, publisher,
+                                commitState, strictNonblocking));
+        // Reliable fanout uses async channel writes only. A pending read
+        // may complete synchronously on the publishing carrier, so defer
+        // those notifications until ALL recipients have committed and both
+        // membership and topic locks are released. Otherwise a host callback
+        // can reenter group teardown halfway through an atomic fanout.
+        return topic.policy == DeliveryPolicy.RELIABLE
+                ? ChannelRuntime.withDeferredAsyncCompletions(admission)
+                : admission.get();
+    }
+
+    private PublishReceipt publishFrozenUnderMembershipFence(
+            TopicState topic,
+            ActorRuntime.FrozenActorGroupEventPayload frozenPayload,
+            ActorRuntime.ActorGroup.EventMembership publisher,
+            Runnable commitState,
+            boolean strictNonblocking) {
         Event<Object> event = null;
         try {
             synchronized (topic.deliveryLock) {
@@ -628,7 +684,7 @@ public final class ActorEventBus implements AutoCloseable {
                 // frozen. Revalidate at the delivery admission boundary so
                 // no post-revocation publication can commit to subscribers.
                 // System publications have a separately checked authority.
-                if (publisher != null && !group.isMember(publisher)) {
+                if (publisher != null && !group.hasEventMembership(publisher)) {
                     throw new SecurityException(
                             "ActorGroup membership revoked before event publication");
                 }
@@ -653,13 +709,21 @@ public final class ActorEventBus implements AutoCloseable {
                         topic.subscriptions.remove(subscription.key, subscription);
                         subscription.closeChannelOnly();
                     } else if (subscription.publisherScope == null
-                            || subscription.publisherScope.actorId().equals(publisher)) {
+                            || (publisher != null && subscription.publisherScope.actorId().equals(publisher.actor()))) {
                         // Filter before reliable reservation and per-observer
                         // credit accounting. A system event only reaches
                         // legacy, unscoped topic subscriptions.
                         active.add(subscription);
                     }
                 }
+                // A saturated topic cannot claim transient Full: native
+                // uint64_t admission reports exhaustion before checking a
+                // queue's remaining capacity. Compute under deliveryLock
+                // before reserving credits, but COMMIT only after every
+                // RELIABLE subscriber can be admitted. Full still burns
+                // neither a sequence nor a reservation.
+                final long nextSequence = nextTopicSequenceUnsigned(
+                        topic.sequence.get());
                 // Reliable admission must reserve every participating credit
                 // BEFORE assigning a committed sequence, creating an event,
                 // or mutating reduction state. A rejected publication cannot
@@ -669,11 +733,19 @@ public final class ActorEventBus implements AutoCloseable {
                     reserved = new ArrayList<>(active.size());
                     try {
                         for (Subscription<?> subscription : active) {
-                            if (!subscription.reserveReliableEvent()) {
+                            // try_publish must not return success for a
+                            // queued writer that still awaits channel space.
+                            // publish() retains its separately bounded async
+                            // pending-writer policy. Both use this one
+                            // deliveryLock-protected atomic fanout preflight.
+                            int admissionLimit = strictNonblocking
+                                    ? subscription.channel.capacity()
+                                    : subscription.reliableOutstandingLimit;
+                            if (!subscription.reserveReliableEvent(admissionLimit)) {
                                 throw new EventBackpressureException(
                                         topic.name,
                                         subscription.subscriber,
-                                        subscription.reliableOutstandingLimit);
+                                        admissionLimit);
                             }
                             reserved.add(subscription);
                         }
@@ -687,14 +759,15 @@ public final class ActorEventBus implements AutoCloseable {
 
                 long sequence;
                 try {
-                    // Keep mainline RELIABLE reservation-before-sequence;
-                    // retain its fail-closed signed-overflow policy until
-                    // a dedicated unsigned-u64 conformance suite is executed.
-                    sequence = Math.addExact(topic.sequence.get(), 1L);
+                    // Match the native uint64_t sequence contract, including
+                    // the 2^63 boundary. Java long is only the storage word:
+                    // its negative values represent unsigned 2^63..2^64-1.
+                    // A full u64 exhaustion must never roll over to zero.
+                    sequence = nextSequence;
                     Event<Object> created = new Event<>(
                             topic.name,
                             sequence,
-                            publisher,
+                            publisher == null ? null : publisher.actor(),
                             System.nanoTime(),
                             frozenPayload.value(),
                             frozenPayload.reservation());
@@ -801,6 +874,18 @@ public final class ActorEventBus implements AutoCloseable {
                 event.releaseDelivery();
             }
         }
+    }
+
+    /**
+     * Nonwrapping unsigned-u64 sequence shared by Java publication receipts
+     * and the native LLVM ABI. Zero is reserved for an uncommitted publication.
+     * A signed overflow at 2^63 is valid; only 2^64-1 is exhausted.
+     */
+    static long nextTopicSequenceUnsigned(long last) {
+        if (last == -1L) {
+            throw new ArithmeticException("ActorGroup topic u64 sequence exhausted");
+        }
+        return last + 1L;
     }
 
     private OresFuture<List<Void>> combineReliableWrites(
@@ -1060,11 +1145,11 @@ public final class ActorEventBus implements AutoCloseable {
             return read;
         }
 
-        private boolean reserveReliableEvent() {
+        private boolean reserveReliableEvent(int admissionLimit) {
             if (subscriptionClosed.get()) return false;
             while (true) {
                 int current = reliableOutstanding.get();
-                if (current >= reliableOutstandingLimit) return false;
+                if (current >= admissionLimit) return false;
                 if (reliableOutstanding.compareAndSet(current, current + 1)) {
                     if (!subscriptionClosed.get()) return true;
                     releaseReliableEvent();
@@ -1174,11 +1259,14 @@ public final class ActorEventBus implements AutoCloseable {
                 throw new SecurityException(
                         "an actor may only close its own ActorGroup event subscription");
             }
-            synchronized (topic.deliveryLock) {
-                if (topic.subscriptions.remove(key, this)) {
-                    closeChannelOnly();
+            ChannelRuntime.withDeferredAsyncCompletions(() -> {
+                synchronized (topic.deliveryLock) {
+                    if (topic.subscriptions.remove(key, this)) {
+                        closeChannelOnly();
+                    }
                 }
-            }
+                return null;
+            });
         }
 
         private void closeChannelOnly() {
