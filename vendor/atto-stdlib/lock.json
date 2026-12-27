@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "34d0d9dc2963f3ca367e47c0fa0efcdaee210464",
-    "tree": "0e4042f77a0005b803ee9865998ba64fb16f770a"
+    "commit": "f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb",
+    "tree": "3cbd6c08cbda5941b99cfe6c63fec9f775b68378"
   },
   "units": [
     {
@@ -10,8 +10,8 @@
       "output": "library/alloc/arena.atto",
       "source_sha256": "13f7fd67252dc907e3c14c7f4f43f9ad71d932ac64680f6563e0118fd9445f6b",
       "extension": "vendor/atto-stdlib/extensions/alloc/arena.atto.inc",
-      "extension_sha256": "9238c22f0da0098c7b27ced67caa593be0cab63e50dce61a49fc0d97994c2edf",
-      "output_sha256": "c1f3dc84f0feeca0c949b542a28a606f9ccafb9ec331437dbfcc1f4e4ad14b45"
+      "extension_sha256": "31ba3f91d23c32cd496d3294a2fb1982a274d11c0b29815a7c0fdc1679d978d9",
+      "output_sha256": "600e544a431ff9f114144e8948ed0fc6f3d92a5f6ba117953e69860514c39f45"
     },
     {
       "source": "stdlib/alloc/box.atto",
@@ -34,14 +34,14 @@
     {
       "source": "stdlib/alloc/secure.atto",
       "output": "library/alloc/secure.atto",
-      "source_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517",
-      "output_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517"
+      "source_sha256": "dafc5d4bd14836d49f5924589194ad6cb35be6803cfb9ef6ef35ff1664e55562",
+      "output_sha256": "dafc5d4bd14836d49f5924589194ad6cb35be6803cfb9ef6ef35ff1664e55562"
     },
     {
       "source": "stdlib/alloc/stats.atto",
       "output": "library/alloc/stats.atto",
-      "source_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45",
-      "output_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45"
+      "source_sha256": "308b49f609910c13fe3b43a761ba3f332bcbe38a338fcf70327bed7e821cd8f5",
+      "output_sha256": "308b49f609910c13fe3b43a761ba3f332bcbe38a338fcf70327bed7e821cd8f5"
     },
     {
       "source": "stdlib/alloc/string.atto",
@@ -172,8 +172,8 @@
     {
       "source": "stdlib/std/metrics.atto",
       "output": "stdlib/metrics.atto",
-      "source_sha256": "a49654679e3bfebf4432954a91612cd62eae73a08542a7dfe65e4d2db6f07e1e",
-      "output_sha256": "a49654679e3bfebf4432954a91612cd62eae73a08542a7dfe65e4d2db6f07e1e"
+      "source_sha256": "ce5900a6db2c610db71c3e81e06dd1adbf5756e6840ab0759b71b344609adcc3",
+      "output_sha256": "ce5900a6db2c610db71c3e81e06dd1adbf5756e6840ab0759b71b344609adcc3"
     },
     {
       "source": "stdlib/std/net/http_policy.atto",
@@ -222,8 +222,8 @@
     {
       "source": "stdlib/std/policy/io.atto",
       "output": "stdlib/std/io.atto",
-      "source_sha256": "0935ad79f3c37c24a4c9a52058ed1624a0a32b5ea6ade167815a336d0258c81c",
-      "output_sha256": "0935ad79f3c37c24a4c9a52058ed1624a0a32b5ea6ade167815a336d0258c81c"
+      "source_sha256": "626a5d8a2e1e0e98ef29aa130119d26be1f26002ae6c113457beee5595c17456",
+      "output_sha256": "626a5d8a2e1e0e98ef29aa130119d26be1f26002ae6c113457beee5595c17456"
     },
     {
       "source": "stdlib/std/quic.atto",
@@ -234,8 +234,8 @@
     {
       "source": "stdlib/std/reflect.atto",
       "output": "stdlib/std/reflect.atto",
-      "source_sha256": "2a993652c5b0948f238c174f311451fc6adb6e79d634ffc3cef2eb6dac30c869",
-      "output_sha256": "2a993652c5b0948f238c174f311451fc6adb6e79d634ffc3cef2eb6dac30c869"
+      "source_sha256": "6b31fe3e655846ac3adccfce998311f0b10bc310eec75addaf27ec7bac14e27a",
+      "output_sha256": "6b31fe3e655846ac3adccfce998311f0b10bc310eec75addaf27ec7bac14e27a"
     },
     {
       "source": "stdlib/std/stream_watermarks.atto",
@@ -252,8 +252,8 @@
     {
       "source": "stdlib/std/zorde.atto",
       "output": "stdlib/zorde.atto",
-      "source_sha256": "66d837b198020b681b291f2559614c6b3f19e1d166193ba5e25044ccb3fcf890",
-      "output_sha256": "66d837b198020b681b291f2559614c6b3f19e1d166193ba5e25044ccb3fcf890"
+      "source_sha256": "9df9b13987a4eb1b392926af628ffdccc29144048da539c57daed30b39c800f2",
+      "output_sha256": "9df9b13987a4eb1b392926af628ffdccc29144048da539c57daed30b39c800f2"
     }
   ]
 }

@@ -383,6 +383,18 @@ public final class IncrementalCompiler {
         return result;
     }
 
+    /**
+     * A file whose members all live in `define module ...` has no source file
+     * root; using Error(...) there still makes the parser add its prelude class
+     * to one. That synthetic root must not shadow the file's real modules.
+     */
+    private static boolean onlyPrelude(Ast.ModuleDecl root) {
+        return root.declarations().stream().allMatch(declaration ->
+                declaration instanceof Ast.ClassDecl klass
+                        && klass.annotations().stream()
+                                .anyMatch(annotation -> annotation.name().equals("$Prelude")));
+    }
+
     /** Imported source modules by local alias, from their resolved units. */
     private static Map<String, Ast.ModuleDecl> linkedImportedModules(
             String id, Ast.Program program, Map<String, Ast.Program> parsed,
@@ -409,7 +421,7 @@ public final class IncrementalCompiler {
                             + imported.namespace() + "'");
                 }
                 for (Ast.ModuleDecl module : target.modules()) {
-                    if (!module.name().equals(Parser.ROOT_MODULE)) continue;
+                    if (!module.name().equals(Parser.ROOT_MODULE) || onlyPrelude(module)) continue;
                     Ast.ModuleDecl qualified = ForeignModuleQualifier.qualify(imported.namespace(), module);
                     if (result.putIfAbsent(imported.namespace(), new Ast.ModuleDecl(imported.namespace(),
                             qualified.annotations(), qualified.contracts(), qualified.declarations(),
