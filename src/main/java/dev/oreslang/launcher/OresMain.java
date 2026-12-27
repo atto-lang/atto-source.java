@@ -223,6 +223,7 @@ public final class OresMain {
         String reachabilityReportPath = null;
         String actorStateManifestPath = null;
         String upgradeFromPath = null;
+        String coverageMap = null, coverageRun = null, coverageUnit = null, coverageTest = null;
         List<String> buildDefines = new ArrayList<>();
         Set<String> buildEntryPoints = new LinkedHashSet<>();
         String mode = NativeBuildMode.defaultExecutionMode();
@@ -270,6 +271,10 @@ public final class OresMain {
                 } else if (arg.startsWith("--upgrade-from=")) {
                     upgradeFromPath = singlePath(upgradeFromPath, arg);
                 }
+                else if (arg.startsWith("--coverage-map=")) coverageMap = singlePath(coverageMap, arg);
+                else if (arg.startsWith("--coverage-run=")) coverageRun = singlePath(coverageRun, arg);
+                else if (arg.startsWith("--coverage-unit=")) coverageUnit = singlePath(coverageUnit, arg);
+                else if (arg.startsWith("--coverage-test-id=")) coverageTest = singlePath(coverageTest, arg);
                 else if (arg.equals("--no-prompt")) {
                     // Oreslang permissions never prompt. This Deno-compatible
                     // spelling is accepted so automation can state that intent.
@@ -538,6 +543,27 @@ public final class OresMain {
                     path, policy, permissions, permissionCheckMode, profile, allowedHostClasses,
                     System.getenv(), policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                             ? System.in : null, System.out, System.err).exitStatus();
+        }
+        boolean coverage = coverageMap != null || coverageRun != null || coverageUnit != null || coverageTest != null;
+        if (coverage) {
+            if (coverageMap == null || coverageRun == null || coverageUnit == null || coverageTest == null)
+                throw new UsageException("coverage needs --coverage-map=FILE, --coverage-run=FILE, "
+                        + "--coverage-unit=logical/path.atto and --coverage-test-id=ID together");
+            try (var session = dev.oreslang.compiler.AttoCoverageV1.open(coverageUnit)) {
+                boolean passed = false;
+                try {
+                    int status = LinkedProgramRunner.runWithExitStatus(path, policy, permissions, permissionCheckMode,
+                            profile, allowedHostClasses, System.getenv(), System.out, System.err).exitStatus();
+                    passed = true;
+                    return status;
+                } finally {
+                    var output = session.output(coverageTest, passed);
+                    if (output != null) {
+                        Files.writeString(Path.of(coverageMap), output.map());
+                        Files.writeString(Path.of(coverageRun), output.run());
+                    }
+                }
+            }
         }
         int exitStatus = (policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                 ? LinkedProgramRunner.runWithInput(

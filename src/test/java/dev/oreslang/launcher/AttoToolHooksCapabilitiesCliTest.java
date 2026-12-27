@@ -13,7 +13,7 @@ import org.junit.jupiter.api.parallel.Resources;
 @ResourceLock(Resources.SYSTEM_OUT)
 class AttoToolHooksCapabilitiesCliTest {
     @Test
-    void manifestDeclaresPositionFreeIndexAndNoProbes() throws Exception {
+    void manifestDeclaresPositionFreeIndexAndPartialCoverage() throws Exception {
         var bytes = new ByteArrayOutputStream();
         PrintStream prior = System.out;
         try (var capture = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
@@ -26,10 +26,11 @@ class AttoToolHooksCapabilitiesCliTest {
         assertTrue(m.contains("\"schema\": \"atto.tool-hooks.capabilities.v1\""), m);
         assertTrue(m.contains("\"contract\": \"atto.tool-hooks.v1\""), m);
         assertTrue(m.contains("\"index\": {\"modes\": [\"aot\"], \"level\": \"L1\"}"), m);
-        assertTrue(m.contains("\"coverage\": {\"modes\": [], \"level\": \"L0\"}"), m);
-        assertTrue(m.contains("\"stmt\": {\"index\": \"partial\", \"*\": \"unsupported\"}"), m);
+        assertTrue(m.contains("\"coverage\": {\"modes\": [\"jit\"], \"level\": \"L1\"}"), m);
+        assertTrue(m.contains("\"stmt\": {\"index\": \"partial\", \"coverage\": \"supported\", \"*\": \"unsupported\"}"), m);
+        assertTrue(m.contains("\"error.catch\": \"unsupported\""), m);
         assertTrue(m.contains("\"actor.send\": \"unsupported\""), m);
-        assertFalse(m.contains("\"supported\""), "Java emits no fully supported hook yet: " + m);
+        assertFalse(m.contains("\": \"supported\",\n"), "no hook is supported for every tool yet: " + m);
         assertEquals(2, OresMain.exitStatusForArgs(new String[] {"--instrument-capabilities", "extra"}));
     }
 }
