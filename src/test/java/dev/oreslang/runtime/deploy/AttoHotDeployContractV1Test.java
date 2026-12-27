@@ -6,6 +6,7 @@ import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.INVALID_ARGUMENT;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.NO_CANDIDATE;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.OK;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.RESOURCE_LIMIT;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.ROLLBACK_UNAVAILABLE;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -164,6 +165,41 @@ final class AttoHotDeployContractV1Test {
         assertFalse(AttoDeployRouteV1.codeAbiCompatible(3, 7, 9, 11, 1, 3, 7, 9, 11, 0), "suspending profile");
         assertFalse(AttoDeployRouteV1.codeAbiCompatible(0, 7, 9, 11, 0, 0, 7, 9, 11, 0), "no fields");
         assertFalse(AttoDeployRouteV1.codeAbiCompatible(3, 7, 9, 11, 0, 4, 7, 9, 11, 0), "field count");
+    }
+
+    // common-source #378 tests/hot-deploy-route.test.mjs, step for step.
+    @Test
+    void schemaChangingCandidateIsPromoteAllOrAbortBeforeRouting() {
+        AttoCohortRoutingV1 c = AttoCohortRoutingV1.open(1);
+        assertEquals(INCOMPATIBLE, c.stageMigrating(2, true, false));
+        assertEquals(OK, c.stageMigrating(2, true, true));
+        assertEquals(ROLLBACK_UNAVAILABLE, c.setTraffic(100, 1));
+        assertEquals(1, c.routingEpoch());
+        assertEquals(OK, c.abort(1));
+        assertFalse(c.candidateMigrates());
+        assertEquals(OK, c.stageMigrating(2, true, true));
+        assertEquals(OK, c.setTraffic(10_000, 2));
+        assertEquals(ROLLBACK_UNAVAILABLE, c.setTraffic(0, 3));
+        assertEquals(ROLLBACK_UNAVAILABLE, c.setTraffic(5_000, 3));
+        assertEquals(2, c.restartImage(0));
+        assertEquals(OK, c.promote(3));
+        assertEquals(2, c.stable());
+        assertFalse(c.candidateMigrates());
+        assertEquals(OK, c.stage(3, true));
+        assertEquals(OK, c.setTraffic(100, 4));
+    }
+
+    @Test
+    void rollbackUnavailableIsCheckedAfterEarlierFailures() {
+        AttoCohortRoutingV1 c = AttoCohortRoutingV1.open(1);
+        assertEquals(OK, c.stageMigrating(2, true, true));
+        assertEquals(INVALID_ARGUMENT, c.setTraffic(10_001, 1));
+        assertEquals(STALE_EPOCH, c.setTraffic(100, 7));
+        assertEquals(BUSY, c.stageMigrating(3, true, true));
+        AttoCohortRoutingV1 full = AttoCohortRoutingV1.openAtEpoch(1, AttoDeployRouteV1.GENERATION_LIMIT);
+        assertEquals(OK, full.stageMigrating(2, true, true));
+        assertEquals(RESOURCE_LIMIT, full.setTraffic(100, AttoDeployRouteV1.GENERATION_LIMIT));
+        assertEquals(9, ROLLBACK_UNAVAILABLE);
     }
 
     @Test

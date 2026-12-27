@@ -110,6 +110,8 @@ public final class OwnershipChecker {
     private final List<String> copyWarnings = new ArrayList<>();
     /** Opt-in in-pass trace; never permits guest code emission. */
     private BorrowMirAuditV1.Collector borrowMirAudit;
+    // Opt-in BorrowReportV1 lane: names of functions in checking order (null otherwise).
+    private List<String> borrowReportOrder;
     private BorrowMirLoanReplayV3.Collector loanV3;
     private final RuntimeParkingLoanGraph runtimeParking = new RuntimeParkingLoanGraph();
     private Object currentParkingCallable;
@@ -185,6 +187,26 @@ public final class OwnershipChecker {
             throw error(E_LOAN_SUSPEND, "unvisited typed stdout runtime-parking site; ownership proof incomplete");
         }
         if (publishClosedProfile) checker.publishTaskAdmissions();
+    }
+
+    /**
+     * Check-only lane for {@link BorrowReportV1}: runs the unchanged production
+     * checks (no Task capability admission is published) and returns the
+     * checker's own Copy classifier, the function checking order and the first
+     * ownership error, so the report attributes the verdict to a function.
+     */
+    static BorrowReportV1.Checked checkForBorrowReportV1(
+            Ast.Program program, Map<Ast.BindingStmt, String> validatedShortAliases) {
+        OwnershipChecker checker = new OwnershipChecker(program, validatedShortAliases);
+        checker.borrowReportOrder = new ArrayList<>();
+        String failure = null;
+        try {
+            checker.validate(program);
+        } catch (IllegalArgumentException e) {
+            failure = String.valueOf(e.getMessage());
+        }
+        return new BorrowReportV1.Checked(
+                List.copyOf(checker.borrowReportOrder), failure, checker::isCopyType);
     }
 
     /** Called only after TypeChecker has proved which short forms create aliases. */
@@ -479,6 +501,7 @@ public final class OwnershipChecker {
 
     private void checkFunction(Ast.FunctionDecl fn) {
         Scope scope = new Scope(null, fn.nonLexical());
+        if (borrowReportOrder != null) borrowReportOrder.add(fn.name());
         if (loanV3 != null) loanV3.begin(fn.name(), parameterLoanShapeV3(fn));
         if (borrowMirAudit != null) {
             borrowMirAudit.beginFunction(fn.name(),

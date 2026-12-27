@@ -1,0 +1,28 @@
+name: Java framed host transport
+on:
+  push:
+    paths: ['src/main/java/dev/oreslang/runtime/Proxy*SessionV1.java', 'src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java', 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java', 'tools/formal-standalone/ProxyFramedSessionHarness.java', 'tools/formal-standalone/ProxyInboundHarness.java', '.github/workflows/proxy-framed-session.yml']
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/Proxy*SessionV1.java', 'src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java', 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java', 'tools/formal-standalone/ProxyFramedSessionHarness.java', 'tools/formal-standalone/ProxyInboundHarness.java', '.github/workflows/proxy-framed-session.yml']
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          set -euo pipefail
+          classes=$(mktemp -d)
+          trap 'rm -rf "$classes"' EXIT
+          javac -Xlint:all -Werror -d "$classes" src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java src/main/java/dev/oreslang/runtime/ProxyFramedSessionV1.java src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java tools/formal-standalone/ProxyFramedSessionHarness.java tools/formal-standalone/ProxyInboundHarness.java
+          java -cp "$classes" dev.oreslang.runtime.ProxyFramedSessionHarness
+          java -cp "$classes" dev.oreslang.runtime.ProxyInboundHarness

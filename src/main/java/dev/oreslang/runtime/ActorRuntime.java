@@ -2226,6 +2226,82 @@ public final class ActorRuntime implements AutoCloseable {
         return cell == null ? Optional.empty() : Optional.ofNullable(cell.codeImage);
     }
 
+    UUID directorInventoryBoot() {
+        requireSupervisorContext("read Director inventory identity");
+        return runtimeInstanceId;
+    }
+
+    DirectorInventory.Snapshot directorInventory(ActorRef<?> supervisor, ActorId target,
+                                                 long generation) {
+        requireSupervisorContext("read Director inventory");
+        ActorCell<?> parent = supervisor.ownedBy(this) ? actors.get(supervisor.id()) : null;
+        ActorCell<?> child = actors.get(target);
+        if (parent == null) throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        if (child == null || child.parent != parent) {
+            throw DirectorInventory.Rejected.UNKNOWN_CHILD.failure();
+        }
+        if (child.ref.generation() != generation) {
+            throw DirectorInventory.Rejected.STALE_ACTOR.failure();
+        }
+
+        SupervisorStrategy.Inventory inventory = directorChildren(parent, supervisor);
+        if (inventory.children().stream().noneMatch(entry -> entry.ref() == child.ref)) {
+            throw DirectorInventory.Rejected.UNKNOWN_CHILD.failure();
+        }
+        ActorCodeExecutor executor;
+        SharedCodeImageStore.CodeImage image;
+        long revision;
+        synchronized (child.lifecycleLock) {
+            requireDirectorActorReady(child);
+            executor = child.codeExecutor;
+            image = child.codeImage;
+            revision = child.codeGeneration;
+            if (executor == null || image == null || !image.identity().isActive()
+                    || revision <= 0 || revision == Long.MAX_VALUE) {
+                throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+            }
+        }
+        // Artifact description can call into the compiler. Keep it outside
+        // lifecycle monitors and verify the observed generation again.
+        SourceUpgradeIdentity identity;
+        try {
+            identity = executor.upgradeIdentity(child.codeActorType);
+        } catch (RuntimeException unsupported) {
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+        DirectorInventory.Image description = DirectorInventory.Image.describe(identity, child.policy);
+        synchronized (child.lifecycleLock) {
+            requireDirectorActorReady(child);
+            if (child.codeGeneration != revision || child.codeExecutor != executor
+                    || child.codeImage != image || !image.identity().isActive()) {
+                throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+            }
+        }
+        if (directorChildren(parent, supervisor) != inventory) {
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+        return new DirectorInventory.Snapshot(revision, description, inventory);
+    }
+
+    private SupervisorStrategy.Inventory directorChildren(ActorCell<?> cell, ActorRef<?> supervisor) {
+        synchronized (cell.lifecycleLock) {
+            requireDirectorActorReady(cell);
+            if (cell.ref == supervisor && cell.behavior instanceof SupervisorStrategy.Supervisor<?> director) {
+                SupervisorStrategy.Inventory inventory = director.inventory();
+                if (inventory != null) return inventory;
+            }
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+    }
+
+    private void requireDirectorActorReady(ActorCell<?> cell) {
+        if (closed.get() || cell.stopped.get() || cell.finalized || cell.sealing
+                || cell.forceKillFenced || actors.get(cell.ref.id()) != cell
+                || !cell.ref.readyFuture.isDone() || cell.ref.readyFuture.isCompletedExceptionally()) {
+            throw DirectorInventory.Rejected.UNAVAILABLE.failure();
+        }
+    }
+
     /** Package-private proof hook: mailbox transport is the runtime Channel<T>. */
     boolean mailboxUsesChannelTransport(ActorRef<?> ref) {
         requireSupervisorContext("inspect mailbox transport");
@@ -3480,6 +3556,13 @@ public final class ActorRuntime implements AutoCloseable {
          * Legacy host code executors default to non-serial declarations.
          */
         default boolean serialReceive() { return false; }
+
+        /**
+         * Frees native storage of a state an upgrade replaced or abandoned. Runs
+         * on the owning actor's turn; state still live at retirement goes with
+         * the actor heap instead.
+         */
+        default void releaseState() { }
     }
 
     /**
@@ -3538,6 +3621,17 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         /**
+         * LLVM-equal image ids (FNV-1a-64 over the canonical state, DATA
+         * protocol and CONTROL contract strings of AttoActorCodeImageV1.hpp),
+         * for deploy records and telemetry that compare across backends. The
+         * CONTROL id uses the shared v1 string without Java-only suffixes.
+         */
+        default CrossBackendImageIds crossBackendImageIds(String actorTypeName) {
+            throw new UnsupportedOperationException(
+                    "actor executor declares no cross-backend image ids");
+        }
+
+        /**
          * Bounded, deterministic checkpoint of actor-owned state. Runs on the
          * actor's own turn with generation N drained; must not perform I/O,
          * suspend, or serialize identities, capabilities, refs or handles.
@@ -3562,6 +3656,23 @@ public final class ActorRuntime implements AutoCloseable {
             throw new UnsupportedOperationException(
                     "actor executor does not support state restore");
         }
+
+        /**
+         * Rebuild actor-owned state from a checkpoint produced under an older
+         * state schema ({@code fromStateDescriptor}, the installed executor's
+         * canonical descriptor). The candidate applies the derived migration
+         * of {@link AttoActorStateMigratorV1}: carry same name and type,
+         * initialize new fields from compile-time constant initializers, and
+         * refuse everything else. It must not run {@code on_start}.
+         */
+        default ActorOwnedGuestState migrateActorState(
+                String actorTypeName,
+                String fromStateDescriptor,
+                byte[] snapshot,
+                ActorContext<Object> context) throws Exception {
+            throw new UnsupportedOperationException(
+                    "actor executor does not support state migration");
+        }
     }
 
     /**
@@ -3569,12 +3680,20 @@ public final class ActorRuntime implements AutoCloseable {
      * its persistent state schema, its DATA message ABI, and its CONTROL
      * contract with its supervisor (child-failure and teardown hooks). Each is
      * a lowercase SHA-256 hex string.
+     *
+     * <p>An executor that supports schema-changing upgrades also declares its
+     * canonical state descriptor ({@code atto.actor.state.v1|T|i:name:type:mut|let|},
+     * byte-identical to LLVM's {@code state_schema_canonical}) and the new-field
+     * names whose initializer is a compile-time constant. Without them, any
+     * schema change is refused.</p>
      */
     public record SourceUpgradeIdentity(
             String codeSha256,
             String stateSchemaSha256,
             String messageAbiSha256,
-            String controlContractSha256) {
+            String controlContractSha256,
+            String stateDescriptor,
+            Set<String> constantInitializedFields) {
         public SourceUpgradeIdentity {
             for (String digest : new String[]{
                     codeSha256, stateSchemaSha256, messageAbiSha256, controlContractSha256}) {
@@ -3583,14 +3702,84 @@ public final class ActorRuntime implements AutoCloseable {
                             "hot-upgrade identity requires lowercase SHA-256 hex digests");
                 }
             }
+            if (stateDescriptor != null) AttoActorStateMigratorV1.Descriptor.parse(stateDescriptor);
+            constantInitializedFields = constantInitializedFields == null
+                    ? Set.of() : Set.copyOf(constantInitializedFields);
         }
 
-        /** Null when compatible, else the first mismatching identity's name. */
+        /** Same-schema-only identity: no descriptor, so schema changes are refused. */
+        public SourceUpgradeIdentity(String codeSha256, String stateSchemaSha256,
+                                     String messageAbiSha256, String controlContractSha256) {
+            this(codeSha256, stateSchemaSha256, messageAbiSha256, controlContractSha256, null, Set.of());
+        }
+
+        /**
+         * LLVM-equal {@code state_schema_id}: FNV-1a-64 over the canonical state
+         * descriptor, as in AttoActorCodeImageV1.hpp. For deploy records and
+         * cohort telemetry that compare images across backends; empty when
+         * this executor declares no descriptor.
+         */
+        public java.util.OptionalLong stateSchemaId() {
+            return stateDescriptor == null
+                    ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(fnv1a64(stateDescriptor));
+        }
+
+        /** FNV-1a-64 (offset 0xcbf29ce484222325, prime 0x100000001b3) over UTF-8 bytes. */
+        public static long fnv1a64(String canonical) {
+            long hash = 0xcbf29ce484222325L;
+            for (byte b : canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+                hash ^= (b & 0xffL);
+                hash *= 0x100000001b3L;
+            }
+            return hash;
+        }
+
+        /** True when the candidate's state needs a migration rather than a plain restore. */
+        boolean migratesStateTo(SourceUpgradeIdentity candidate) {
+            return !stateSchemaSha256.equals(candidate.stateSchemaSha256);
+        }
+
+        /** Null when compatible, else the first mismatching identity, with a reason. */
         String incompatibilityWith(SourceUpgradeIdentity candidate) {
-            if (!stateSchemaSha256.equals(candidate.stateSchemaSha256)) return "state schema";
             if (!messageAbiSha256.equals(candidate.messageAbiSha256)) return "DATA message ABI";
             if (!controlContractSha256.equals(candidate.controlContractSha256)) return "CONTROL contract";
+            if (!migratesStateTo(candidate)) return null;
+            if (stateDescriptor == null || candidate.stateDescriptor == null) {
+                return "state schema (no canonical state descriptor for a derived migration)";
+            }
+            var from = AttoActorStateMigratorV1.Descriptor.parse(stateDescriptor);
+            var to = AttoActorStateMigratorV1.Descriptor.parse(candidate.stateDescriptor);
+            if (!from.actorType().equals(to.actorType())) return "state schema (actor type changed)";
+            List<AttoActorStateMigratorV1.Step> steps = AttoActorStateMigratorV1.plan(from, to).steps();
+            // Removal and retype first: a rename is a removal plus a new field,
+            // and the removal is the real reason it cannot be derived.
+            for (AttoActorStateMigratorV1.Step step : steps) {
+                if (step instanceof AttoActorStateMigratorV1.Drop drop) {
+                    return "state schema (removed field " + drop.name() + " needs an explicit drop)";
+                }
+                if (step instanceof AttoActorStateMigratorV1.NeedsHandler retype) {
+                    return "state schema (field " + retype.name() + " retyped "
+                            + retype.oldType() + " -> " + retype.newType() + " needs a handler)";
+                }
+            }
+            for (AttoActorStateMigratorV1.Step step : steps) {
+                if (step instanceof AttoActorStateMigratorV1.Initialize init
+                        && !candidate.constantInitializedFields.contains(init.name())) {
+                    return "state schema (new field " + init.name()
+                            + " has no compile-time constant initializer)";
+                }
+            }
             return null;
+        }
+    }
+
+    /** LLVM-equal {@code state_schema_id}, {@code protocol_id} and CONTROL contract id. */
+    public record CrossBackendImageIds(long stateSchemaId, long protocolId, long controlId) {
+        public static CrossBackendImageIds of(String stateCanonical, String protocolCanonical,
+                                              String controlCanonical) {
+            return new CrossBackendImageIds(SourceUpgradeIdentity.fnv1a64(stateCanonical),
+                    SourceUpgradeIdentity.fnv1a64(protocolCanonical),
+                    SourceUpgradeIdentity.fnv1a64(controlCanonical));
         }
     }
 
@@ -7444,6 +7633,15 @@ public final class ActorRuntime implements AutoCloseable {
         return new ActorHandle<>(ref, parent.ref.id());
     }
 
+    ActorHandle<Object> spawnDirectorSourceChild(ActorKind kind, IsolatePolicy policy,
+                                                SupervisorStrategy.SourceSlot slot, String actorType) {
+        ActorCell<?> parent = currentActor.get();
+        if (parent == null) throw new IllegalStateException("Director source child requires a parent turn");
+        ActorRef<Object> ref = spawnCodeActor(kind, policy, slot.installed(), actorType, slot);
+        slot.bind(ref.generation());
+        return new ActorHandle<>(ref, parent.ref.id());
+    }
+
     public <M> ActorHandle<M> spawnChildPrivate(
             BehaviorFactory<M> behaviorFactory) {
         return spawnChild(
@@ -7857,6 +8055,15 @@ public final class ActorRuntime implements AutoCloseable {
             IsolatePolicy policy,
             ActorCodeExecutor executor,
             String actorTypeName) {
+        return spawnCodeActor(kind, policy, executor, actorTypeName, null);
+    }
+
+    private ActorRef<Object> spawnCodeActor(
+            ActorKind kind,
+            IsolatePolicy policy,
+            ActorCodeExecutor executor,
+            String actorTypeName,
+            SupervisorStrategy.SourceSlot directorSourceSlot) {
         Objects.requireNonNull(executor, "executor");
         if (actorTypeName == null || actorTypeName.isBlank()) {
             throw new IllegalArgumentException(
@@ -7871,7 +8078,8 @@ public final class ActorRuntime implements AutoCloseable {
                 false,
                 image,
                 executor,
-                actorTypeName);
+                actorTypeName,
+                directorSourceSlot);
     }
 
     private <M> ActorRef<M> spawnInternal(
@@ -7903,6 +8111,19 @@ public final class ActorRuntime implements AutoCloseable {
             SharedCodeImageStore.CodeImage codeImage,
             ActorCodeExecutor codeExecutor,
             String codeActorType) {
+        return spawnInternal(kind, policy, behaviorFactory, trustedFactory, codeImage, codeExecutor,
+                codeActorType, null);
+    }
+
+    private <M> ActorRef<M> spawnInternal(
+            ActorKind kind,
+            IsolatePolicy policy,
+            BehaviorFactory<M> behaviorFactory,
+            boolean trustedFactory,
+            SharedCodeImageStore.CodeImage codeImage,
+            ActorCodeExecutor codeExecutor,
+            String codeActorType,
+            SupervisorStrategy.SourceSlot directorSourceSlot) {
         requireCallerRuntimeAffinity("spawn actors");
         requireNotActorGroupMailman("spawn actors");
         Objects.requireNonNull(kind);
@@ -8006,6 +8227,7 @@ public final class ActorRuntime implements AutoCloseable {
                         codeImage,
                         codeExecutor,
                         codeActorType,
+                        directorSourceSlot,
                         parent);
                 // Lazy pools: the first actor of a kind creates its carrier here.
                 startCarrierForAdmission(kind, cell.dispatchLane);
@@ -11241,6 +11463,7 @@ public final class ActorRuntime implements AutoCloseable {
         private volatile ActorCodeExecutor codeExecutor;
         /** Closed-world source actor declaration selected for this actor. */
         private final String codeActorType;
+        private final SupervisorStrategy.SourceSlot directorSourceSlot;
         /** Mutable source actor state, created on this actor's dispatcher. */
         private ActorOwnedGuestState codeActorState;
         private final ActorCell<?> parent;
@@ -11421,6 +11644,7 @@ public final class ActorRuntime implements AutoCloseable {
                 SharedCodeImageStore.CodeImage codeImage,
                 ActorCodeExecutor codeExecutor,
                 String codeActorType,
+                SupervisorStrategy.SourceSlot directorSourceSlot,
                 ActorCell<?> parent) {
             this.storageActorOrdinal = nextStorageActorOrdinal.getAndIncrement();
             if (storageActorOrdinal <= 0) {
@@ -11441,6 +11665,7 @@ public final class ActorRuntime implements AutoCloseable {
             this.codeImage = codeImage;
             this.codeExecutor = codeExecutor;
             this.codeActorType = codeActorType;
+            this.directorSourceSlot = directorSourceSlot;
             this.parent = parent;
             // USER mail and runtime continuations are physically distinct
             // channels. Do not inflate the USER channel with CONTROL headroom.
@@ -11580,6 +11805,8 @@ public final class ActorRuntime implements AutoCloseable {
             ActorContext<Object> sourceContext = (ActorContext<Object>) (ActorContext<?>) context;
             try {
                 requireCompatibleSourceCandidate(previous, candidate);
+                SourceUpgradeIdentity installedIdentity = previous.upgradeIdentity(codeActorType);
+                boolean migrates = installedIdentity.migratesStateTo(candidate.upgradeIdentity(codeActorType));
                 Objects.requireNonNull(previousState, "source actor state");
                 byte[] checkpoint = Objects.requireNonNull(
                         previous.snapshotActorState(codeActorType, previousState, sourceContext),
@@ -11594,6 +11821,7 @@ public final class ActorRuntime implements AutoCloseable {
                     @Override public ActorRuntime runtime() { return sourceContext.runtime(); }
                     @Override public IsolatePolicy policy() { return sourceContext.policy(); }
                     @Override public ActorKind kind() { return sourceContext.kind(); }
+                    @Override public ActorNativeArena heap() { return sourceContext.heap(); }
                     @Override public Optional<ActorMemorySlice> privateMemory() {
                         return sourceContext.privateMemory();
                     }
@@ -11601,8 +11829,10 @@ public final class ActorRuntime implements AutoCloseable {
                         return Optional.of(candidateImage);
                     }
                 };
-                restored = Objects.requireNonNull(
-                        candidate.restoreActorState(codeActorType, checkpoint.clone(), restoreContext),
+                restored = Objects.requireNonNull(migrates
+                                ? candidate.migrateActorState(codeActorType,
+                                        installedIdentity.stateDescriptor(), checkpoint.clone(), restoreContext)
+                                : candidate.restoreActorState(codeActorType, checkpoint.clone(), restoreContext),
                         "restored source actor state");
                 if (!ref.id().equals(restored.ownerActorId())) {
                     throw new SecurityException("restored source actor state names a different owner");
@@ -11633,6 +11863,9 @@ public final class ActorRuntime implements AutoCloseable {
                     codeImage = candidate.codeImage();
                     codeActorState = restored;
                     codeGeneration++;
+                    if (directorSourceSlot != null) {
+                        directorSourceSlot.commit(ref.generation(), candidate);
+                    }
                     long queued;
                     synchronized (mailboxAccountingLock) {
                         queued = queuedUserMessages;
@@ -11657,11 +11890,13 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private void closeSourceStateQuietly(ActorOwnedGuestState state) {
-            if (state instanceof SealedActorStateRegion sealed) {
-                try { sealed.close(); }
-                catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
-                catch (Throwable failure) { recordFinalizationFailure(failure); }
+            if (state == null) return;
+            try {
+                if (state instanceof SealedActorStateRegion sealed) sealed.close();
+                else state.releaseState();
             }
+            catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
+            catch (Throwable failure) { recordFinalizationFailure(failure); }
         }
 
         /** Runs on this actor's turn, with nothing of generation N in flight. */

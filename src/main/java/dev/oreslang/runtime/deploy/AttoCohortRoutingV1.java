@@ -6,6 +6,7 @@ import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.INVALID_ARGUMENT;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.NO_CANDIDATE;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.OK;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.RESOURCE_LIMIT;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.ROLLBACK_UNAVAILABLE;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
 
 /**
@@ -29,6 +30,8 @@ public final class AttoCohortRoutingV1 {
     private long stableImage;
     private long candidateImage;
     private long candidateBps;
+    /** Candidate changes the state schema (stage_migrating); no reverse migrator in v1. */
+    private boolean candidateMigrates;
     private long epoch = 1;
 
     private AttoCohortRoutingV1(long stable) { this.stableImage = stable; }
@@ -39,6 +42,7 @@ public final class AttoCohortRoutingV1 {
     public synchronized long trafficBps() { return candidateBps; }
     public synchronized long stable() { return stableImage; }
     public synchronized long candidate() { return candidateImage; }
+    public synchronized boolean candidateMigrates() { return candidateMigrates; }
 
     /** Image a member with this bucket runs right now. */
     public synchronized long memberImage(long bucket) {
@@ -54,6 +58,21 @@ public final class AttoCohortRoutingV1 {
         if (candidateImage != 0) return BUSY;
         if (image < 1 || image == stableImage || !compatible) return INCOMPATIBLE;
         candidateImage = image;
+        candidateMigrates = false;
+        return OK;
+    }
+
+    /**
+     * Stage a candidate whose state schema differs. {@code derivable} is the caller's verified
+     * derived-migration result (same name+type carried, constant initializers for new fields,
+     * nothing removed, renamed or retyped). Such a candidate is promote-all or
+     * abort-before-routing: see {@link #setTraffic}.
+     */
+    public synchronized int stageMigrating(long image, boolean compatible, boolean derivable) {
+        if (candidateImage != 0) return BUSY;
+        if (image < 1 || image == stableImage || !compatible || !derivable) return INCOMPATIBLE;
+        candidateImage = image;
+        candidateMigrates = true;
         return OK;
     }
 
@@ -63,6 +82,9 @@ public final class AttoCohortRoutingV1 {
         if (bps > 0 && candidateImage == 0) return NO_CANDIDATE;
         long next = AttoDeployRouteV1.generationNext(epoch);
         if (next < 0) return RESOURCE_LIMIT;
+        if (candidateMigrates && ((bps != 0 && bps != AttoDeployRouteV1.BUCKETS) || bps < candidateBps)) {
+            return ROLLBACK_UNAVAILABLE;
+        }
         candidateBps = bps;
         epoch = next;
         return OK;
@@ -77,6 +99,7 @@ public final class AttoCohortRoutingV1 {
         if (next < 0) return RESOURCE_LIMIT;
         stableImage = candidateImage;
         candidateImage = 0;
+        candidateMigrates = false;
         candidateBps = 0;
         epoch = next;
         return OK;
@@ -90,6 +113,7 @@ public final class AttoCohortRoutingV1 {
         long next = AttoDeployRouteV1.generationNext(epoch);
         if (next < 0) return RESOURCE_LIMIT;
         candidateImage = 0;
+        candidateMigrates = false;
         epoch = next;
         return OK;
     }

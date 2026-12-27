@@ -945,8 +945,15 @@ public final class TypeChecker {
         for (Map.Entry<String, Ast.FunctionDecl> entry : linkedImportFunctions.entrySet()) {
             String local = entry.getKey();
             Ast.FunctionDecl fn = entry.getValue();
-            if (fn == null || !local.equals(fn.name())
-                    || !checker.importedFunctions.containsKey(local)
+            if (fn != null && !local.equals(fn.name())) {
+                // import fnc a as b: check calls to b against a's signature.
+                fn = new Ast.FunctionDecl(local, fn.kind(), fn.visibility(), fn.async(),
+                        fn.suspends(), fn.generator(), fn.structural(), fn.nonLexical(),
+                        fn.trapped(), fn.actorKind(), fn.genericParameters(), fn.parameters(),
+                        fn.returnType(), fn.annotations(), fn.body(), fn.genericSpecs(),
+                        fn.effects());
+            }
+            if (fn == null || !checker.importedFunctions.containsKey(local)
                     || fn.visibility() != Ast.Visibility.PUBLIC
                     || !linkableSignature(fn, linkedClasses.keySet())) continue;
             checker.putFunctionSlot(Parser.IMPORTS_NAMESPACE + "." + local, fn);
@@ -1195,6 +1202,8 @@ public final class TypeChecker {
                 if (localNames.contains(name) && !stdModuleShadowsBuiltin
                         && !(imported.kind() == Ast.ImportKind.FUNCTION
                                 && !imported.wildcard()
+                                // An explicit alias is a declaration of that name.
+                                && imported.namespace() == null
                                 && rootFunctions.contains(name)
                                 && !nonFunctionDeclarations.contains(name)
                                 && !builtinNames.contains(name))) {
@@ -4646,6 +4655,14 @@ public final class TypeChecker {
             String where;
             if (assignment.target() instanceof Ast.NameExpr name) {
                 Env.Binding binding = env.lookup(name.name());
+                if (binding == null && isSelfField(name.name(), env, self)) {
+                    // Field writes must name their receiver, so a bare name in
+                    // write position never silently targets a field (or a local
+                    // that happens to shadow one).
+                    throw new IllegalArgumentException(
+                            "E_FIELD_WRITE_REQUIRES_SELF: '" + name.name()
+                                    + "' is a field; write `set self." + name.name() + " <- ...`");
+                }
                 if (binding == null) throw new IllegalArgumentException("cannot assign unknown name '" + name.name() + "'");
                 if (binding.kind() != Ast.BindingKind.LET) throw new IllegalArgumentException("E_IMMUTABLE_REBIND: cannot reassign " + binding.kind().name().toLowerCase() + " binding '" + name.name() + "'");
                 if (strictAttoEquality && !binding.strictRecordWidths.isEmpty()) {
@@ -8193,7 +8210,6 @@ public final class TypeChecker {
                 if (allExactInt && result == Primitive.INT) {
                     checkedIntMatchScopes.put(valueMatch, env);
                 }
-                }
                 return result;
             } finally {
                 // Only the selected arm executes at runtime. Type-checking all
@@ -10664,6 +10680,18 @@ public final class TypeChecker {
 
     private Type memberType(Ast.MemberExpr member, Env env, Set<String> generics, Type self) {
         return memberType(member, env, generics, self, false);
+    }
+
+    // True when `name` resolves to a field (declared or inherited) of the
+    // current instance receiver. Used only for diagnostics on bare-name writes.
+    private boolean isSelfField(String name, Env env, Type self) {
+        Env.Binding selfBinding = env.lookup("self");
+        Type receiverType = selfBinding != null ? selfBinding.type() : self;
+        if (receiverType == null) return false;
+        Type receiver = receiverDispatchType(unwrapMutexGuard(deref(receiverType)));
+        if (!(receiver instanceof Named named)) return false;
+        Ast.ClassDecl klass = findClass(named.name());
+        return klass != null && findFieldTarget(klass, named, name, new LinkedHashSet<>()) != null;
     }
 
     private Type memberType(
