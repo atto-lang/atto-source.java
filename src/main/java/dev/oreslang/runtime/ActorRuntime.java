@@ -3480,6 +3480,13 @@ public final class ActorRuntime implements AutoCloseable {
          * Legacy host code executors default to non-serial declarations.
          */
         default boolean serialReceive() { return false; }
+
+        /**
+         * Frees native storage of a state an upgrade replaced or abandoned. Runs
+         * on the owning actor's turn; state still live at retirement goes with
+         * the actor heap instead.
+         */
+        default void releaseState() { }
     }
 
     /**
@@ -11702,6 +11709,7 @@ public final class ActorRuntime implements AutoCloseable {
                     @Override public ActorRuntime runtime() { return sourceContext.runtime(); }
                     @Override public IsolatePolicy policy() { return sourceContext.policy(); }
                     @Override public ActorKind kind() { return sourceContext.kind(); }
+                    @Override public ActorNativeArena heap() { return sourceContext.heap(); }
                     @Override public Optional<ActorMemorySlice> privateMemory() {
                         return sourceContext.privateMemory();
                     }
@@ -11767,11 +11775,13 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         private void closeSourceStateQuietly(ActorOwnedGuestState state) {
-            if (state instanceof SealedActorStateRegion sealed) {
-                try { sealed.close(); }
-                catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
-                catch (Throwable failure) { recordFinalizationFailure(failure); }
+            if (state == null) return;
+            try {
+                if (state instanceof SealedActorStateRegion sealed) sealed.close();
+                else state.releaseState();
             }
+            catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
+            catch (Throwable failure) { recordFinalizationFailure(failure); }
         }
 
         /** Runs on this actor's turn, with nothing of generation N in flight. */
